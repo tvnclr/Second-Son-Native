@@ -8,6 +8,7 @@ Um passo por entrada, com data.
 - `src\libs\savedata.cpp`: a montagem de saves passa pela camada de arquivos (`/savedata0` leva à pasta do save em `local\user\savedata`). O jogo cria os dois saves automáticos de um jogo novo, grava o ícone e desmonta.
 - `Runtime::AddShutdownReport`: cada parte pode registrar um relatório de fim de execução. A placa "de mentira" registra os contadores dela.
 - Conferido rodando 60 s: 3.586 trocas de tela (59,8 por segundo), 190.520 envios de comandos, 6.759.940 desenhos e 130.916 tarefas de computação contados, 14.850 interrupções, nenhum pacote desconhecido, nenhuma falha. Memória entregue ao jogo: 4.930 MiB.
+- Conferido rodando 5 minutos: 17.973 trocas de tela (59,9 por segundo), 35.476.392 desenhos contados, nenhum pacote desconhecido, nenhuma falha, memória parada em 4.930 MiB do começo ao fim.
 - Não conferido: o que o jogo está mostrando (não há imagem; pelo volume de desenhos é uma cena 3D completa); entrada do controle; o filme de abertura (a decodificação de vídeo ainda responde zero).
 
 ### 14/11/2026 — Marco 1 concluído: primeiro quadro enviado à placa de vídeo
