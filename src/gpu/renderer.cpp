@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gpu/renderer.h"
 
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <map>
 #include <string>
@@ -34,8 +36,26 @@ constexpr VkFormat kColourFormat = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
 constexpr u32 kCheckVertices = 255; // vertices compared per program by translator_check
 
+struct PipelineKind {
+    bool capture;        // for translator_check: no picture, positions into a buffer
+    bool z_minus_w_to_w; // the game's clip space
+};
+
+// One translation of a vertex program as the card takes it. The graphics driver needs a few
+// tenths of a second to make each pipeline, so helper threads do that; until a pipeline is
+// ready, the draws that need it are left out and the game does not wait.
 struct Variant {
-    VkPipeline pipeline = VK_NULL_HANDLE; // null = could not be made
+    enum : u8 { kWaiting, kReady, kRefused };
+    std::atomic<u8> state{kWaiting};
+    std::atomic<VkPipeline> pipeline{VK_NULL_HANDLE};
+    bool compared = false; // translator_check has looked at it
+};
+
+struct Job {
+    Variant* variant;
+    std::vector<u32> spirv;
+    PipelineKind kind;
+    u64 program;
 };
 
 struct VertexProgram {
@@ -94,9 +114,19 @@ struct State {
 
     u32 frame_draws = 0, frame_skipped = 0;
     u64 total_draws = 0, total_frames = 0;
-    u32 translated = 0, not_translated = 0;
-    double translate_ms = 0, pipeline_ms = 0;
+    u32 not_translated = 0;
+    double translate_ms = 0;
+    u32 frame_waiting = 0;
+
+    // Work for the helper threads that make pipelines.
+    SRWLOCK jobs_lock = SRWLOCK_INIT;
+    CONDITION_VARIABLE jobs_wake = CONDITION_VARIABLE_INIT;
+    std::deque<Job> jobs;
+    u32 helpers = 0;
+    std::atomic<u32> made{0}, refused{0};
+    std::atomic<u64> driver_microseconds{0};
     bool clip_warned = false;
+    u64 first_scene_frame = 0, first_complete_frame = 0;
     ULONGLONG last_log = 0;
 };
 
@@ -527,11 +557,6 @@ void Flush(State& s) {
     SubmitAndWait(s, s.commands, nullptr);
 }
 
-struct PipelineKind {
-    bool capture;         // for translator_check: no picture, positions into a buffer
-    bool z_minus_w_to_w;  // the game's clip space
-};
-
 VkPipeline CreatePipeline(State& s, VkShaderModule vertex, PipelineKind kind) {
     const Graphics& g = *s.g;
     VkPipelineShaderStageCreateInfo stages[2] = {};
@@ -610,6 +635,69 @@ VkPipeline CreatePipeline(State& s, VkShaderModule vertex, PipelineKind kind) {
         return VK_NULL_HANDLE;
     }
     return pipeline;
+}
+
+DWORD WINAPI PipelineHelper(void*) {
+    SetThreadDescription(GetCurrentThread(), L"pipeline helper");
+    State& s = GetState();
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
+    for (;;) {
+        AcquireSRWLockExclusive(&s.jobs_lock);
+        while (s.jobs.empty()) {
+            SleepConditionVariableSRW(&s.jobs_wake, &s.jobs_lock, INFINITE, 0);
+        }
+        Job job = std::move(s.jobs.front());
+        s.jobs.pop_front();
+        ReleaseSRWLockExclusive(&s.jobs_lock);
+
+        LARGE_INTEGER start, end;
+        QueryPerformanceCounter(&start);
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        const VkShaderModule module = CreateModule(s, job.spirv);
+        if (module != VK_NULL_HANDLE) {
+            pipeline = CreatePipeline(s, module, job.kind);
+            Vk::vkDestroyShaderModule(s.g->device, module, nullptr);
+        }
+        QueryPerformanceCounter(&end);
+        const u64 microseconds =
+            static_cast<u64>((end.QuadPart - start.QuadPart) * 1000000 / frequency.QuadPart);
+        s.driver_microseconds.fetch_add(microseconds, std::memory_order_relaxed);
+        if (pipeline == VK_NULL_HANDLE) {
+            LOG_WARN(kLog, "vertex program at %#llx: the card did not take the translation; its "
+                           "draws are left out",
+                     job.program);
+            s.refused.fetch_add(1, std::memory_order_relaxed);
+            job.variant->state.store(Variant::kRefused, std::memory_order_release);
+        } else {
+            LOG_DEBUG(kLog, "vertex program %#llx: pipeline made in %.1f ms", job.program,
+                      static_cast<double>(microseconds) / 1000.0);
+            s.made.fetch_add(1, std::memory_order_relaxed);
+            job.variant->pipeline.store(pipeline, std::memory_order_relaxed);
+            job.variant->state.store(Variant::kReady, std::memory_order_release);
+        }
+    }
+}
+
+void QueuePipeline(State& s, Job job) {
+    if (s.helpers == 0) {
+        SYSTEM_INFO system;
+        GetSystemInfo(&system);
+        const u32 half = system.dwNumberOfProcessors / 2;
+        s.helpers = half < 1 ? 1 : half > 8 ? 8 : half; // the game's own threads need the rest
+        for (u32 i = 0; i < s.helpers; ++i) {
+            const HANDLE thread = CreateThread(nullptr, 0, &PipelineHelper, nullptr, 0, nullptr);
+            if (thread != nullptr) {
+                SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
+                CloseHandle(thread);
+            }
+        }
+        LOG_INFO(kLog, "%u helper threads make the pipelines", s.helpers);
+    }
+    AcquireSRWLockExclusive(&s.jobs_lock);
+    s.jobs.push_back(std::move(job));
+    ReleaseSRWLockExclusive(&s.jobs_lock);
+    WakeConditionVariable(&s.jobs_wake);
 }
 
 void DumpShader(u64 program, u64 subroutine, const std::vector<u32>& words) {
@@ -748,28 +836,40 @@ void CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w)
     }
 }
 
+// The pipeline for a draw, or null while it is not ready (or cannot be made).
 VkPipeline PipelineFor(State& s, const DrawCall& draw, bool z_minus_w_to_w) {
     VertexProgram& program = s.programs[draw.program];
     if (program.failed) {
         return VK_NULL_HANDLE;
     }
-    u64 subroutine = 0;
-    if (program.known && program.call_register >= 0) {
-        subroutine = draw.user_data[program.call_register] |
-                     (static_cast<u64>(draw.user_data[program.call_register + 1]) << 32);
-    }
-    const u64 key = subroutine | (z_minus_w_to_w ? 1ull << 63 : 0);
     if (program.known) {
-        const auto found = program.variants.find(key);
+        u64 subroutine = 0;
+        if (program.call_register >= 0) {
+            subroutine = draw.user_data[program.call_register] |
+                         (static_cast<u64>(draw.user_data[program.call_register + 1]) << 32);
+        }
+        const auto found = program.variants.find(subroutine | (z_minus_w_to_w ? 1ull << 63 : 0));
         if (found != program.variants.end()) {
-            return found->second.pipeline;
+            Variant& variant = found->second;
+            const u8 state = variant.state.load(std::memory_order_acquire);
+            if (state != Variant::kReady) {
+                s.frame_waiting += state == Variant::kWaiting ? 1 : 0;
+                return VK_NULL_HANDLE;
+            }
+            if (Config::Get().translator_check && !variant.compared) {
+                variant.compared = true;
+                CompareWithInterpreter(s, draw, z_minus_w_to_w);
+            }
+            return variant.pipeline.load(std::memory_order_relaxed);
         }
     }
-    LARGE_INTEGER frequency, t0, t1, t2;
+    LARGE_INTEGER frequency, start, end;
     QueryPerformanceFrequency(&frequency);
-    QueryPerformanceCounter(&t0);
-    const Gcn::Translation translation = Gcn::TranslateVertexProgram(draw.program, draw.user_data, false);
-    QueryPerformanceCounter(&t1);
+    QueryPerformanceCounter(&start);
+    Gcn::Translation translation = Gcn::TranslateVertexProgram(draw.program, draw.user_data, false);
+    QueryPerformanceCounter(&end);
+    s.translate_ms += static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
+                      static_cast<double>(frequency.QuadPart);
     if (!translation.ok) {
         LOG_WARN(kLog, "vertex program at %#llx is not translated: %s; its draws are left out",
                  draw.program, translation.error.c_str());
@@ -779,36 +879,18 @@ VkPipeline PipelineFor(State& s, const DrawCall& draw, bool z_minus_w_to_w) {
     }
     program.known = true;
     program.call_register = translation.call_register;
-    const u64 real_key = translation.call_target | (z_minus_w_to_w ? 1ull << 63 : 0);
-    Variant& variant = program.variants[real_key];
+    Variant& variant = program.variants[translation.call_target | (z_minus_w_to_w ? 1ull << 63 : 0)];
+    LOG_DEBUG(kLog, "vertex program %#llx (+ subroutine %#llx): %u instructions, %u block(s), %zu "
+                    "words of SPIR-V%s",
+              draw.program, translation.call_target, translation.instructions, translation.blocks,
+              translation.spirv.size(), translation.reads_textures ? ", reads textures (as zero)" : "");
     if (Config::Get().shader_dump) {
         DumpShader(draw.program, translation.call_target, translation.spirv);
     }
-    const VkShaderModule module = CreateModule(s, translation.spirv);
-    if (module != VK_NULL_HANDLE) {
-        variant.pipeline = CreatePipeline(s, module, PipelineKind{false, z_minus_w_to_w});
-        Vk::vkDestroyShaderModule(s.g->device, module, nullptr);
-    }
-    if (variant.pipeline == VK_NULL_HANDLE) {
-        LOG_WARN(kLog, "vertex program at %#llx: the card did not take the translation", draw.program);
-        ++s.not_translated;
-        return VK_NULL_HANDLE;
-    }
-    ++s.translated;
-    QueryPerformanceCounter(&t2);
-    const double to_ms = 1000.0 / static_cast<double>(frequency.QuadPart);
-    s.translate_ms += static_cast<double>(t1.QuadPart - t0.QuadPart) * to_ms;
-    s.pipeline_ms += static_cast<double>(t2.QuadPart - t1.QuadPart) * to_ms;
-    LOG_DEBUG(kLog, "vertex program %#llx (+ subroutine %#llx): %u instructions, %u block(s), %zu "
-                    "words of SPIR-V%s; translated in %.1f ms, made into a pipeline in %.1f ms",
-              draw.program, translation.call_target, translation.instructions, translation.blocks,
-              translation.spirv.size(), translation.reads_textures ? ", reads textures (as zero)" : "",
-              static_cast<double>(t1.QuadPart - t0.QuadPart) * to_ms,
-              static_cast<double>(t2.QuadPart - t1.QuadPart) * to_ms);
-    if (Config::Get().translator_check) {
-        CompareWithInterpreter(s, draw, z_minus_w_to_w);
-    }
-    return variant.pipeline;
+    QueuePipeline(s, Job{&variant, std::move(translation.spirv), PipelineKind{false, z_minus_w_to_w},
+                         draw.program});
+    ++s.frame_waiting;
+    return VK_NULL_HANDLE;
 }
 
 // The scene's geometry: full-size passes with a depth buffer that write the material targets
@@ -993,10 +1075,10 @@ void LogReport() {
                    "%u translated, %u not",
              s.total_frames, s.total_draws,
              s.total_frames != 0 ? static_cast<double>(s.total_draws) / s.total_frames : 0.0,
-             s.translated, s.not_translated);
-    LOG_INFO(kLog, "making the vertex programs took %.0f ms of translation and %.0f ms in the "
-                   "graphics driver",
-             s.translate_ms, s.pipeline_ms);
+             s.made.load(), s.not_translated + s.refused.load());
+    LOG_INFO(kLog, "making the vertex programs took %.0f ms of translation and %.0f ms of the "
+                   "graphics driver's time, spread over %u helper threads",
+             s.translate_ms, static_cast<double>(s.driver_microseconds.load()) / 1000.0, s.helpers);
     if (Config::Get().translator_check) {
         LOG_INFO(kLog, "translator check: %u programs compared with the interpreter over %llu "
                        "vertices: %u agree, %u differ; largest difference %.2g of the position's size",
@@ -1084,13 +1166,23 @@ void OnFlip() {
     const ULONGLONG now = GetTickCount64();
     if (now - s.last_log >= 10000) {
         s.last_log = now;
-        LOG_INFO(kLog, "frame %llu: %u scene draws by the card, %u left out; %u vertex programs "
-                       "translated, %u not",
-                 s.frame, s.frame_draws, s.frame_skipped, s.translated, s.not_translated);
+        LOG_INFO(kLog, "frame %llu: %u scene draws by the card, %u left out (%u of them waiting "
+                       "for a pipeline); %u vertex programs translated, %u not",
+                 s.frame, s.frame_draws, s.frame_skipped, s.frame_waiting, s.made.load(),
+                 s.not_translated + s.refused.load());
+    }
+    if (s.first_scene_frame == 0 && s.frame_draws + s.frame_waiting != 0) {
+        s.first_scene_frame = s.frame;
+    }
+    if (s.first_complete_frame == 0 && s.frame_draws != 0 && s.frame_waiting == 0) {
+        s.first_complete_frame = s.frame;
+        LOG_INFO(kLog, "frame %llu is the first with every pipeline ready (%u draws); the first "
+                       "scene draw came in frame %llu",
+                 s.frame, s.frame_draws, s.first_scene_frame);
     }
     s.frame += 1;
     s.frame_started = false;
-    s.frame_draws = s.frame_skipped = 0;
+    s.frame_draws = s.frame_skipped = s.frame_waiting = 0;
 }
 
 } // namespace Gpu::Renderer

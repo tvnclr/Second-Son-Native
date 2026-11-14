@@ -4,6 +4,15 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 14/11/2026 — Marco 3: shaders preparados em segundo plano
+- Medido antes de mexer: o tempo do driver pra preparar um programa traduzido cresce com o número de instruções do programa (uns 0,45 ms por instrução do jogo) e dobra na forma "laço + `switch`".
+- `src\gpu\gcn_spirv.cpp`: programa cujos desvios só vão pra frente (108 dos 120) sai como blocos em sequência, cada um dentro de um `if` numa marca "um desvio chegou aqui"; a forma geral ficou só pros 12 que têm laço. Tempo do driver nesses programas: de 0,59 s pra 0,28 s cada.
+- Dentro de um bloco, o valor atual de cada registrador é lembrado: carrega uma vez e guarda uma vez no fim. O código gerado ficou 37% menor. O tempo do driver não mudou com isso, o que mostra que o custo é do compilador do driver, não do tamanho do que mandamos.
+- `src\gpu\renderer.cpp`: os pipelines são feitos por 8 threads auxiliares. Enquanto um não fica pronto, os desenhos que dependem dele ficam de fora e o jogo não espera. Na primeira execução a cena completa aparece 5,2 s depois do primeiro desenho, com o jogo a 59,8 quadros por segundo nesse intervalo (antes: jogo parado por 50 s). Nas execuções seguintes o cache do driver resolve em 0,06 s.
+- As funções dos módulos SPIR-V levam o endereço do programa no nome (`vs_<endereço>`), pra ferramentas e depuradores.
+- Conferido: 120 de 120 programas batem com o interpretador em 25.740 vértices (maior diferença 0,0002%); os 120 módulos passam no `spirv-val`; zero mensagens da camada de validação em 100 s.
+- Limites conhecidos: com `translator_check=1` o primeiro quadro da cena espera, porque cada programa é preparado de novo com captura de vértices na hora; os 12 programas com laço levam de 0,5 a 0,8 s do driver cada.
+
 ### 14/11/2026 — Marco 3: a placa de vídeo desenha a cena
 - `src\gpu\gcn_spirv.cpp`: tradutor dos programas de vértice do jogo pro SPIR-V (o formato do Vulkan). Descobre o código seguindo os desvios, embute a sub-rotina de busca de vértices que o programa chama, corta em blocos e gera uma função em que cada registrador é uma variável. Programa de um bloco vira código corrido; com desvios, os blocos ficam num `switch` dentro de um laço.
 - `src\gpu\spirv.cpp`: escritor de módulos SPIR-V (seções, tipos e constantes sem repetição, variáveis locais no lugar certo).
@@ -14,7 +23,7 @@ Um passo por entrada, com data.
 - `tools\fetch-deps.ps1` também baixa os cabeçalhos oficiais do SPIR-V (Khronos). Kit do Vulkan da LunarG 1.4.363.1 instalado na máquina só por cópia de arquivos, fora do repositório.
 - O interpretador passou a guardar um bit só nas máscaras de pista (EXEC, VCC), a mesma regra do tradutor.
 - Conferido: 67 programas comparados com o interpretador em 14.658 vértices, 67 batem (maior diferença 0,0002% do tamanho da posição); os 68 módulos passam no `spirv-val`; a camada de validação não apontou nada numa execução de 30 s; 241 desenhos por quadro a 59,9 quadros por segundo; a imagem mostra a cena de abertura inteira, sem os triângulos cortados da imagem feita no processador.
-- Limites conhecidos: só a etapa principal da cena; sem texturas, sem os programas de pixel do jogo, sem os alvos de desenho do jogo; leitura de textura em programa de vértice devolve zero; na primeira execução o driver leva 50 s pra preparar os 120 programas (0,6 s cada um dos que têm desvios; a tradução em si leva 0,1 s no total) e o jogo espera; nas seguintes o driver usa o cache dele e leva 0,06 s.
+- Limites conhecidos: só a etapa principal da cena; sem texturas, sem os programas de pixel do jogo, sem os alvos de desenho do jogo; leitura de textura em programa de vértice devolve zero; na primeira execução o driver leva 50 s pra preparar os 120 programas (0,6 s cada um dos que têm desvios; a tradução em si leva 0,1 s no total) e o jogo espera; nas seguintes o driver usa o cache dele e leva 0,06 s (resolvido na entrada acima).
 
 ### 14/11/2026 — Marco 3: primeira imagem da cena do jogo
 - `src\gpu\gcn_interp.cpp`: interpretador dos programas de shader do jogo (código de máquina da placa do PS4), um vértice por vez, no processador. Cobre as instruções que os shaders de vértice usam, as leituras de buffers com todos os formatos de vértice vistos e a chamada da sub-rotina de busca de vértices. Vai servir de gabarito do tradutor.

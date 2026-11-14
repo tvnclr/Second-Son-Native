@@ -166,16 +166,18 @@ Os shaders de vértice usam uns 90 tipos de instrução. 79 dos 100 chamam uma s
 
 1. Descobre o código a partir do ponto de entrada, seguindo os dois lados de cada desvio. A chamada da sub-rotina de busca de vértices é seguida como um salto, e a sub-rotina entra na tradução.
 2. Corta em blocos nos destinos dos desvios e junta os blocos que só têm um caminho de chegada.
-3. Gera uma função em que cada registrador é uma variável local. Um bloco só vira código corrido. Vários blocos ficam num `switch` dentro de um laço, com uma variável dizendo qual roda em seguida: serve pra qualquer forma de desvio.
+3. Gera uma função em que cada registrador é uma variável local; dentro de um bloco o valor atual é lembrado, pra carregar e guardar uma vez só. Um bloco só vira código corrido. Quando os desvios só vão pra frente, os blocos saem em sequência, cada um dentro de um `if`. Só programa com laço usa a forma geral: os blocos num `switch` dentro de um laço, com uma variável dizendo qual roda em seguida.
 4. A leitura de um elemento de buffer com formato (os atributos do vértice) é uma função auxiliar que decide o formato na hora, lendo o descritor do buffer como o programa original faz.
 
 **A conferência.** Com `translator_check=1`, os primeiros vértices de cada programa passam pela placa (captura de vértices) e pelo interpretador, e as posições são comparadas. Os módulos gerados passam no `spirv-val` e a execução roda com a camada de validação do Vulkan.
 
 | Medida (cena de abertura) | Valor |
 |---|---|
-| Programas de vértice traduzidos | 120 (34 de um bloco, 86 com desvios) |
+| Programas de vértice traduzidos | 120 (34 de um bloco, 74 com desvios só pra frente, 12 com laço) |
+| Conferência contra o interpretador | 120 batem, em 25.740 vértices; maior diferença 0,0002% |
 | Tradução | 0,1 s no total |
-| Preparo pelo driver, primeira execução | 50 s no total (0,04 s por programa de um bloco, 0,6 s por programa com desvios) |
-| Preparo pelo driver, execuções seguintes | 0,06 s no total (cache do driver) |
+| Tempo do driver, primeira execução | 39 s de processador, espalhados em 8 threads auxiliares: 5,2 s de relógio, com o jogo rodando a 59,8 quadros por segundo |
+| Tempo do driver, execuções seguintes | 0,06 s no total (cache do driver) |
 | Desenhos por quadro na placa | 241, a 59,9 quadros por segundo |
 
+**O que a medição ensinou.** O driver leva uns 0,45 ms por instrução do programa original, e o dobro na forma "laço + `switch`". Diminuir o código gerado em 37% não mudou esse tempo. Por isso a solução foi dupla: forma mais simples pros desvios e preparo em segundo plano, com os desenhos entrando conforme os pipelines ficam prontos.

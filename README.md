@@ -25,7 +25,7 @@ Quem recebe esses quadros é uma placa de vídeo "de mentira": ela executa só o
 
 Das 417 funções do sistema que o jogo pede, 316 existem; as outras respondem zero e ficam registradas no log (`python tools\coverage.py` lista as que faltam).
 
-O trabalho está no marco 3 de 6. Com `--gpu_view=1`, a placa de vídeo desenha a cada quadro a geometria da etapa principal da cena (cerca de 240 desenhos, 1920x1080, 60 quadros por segundo): os shaders de vértice do jogo são traduzidos pro formato do Vulkan e leem a memória do jogo direto, sem cópia. Ainda não há texturas, luz nem os shaders de pixel do jogo: a superfície sai num cinza que mostra o relevo. A tradução é conferida contra um interpretador que roda os mesmos shaders no processador (`--translator_check=1`).
+O trabalho está no marco 3 de 6. Com `--gpu_view=1`, a placa de vídeo desenha a cada quadro a geometria da etapa principal da cena (cerca de 240 desenhos, 1920x1080, 60 quadros por segundo): os shaders de vértice do jogo são traduzidos pro formato do Vulkan e leem a memória do jogo direto, sem cópia. Ainda não há texturas, luz nem os shaders de pixel do jogo: a superfície sai num cinza que mostra o relevo. A tradução é conferida contra um interpretador que roda os mesmos shaders no processador (`--translator_check=1`): os 120 shaders de vértice da cena de abertura batem. Na primeira execução a cena aparece aos poucos durante uns 5 segundos, enquanto o driver da placa prepara os shaders em segundo plano; o jogo não espera.
 
 ## Pastas
 
@@ -82,8 +82,8 @@ Opções úteis:
 
 ## Próximo passo
 
-1. Tirar a espera do driver na primeira execução (shaders com desvios em forma mais simples; preparar em segundo plano).
-2. Tradutor dos shaders de pixel e leitura de texturas.
-3. Alvos de desenho e etapas do próprio jogo no lugar da imagem de reserva: o primeiro quadro com textura.
+1. Tradutor dos shaders de pixel e leitura de texturas.
+2. Alvos de desenho e etapas do próprio jogo no lugar da imagem de reserva: o primeiro quadro com textura.
+3. Shaders de computação e o resto das etapas do quadro (sombras, luz, pós-processamento).
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).

@@ -3,6 +3,7 @@
 
 #include <bit>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <set>
 
@@ -19,9 +20,14 @@
 // 2. Blocks. The instructions are cut into blocks at branch targets; a block that can only be
 //    reached from the end of one other block is joined to it.
 // 3. Code. Every register the program touches is a local variable of the SPIR-V function, so an
-//    instruction translates on its own: load the operands, compute, store the result. A program
-//    of one block is straight-line code. Otherwise the blocks sit in a `switch` inside a loop,
-//    and a variable says which block runs next: any shape of control flow fits that.
+//    instruction translates on its own: take the operands, compute, keep the result. Inside a
+//    block the current value of a register is remembered, so it is loaded once at most and
+//    stored once, when the block ends: the graphics driver gets much less to chew on. A program
+//    of one block is straight-line code. When every branch goes forward (no loops), the blocks
+//    come one after the other in an order where each follows all the blocks that lead to it, and
+//    each sits inside an `if` on a flag that says "a branch came here". Only a program with a
+//    loop needs the general form: the blocks in a `switch` inside a loop, and a variable that
+//    says which block runs next. The graphics driver compiles the plain `if`s many times faster.
 //
 // The meaning of each instruction follows gcn_interp.cpp, case by case; see there for the facts
 // about formats, operand numbers and buffer descriptors. One difference in representation only:
@@ -379,12 +385,15 @@ public:
         }
 
         const Id main = m.BeginFunction(t_void_);
+        char name[40]; // shows up in SPIR-V tools and graphics debuggers
+        std::snprintf(name, sizeof(name), "vs_%llx", p_.blocks[p_.entry].address);
+        m.Name(main, name);
         for (u32 i = 0; i < 4; ++i) {
             position_[i] = m.Local(t_uint_, Cu(i == 3 ? std::bit_cast<u32>(1.0f) : 0));
         }
         if (p_.blocks.size() == 1) {
             EmitBlock(p_.blocks[0]);
-        } else {
+        } else if (!EmitGuarded()) {
             EmitDispatch();
         }
         WriteOutputs();
@@ -537,7 +546,13 @@ private:
 
     Id Cu(u32 value) { return m.ConstU(value); }
     Id Cf(float value) { return m.ConstF(value); }
-    Id AsF(Id value) { return m.Op(spv::OpBitcast, t_float_, {value}); }
+    Id AsF(Id value) {
+        Id& view = float_view_[value];
+        if (view == 0) {
+            view = m.Op(spv::OpBitcast, t_float_, {value});
+        }
+        return view;
+    }
     Id AsU(Id value) { return m.Op(spv::OpBitcast, t_uint_, {value}); }
     Id AsI(Id value) { return m.Op(spv::OpBitcast, t_int_, {value}); }
     Id Bin(spv::Op op, Id a, Id b) { return m.Op(op, t_uint_, {a, b}); }
@@ -579,8 +594,21 @@ private:
         }
         return vector_[n];
     }
-    Id S(u32 n) { return m.Load(t_uint_, ScalarVariable(n)); }
-    Id V(u32 n) { return m.Load(t_uint_, VectorVariable(n)); }
+    // The value a register holds at this point of the block being written.
+    Id S(u32 n) {
+        n &= 127;
+        if (scalar_value_[n] == 0) {
+            scalar_value_[n] = m.Load(t_uint_, ScalarVariable(n));
+        }
+        return scalar_value_[n];
+    }
+    Id V(u32 n) {
+        n &= 255;
+        if (vector_value_[n] == 0) {
+            vector_value_[n] = m.Load(t_uint_, VectorVariable(n));
+        }
+        return vector_value_[n];
+    }
     void SetS(u32 n, Id value) {
         n &= 127;
         if (n == kExec || n == kVcc) { // one lane: only bit 0 exists
@@ -588,18 +616,62 @@ private:
         } else if (n == kExec + 1 || n == kVcc + 1) {
             value = Cu(0);
         }
-        m.Store(ScalarVariable(n), value);
+        ScalarVariable(n);
+        scalar_value_[n] = value;
+        scalar_dirty_[n] = true;
+        if (n == kExec) {
+            active_ = 0;
+        }
+    }
+    // A block starts knowing nothing about the registers; values and views of another block may
+    // not be used in this one.
+    void BeginBlockValues() {
+        std::memset(scalar_value_, 0, sizeof(scalar_value_));
+        std::memset(vector_value_, 0, sizeof(vector_value_));
+        std::memset(scalar_dirty_, 0, sizeof(scalar_dirty_));
+        std::memset(vector_dirty_, 0, sizeof(vector_dirty_));
+        scc_value_ = 0;
+        scc_dirty_ = false;
+        active_ = 0;
+        float_view_.clear();
+    }
+    // Before control leaves the block: the registers it changed go to their variables.
+    void StoreBlockValues() {
+        for (u32 n = 0; n < 128; ++n) {
+            if (scalar_dirty_[n]) {
+                m.Store(scalar_[n], scalar_value_[n]);
+                scalar_dirty_[n] = false;
+            }
+        }
+        for (u32 n = 0; n < 256; ++n) {
+            if (vector_dirty_[n]) {
+                m.Store(vector_[n], vector_value_[n]);
+                vector_dirty_[n] = false;
+            }
+        }
+        if (scc_dirty_) {
+            m.Store(scc_, scc_value_);
+            scc_dirty_ = false;
+        }
     }
     void SetPair(u32 n, Id low, Id high) {
         SetS(n, low);
         SetS(n + 1, high);
     }
-    Id Active() { return NotZero(And(S(kExec), Cu(1))); }
+    Id Active() {
+        if (active_ == 0) {
+            active_ = NotZero(And(S(kExec), Cu(1)));
+        }
+        return active_;
+    }
     void SetV(u32 n, Id value) {
+        n &= 255;
         if (exec_dynamic_) {
             value = Sel(Active(), value, V(n));
         }
-        m.Store(VectorVariable(n), value);
+        VectorVariable(n);
+        vector_value_[n] = value;
+        vector_dirty_[n] = true;
     }
     Id Mask(u32 reg) { return NotZero(And(S(reg), Cu(1))); }
     // A compare's result: one bit per lane, and only for lanes that are running.
@@ -608,13 +680,17 @@ private:
         if (scc_ == 0) {
             scc_ = m.Local(t_bool_, m.ConstBool(false));
         }
-        return m.Load(t_bool_, scc_);
+        if (scc_value_ == 0) {
+            scc_value_ = m.Load(t_bool_, scc_);
+        }
+        return scc_value_;
     }
     void SetScc(Id condition) {
         if (scc_ == 0) {
             scc_ = m.Local(t_bool_, m.ConstBool(false));
         }
-        m.Store(scc_, condition);
+        scc_value_ = condition;
+        scc_dirty_ = true;
     }
     Id PairIsZero(u32 n) { return Cmp(spv::OpIEqual, Or(S(n), S(n + 1)), Cu(0)); }
 
@@ -1388,7 +1464,10 @@ private:
         }
     }
 
+    // The caller stores the block's values (StoreBlockValues) when control goes on to another
+    // block; after the last block of a run nothing reads the registers any more.
     void EmitBlock(const Block& block) {
+        BeginBlockValues();
         for (const Inst& in : block.insts) {
             EmitInst(in);
         }
@@ -1403,6 +1482,85 @@ private:
         case Sopp::kSCbranchExecz: return PairIsZero(kExec);
         default: return BoolNot(PairIsZero(kExec));
         }
+    }
+
+    // The blocks in an order where each comes after every block that leads to it, each one inside
+    // `if (reached)`. False, with nothing written, when the program has a loop.
+    bool EmitGuarded() {
+        const size_t count = p_.blocks.size();
+        std::map<u64, size_t> index_of;
+        for (size_t i = 0; i < count; ++i) {
+            index_of[p_.blocks[i].address] = i;
+        }
+        std::vector<std::vector<size_t>> successors(count);
+        std::vector<u32> arrivals(count, 0);
+        for (size_t i = 0; i < count; ++i) {
+            const Block& block = p_.blocks[i];
+            const u64 targets[2] = {block.target, block.otherwise};
+            const u32 used = block.end == Block::End::Stop ? 0 : block.end == Block::End::Jump ? 1 : 2;
+            for (u32 k = 0; k < used; ++k) {
+                const auto found = index_of.find(targets[k]);
+                if (found == index_of.end()) {
+                    return false; // a branch out of the program: the general form reports it
+                }
+                successors[i].push_back(found->second);
+                ++arrivals[found->second];
+            }
+        }
+        if (arrivals[p_.entry] != 0) {
+            return false;
+        }
+        // The blocks are in address order: taking the first ready one keeps the program's order.
+        std::vector<size_t> order;
+        std::vector<bool> placed(count, false);
+        while (order.size() < count) {
+            size_t pick = count;
+            for (size_t i = 0; i < count && pick == count; ++i) {
+                if (!placed[i] && arrivals[i] == 0 && (i == p_.entry || !order.empty())) {
+                    pick = i;
+                }
+            }
+            if (pick == count) {
+                return false; // what is left forms a loop
+            }
+            placed[pick] = true;
+            order.push_back(pick);
+            for (const size_t next : successors[pick]) {
+                --arrivals[next];
+            }
+        }
+
+        std::vector<Id> reached(count);
+        for (size_t i = 0; i < count; ++i) {
+            reached[i] = i == p_.entry ? 0 : m.Local(t_bool_, m.ConstBool(false));
+        }
+        for (const size_t i : order) {
+            const Block& block = p_.blocks[i];
+            const Id after = m.NewId();
+            if (i != p_.entry) {
+                const Id body = m.NewId();
+                const Id condition = m.Load(t_bool_, reached[i]);
+                m.Do(spv::OpSelectionMerge, {after, 0});
+                m.Do(spv::OpBranchConditional, {condition, body, after});
+                m.Label(body);
+            }
+            EmitBlock(block);
+            if (block.end == Block::End::Jump) {
+                StoreBlockValues();
+                m.Store(reached[successors[i][0]], m.ConstBool(true));
+            } else if (block.end == Block::End::Branch) {
+                const Id taken = BranchCondition(block.condition);
+                StoreBlockValues();
+                const Id target = reached[successors[i][0]], otherwise = reached[successors[i][1]];
+                m.Store(target, BoolOr(m.Load(t_bool_, target), taken));
+                m.Store(otherwise, BoolOr(m.Load(t_bool_, otherwise), BoolNot(taken)));
+            }
+            if (i != p_.entry) {
+                m.Do(spv::OpBranch, {after});
+                m.Label(after);
+            }
+        }
+        return true;
     }
 
     // The blocks as the cases of a switch inside a loop; `next` says which one runs.
@@ -1454,6 +1612,7 @@ private:
                 m.Store(next, Sel(BranchCondition(block.condition), Cu(target->second),
                                   Cu(otherwise->second)));
             }
+            StoreBlockValues();
             m.Do(spv::OpBranch, {after_switch});
         }
         m.Label(stray);
@@ -1521,6 +1680,10 @@ private:
     Id memory_ = 0, memory_word_pointer_ = 0, constants_ = 0, constant_pointer_ = 0;
     Id position_out_ = 0, read_word_ = 0, load_element_ = 0, mul_extended_type_ = 0;
     Id scalar_[128] = {}, vector_[256] = {}, scc_ = 0;
+    // Of the block being written: the registers' current values, and which ones changed.
+    Id scalar_value_[128] = {}, vector_value_[256] = {}, scc_value_ = 0, active_ = 0;
+    bool scalar_dirty_[128] = {}, vector_dirty_[256] = {}, scc_dirty_ = false;
+    std::map<Id, Id> float_view_;
     Id position_[4] = {}, parameter_[32][4] = {};
     u32 parameters_ = 0;
     bool exec_dynamic_ = false;
