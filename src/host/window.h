@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <string>
+
+#include "base/types.h"
+
+// The program's window. It lives on a thread of its own, which does nothing but answer Windows'
+// messages, so the window stays responsive whatever the game's threads are doing.
+namespace Host::Window {
+
+struct Info {
+    void* hwnd = nullptr;
+    void* hinstance = nullptr;
+    u32 width = 0; // of the drawable area, in pixels
+    u32 height = 0;
+};
+
+// Creates and shows the window without taking the keyboard focus. `display` chooses the screen:
+// 0 = the primary one, n = the n-th from the left. The window is centred there.
+bool Create(u32 display, u32 width, u32 height, Info* out, std::string* error);
+void SetTitle(const wchar_t* title);
+bool Minimized();
+
+} // namespace Host::Window

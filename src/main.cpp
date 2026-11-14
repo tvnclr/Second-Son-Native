@@ -15,6 +15,7 @@
 #include "core/runtime.h"
 #include "core/tls.h"
 #include "hle/hle.h"
+#include "host/presenter.h"
 
 namespace {
 
@@ -110,6 +111,10 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (config.load_only) {
         Runtime::Shutdown(0, "load only, as asked");
+    }
+
+    if (config.window && !Host::Presenter::Start(&error)) {
+        LOG_ERROR("main", "no window: %s (the run continues without one)", error.c_str());
     }
 
     Runtime::StartWatchdog(config.timeout_seconds);

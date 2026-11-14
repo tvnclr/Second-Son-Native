@@ -16,9 +16,14 @@ list(FILTER SSN_SOURCES EXCLUDE REGEX "/tests/")
 
 add_executable(ssn ${SSN_SOURCES})
 target_include_directories(ssn PRIVATE "${CMAKE_SOURCE_DIR}/src")
+# Official Vulkan API declarations, fetched by tools/fetch-deps.ps1 (not part of this repository).
+if(NOT EXISTS "${CMAKE_SOURCE_DIR}/third_party/Vulkan-Headers/include/vulkan/vulkan_core.h")
+    message(FATAL_ERROR "Vulkan headers missing: run tools/fetch-deps.ps1 first.")
+endif()
+target_include_directories(ssn SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/Vulkan-Headers/include")
 target_compile_definitions(ssn PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 target_compile_options(ssn PRIVATE /W3 /EHsc /Zi /utf-8)
 # /HIGHENTROPYVA:NO keeps Windows' own heaps and stacks in the low 4 GB, so the fixed guest ranges
 # (32 GB and up, see src/core/addrspace.h) are free when the process starts.
 target_link_options(ssn PRIVATE /DEBUG /HIGHENTROPYVA:NO)
-target_link_libraries(ssn PRIVATE bcrypt synchronization)
+target_link_libraries(ssn PRIVATE bcrypt synchronization user32 gdi32)

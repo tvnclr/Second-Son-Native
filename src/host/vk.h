@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <string>
+
+#define VK_NO_PROTOTYPES
+#define VK_USE_PLATFORM_WIN32_KHR
+#include <vulkan/vulkan.h>
+
+#include "base/types.h"
+
+// The Vulkan functions this program calls, found at run time in the vulkan-1.dll that comes with
+// the graphics driver (no import library, no SDK needed to run). A function is added to one of
+// the three lists below when code starts to use it.
+//
+//   global    callable before an instance exists
+//   instance  need the instance (looked up with vkGetInstanceProcAddr)
+//   device    need the device (looked up with vkGetDeviceProcAddr: no dispatch through the loader)
+#define SSN_VK_GLOBAL_FUNCTIONS(X)                                                                 \
+    X(vkCreateInstance)                                                                            \
+    X(vkEnumerateInstanceVersion)
+
+#define SSN_VK_INSTANCE_FUNCTIONS(X)                                                               \
+    X(vkDestroyInstance)                                                                           \
+    X(vkEnumeratePhysicalDevices)                                                                  \
+    X(vkGetPhysicalDeviceProperties)                                                               \
+    X(vkGetPhysicalDeviceQueueFamilyProperties)                                                    \
+    X(vkGetPhysicalDeviceSurfaceSupportKHR)                                                        \
+    X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR)                                                   \
+    X(vkGetPhysicalDeviceSurfaceFormatsKHR)                                                        \
+    X(vkCreateWin32SurfaceKHR)                                                                     \
+    X(vkCreateDevice)                                                                              \
+    X(vkGetDeviceProcAddr)
+
+#define SSN_VK_DEVICE_FUNCTIONS(X)                                                                 \
+    X(vkGetDeviceQueue)                                                                            \
+    X(vkDeviceWaitIdle)                                                                            \
+    X(vkCreateSwapchainKHR)                                                                        \
+    X(vkGetSwapchainImagesKHR)                                                                     \
+    X(vkAcquireNextImageKHR)                                                                       \
+    X(vkQueuePresentKHR)                                                                           \
+    X(vkCreateImageView)                                                                           \
+    X(vkCreateCommandPool)                                                                         \
+    X(vkAllocateCommandBuffers)                                                                    \
+    X(vkResetCommandBuffer)                                                                        \
+    X(vkBeginCommandBuffer)                                                                        \
+    X(vkEndCommandBuffer)                                                                          \
+    X(vkCreateSemaphore)                                                                           \
+    X(vkCreateFence)                                                                               \
+    X(vkWaitForFences)                                                                             \
+    X(vkResetFences)                                                                               \
+    X(vkQueueSubmit)                                                                               \
+    X(vkCmdPipelineBarrier)                                                                        \
+    X(vkCmdBeginRendering)                                                                         \
+    X(vkCmdEndRendering)
+
+namespace Vk {
+
+#define SSN_VK_DECLARE(name) extern PFN_##name name;
+SSN_VK_GLOBAL_FUNCTIONS(SSN_VK_DECLARE)
+SSN_VK_INSTANCE_FUNCTIONS(SSN_VK_DECLARE)
+SSN_VK_DEVICE_FUNCTIONS(SSN_VK_DECLARE)
+#undef SSN_VK_DECLARE
+
+// Opens vulkan-1.dll and finds the global functions.
+bool LoadGlobal(std::string* error);
+bool LoadInstance(VkInstance instance, std::string* error);
+bool LoadDevice(VkDevice device, std::string* error);
+
+// "VK_ERROR_DEVICE_LOST" for the common results, the number for the others.
+const char* ResultName(VkResult result);
+
+} // namespace Vk

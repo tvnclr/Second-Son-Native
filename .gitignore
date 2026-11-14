@@ -12,3 +12,6 @@
 .vs/
 *.user
 __pycache__/
+
+# Third-party interface files fetched by tools/fetch-deps.ps1
+/third_party/

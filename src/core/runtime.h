@@ -24,6 +24,8 @@ struct Settings {
     bool stop_at_first_gpu_submit = false;
     bool trace_imports = false;  // log every call to a missing import, not only the first of each
     u32 frame_census = 0;        // write a census of what this frame sends to the GPU (0 = off)
+    bool window = false;         // open the window and present with Vulkan
+    u32 display = 0;             // which screen the window opens on: 0 = primary, n = n-th from the left
 };
 
 // Reads <root>\local\ssn.cfg ("key = value" lines, # comments) and then "--key=value" arguments,

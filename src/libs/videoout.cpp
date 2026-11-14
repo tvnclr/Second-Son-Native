@@ -442,6 +442,12 @@ void FlipReady() {
     LOG_WARN(kLog, "the command stream reached a flip point, but no flip is queued");
 }
 
+u64 FlipCount() {
+    State& state = GetState();
+    Kernel::Sync::Guard guard(state.lock);
+    return state.status.count;
+}
+
 bool GetBuffer(u32 buffer_index, Buffer* out) {
     State& state = GetState();
     Kernel::Sync::Guard guard(state.lock);

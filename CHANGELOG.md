@@ -4,6 +4,15 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 14/11/2026 — Marco 3, passo 2: primeira janela, com Vulkan
+- `src\host\window.cpp`: janela própria numa thread só dela, aberta sem roubar o foco do teclado, na tela escolhida pela opção `display` (0 = principal, n = n-ésima a partir da esquerda).
+- `src\host\vk.cpp`: as funções do Vulkan são achadas em tempo de execução no `vulkan-1.dll` do driver; não precisa de kit instalado pra rodar.
+- `src\host\presenter.cpp`: escolhe a placa de vídeo, cria a cadeia de imagens da janela e apresenta uma tela de teste: uma cor que gira com o contador de quadros do jogo. O título da janela mostra o número do quadro.
+- Opções novas: `window=1` abre a janela (padrão: sem janela, pra testes automáticos) e `display=N`.
+- Dependência de terceiros, fora do repositório: os cabeçalhos oficiais do Vulkan (Khronos, Apache-2.0/MIT), baixados por `tools\fetch-deps.ps1` pra `third_party\`.
+- Conferido rodando: janela de 1280x720 na segunda tela, RTX 4060 com Vulkan 1.4, título avançando com os quadros do jogo, três amostras da cor do centro da janela em 6 s, todas diferentes (a tela muda) e iguais ao canto (cor lisa).
+- Não conferido: redimensionar a janela e perda do dispositivo (a janela tem tamanho fixo por enquanto); sem as camadas de validação do Vulkan, que só vêm com o kit completo.
+
 ### 14/11/2026 — Marco 3, passo 1: raio-x de um quadro
 - `src\libs\gnm_census.cpp` e a opção `frame_census=N`: acompanha os comandos com um modelo dos registradores da placa e, no quadro N, grava um relatório em `local\captures\frame-N.txt` (pacotes por tipo, etapas em ordem com alvos e formatos, registradores escritos) e salva cada programa de shader diferente em `local\captures\shaders\`.
 - Resultado no quadro 1.200: 1.996 desenhos em 125 etapas, 38 tarefas de computação, 19 tipos de pacote, 314 shaders diferentes (só de vértice, pixel e computação). Três quartos dos desenhos vão pra mapas de sombra de 2048x2048; a cena é montada em 1920x1080. Resumo em `docs\PROJETO.md`, seção 8.

@@ -32,4 +32,7 @@ void FlipReady();
 
 bool GetBuffer(u32 buffer_index, Buffer* out);
 
+// Flips shown since the program started.
+u64 FlipCount();
+
 } // namespace VideoOut
