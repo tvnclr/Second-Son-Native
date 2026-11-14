@@ -23,6 +23,7 @@ struct Settings {
     bool load_only = false;      // stop after LoadGame and print what was mapped and bound
     bool stop_at_first_gpu_submit = false;
     bool trace_imports = false;  // log every call to a missing import, not only the first of each
+    u32 frame_census = 0;        // write a census of what this frame sends to the GPU (0 = off)
 };
 
 // Reads <root>\local\ssn.cfg ("key = value" lines, # comments) and then "--key=value" arguments,

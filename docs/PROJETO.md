@@ -106,3 +106,37 @@ Nenhum código deles está aqui. O que cada um ensinou:
 - **kam0n4ik (PC Edition)**: leitor de comandos e tradutor próprios são viáveis; partículas.
 - **Dee0n (Conduit)**: correção de luz pra NVIDIA; HUD no tamanho da tela.
 - **shadps4-emu/ps4_cheats**, **illusion0001**, **GoldHEN**: patches conhecidos pra versão 1.07.
+
+## 8. Raio-x de um quadro (14/11/2026)
+
+Tirado com `ssn.exe --frame_census=1200` (quadro 1.200, uns 20 s depois da partida, jogo novo sem tocar no controle). O relatório completo fica em `local\captures\`; aqui vão só os números que orientam o marco 3.
+
+| O que | Quanto |
+|---|---|
+| Palavras de comando no quadro | 208.308 |
+| Desenhos | 1.996, em 125 etapas |
+| Tarefas de computação | 38 |
+| Tipos de pacote usados | 19 |
+| Programas de shader diferentes vistos até ali | 314 (100 de vértice, 190 de pixel, 24 de computação) |
+| Tamanho dos shaders | de 24 bytes a 10,5 KB; metade tem até 152 bytes |
+| Registradores diferentes escritos | 184 de contexto, 73 de shader, 2 de usuário |
+
+**Pra onde vão os desenhos**
+
+| Tamanho do alvo | Etapas | Desenhos | Leitura |
+|---|---|---|---|
+| 2048x2048 | 16 | 1.508 | mapas de sombra (três quartos dos desenhos do quadro) |
+| 1920x1080 | 48 | 356 | cena: G-buffer com 5 a 6 alvos, luz, composição |
+| 1024x1024 | 2 | 16 | sombra local |
+| 960x540 até 30x16 | 59 | 116 | efeitos em resolução reduzida (cadeias de redução) |
+
+**Formatos de imagem:** RGBA de 16 bits em ponto flutuante (o mais usado), RGBA de 8 bits, RGBA de 16 bits inteiro, um canal de 8 bits, um canal de 16 e de 32 bits em ponto flutuante, dois canais de 16 bits em ponto flutuante; profundidade de 32 bits em ponto flutuante.
+
+**O que isso muda no plano**
+
+1. O jogo só usa shaders de vértice, de pixel e de computação neste quadro: nada de geometria nem de tesselação. O tradutor de shaders começa por esses três.
+2. São 19 tipos de pacote e cerca de 260 registradores: o leitor de comandos tem um alvo fechado e pequeno.
+3. A cena já roda em 1920x1080 por dentro; os alvos de sombra de 2048x2048 batem com o que a análise do executável tinha achado.
+4. Três quartos dos desenhos são de sombra: é a primeira etapa a tratar com cuidado quando chegar a hora do desempenho.
+
+Limite desta medida: é um quadro só, de uma cena só. Outras cenas podem usar shaders e pacotes que este quadro não usa.

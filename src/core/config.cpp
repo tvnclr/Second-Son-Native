@@ -195,6 +195,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.stop_at_first_gpu_submit) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"trace_imports") {
         return ParseBool(value, &s.trace_imports) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"frame_census") {
+        return ParseU32(value, &s.frame_census) ? SetResult::Ok : SetResult::BadValue;
     } else {
         return SetResult::UnknownKey;
     }

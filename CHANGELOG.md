@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 14/11/2026 — Marco 3, passo 1: raio-x de um quadro
+- `src\libs\gnm_census.cpp` e a opção `frame_census=N`: acompanha os comandos com um modelo dos registradores da placa e, no quadro N, grava um relatório em `local\captures\frame-N.txt` (pacotes por tipo, etapas em ordem com alvos e formatos, registradores escritos) e salva cada programa de shader diferente em `local\captures\shaders\`.
+- Resultado no quadro 1.200: 1.996 desenhos em 125 etapas, 38 tarefas de computação, 19 tipos de pacote, 314 shaders diferentes (só de vértice, pixel e computação). Três quartos dos desenhos vão pra mapas de sombra de 2048x2048; a cena é montada em 1920x1080. Resumo em `docs\PROJETO.md`, seção 8.
+- Não conferido: outros quadros e outras cenas.
+
 ### 14/11/2026 — Marco 2 concluído: laço principal estável a 60 quadros por segundo
 - `src\libs\savedata.cpp`: a montagem de saves passa pela camada de arquivos (`/savedata0` leva à pasta do save em `local\user\savedata`). O jogo cria os dois saves automáticos de um jogo novo, grava o ícone e desmonta.
 - `Runtime::AddShutdownReport`: cada parte pode registrar um relatório de fim de execução. A placa "de mentira" registra os contadores dela.

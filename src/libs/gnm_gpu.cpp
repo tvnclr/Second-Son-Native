@@ -10,6 +10,7 @@
 #include "base/log.h"
 #include "core/runtime.h"
 #include "kernel/equeue.h"
+#include "libs/gnm_census.h"
 #include "libs/gnm_pm4.h"
 #include "libs/videoout.h"
 
@@ -114,6 +115,7 @@ struct Stream {
 
 void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
     State& state = GetState();
+    const bool census = Census::Enabled();
     u32 i = 0;
     while (i < count) {
         const u32 header = words[i];
@@ -134,11 +136,17 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
         }
         const u32* body = words + i + 1;
         const u32 op = Pm4::PacketOp(header);
+        if (census) {
+            Census::OnPacket(stream.compute, header, body, body_words);
+        }
         switch (op) {
         case Pm4::kOpNop:
             if (body_words >= 1 && body[0] == Pm4::kMarkFlipPatched) {
                 state.flips.fetch_add(1, std::memory_order_relaxed);
                 VideoOut::FlipReady();
+                if (census) {
+                    Census::OnFlip();
+                }
             }
             break;
         case Pm4::kOpWriteData: {
