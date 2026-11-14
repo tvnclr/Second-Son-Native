@@ -206,9 +206,20 @@ struct Machine {
 
     bool Active() const { return (s[kExec] & 1) != 0; }
     u64 Pair(u32 n) const { return s[n] | (static_cast<u64>(s[(n + 1) & 127]) << 32); }
+    // Every write to a scalar register goes through here. The lane masks (EXEC, VCC) have one
+    // bit per lane, and this machine has one lane: only bit 0 exists.
+    void SetS(u32 n, u32 value) {
+        n &= 127;
+        if (n == kExec || n == kVcc) {
+            value &= 1;
+        } else if (n == kExec + 1 || n == kVcc + 1) {
+            value = 0;
+        }
+        s[n] = value;
+    }
     void SetPair(u32 n, u64 value) {
-        s[n] = static_cast<u32>(value);
-        s[(n + 1) & 127] = static_cast<u32>(value >> 32);
+        SetS(n, static_cast<u32>(value));
+        SetS(n + 1, static_cast<u32>(value >> 32));
     }
 
     u32 Scalar(u32 n) {
@@ -559,20 +570,20 @@ bool RunSop2(Machine& m, u32 op, u32 d, u32 a_n, u32 b_n) {
                       : op == kSNorB64   ? ~(a | b)
                                          : ~(a ^ b);
         m.SetPair(d, r);
-        m.scc = r != 0;
+        m.scc = m.Pair(d) != 0;
         return true;
     }
     case kSCselectB64: m.SetPair(d, m.scc ? m.Scalar64(a_n) : m.Scalar64(b_n)); return true;
     case kSLshlB64: {
         const u64 r = m.Scalar64(a_n) << (m.Scalar(b_n) & 63);
         m.SetPair(d, r);
-        m.scc = r != 0;
+        m.scc = m.Pair(d) != 0;
         return true;
     }
     case kSLshrB64: {
         const u64 r = m.Scalar64(a_n) >> (m.Scalar(b_n) & 63);
         m.SetPair(d, r);
-        m.scc = r != 0;
+        m.scc = m.Pair(d) != 0;
         return true;
     }
     default: break;
@@ -607,31 +618,31 @@ bool RunSop2(Machine& m, u32 op, u32 d, u32 a_n, u32 b_n) {
     }
     default: return false;
     }
-    m.s[d] = r;
+    m.SetS(d, r);
     return true;
 }
 
 bool RunSop1(Machine& m, u32 op, u32 d, u32 a_n) {
     using namespace Sop1;
     switch (op) {
-    case kSMovB32: m.s[d] = m.Scalar(a_n); return true;
+    case kSMovB32: m.SetS(d, m.Scalar(a_n)); return true;
     case kSMovB64: m.SetPair(d, m.Scalar64(a_n)); return true;
     case kSCmovB32:
         if (m.scc) {
-            m.s[d] = m.Scalar(a_n);
+            m.SetS(d, m.Scalar(a_n));
         }
         return true;
-    case kSNotB32: m.s[d] = ~m.Scalar(a_n); m.scc = m.s[d] != 0; return true;
+    case kSNotB32: m.SetS(d, ~m.Scalar(a_n)); m.scc = m.s[d] != 0; return true;
     case kSNotB64: {
         const u64 r = ~m.Scalar64(a_n);
         m.SetPair(d, r);
-        m.scc = r != 0;
+        m.scc = m.Pair(d) != 0;
         return true;
     }
     case kSWqmB64: { // "whole quad mode": with one lane the mask is unchanged
         const u64 r = m.Scalar64(a_n);
         m.SetPair(d, r);
-        m.scc = r != 0;
+        m.scc = m.Pair(d) != 0;
         return true;
     }
     case kSSwappcB64: {
@@ -708,10 +719,10 @@ bool RunSopk(Machine& m, u32 op, u32 d, s32 imm) {
     const u32 uimm = static_cast<u32>(imm) & 0xFFFF;
     const s32 value = static_cast<s32>(m.s[d]);
     switch (op) {
-    case kSMovkI32: m.s[d] = static_cast<u32>(imm); return true;
+    case kSMovkI32: m.SetS(d, static_cast<u32>(imm)); return true;
     case kSCmovkI32:
         if (m.scc) {
-            m.s[d] = static_cast<u32>(imm);
+            m.SetS(d, static_cast<u32>(imm));
         }
         return true;
     case kSCmpkEqI32: m.scc = value == imm; return true;
@@ -726,8 +737,8 @@ bool RunSopk(Machine& m, u32 op, u32 d, s32 imm) {
     case kSCmpkGeU32: m.scc = m.s[d] >= uimm; return true;
     case kSCmpkLtU32: m.scc = m.s[d] < uimm; return true;
     case kSCmpkLeU32: m.scc = m.s[d] <= uimm; return true;
-    case kSAddkI32: m.s[d] = static_cast<u32>(value + imm); return true;
-    case kSMulkI32: m.s[d] = static_cast<u32>(value * imm); return true;
+    case kSAddkI32: m.SetS(d, static_cast<u32>(value + imm)); return true;
+    case kSMulkI32: m.SetS(d, static_cast<u32>(value * imm)); return true;
     default: return false;
     }
 }
@@ -763,7 +774,7 @@ bool RunSmrd(Machine& m, u32 w) {
     u32 values[16];
     std::memcpy(values, reinterpret_cast<const void*>(address), 4ull * count);
     for (u32 i = 0; i < count; ++i) {
-        m.s[(d + i) & 127] = values[i];
+        m.SetS(d + i, values[i]);
     }
     return true;
 }

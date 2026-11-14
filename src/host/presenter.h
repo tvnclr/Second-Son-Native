@@ -4,10 +4,12 @@
 #include <string>
 
 #include "base/types.h"
+#include "host/vk.h"
 
-// Puts pictures in the window through Vulkan. In this first version the picture is a test screen:
-// a colour that turns with the game's flip counter, so a glance at the window tells whether the
-// game's frame loop is alive. The game's own frames arrive with the command reader.
+// The window's side of Vulkan: the instance, the device and the pictures that reach the screen.
+// On its own it shows a test screen (a colour that turns with the game's flip counter, so a glance
+// at the window tells whether the game's frame loop is alive) or a picture made on the CPU. Once
+// the renderer takes the window over, the pictures come from it, one for each flip of the game.
 namespace Host::Presenter {
 
 // Opens the window (Config: display), sets up Vulkan on the best graphics card and starts the
@@ -22,5 +24,36 @@ inline constexpr u32 kPictureHeight = 720;
 // rows from the top, each pixel 0xAARRGGBB. The pixels are copied; the next presented frame shows
 // them. Does nothing when there is no window.
 void ShowPicture(const u32* pixels);
+
+// The Vulkan objects the renderer draws with. Null when there is no window.
+struct Graphics {
+    VkInstance instance = VK_NULL_HANDLE;
+    VkPhysicalDevice physical = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    VkQueue queue = VK_NULL_HANDLE;
+    u32 queue_family = 0;
+    VkPhysicalDeviceMemoryProperties memory{};
+    u64 host_pointer_alignment = 0;  // 0 = the card cannot be given memory of this process
+    bool transform_feedback = false; // vertex results can be captured into a buffer
+    bool depth_clip_control = false; // clip space with z from -w to w can be asked for
+};
+const Graphics* GetGraphics();
+
+// From here on the calling thread is the only one that uses the queue: the test screen stops.
+void TakeOver();
+// The window image the next picture goes into. The caller fills `image` in a command buffer that
+// waits for `acquired` and signals `rendered`, leaves it in the layout for presenting and then
+// calls PresentTarget. False when the window cannot take a picture now (minimised, closing).
+struct Target {
+    VkImage image = VK_NULL_HANDLE;
+    VkExtent2D extent{};
+    u32 index = 0;
+    VkSemaphore acquired = VK_NULL_HANDLE;
+    VkSemaphore rendered = VK_NULL_HANDLE;
+};
+bool AcquireTarget(Target* out);
+bool PresentTarget(const Target& target);
+// Text shown in the window's title after the program's name, while the renderer has the window.
+void SetStatus(const wchar_t* text);
 
 } // namespace Host::Presenter

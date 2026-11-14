@@ -28,6 +28,12 @@ struct Settings {
     u32 display = 0;             // which screen the window opens on: 0 = primary, n = n-th from the left
     u32 geometry_view = 0;       // draw the scene's geometry on the CPU every N-th frame (0 = off)
     u32 geometry_save = 0;       // save that many of those pictures as PNG under local/captures
+    bool gpu_view = false;       // draw the scene's geometry on the graphics card, every frame
+    u32 gpu_save = 0;            // save the GPU view's picture of this frame as PNG (0 = none)
+    bool translator_check = false; // compare each translated vertex program with the interpreter
+    bool shader_dump = false;    // write every translated shader to local/captures/spirv
+    bool vk_validation = false;  // run Vulkan's validation layer and log what it reports
+    std::wstring vulkan_sdk_dir; // where the Vulkan SDK is, for the validation layer (may be empty)
 };
 
 // Reads <root>\local\ssn.cfg ("key = value" lines, # comments) and then "--key=value" arguments,

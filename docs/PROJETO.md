@@ -157,3 +157,25 @@ Tirado com `python tools\gcndis.py --census local\captures\shaders` sobre os 314
 Os shaders de vértice usam uns 90 tipos de instrução. 79 dos 100 chamam uma sub-rotina de busca de vértices gerada pelo jogo; os outros 21 montam triângulos de tela cheia a partir do número do vértice.
 
 **Decisão que sai daqui:** antes do tradutor pro Vulkan, um interpretador que executa esses shaders no processador. Ele é bem mais simples que o tradutor, lê a memória do jogo direto, dá a primeira imagem da geometria real e depois serve de gabarito: o resultado do tradutor é comparado com o dele, instrução por instrução.
+
+## 10. Como a placa de vídeo roda os shaders do jogo (14/11/2026)
+
+**A memória.** No PS4 o processador e a GPU dividem a mesma memória: um shader lê vértices e constantes por endereços que ele mesmo calcula, a partir de ponteiros que o jogo deixa nos registradores. O porte mantém isso. A parte da memória que o jogo marca como visível pra GPU (dois mapeamentos colados, 3.647 MiB) é entregue à placa de vídeo como um único buffer, sem cópia (`VK_EXT_external_memory_host`): a placa lê as mesmas páginas em que o jogo escreve. Um endereço vira posição no buffer com uma subtração. Não há rastreamento de buffers nem cópias por quadro. O custo é a placa ler memória do sistema em vez de memória dela; se isso pesar, dá pra espelhar na placa as regiões que não mudam.
+
+**O tradutor** (`src\gpu\gcn_spirv.cpp`) traduz instrução por instrução, com o mesmo significado do interpretador (`src\gpu\gcn_interp.cpp`):
+
+1. Descobre o código a partir do ponto de entrada, seguindo os dois lados de cada desvio. A chamada da sub-rotina de busca de vértices é seguida como um salto, e a sub-rotina entra na tradução.
+2. Corta em blocos nos destinos dos desvios e junta os blocos que só têm um caminho de chegada.
+3. Gera uma função em que cada registrador é uma variável local. Um bloco só vira código corrido. Vários blocos ficam num `switch` dentro de um laço, com uma variável dizendo qual roda em seguida: serve pra qualquer forma de desvio.
+4. A leitura de um elemento de buffer com formato (os atributos do vértice) é uma função auxiliar que decide o formato na hora, lendo o descritor do buffer como o programa original faz.
+
+**A conferência.** Com `translator_check=1`, os primeiros vértices de cada programa passam pela placa (captura de vértices) e pelo interpretador, e as posições são comparadas. Os módulos gerados passam no `spirv-val` e a execução roda com a camada de validação do Vulkan.
+
+| Medida (cena de abertura) | Valor |
+|---|---|
+| Programas de vértice traduzidos | 120 (34 de um bloco, 86 com desvios) |
+| Tradução | 0,1 s no total |
+| Preparo pelo driver, primeira execução | 50 s no total (0,04 s por programa de um bloco, 0,6 s por programa com desvios) |
+| Preparo pelo driver, execuções seguintes | 0,06 s no total (cache do driver) |
+| Desenhos por quadro na placa | 241, a 59,9 quadros por segundo |
+

@@ -18,6 +18,7 @@
 //   device    need the device (looked up with vkGetDeviceProcAddr: no dispatch through the loader)
 #define SSN_VK_GLOBAL_FUNCTIONS(X)                                                                 \
     X(vkCreateInstance)                                                                            \
+    X(vkEnumerateInstanceLayerProperties)                                                          \
     X(vkEnumerateInstanceVersion)
 
 #define SSN_VK_INSTANCE_FUNCTIONS(X)                                                               \
@@ -26,6 +27,10 @@
     X(vkGetPhysicalDeviceProperties)                                                               \
     X(vkGetPhysicalDeviceQueueFamilyProperties)                                                    \
     X(vkGetPhysicalDeviceMemoryProperties)                                                         \
+    X(vkGetPhysicalDeviceProperties2)                                                              \
+    X(vkGetPhysicalDeviceFeatures2)                                                                \
+    X(vkEnumerateDeviceExtensionProperties)                                                        \
+    X(vkGetPhysicalDeviceSurfacePresentModesKHR)                                                   \
     X(vkGetPhysicalDeviceSurfaceSupportKHR)                                                        \
     X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR)                                                   \
     X(vkGetPhysicalDeviceSurfaceFormatsKHR)                                                        \
@@ -59,7 +64,42 @@
     X(vkMapMemory)                                                                                 \
     X(vkCmdCopyBufferToImage)                                                                      \
     X(vkCmdBeginRendering)                                                                         \
-    X(vkCmdEndRendering)
+    X(vkCmdEndRendering)                                                                           \
+    X(vkFreeMemory)                                                                                \
+    X(vkDestroyBuffer)                                                                             \
+    X(vkCreateImage)                                                                               \
+    X(vkGetImageMemoryRequirements)                                                                \
+    X(vkBindImageMemory)                                                                           \
+    X(vkCreateShaderModule)                                                                        \
+    X(vkDestroyShaderModule)                                                                       \
+    X(vkCreateDescriptorSetLayout)                                                                 \
+    X(vkCreateDescriptorPool)                                                                      \
+    X(vkAllocateDescriptorSets)                                                                    \
+    X(vkUpdateDescriptorSets)                                                                      \
+    X(vkCreatePipelineLayout)                                                                      \
+    X(vkCreateGraphicsPipelines)                                                                   \
+    X(vkDestroyPipeline)                                                                           \
+    X(vkCmdBindPipeline)                                                                           \
+    X(vkCmdBindDescriptorSets)                                                                     \
+    X(vkCmdPushConstants)                                                                          \
+    X(vkCmdBindIndexBuffer)                                                                        \
+    X(vkCmdDraw)                                                                                   \
+    X(vkCmdDrawIndexed)                                                                            \
+    X(vkCmdSetViewport)                                                                            \
+    X(vkCmdSetScissor)                                                                             \
+    X(vkCmdSetDepthCompareOp)                                                                      \
+    X(vkCmdBlitImage)                                                                              \
+    X(vkCmdCopyImageToBuffer)
+
+// Functions of extensions: null when the driver or the device does not have them.
+#define SSN_VK_INSTANCE_OPTIONAL_FUNCTIONS(X)                                                      \
+    X(vkCreateDebugUtilsMessengerEXT)
+
+#define SSN_VK_DEVICE_OPTIONAL_FUNCTIONS(X)                                                        \
+    X(vkGetMemoryHostPointerPropertiesEXT)                                                         \
+    X(vkCmdBindTransformFeedbackBuffersEXT)                                                        \
+    X(vkCmdBeginTransformFeedbackEXT)                                                              \
+    X(vkCmdEndTransformFeedbackEXT)
 
 namespace Vk {
 
@@ -67,6 +107,8 @@ namespace Vk {
 SSN_VK_GLOBAL_FUNCTIONS(SSN_VK_DECLARE)
 SSN_VK_INSTANCE_FUNCTIONS(SSN_VK_DECLARE)
 SSN_VK_DEVICE_FUNCTIONS(SSN_VK_DECLARE)
+SSN_VK_INSTANCE_OPTIONAL_FUNCTIONS(SSN_VK_DECLARE)
+SSN_VK_DEVICE_OPTIONAL_FUNCTIONS(SSN_VK_DECLARE)
 #undef SSN_VK_DECLARE
 
 // Opens vulkan-1.dll and finds the global functions.

@@ -205,6 +205,18 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.geometry_view) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"geometry_save") {
         return ParseU32(value, &s.geometry_save) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_view") {
+        return ParseBool(value, &s.gpu_view) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_save") {
+        return ParseU32(value, &s.gpu_save) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"translator_check") {
+        return ParseBool(value, &s.translator_check) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"shader_dump") {
+        return ParseBool(value, &s.shader_dump) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"vk_validation") {
+        return ParseBool(value, &s.vk_validation) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"vulkan_sdk_dir") {
+        s.vulkan_sdk_dir = ResolvePath(value);
     } else {
         return SetResult::UnknownKey;
     }

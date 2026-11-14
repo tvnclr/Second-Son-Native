@@ -4,6 +4,18 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 14/11/2026 — Marco 3: a placa de vídeo desenha a cena
+- `src\gpu\gcn_spirv.cpp`: tradutor dos programas de vértice do jogo pro SPIR-V (o formato do Vulkan). Descobre o código seguindo os desvios, embute a sub-rotina de busca de vértices que o programa chama, corta em blocos e gera uma função em que cada registrador é uma variável. Programa de um bloco vira código corrido; com desvios, os blocos ficam num `switch` dentro de um laço.
+- `src\gpu\spirv.cpp`: escritor de módulos SPIR-V (seções, tipos e constantes sem repetição, variáveis locais no lugar certo).
+- **A placa lê a memória do jogo direto.** A parte da memória que o jogo marcou como visível pra GPU (3.647 MiB) é entregue à placa como um buffer só, sem cópia (`VK_EXT_external_memory_host`). Os programas traduzidos leem vértices, índices e constantes pelos endereços que eles mesmos calculam, como no PS4, onde os dois processadores dividem a memória.
+- `src\gpu\renderer.cpp` e a opção `gpu_view=1`: acompanha os comandos do jogo e desenha na placa, a cada quadro, os desenhos da etapa principal da cena, em 1920x1080, com um programa de pixel de reserva (o quanto a superfície encara a câmera, com névoa de distância). `gpu_save=N` grava o quadro N em `local\captures\gpu-N.png`.
+- `translator_check=1`: pra cada programa traduzido, os primeiros vértices passam pela placa (captura de vértices) e pelo interpretador, e as posições são comparadas. `shader_dump=1` grava os módulos em `local\captures\spirv\`.
+- `vk_validation=1` liga a camada de validação do Vulkan (`vulkan_sdk_dir` diz onde está o kit). `src\host\presenter.cpp`: extensões e funções novas, um semáforo por imagem da janela (erro apontado pela validação), e o desenhista assume a janela quando `gpu_view` está ligado.
+- `tools\fetch-deps.ps1` também baixa os cabeçalhos oficiais do SPIR-V (Khronos). Kit do Vulkan da LunarG 1.4.363.1 instalado na máquina só por cópia de arquivos, fora do repositório.
+- O interpretador passou a guardar um bit só nas máscaras de pista (EXEC, VCC), a mesma regra do tradutor.
+- Conferido: 67 programas comparados com o interpretador em 14.658 vértices, 67 batem (maior diferença 0,0002% do tamanho da posição); os 68 módulos passam no `spirv-val`; a camada de validação não apontou nada numa execução de 30 s; 241 desenhos por quadro a 59,9 quadros por segundo; a imagem mostra a cena de abertura inteira, sem os triângulos cortados da imagem feita no processador.
+- Limites conhecidos: só a etapa principal da cena; sem texturas, sem os programas de pixel do jogo, sem os alvos de desenho do jogo; leitura de textura em programa de vértice devolve zero; na primeira execução o driver leva 50 s pra preparar os 120 programas (0,6 s cada um dos que têm desvios; a tradução em si leva 0,1 s no total) e o jogo espera; nas seguintes o driver usa o cache dele e leva 0,06 s.
+
 ### 14/11/2026 — Marco 3: primeira imagem da cena do jogo
 - `src\gpu\gcn_interp.cpp`: interpretador dos programas de shader do jogo (código de máquina da placa do PS4), um vértice por vez, no processador. Cobre as instruções que os shaders de vértice usam, as leituras de buffers com todos os formatos de vértice vistos e a chamada da sub-rotina de busca de vértices. Vai servir de gabarito do tradutor.
 - `src\gpu\geometry_view.cpp` e as opções `geometry_view=N` e `geometry_save=N`: a cada N quadros, acompanha os desenhos da etapa principal da cena, roda os shaders de vértice do próprio jogo pra cada vértice e preenche os triângulos com um desenhista simples no processador (sombreamento liso, sem texturas). A imagem vai pra janela e pra `local\captures\geometry-<quadro>.png`.

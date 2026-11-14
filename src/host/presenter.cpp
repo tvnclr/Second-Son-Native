@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "host/presenter.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -36,7 +37,8 @@ struct Context {
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer commands = VK_NULL_HANDLE;
     VkSemaphore image_acquired = VK_NULL_HANDLE;
-    VkSemaphore rendered = VK_NULL_HANDLE;
+    // One per window image: the screen may still be waiting on the one of the picture before.
+    std::vector<VkSemaphore> rendered;
     VkFence frame_done = VK_NULL_HANDLE;
     // A picture made on the CPU, waiting in memory the graphics card can copy from.
     VkBuffer picture_buffer = VK_NULL_HANDLE;
@@ -44,13 +46,67 @@ struct Context {
     SRWLOCK picture_lock = SRWLOCK_INIT;
     bool have_picture = false;
     bool started = false;
+    Graphics graphics;
+    VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+    // Held while a thread uses the queue or the swapchain.
+    SRWLOCK queue_lock = SRWLOCK_INIT;
+    std::atomic<bool> taken_over{false};
+    SRWLOCK status_lock = SRWLOCK_INIT;
+    wchar_t status[96] = {};
 };
+
+std::atomic<u32> g_validation_messages{0};
 
 Context g_context;
 
 bool Fail(std::string* error, const char* what, VkResult result) {
     if (error != nullptr) {
         *error = std::string(what) + ": " + Vk::ResultName(result);
+    }
+    return false;
+}
+
+// What Vulkan's validation layer has to say about our use of the API.
+VKAPI_ATTR VkBool32 VKAPI_CALL OnValidationMessage(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+                                                   VkDebugUtilsMessageTypeFlagsEXT,
+                                                   const VkDebugUtilsMessengerCallbackDataEXT* data,
+                                                   void*) {
+    const u32 seen = g_validation_messages.fetch_add(1, std::memory_order_relaxed);
+    if (seen < 60 && data != nullptr && data->pMessage != nullptr) {
+        if ((severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) != 0) {
+            LOG_ERROR("vk.validation", "%s", data->pMessage);
+        } else {
+            LOG_WARN("vk.validation", "%s", data->pMessage);
+        }
+    } else if (seen == 60) {
+        LOG_WARN("vk.validation", "more messages follow; they are only counted from here on");
+    }
+    return VK_FALSE;
+}
+
+void ReportValidation() {
+    if (Config::Get().vk_validation) {
+        LOG_INFO("vk.validation", "validation layer: %u message(s) in this run",
+                 g_validation_messages.load());
+    }
+}
+const int g_validation_report = (Runtime::AddShutdownReport(&ReportValidation), 0);
+
+// True when the validation layer can be loaded. With the SDK's folder in the settings the layer
+// is found there; otherwise it has to be installed in the system.
+bool ValidationLayerPresent() {
+    const std::wstring& sdk = Config::Get().vulkan_sdk_dir;
+    if (!sdk.empty()) {
+        SetEnvironmentVariableW(L"VK_ADD_LAYER_PATH", (sdk + L"\\Bin").c_str());
+    }
+    u32 count = 0;
+    Vk::vkEnumerateInstanceLayerProperties(&count, nullptr);
+    std::vector<VkLayerProperties> layers(count);
+    Vk::vkEnumerateInstanceLayerProperties(&count, layers.data());
+    for (const VkLayerProperties& layer : layers) {
+        if (std::strcmp(layer.layerName, "VK_LAYER_KHRONOS_validation") == 0) {
+            return true;
+        }
     }
     return false;
 }
@@ -72,16 +128,43 @@ bool CreateInstance(Context& c, std::string* error) {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "Second Son Native";
     app.apiVersion = VK_API_VERSION_1_3;
-    const char* extensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+    std::vector<const char*> extensions = {VK_KHR_SURFACE_EXTENSION_NAME,
+                                           VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+    const char* layers[] = {"VK_LAYER_KHRONOS_validation"};
+    bool validate = Config::Get().vk_validation;
+    if (validate && !ValidationLayerPresent()) {
+        LOG_WARN("vk.validation", "the validation layer was not found (vulkan_sdk_dir in the "
+                                  "settings says where the SDK is); the run goes on without it");
+        validate = false;
+    }
     VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     info.pApplicationInfo = &app;
-    info.enabledExtensionCount = static_cast<u32>(std::size(extensions));
-    info.ppEnabledExtensionNames = extensions;
+    if (validate) {
+        extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        info.enabledLayerCount = 1;
+        info.ppEnabledLayerNames = layers;
+    }
+    info.enabledExtensionCount = static_cast<u32>(extensions.size());
+    info.ppEnabledExtensionNames = extensions.data();
     const VkResult result = Vk::vkCreateInstance(&info, nullptr, &c.instance);
     if (result != VK_SUCCESS) {
         return Fail(error, "vkCreateInstance", result);
     }
-    return Vk::LoadInstance(c.instance, error);
+    if (!Vk::LoadInstance(c.instance, error)) {
+        return false;
+    }
+    if (validate && Vk::vkCreateDebugUtilsMessengerEXT != nullptr) {
+        VkDebugUtilsMessengerCreateInfoEXT messenger{
+            VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+        messenger.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+                                    VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+        messenger.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+                                VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT;
+        messenger.pfnUserCallback = &OnValidationMessage;
+        Vk::vkCreateDebugUtilsMessengerEXT(c.instance, &messenger, nullptr, &c.messenger);
+        LOG_INFO("vk.validation", "validation layer on");
+    }
+    return true;
 }
 
 bool CreateSurface(Context& c, std::string* error) {
@@ -149,16 +232,56 @@ bool CreateDevice(Context& c, std::string* error) {
     queue.queueFamilyIndex = c.queue_family;
     queue.queueCount = 1;
     queue.pQueuePriorities = &priority;
+    u32 available_count = 0;
+    Vk::vkEnumerateDeviceExtensionProperties(c.physical, nullptr, &available_count, nullptr);
+    std::vector<VkExtensionProperties> available(available_count);
+    Vk::vkEnumerateDeviceExtensionProperties(c.physical, nullptr, &available_count,
+                                             available.data());
+    const auto has = [&](const char* name) {
+        for (const VkExtensionProperties& extension : available) {
+            if (std::strcmp(extension.extensionName, name) == 0) {
+                return true;
+            }
+        }
+        return false;
+    };
+    Graphics& g = c.graphics;
+    std::vector<const char*> extensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    const bool host_memory = has(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+    g.transform_feedback = has(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
+    g.depth_clip_control = has(VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME);
+
+    VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     VkPhysicalDeviceVulkan13Features features13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     features13.dynamicRendering = VK_TRUE;
     features13.synchronization2 = VK_TRUE;
-    const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    features.pNext = &features13;
+    VkPhysicalDeviceTransformFeedbackFeaturesEXT feedback{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT};
+    feedback.transformFeedback = VK_TRUE;
+    VkPhysicalDeviceDepthClipControlFeaturesEXT clip_control{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT};
+    clip_control.depthClipControl = VK_TRUE;
+    void** chain = &features13.pNext;
+    if (host_memory) {
+        extensions.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+    }
+    if (g.transform_feedback) {
+        extensions.push_back(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
+        *chain = &feedback;
+        chain = &feedback.pNext;
+    }
+    if (g.depth_clip_control) {
+        extensions.push_back(VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME);
+        *chain = &clip_control;
+        chain = &clip_control.pNext;
+    }
     VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-    info.pNext = &features13;
+    info.pNext = &features;
     info.queueCreateInfoCount = 1;
     info.pQueueCreateInfos = &queue;
-    info.enabledExtensionCount = static_cast<u32>(std::size(extensions));
-    info.ppEnabledExtensionNames = extensions;
+    info.enabledExtensionCount = static_cast<u32>(extensions.size());
+    info.ppEnabledExtensionNames = extensions.data();
     const VkResult result = Vk::vkCreateDevice(c.physical, &info, nullptr, &c.device);
     if (result != VK_SUCCESS) {
         return Fail(error, "vkCreateDevice", result);
@@ -167,6 +290,26 @@ bool CreateDevice(Context& c, std::string* error) {
         return false;
     }
     Vk::vkGetDeviceQueue(c.device, c.queue_family, 0, &c.queue);
+
+    if (host_memory) {
+        VkPhysicalDeviceExternalMemoryHostPropertiesEXT host{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+        VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        properties.pNext = &host;
+        Vk::vkGetPhysicalDeviceProperties2(c.physical, &properties);
+        g.host_pointer_alignment = host.minImportedHostPointerAlignment;
+    }
+    g.instance = c.instance;
+    g.physical = c.physical;
+    g.device = c.device;
+    g.queue = c.queue;
+    g.queue_family = c.queue_family;
+    Vk::vkGetPhysicalDeviceMemoryProperties(c.physical, &g.memory);
+    LOG_INFO(kLog, "device: memory of this process %s (alignment %llu), vertex capture %s, "
+                   "z from -w to w %s",
+             host_memory ? "can be shared with the card" : "cannot be shared with the card",
+             g.host_pointer_alignment, g.transform_feedback ? "yes" : "no",
+             g.depth_clip_control ? "yes" : "no");
     return true;
 }
 
@@ -214,6 +357,23 @@ bool CreateSwapchain(Context& c, std::string* error) {
     info.preTransform = caps.currentTransform;
     info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     info.presentMode = VK_PRESENT_MODE_FIFO_KHR; // in step with the screen; always available
+    if (Config::Get().gpu_view) {
+        // The game sets the pace (one picture per flip): showing must never make it wait.
+        u32 mode_count = 0;
+        Vk::vkGetPhysicalDeviceSurfacePresentModesKHR(c.physical, c.surface, &mode_count, nullptr);
+        std::vector<VkPresentModeKHR> modes(mode_count);
+        Vk::vkGetPhysicalDeviceSurfacePresentModesKHR(c.physical, c.surface, &mode_count,
+                                                      modes.data());
+        for (const VkPresentModeKHR mode : modes) {
+            if (mode == VK_PRESENT_MODE_MAILBOX_KHR) {
+                info.presentMode = mode;
+                break;
+            }
+            if (mode == VK_PRESENT_MODE_IMMEDIATE_KHR) {
+                info.presentMode = mode;
+            }
+        }
+    }
     info.clipped = VK_TRUE;
     result = Vk::vkCreateSwapchainKHR(c.device, &info, nullptr, &c.swapchain);
     if (result != VK_SUCCESS) {
@@ -261,10 +421,15 @@ bool CreateFrameObjects(Context& c, std::string* error) {
     fence.flags = VK_FENCE_CREATE_SIGNALED_BIT;
     if ((result = Vk::vkCreateSemaphore(c.device, &semaphore, nullptr, &c.image_acquired)) !=
             VK_SUCCESS ||
-        (result = Vk::vkCreateSemaphore(c.device, &semaphore, nullptr, &c.rendered)) !=
-            VK_SUCCESS ||
         (result = Vk::vkCreateFence(c.device, &fence, nullptr, &c.frame_done)) != VK_SUCCESS) {
-        return Fail(error, "creating the frame's semaphores and fence", result);
+        return Fail(error, "creating the frame's semaphore and fence", result);
+    }
+    c.rendered.resize(c.images.size());
+    for (VkSemaphore& rendered : c.rendered) {
+        result = Vk::vkCreateSemaphore(c.device, &semaphore, nullptr, &rendered);
+        if (result != VK_SUCCESS) {
+            return Fail(error, "vkCreateSemaphore", result);
+        }
     }
     return true;
 }
@@ -405,7 +570,7 @@ bool PresentOne(Context& c, u64 flips) {
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &c.commands;
     submit.signalSemaphoreCount = 1;
-    submit.pSignalSemaphores = &c.rendered;
+    submit.pSignalSemaphores = &c.rendered[index];
     result = Vk::vkQueueSubmit(c.queue, 1, &submit, c.frame_done);
     if (result == VK_SUCCESS && picture) {
         // The copy reads the picture's memory: let it finish before the next picture may land.
@@ -418,7 +583,7 @@ bool PresentOne(Context& c, u64 flips) {
     }
     VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     present.waitSemaphoreCount = 1;
-    present.pWaitSemaphores = &c.rendered;
+    present.pWaitSemaphores = &c.rendered[index];
     present.swapchainCount = 1;
     present.pSwapchains = &c.swapchain;
     present.pImageIndices = &index;
@@ -442,18 +607,32 @@ DWORD WINAPI PresentThread(void*) {
             continue;
         }
         const u64 flips = VideoOut::FlipCount();
-        if (!PresentOne(c, flips)) {
-            return 1;
-        }
-        if (++presented == 1) {
-            LOG_INFO(kLog, "first picture presented (test screen)");
+        const bool renderer_draws = c.taken_over.load(std::memory_order_acquire);
+        if (renderer_draws) {
+            Sleep(100); // the renderer presents; this thread only keeps the title up to date
+        } else {
+            AcquireSRWLockExclusive(&c.queue_lock);
+            const bool ok = c.taken_over.load(std::memory_order_acquire) || PresentOne(c, flips);
+            ReleaseSRWLockExclusive(&c.queue_lock);
+            if (!ok) {
+                return 1;
+            }
+            if (++presented == 1) {
+                LOG_INFO(kLog, "first picture presented (test screen)");
+            }
         }
         const ULONGLONG now = GetTickCount64();
         if (now - last_title_time >= 500 && flips != last_title_flips) {
-            wchar_t title[160];
+            wchar_t title[260];
+            wchar_t status[96];
+            AcquireSRWLockShared(&c.status_lock);
+            std::memcpy(status, c.status, sizeof(status));
+            ReleaseSRWLockShared(&c.status_lock);
             std::swprintf(title, std::size(title),
                           L"Second Son Native \u2014 %ls \u2014 quadro %llu do jogo",
-                          c.have_picture ? L"geometria do jogo (sem texturas)" : L"tela de teste",
+                          renderer_draws    ? status
+                          : c.have_picture ? L"geometria do jogo (sem texturas)"
+                                           : L"tela de teste",
                           flips);
             Window::SetTitle(title);
             last_title_time = now;
@@ -484,6 +663,62 @@ bool Start(std::string* error) {
     CloseHandle(thread);
     c.started = true;
     return true;
+}
+
+const Graphics* GetGraphics() {
+    return g_context.started ? &g_context.graphics : nullptr;
+}
+
+void TakeOver() {
+    Context& c = g_context;
+    AcquireSRWLockExclusive(&c.queue_lock);
+    c.taken_over.store(true, std::memory_order_release);
+    ReleaseSRWLockExclusive(&c.queue_lock);
+    Vk::vkWaitForFences(c.device, 1, &c.frame_done, VK_TRUE, UINT64_MAX);
+}
+
+bool AcquireTarget(Target* out) {
+    Context& c = g_context;
+    if (!c.started || Window::Minimized()) {
+        return false;
+    }
+    u32 index = 0;
+    const VkResult result = Vk::vkAcquireNextImageKHR(c.device, c.swapchain, UINT64_MAX,
+                                                      c.image_acquired, VK_NULL_HANDLE, &index);
+    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+        LOG_ERROR(kLog, "vkAcquireNextImageKHR: %s", Vk::ResultName(result));
+        return false;
+    }
+    out->image = c.images[index];
+    out->extent = c.extent;
+    out->index = index;
+    out->acquired = c.image_acquired;
+    out->rendered = c.rendered[index];
+    return true;
+}
+
+bool PresentTarget(const Target& target) {
+    Context& c = g_context;
+    VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    present.waitSemaphoreCount = 1;
+    present.pWaitSemaphores = &target.rendered;
+    present.swapchainCount = 1;
+    present.pSwapchains = &c.swapchain;
+    present.pImageIndices = &target.index;
+    const VkResult result = Vk::vkQueuePresentKHR(c.queue, &present);
+    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+        LOG_ERROR(kLog, "vkQueuePresentKHR: %s", Vk::ResultName(result));
+        return false;
+    }
+    return true;
+}
+
+void SetStatus(const wchar_t* text) {
+    Context& c = g_context;
+    AcquireSRWLockExclusive(&c.status_lock);
+    std::wcsncpy(c.status, text, std::size(c.status) - 1);
+    c.status[std::size(c.status) - 1] = 0;
+    ReleaseSRWLockExclusive(&c.status_lock);
 }
 
 void ShowPicture(const u32* pixels) {

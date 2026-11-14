@@ -1,0 +1,1549 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "gpu/gcn_spirv.h"
+
+#include <bit>
+#include <cstdio>
+#include <map>
+#include <set>
+
+#include "gpu/gcn_opcodes.h"
+#include "gpu/spirv.h"
+#include "kernel/memory.h"
+
+// How a program becomes SPIR-V:
+//
+// 1. Discovery. Starting at the entry point, instructions are decoded along every path (both
+//    sides of a conditional branch). A call to a subroutine whose address sits in a user-data
+//    register (the vertex-fetch routine) is followed as a jump, and the subroutine's return as a
+//    jump back: the subroutine ends up inside the translation.
+// 2. Blocks. The instructions are cut into blocks at branch targets; a block that can only be
+//    reached from the end of one other block is joined to it.
+// 3. Code. Every register the program touches is a local variable of the SPIR-V function, so an
+//    instruction translates on its own: load the operands, compute, store the result. A program
+//    of one block is straight-line code. Otherwise the blocks sit in a `switch` inside a loop,
+//    and a variable says which block runs next: any shape of control flow fits that.
+//
+// The meaning of each instruction follows gcn_interp.cpp, case by case; see there for the facts
+// about formats, operand numbers and buffer descriptors. One difference in representation only:
+// the interpreter and this translator both model one lane of the GPU's 64, so the lane masks
+// (EXEC, VCC) only ever hold 0 or 1.
+namespace Gcn {
+namespace {
+
+using Spirv::Id;
+
+constexpr u32 kVcc = 106;
+constexpr u32 kExec = 126;
+constexpr u32 kExportPosition0 = 12;
+constexpr u32 kExportParameter0 = 32;
+constexpr size_t kMaxInstructions = 16384;
+
+enum class Format : u8 {
+    Unknown, Sopp, Sopc, Sop1, Sopk, Sop2, Smrd, Vop3, Mubuf, Mtbuf, Exp, Mimg, Vop1, Vopc, Vop2,
+};
+
+struct Inst {
+    u64 address = 0;
+    u32 w0 = 0, w1 = 0, literal = 0;
+    u32 words = 1;
+    Format format = Format::Unknown;
+};
+
+bool Readable(u64 address, u64 size) {
+    Kernel::Memory::Mapping mapping;
+    return Kernel::Memory::Find(address, &mapping) && !mapping.reserved_only &&
+           address + size <= mapping.address + mapping.size;
+}
+
+// The caller has checked that three words can be read at `address`.
+Inst Decode(u64 address) {
+    const u32* p = reinterpret_cast<const u32*>(address);
+    Inst in;
+    in.address = address;
+    const u32 w = in.w0 = p[0];
+    const u32 top6 = w >> 26;
+    bool literal = false;
+    if ((w >> 23) == 0b101111111) {
+        in.format = Format::Sopp;
+    } else if ((w >> 23) == 0b101111110) {
+        in.format = Format::Sopc;
+        literal = (w & 0xFF) == 255 || ((w >> 8) & 0xFF) == 255;
+    } else if ((w >> 23) == 0b101111101) {
+        in.format = Format::Sop1;
+        literal = (w & 0xFF) == 255;
+    } else if ((w >> 28) == 0b1011) {
+        in.format = Format::Sopk;
+    } else if ((w >> 30) == 0b10) {
+        in.format = Format::Sop2;
+        literal = (w & 0xFF) == 255 || ((w >> 8) & 0xFF) == 255;
+    } else if ((w >> 27) == 0b11000) {
+        in.format = Format::Smrd;
+    } else if (top6 == 0b110100 || top6 == 0b111000 || top6 == 0b111010 || top6 == 0b111110 ||
+               top6 == 0b111100) {
+        in.format = top6 == 0b110100   ? Format::Vop3
+                    : top6 == 0b111000 ? Format::Mubuf
+                    : top6 == 0b111010 ? Format::Mtbuf
+                    : top6 == 0b111110 ? Format::Exp
+                                       : Format::Mimg;
+        in.w1 = p[1];
+        in.words = 2;
+        if (in.format == Format::Vop3) {
+            literal = (in.w1 & 0x1FF) == 255 || ((in.w1 >> 9) & 0x1FF) == 255 ||
+                      ((in.w1 >> 18) & 0x1FF) == 255;
+        }
+    } else if (top6 == 0b110010 || top6 == 0b110110) {
+        in.format = Format::Unknown; // interpolation and local data share: not in vertex programs
+    } else if ((w >> 25) == 0b0111111) {
+        in.format = Format::Vop1;
+        literal = (w & 0x1FF) == 255;
+    } else if ((w >> 25) == 0b0111110) {
+        in.format = Format::Vopc;
+        literal = (w & 0x1FF) == 255;
+    } else if ((w >> 31) == 0) {
+        in.format = Format::Vop2;
+        const u32 op = (w >> 25) & 0x3F;
+        literal = (w & 0x1FF) == 255 || op == Vop2::kVMadmkF32 || op == Vop2::kVMadakF32;
+    }
+    if (literal) {
+        in.literal = p[in.words];
+        in.words += 1;
+    }
+    return in;
+}
+
+struct Block {
+    enum class End : u8 { Stop, Jump, Branch };
+    u64 address = 0;
+    std::vector<Inst> insts;
+    End end = End::Stop;
+    u32 condition = 0; // the branch instruction's number, for End::Branch
+    u64 target = 0;    // Jump: where to; Branch: where to when the condition holds
+    u64 otherwise = 0; // Branch: where to when it does not
+};
+
+struct Program {
+    std::vector<Block> blocks;
+    size_t entry = 0;
+    s32 call_register = -1;
+    u64 call_target = 0;
+    u32 instructions = 0;
+    bool writes_exec = false;
+    bool reads_memory_words = false;   // needs the word-reading helper
+    bool reads_elements = false;       // needs the element-decoding helper
+    std::string error;
+};
+
+std::string Describe(const char* what, const Inst& in) {
+    char text[160];
+    std::snprintf(text, sizeof(text), "%s (instruction %#010x at %#llx)", what, in.w0, in.address);
+    return text;
+}
+
+bool IsBufferLoadFormatted(const Inst& in) {
+    if (in.format == Format::Mtbuf) {
+        return true;
+    }
+    return in.format == Format::Mubuf && ((in.w0 >> 18) & 0x7F) <= Mubuf::kBufferLoadFormatXyzw;
+}
+
+// Which of the scalar registers below 16 an instruction writes (bit n = register n).
+u32 LowScalarWrites(const Inst& in) {
+    const auto range = [](u32 first, u32 count) {
+        u32 mask = 0;
+        for (u32 n = first; n < first + count && n < 16; ++n) {
+            mask |= 1u << n;
+        }
+        return mask;
+    };
+    switch (in.format) {
+    case Format::Sop2:
+    case Format::Sop1:
+    case Format::Sopk: return range((in.w0 >> 16) & 0x7F, 2);
+    case Format::Smrd: return range((in.w0 >> 15) & 0x7F, 16);
+    case Format::Vop3: return range(in.w0 & 0xFF, 2); // compares write a register pair
+    default: return 0;
+    }
+}
+
+bool WritesExec(const Inst& in) {
+    switch (in.format) {
+    case Format::Sop2: return ((in.w0 >> 16) & 0x7E) == kExec;
+    case Format::Sopk: return ((in.w0 >> 16) & 0x7E) == kExec;
+    case Format::Sop1: {
+        const u32 op = (in.w0 >> 8) & 0xFF;
+        return ((in.w0 >> 16) & 0x7E) == kExec ||
+               (op >= Sop1::kSAndSaveexecB64 && op <= Sop1::kSXnorSaveexecB64);
+    }
+    case Format::Smrd: return ((in.w0 >> 15) & 0x7F) + 16 > kExec;
+    case Format::Vopc: return (((in.w0 >> 17) & 0xFF) & 0x10) != 0;
+    case Format::Vop3: {
+        const u32 op = (in.w0 >> 17) & 0x1FF;
+        return op < 256 && ((op & 0x10) != 0 || ((in.w0 & 0xFF) & 0x7E) == kExec);
+    }
+    default: return false;
+    }
+}
+
+bool Discover(u64 entry, const u32 user_data[16], Program* out) {
+    struct End {
+        Block::End kind;
+        u32 condition;
+        u64 target, otherwise;
+    };
+    std::map<u64, Inst> insts;
+    std::map<u64, End> ends;
+    std::set<u64> leaders{entry};
+    std::vector<u64> work{entry};
+    u64 return_address = 0;
+    u32 link_register = 0;
+    u32 low_written = 0;
+    bool first_run = true;
+
+    while (!work.empty()) {
+        u64 at = work.back();
+        work.pop_back();
+        while (insts.count(at) == 0) {
+            if (insts.size() >= kMaxInstructions) {
+                out->error = "the program is too long";
+                return false;
+            }
+            if (!Readable(at, 12)) {
+                char text[96];
+                std::snprintf(text, sizeof(text), "the program runs into unmapped memory at %#llx", at);
+                out->error = text;
+                return false;
+            }
+            const Inst in = Decode(at);
+            if (in.format == Format::Unknown) {
+                out->error = Describe("instruction format not translated", in);
+                return false;
+            }
+            insts.emplace(at, in);
+            const u64 next = at + 4ull * in.words;
+            out->writes_exec = out->writes_exec || WritesExec(in);
+            if (in.format == Format::Mubuf || in.format == Format::Mtbuf) {
+                out->reads_memory_words = true;
+                out->reads_elements = out->reads_elements || IsBufferLoadFormatted(in);
+            }
+
+            if (in.format == Format::Sopp) {
+                const u32 op = (in.w0 >> 16) & 0x7F;
+                const u64 target = at + 4 + 4 * static_cast<s64>(static_cast<s16>(in.w0 & 0xFFFF));
+                if (op == Sopp::kSEndpgm) {
+                    ends[at] = End{Block::End::Stop, 0, 0, 0};
+                    break;
+                }
+                if (op == Sopp::kSBranch) {
+                    ends[at] = End{Block::End::Jump, 0, target, 0};
+                    leaders.insert(target);
+                    work.push_back(target);
+                    break;
+                }
+                if (op == Sopp::kSCbranchScc0 || op == Sopp::kSCbranchScc1 ||
+                    op == Sopp::kSCbranchVccz || op == Sopp::kSCbranchVccnz ||
+                    op == Sopp::kSCbranchExecz || op == Sopp::kSCbranchExecnz) {
+                    ends[at] = End{Block::End::Branch, op, target, next};
+                    leaders.insert(target);
+                    leaders.insert(next);
+                    work.push_back(target);
+                } else if (op != Sopp::kSNop && op != Sopp::kSWaitcnt && op != Sopp::kSBarrier) {
+                    out->error = Describe("program-flow instruction not translated", in);
+                    return false;
+                }
+            } else if (in.format == Format::Sop1 && (((in.w0 >> 8) & 0xFF) == Sop1::kSSwappcB64 ||
+                                                     ((in.w0 >> 8) & 0xFF) == Sop1::kSSetpcB64)) {
+                const bool swap = ((in.w0 >> 8) & 0xFF) == Sop1::kSSwappcB64;
+                const u32 source = in.w0 & 0xFF, destination = (in.w0 >> 16) & 0x7F;
+                if (swap && out->call_register < 0 && first_run && source < 15 &&
+                    (low_written & (3u << source)) == 0) {
+                    // A call through a user-data register pair that still holds what the game
+                    // put there: the address is known now.
+                    out->call_register = static_cast<s32>(source);
+                    out->call_target =
+                        user_data[source] | (static_cast<u64>(user_data[source + 1]) << 32);
+                    return_address = next;
+                    link_register = destination;
+                    ends[at] = End{Block::End::Jump, 0, out->call_target, 0};
+                    leaders.insert(out->call_target);
+                    work.push_back(out->call_target);
+                } else if (out->call_register >= 0 && source == link_register) {
+                    ends[at] = End{Block::End::Jump, 0, return_address, 0};
+                    leaders.insert(return_address);
+                    work.push_back(return_address);
+                } else {
+                    out->error = Describe("jump to an address computed at run time", in);
+                    return false;
+                }
+                break;
+            }
+            if (first_run) {
+                low_written |= LowScalarWrites(in);
+            }
+            at = next;
+        }
+        first_run = false;
+    }
+
+    // Cut into blocks, in address order.
+    std::map<u64, size_t> index_of;
+    const Inst* previous = nullptr;
+    for (const auto& [address, in] : insts) {
+        const bool contiguous =
+            previous != nullptr && previous->address + 4ull * previous->words == address;
+        if (out->blocks.empty() || leaders.count(address) != 0 || !contiguous ||
+            ends.count(previous->address) != 0) {
+            if (!out->blocks.empty() && ends.count(previous->address) == 0) {
+                // The block before simply runs on into this one.
+                out->blocks.back().end = Block::End::Jump;
+                out->blocks.back().target = address;
+            }
+            index_of[address] = out->blocks.size();
+            out->blocks.emplace_back().address = address;
+        }
+        Block& block = out->blocks.back();
+        const auto end = ends.find(address);
+        if (end != ends.end()) {
+            block.end = end->second.kind;
+            block.condition = end->second.condition;
+            block.target = end->second.target;
+            block.otherwise = end->second.otherwise;
+        }
+        if (in.format != Format::Sopp) { // program-flow instructions carry no data
+            block.insts.push_back(in);
+        }
+        previous = &insts.at(address);
+    }
+    out->instructions = static_cast<u32>(insts.size());
+
+    // Join a block to the only block that leads to it.
+    for (bool changed = true; changed;) {
+        changed = false;
+        std::map<u64, u32> arrivals;
+        for (const Block& block : out->blocks) {
+            if (block.end != Block::End::Stop) {
+                ++arrivals[block.target];
+            }
+            if (block.end == Block::End::Branch) {
+                ++arrivals[block.otherwise];
+            }
+        }
+        for (size_t i = 0; i < out->blocks.size() && !changed; ++i) {
+            Block& block = out->blocks[i];
+            if (block.end != Block::End::Jump || block.target == entry ||
+                arrivals[block.target] != 1 || block.target == block.address) {
+                continue;
+            }
+            for (size_t j = 0; j < out->blocks.size(); ++j) {
+                if (out->blocks[j].address != block.target) {
+                    continue;
+                }
+                const Block next = out->blocks[j];
+                block.insts.insert(block.insts.end(), next.insts.begin(), next.insts.end());
+                block.end = next.end;
+                block.condition = next.condition;
+                block.target = next.target;
+                block.otherwise = next.otherwise;
+                out->blocks.erase(out->blocks.begin() + static_cast<std::ptrdiff_t>(j));
+                changed = true;
+                break;
+            }
+        }
+    }
+    for (size_t i = 0; i < out->blocks.size(); ++i) {
+        if (out->blocks[i].address == entry) {
+            out->entry = i;
+        }
+    }
+    return true;
+}
+
+class Emitter {
+public:
+    Emitter(const Program& program, bool capture) : p_(program), capture_(capture) {}
+
+    bool Run(Translation* out) {
+        t_void_ = m.Void();
+        t_bool_ = m.Bool();
+        t_uint_ = m.Uint();
+        t_int_ = m.Int();
+        t_float_ = m.Float();
+        t_vec4_ = m.Vector(t_float_, 4);
+        t_uvec4_ = m.Vector(t_uint_, 4);
+        exec_dynamic_ = p_.writes_exec;
+        DeclareSurroundings();
+        if (p_.reads_memory_words) {
+            BuildReadWord();
+        }
+        if (p_.reads_elements) {
+            BuildLoadElement();
+        }
+
+        const Id main = m.BeginFunction(t_void_);
+        for (u32 i = 0; i < 4; ++i) {
+            position_[i] = m.Local(t_uint_, Cu(i == 3 ? std::bit_cast<u32>(1.0f) : 0));
+        }
+        if (p_.blocks.size() == 1) {
+            EmitBlock(p_.blocks[0]);
+        } else {
+            EmitDispatch();
+        }
+        WriteOutputs();
+        m.Do(spv::OpReturn, {});
+        WritePrologue();
+        m.EndFunction();
+        m.EntryPoint(spv::ExecutionModelVertex, main, "main");
+        if (capture_) {
+            m.Capability(spv::CapabilityTransformFeedback);
+            m.ExecutionMode(main, spv::ExecutionModeXfb);
+        }
+        if (!error_.empty()) {
+            out->error = error_;
+            return false;
+        }
+        out->spirv = m.Assemble();
+        out->parameters = parameters_;
+        out->reads_textures = reads_textures_;
+        return true;
+    }
+
+private:
+    // ---- the module around the code -----------------------------------------------------------
+
+    void DeclareSurroundings() {
+        // The game's memory: struct { uint words[]; }.
+        const Id words = m.RuntimeArray(t_uint_);
+        m.Decorate(words, spv::DecorationArrayStride, {4});
+        const Id memory_type = m.Struct({words});
+        m.Decorate(memory_type, spv::DecorationBlock);
+        m.MemberDecorate(memory_type, 0, spv::DecorationOffset, {0});
+        m.MemberDecorate(memory_type, 0, spv::DecorationNonWritable);
+        memory_ = m.Global(memory_type, spv::StorageClassStorageBuffer);
+        m.Decorate(memory_, spv::DecorationDescriptorSet, {0});
+        m.Decorate(memory_, spv::DecorationBinding, {0});
+        memory_word_pointer_ = m.Pointer(spv::StorageClassStorageBuffer, t_uint_);
+
+        // ShaderConstants.
+        const Id user_data = m.Array(t_uint_, 16);
+        m.Decorate(user_data, spv::DecorationArrayStride, {4});
+        const Id constants_type = m.Struct({user_data, t_uint_, t_uint_});
+        m.Decorate(constants_type, spv::DecorationBlock);
+        m.MemberDecorate(constants_type, 0, spv::DecorationOffset, {0});
+        m.MemberDecorate(constants_type, 1, spv::DecorationOffset, {64});
+        m.MemberDecorate(constants_type, 2, spv::DecorationOffset, {68});
+        constants_ = m.Global(constants_type, spv::StorageClassPushConstant);
+        constant_pointer_ = m.Pointer(spv::StorageClassPushConstant, t_uint_);
+
+        position_out_ = m.Global(t_vec4_, spv::StorageClassOutput);
+        m.Decorate(position_out_, spv::DecorationBuiltIn, {spv::BuiltInPosition});
+        if (capture_) {
+            m.Decorate(position_out_, spv::DecorationXfbBuffer, {0});
+            m.Decorate(position_out_, spv::DecorationXfbStride, {16});
+            m.Decorate(position_out_, spv::DecorationOffset, {0});
+        }
+    }
+
+    Id Constant(u32 member) {
+        return m.Load(t_uint_, m.Op(spv::OpAccessChain, constant_pointer_, {constants_, Cu(member)}));
+    }
+
+    // One word of the game's memory by its index in the array.
+    Id Memory(Id index) {
+        const Id clamped = m.Ext(GLSLstd450UMin, t_uint_, {index, Constant(2)});
+        return m.Load(t_uint_,
+                      m.Op(spv::OpAccessChain, memory_word_pointer_, {memory_, Cu(0), clamped}));
+    }
+    // An address (its low 32 bits) as a byte offset into the array.
+    Id Relative(Id address) { return Sub(address, Constant(1)); }
+
+    // uint ReadWord(uint offset): the 32 bits at any byte offset of the array.
+    void BuildReadWord() {
+        std::vector<Id> parameters;
+        read_word_ = m.BeginFunction(t_uint_, {t_uint_}, &parameters);
+        const Id offset = parameters[0];
+        const Id index = Shr(offset, Cu(2));
+        const Id shift = Shl(And(offset, Cu(3)), Cu(3));
+        const Id first = Memory(index);
+        const Id second = Memory(Add(index, Cu(1)));
+        const Id joined = Or(Shr(first, shift), Shl(second, And(Sub(Cu(32), shift), Cu(31))));
+        m.Do(spv::OpReturnValue, {Sel(Cmp(spv::OpIEqual, shift, Cu(0)), first, joined)});
+        m.EndFunction();
+    }
+
+    // uvec4 LoadElement(uint offset, uint data_format, uint number_format): one element of a
+    // buffer as four 32-bit values, like ReadElement in the interpreter.
+    void BuildLoadElement() {
+        std::vector<Id> parameters;
+        load_element_ = m.BeginFunction(t_uvec4_, {t_uint_, t_uint_, t_uint_}, &parameters);
+        const Id offset = parameters[0], data_format = parameters[1], number_format = parameters[2];
+        Id word[4];
+        for (u32 i = 0; i < 4; ++i) {
+            word[i] = m.Op(spv::OpFunctionCall, t_uint_, {read_word_, Add(offset, Cu(4 * i))});
+        }
+        // Per data format, four bits each: how many components, and their width (1 = 8 bits,
+        // 2 = 16, 3 = 32, 4 = the two packed 10-10-10-2 layouts).
+        const Id nibble = Shl(And(data_format, Cu(7)), Cu(2));
+        const Id low_half = Cmp(spv::OpULessThan, data_format, Cu(8));
+        const Id components =
+            And(Shr(Sel(low_half, Cu(0x00212110), Cu(0x04342444)), nibble), Cu(0xF));
+        const Id width = And(Shr(Sel(low_half, Cu(0x00231210), Cu(0x03323144)), nibble), Cu(0xF));
+        const Id is8 = Cmp(spv::OpIEqual, width, Cu(1));
+        const Id is16 = Cmp(spv::OpIEqual, width, Cu(2));
+        const Id is32 = Cmp(spv::OpIEqual, width, Cu(3));
+        const Id x_in_low_bits = Cmp(spv::OpIEqual, data_format, Cu(8));
+        const auto format_is = [&](u32 n) { return Cmp(spv::OpIEqual, number_format, Cu(n)); };
+        const Id integer = m.Op(spv::OpLogicalOr, t_bool_, {format_is(4), format_is(5)});
+        const Id one = Sel(integer, Cu(1), Cu(std::bit_cast<u32>(1.0f)));
+        const Id t_vec2 = m.Vector(t_float_, 2);
+        Id out[4];
+        for (u32 i = 0; i < 4; ++i) {
+            const Id raw8 = And(Shr(word[0], Cu(8 * i)), Cu(0xFF));
+            const Id raw16 = And(Shr(word[i / 2], Cu(16 * (i & 1))), Cu(0xFFFF));
+            const Id packed_x_low =
+                i == 3 ? Shr(word[0], Cu(30)) : And(Shr(word[0], Cu(10 * i)), Cu(0x3FF));
+            const Id packed_w_low =
+                i == 3 ? And(word[0], Cu(3)) : And(Shr(word[0], Cu(22 - 10 * i)), Cu(0x3FF));
+            const Id raw = Sel(is8, raw8, Sel(is16, raw16, Sel(is32, word[i],
+                               Sel(x_in_low_bits, packed_x_low, packed_w_low))));
+            const Id bits = Sel(is8, Cu(8), Sel(is16, Cu(16), Sel(is32, Cu(32), Cu(i == 3 ? 2 : 10))));
+            const Id spare = Sub(Cu(32), bits);
+            const Id as_signed = Sar(Shl(raw, spare), spare);
+            const Id maximum = Shr(Cu(0xFFFFFFFFu), spare);
+            const Id raw_float = m.Op(spv::OpConvertUToF, t_float_, {raw});
+            const Id signed_float = m.Op(spv::OpConvertSToF, t_float_, {AsI(as_signed)});
+            const Id unorm =
+                FBin(spv::OpFDiv, raw_float, m.Op(spv::OpConvertUToF, t_float_, {maximum}));
+            const Id snorm = m.Ext(
+                GLSLstd450NMax, t_float_,
+                {FBin(spv::OpFDiv, signed_float,
+                      m.Op(spv::OpConvertUToF, t_float_, {Shr(maximum, Cu(1))})),
+                 Cf(-1.0f)});
+            const Id half = m.Op(spv::OpCompositeExtract, t_float_,
+                                 {m.Ext(GLSLstd450UnpackHalf2x16, t_vec2, {raw}), 0});
+            const Id as_float = Sel(is32, raw, Sel(is16, AsU(half), Cu(0)));
+            const Id value =
+                Sel(format_is(0), AsU(unorm),
+                Sel(m.Op(spv::OpLogicalOr, t_bool_, {format_is(1), format_is(6)}), AsU(snorm),
+                Sel(format_is(2), AsU(raw_float),
+                Sel(format_is(3), AsU(signed_float),
+                Sel(format_is(4), raw, Sel(format_is(5), as_signed, as_float))))));
+            out[i] = Sel(Cmp(spv::OpULessThan, Cu(i), components), value, i == 3 ? one : Cu(0));
+        }
+        m.Do(spv::OpReturnValue,
+             {m.Op(spv::OpCompositeConstruct, t_uvec4_, {out[0], out[1], out[2], out[3]})});
+        m.EndFunction();
+    }
+
+    // ---- small expressions --------------------------------------------------------------------
+
+    Id Cu(u32 value) { return m.ConstU(value); }
+    Id Cf(float value) { return m.ConstF(value); }
+    Id AsF(Id value) { return m.Op(spv::OpBitcast, t_float_, {value}); }
+    Id AsU(Id value) { return m.Op(spv::OpBitcast, t_uint_, {value}); }
+    Id AsI(Id value) { return m.Op(spv::OpBitcast, t_int_, {value}); }
+    Id Bin(spv::Op op, Id a, Id b) { return m.Op(op, t_uint_, {a, b}); }
+    Id FBin(spv::Op op, Id a, Id b) { return m.Op(op, t_float_, {a, b}); }
+    Id Cmp(spv::Op op, Id a, Id b) { return m.Op(op, t_bool_, {a, b}); }
+    Id Sel(Id condition, Id a, Id b) { return m.Op(spv::OpSelect, t_uint_, {condition, a, b}); }
+    Id And(Id a, Id b) { return Bin(spv::OpBitwiseAnd, a, b); }
+    Id Or(Id a, Id b) { return Bin(spv::OpBitwiseOr, a, b); }
+    Id Xor(Id a, Id b) { return Bin(spv::OpBitwiseXor, a, b); }
+    Id Not(Id a) { return m.Op(spv::OpNot, t_uint_, {a}); }
+    Id Add(Id a, Id b) { return Bin(spv::OpIAdd, a, b); }
+    Id Sub(Id a, Id b) { return Bin(spv::OpISub, a, b); }
+    Id Mul(Id a, Id b) { return Bin(spv::OpIMul, a, b); }
+    Id Shl(Id a, Id b) { return Bin(spv::OpShiftLeftLogical, a, b); }
+    Id Shr(Id a, Id b) { return Bin(spv::OpShiftRightLogical, a, b); }
+    Id Sar(Id a, Id b) { return Bin(spv::OpShiftRightArithmetic, a, b); }
+    Id NotZero(Id a) { return Cmp(spv::OpINotEqual, a, Cu(0)); }
+    Id BoolAnd(Id a, Id b) { return m.Op(spv::OpLogicalAnd, t_bool_, {a, b}); }
+    Id BoolOr(Id a, Id b) { return m.Op(spv::OpLogicalOr, t_bool_, {a, b}); }
+    Id BoolNot(Id a) { return m.Op(spv::OpLogicalNot, t_bool_, {a}); }
+    Id Bit(Id condition) { return Sel(condition, Cu(1), Cu(0)); }
+    // A float computation on two register values, back as a register value.
+    Id FloatOp(spv::Op op, Id a, Id b) { return AsU(FBin(op, AsF(a), AsF(b))); }
+    Id FloatExt(GLSLstd450 op, Id a) { return m.Ext(op, t_float_, {a}); }
+
+    // ---- registers ----------------------------------------------------------------------------
+
+    Id ScalarVariable(u32 n) {
+        n &= 127;
+        if (scalar_[n] == 0) {
+            scalar_[n] = m.Local(t_uint_, Cu(0));
+        }
+        return scalar_[n];
+    }
+    Id VectorVariable(u32 n) {
+        n &= 255;
+        if (vector_[n] == 0) {
+            vector_[n] = m.Local(t_uint_, Cu(0));
+        }
+        return vector_[n];
+    }
+    Id S(u32 n) { return m.Load(t_uint_, ScalarVariable(n)); }
+    Id V(u32 n) { return m.Load(t_uint_, VectorVariable(n)); }
+    void SetS(u32 n, Id value) {
+        n &= 127;
+        if (n == kExec || n == kVcc) { // one lane: only bit 0 exists
+            value = And(value, Cu(1));
+        } else if (n == kExec + 1 || n == kVcc + 1) {
+            value = Cu(0);
+        }
+        m.Store(ScalarVariable(n), value);
+    }
+    void SetPair(u32 n, Id low, Id high) {
+        SetS(n, low);
+        SetS(n + 1, high);
+    }
+    Id Active() { return NotZero(And(S(kExec), Cu(1))); }
+    void SetV(u32 n, Id value) {
+        if (exec_dynamic_) {
+            value = Sel(Active(), value, V(n));
+        }
+        m.Store(VectorVariable(n), value);
+    }
+    Id Mask(u32 reg) { return NotZero(And(S(reg), Cu(1))); }
+    // A compare's result: one bit per lane, and only for lanes that are running.
+    Id MaskWord(Id bit) { return Bit(exec_dynamic_ ? BoolAnd(bit, Active()) : bit); }
+    Id Scc() {
+        if (scc_ == 0) {
+            scc_ = m.Local(t_bool_, m.ConstBool(false));
+        }
+        return m.Load(t_bool_, scc_);
+    }
+    void SetScc(Id condition) {
+        if (scc_ == 0) {
+            scc_ = m.Local(t_bool_, m.ConstBool(false));
+        }
+        m.Store(scc_, condition);
+    }
+    Id PairIsZero(u32 n) { return Cmp(spv::OpIEqual, Or(S(n), S(n + 1)), Cu(0)); }
+
+    Id Operand(u32 n, const Inst& in) {
+        if (n >= 256) {
+            return V(n - 256);
+        }
+        if (n <= 127) {
+            return S(n);
+        }
+        if (n <= 192) {
+            return Cu(n - 128);
+        }
+        if (n <= 208) {
+            return Cu(static_cast<u32>(-static_cast<s32>(n - 192)));
+        }
+        switch (n) {
+        case 240: return Cu(std::bit_cast<u32>(0.5f));
+        case 241: return Cu(std::bit_cast<u32>(-0.5f));
+        case 242: return Cu(std::bit_cast<u32>(1.0f));
+        case 243: return Cu(std::bit_cast<u32>(-1.0f));
+        case 244: return Cu(std::bit_cast<u32>(2.0f));
+        case 245: return Cu(std::bit_cast<u32>(-2.0f));
+        case 246: return Cu(std::bit_cast<u32>(4.0f));
+        case 247: return Cu(std::bit_cast<u32>(-4.0f));
+        case 251: return Bit(PairIsZero(kVcc));
+        case 252: return Bit(PairIsZero(kExec));
+        case 253: return Bit(Scc());
+        case 255: return Cu(in.literal);
+        default: return Cu(0);
+        }
+    }
+    struct Pair {
+        Id low, high;
+    };
+    Pair Operand64(u32 n, const Inst& in) {
+        if (n <= 127) {
+            return {S(n), S(n + 1)};
+        }
+        if (n >= 193 && n <= 208) {
+            return {Cu(static_cast<u32>(-static_cast<s32>(n - 192))), Cu(0xFFFFFFFFu)};
+        }
+        return {Operand(n, in), Cu(0)};
+    }
+
+    void Fail(const char* what, const Inst& in) {
+        if (error_.empty()) {
+            error_ = Describe(what, in);
+        }
+    }
+
+    // ---- instructions -------------------------------------------------------------------------
+
+    Id CompareFloat(u32 kind, Id a, Id b) {
+        const Id fa = AsF(a), fb = AsF(b);
+        const auto unordered = [&] {
+            return BoolOr(m.Op(spv::OpIsNan, t_bool_, {fa}), m.Op(spv::OpIsNan, t_bool_, {fb}));
+        };
+        switch (kind & 15) {
+        case 0: return m.ConstBool(false);
+        case 1: return Cmp(spv::OpFOrdLessThan, fa, fb);
+        case 2: return Cmp(spv::OpFOrdEqual, fa, fb);
+        case 3: return Cmp(spv::OpFOrdLessThanEqual, fa, fb);
+        case 4: return Cmp(spv::OpFOrdGreaterThan, fa, fb);
+        case 5: return Cmp(spv::OpFOrdNotEqual, fa, fb);
+        case 6: return Cmp(spv::OpFOrdGreaterThanEqual, fa, fb);
+        case 7: return BoolNot(unordered());
+        case 8: return unordered();
+        case 9: return Cmp(spv::OpFUnordLessThan, fa, fb);
+        case 10: return Cmp(spv::OpFUnordEqual, fa, fb);
+        case 11: return Cmp(spv::OpFUnordLessThanEqual, fa, fb);
+        case 12: return Cmp(spv::OpFUnordGreaterThan, fa, fb);
+        case 13: return Cmp(spv::OpFUnordNotEqual, fa, fb);
+        case 14: return Cmp(spv::OpFUnordGreaterThanEqual, fa, fb);
+        default: return m.ConstBool(true);
+        }
+    }
+    Id CompareInt(u32 kind, Id a, Id b, bool is_signed) {
+        switch (kind & 7) {
+        case 0: return m.ConstBool(false);
+        case 1: return Cmp(is_signed ? spv::OpSLessThan : spv::OpULessThan, a, b);
+        case 2: return Cmp(spv::OpIEqual, a, b);
+        case 3: return Cmp(is_signed ? spv::OpSLessThanEqual : spv::OpULessThanEqual, a, b);
+        case 4: return Cmp(is_signed ? spv::OpSGreaterThan : spv::OpUGreaterThan, a, b);
+        case 5: return Cmp(spv::OpINotEqual, a, b);
+        case 6: return Cmp(is_signed ? spv::OpSGreaterThanEqual : spv::OpUGreaterThanEqual, a, b);
+        default: return m.ConstBool(true);
+        }
+    }
+
+    bool EmitCompare(u32 op, Id a, Id b, u32 result_reg) {
+        Id bit;
+        bool also_exec;
+        if (op < 0x20 || (op >= 0x40 && op < 0x60)) {
+            bit = CompareFloat(op, a, b);
+            also_exec = (op & 0x10) != 0;
+        } else if ((op >= 0x80 && op < 0x88) || (op >= 0x90 && op < 0x98)) {
+            bit = CompareInt(op, a, b, true);
+            also_exec = op >= 0x90;
+        } else if ((op >= 0xC0 && op < 0xC8) || (op >= 0xD0 && op < 0xD8)) {
+            bit = CompareInt(op, a, b, false);
+            also_exec = op >= 0xD0;
+        } else {
+            return false;
+        }
+        const Id word = MaskWord(bit);
+        SetPair(result_reg, word, Cu(0));
+        if (also_exec) {
+            SetPair(kExec, word, Cu(0));
+        }
+        return true;
+    }
+
+    Id SignExtend24(Id value) { return Sar(Shl(value, Cu(8)), Cu(8)); }
+
+    bool EmitVop2(u32 op, u32 d, Id a, Id b, const Inst& in) {
+        using namespace Vop2;
+        switch (op) {
+        case kVCndmaskB32: SetV(d, Sel(Mask(kVcc), b, a)); return true;
+        case kVAddF32: SetV(d, FloatOp(spv::OpFAdd, a, b)); return true;
+        case kVSubF32: SetV(d, FloatOp(spv::OpFSub, a, b)); return true;
+        case kVSubrevF32: SetV(d, FloatOp(spv::OpFSub, b, a)); return true;
+        case kVMulF32:
+        case kVMulLegacyF32: SetV(d, FloatOp(spv::OpFMul, a, b)); return true;
+        case kVMinF32:
+        case kVMinLegacyF32: SetV(d, AsU(m.Ext(GLSLstd450NMin, t_float_, {AsF(a), AsF(b)}))); return true;
+        case kVMaxF32:
+        case kVMaxLegacyF32: SetV(d, AsU(m.Ext(GLSLstd450NMax, t_float_, {AsF(a), AsF(b)}))); return true;
+        case kVMinI32: SetV(d, Sel(Cmp(spv::OpSLessThan, a, b), a, b)); return true;
+        case kVMaxI32: SetV(d, Sel(Cmp(spv::OpSGreaterThan, a, b), a, b)); return true;
+        case kVMinU32: SetV(d, Sel(Cmp(spv::OpULessThan, a, b), a, b)); return true;
+        case kVMaxU32: SetV(d, Sel(Cmp(spv::OpUGreaterThan, a, b), a, b)); return true;
+        case kVLshrB32: SetV(d, Shr(a, And(b, Cu(31)))); return true;
+        case kVLshrrevB32: SetV(d, Shr(b, And(a, Cu(31)))); return true;
+        case kVAshrI32: SetV(d, Sar(a, And(b, Cu(31)))); return true;
+        case kVAshrrevI32: SetV(d, Sar(b, And(a, Cu(31)))); return true;
+        case kVLshlB32: SetV(d, Shl(a, And(b, Cu(31)))); return true;
+        case kVLshlrevB32: SetV(d, Shl(b, And(a, Cu(31)))); return true;
+        case kVAndB32: SetV(d, And(a, b)); return true;
+        case kVOrB32: SetV(d, Or(a, b)); return true;
+        case kVXorB32: SetV(d, Xor(a, b)); return true;
+        case kVBfmB32:
+            SetV(d, Shl(Sub(Shl(Cu(1), And(a, Cu(31))), Cu(1)), And(b, Cu(31))));
+            return true;
+        case kVMacF32:
+            SetV(d, AsU(FBin(spv::OpFAdd, FBin(spv::OpFMul, AsF(a), AsF(b)), AsF(V(d)))));
+            return true;
+        case kVMadmkF32:
+            SetV(d, AsU(FBin(spv::OpFAdd, FBin(spv::OpFMul, AsF(a), AsF(Cu(in.literal))), AsF(b))));
+            return true;
+        case kVMadakF32:
+            SetV(d, AsU(FBin(spv::OpFAdd, FBin(spv::OpFMul, AsF(a), AsF(b)), AsF(Cu(in.literal)))));
+            return true;
+        case kVAddI32: {
+            const Id sum = Add(a, b);
+            const Id carry = MaskWord(Cmp(spv::OpULessThan, sum, a));
+            SetV(d, sum);
+            SetPair(kVcc, carry, Cu(0));
+            return true;
+        }
+        case kVSubI32: {
+            const Id borrow = MaskWord(Cmp(spv::OpUGreaterThan, b, a));
+            SetV(d, Sub(a, b));
+            SetPair(kVcc, borrow, Cu(0));
+            return true;
+        }
+        case kVSubrevI32: {
+            const Id borrow = MaskWord(Cmp(spv::OpUGreaterThan, a, b));
+            SetV(d, Sub(b, a));
+            SetPair(kVcc, borrow, Cu(0));
+            return true;
+        }
+        case kVAddcU32: {
+            const Id partial = Add(a, b);
+            const Id sum = Add(partial, Bit(Mask(kVcc)));
+            const Id carry = MaskWord(BoolOr(Cmp(spv::OpULessThan, partial, a),
+                                             Cmp(spv::OpULessThan, sum, partial)));
+            SetV(d, sum);
+            SetPair(kVcc, carry, Cu(0));
+            return true;
+        }
+        case kVMulI32I24: SetV(d, Mul(SignExtend24(a), SignExtend24(b))); return true;
+        default: return false;
+        }
+    }
+
+    Id FloatToUint(Id value) {
+        const Id f = AsF(value);
+        const Id clamped = m.Ext(GLSLstd450NClamp, t_float_, {f, Cf(0.0f), Cf(4294967040.0f)});
+        const Id converted = m.Op(spv::OpConvertFToU, t_uint_, {clamped});
+        return Sel(Cmp(spv::OpFOrdGreaterThanEqual, f, Cf(4294967296.0f)), Cu(0xFFFFFFFFu), converted);
+    }
+    Id FloatToInt(Id value) {
+        const Id f = AsF(value);
+        const Id clamped =
+            m.Ext(GLSLstd450NClamp, t_float_, {f, Cf(-2147483648.0f), Cf(2147483520.0f)});
+        const Id converted = AsU(m.Op(spv::OpConvertFToS, t_int_, {clamped}));
+        return Sel(m.Op(spv::OpIsNan, t_bool_, {f}), Cu(0),
+                   Sel(Cmp(spv::OpFOrdGreaterThanEqual, f, Cf(2147483648.0f)), Cu(0x7FFFFFFFu),
+                       converted));
+    }
+    // The float result of a one-operand instruction, or 0 when `op` is not one of those.
+    Id FloatVop1(u32 op, Id fa) {
+        using namespace Vop1;
+        switch (op) {
+        case kVFractF32: return FBin(spv::OpFSub, fa, FloatExt(GLSLstd450Floor, fa));
+        case kVTruncF32: return FloatExt(GLSLstd450Trunc, fa);
+        case kVCeilF32: return FloatExt(GLSLstd450Ceil, fa);
+        case kVRndneF32: return FloatExt(GLSLstd450RoundEven, fa);
+        case kVFloorF32: return FloatExt(GLSLstd450Floor, fa);
+        case kVExpF32: return FloatExt(GLSLstd450Exp2, fa);
+        case kVLogF32:
+        case kVLogClampF32: return FloatExt(GLSLstd450Log2, fa);
+        case kVRcpF32:
+        case kVRcpClampF32:
+        case kVRcpLegacyF32:
+        case kVRcpIflagF32: return FBin(spv::OpFDiv, Cf(1.0f), fa);
+        case kVRsqF32:
+        case kVRsqClampF32:
+        case kVRsqLegacyF32: return FloatExt(GLSLstd450InverseSqrt, fa);
+        case kVSqrtF32: return FloatExt(GLSLstd450Sqrt, fa);
+        case kVSinF32: return FloatExt(GLSLstd450Sin, fa);
+        case kVCosF32: return FloatExt(GLSLstd450Cos, fa);
+        default: return 0;
+        }
+    }
+
+    bool EmitVop1(u32 op, u32 d, Id a) {
+        using namespace Vop1;
+        switch (op) {
+        case kVNop: return true;
+        case kVMovB32: SetV(d, a); return true;
+        case kVCvtF32I32: SetV(d, AsU(m.Op(spv::OpConvertSToF, t_float_, {AsI(a)}))); return true;
+        case kVCvtF32U32: SetV(d, AsU(m.Op(spv::OpConvertUToF, t_float_, {a}))); return true;
+        case kVCvtU32F32: SetV(d, FloatToUint(a)); return true;
+        case kVCvtI32F32: SetV(d, FloatToInt(a)); return true;
+        case kVNotB32: SetV(d, Not(a)); return true;
+        default: break;
+        }
+        const Id result = FloatVop1(op, AsF(a));
+        if (result == 0) {
+            return false;
+        }
+        SetV(d, AsU(result));
+        return true;
+    }
+
+    bool EmitVop3(const Inst& in) {
+        using namespace Vop3;
+        const u32 w0 = in.w0, w1 = in.w1;
+        const u32 op = (w0 >> 17) & 0x1FF;
+        const u32 d = w0 & 0xFF;
+        const u32 abs_bits = (w0 >> 8) & 7;
+        const bool clamp = ((w0 >> 11) & 1) != 0;
+        const u32 neg_bits = w1 >> 29;
+        const u32 omod = (w1 >> 27) & 3;
+        const Id a_raw = Operand(w1 & 0x1FF, in);
+        const Id b_raw = Operand((w1 >> 9) & 0x1FF, in);
+        const Id c_raw = Operand((w1 >> 18) & 0x1FF, in);
+        const auto modified = [&](Id raw, u32 index) {
+            const bool absolute = ((abs_bits >> index) & 1) != 0, negate = ((neg_bits >> index) & 1) != 0;
+            if (!absolute && !negate) {
+                return raw;
+            }
+            Id value = AsF(raw);
+            if (absolute) {
+                value = FloatExt(GLSLstd450FAbs, value);
+            }
+            if (negate) {
+                value = m.Op(spv::OpFNegate, t_float_, {value});
+            }
+            return AsU(value);
+        };
+        const Id a = modified(a_raw, 0), b = modified(b_raw, 1), c = modified(c_raw, 2);
+        const auto float_result = [&](Id value) {
+            if (omod != 0) {
+                value = FBin(spv::OpFMul, value, Cf(omod == 1 ? 2.0f : omod == 2 ? 4.0f : 0.5f));
+            }
+            if (clamp) {
+                value = m.Ext(GLSLstd450NClamp, t_float_, {value, Cf(0.0f), Cf(1.0f)});
+            }
+            SetV(d, AsU(value));
+        };
+        const auto fa = [&] { return AsF(a); };
+        const auto fb = [&] { return AsF(b); };
+        const auto fc = [&] { return AsF(c); };
+
+        if (op < 256) {
+            return EmitCompare(op, a, b, d & 127);
+        }
+        if (op < 320) {
+            const u32 op2 = op - 256;
+            switch (op2) {
+            case Vop2::kVCndmaskB32: SetV(d, Sel(Mask((w1 >> 18) & 0x7F), b, a)); return true;
+            case Vop2::kVAddF32: float_result(FBin(spv::OpFAdd, fa(), fb())); return true;
+            case Vop2::kVSubF32: float_result(FBin(spv::OpFSub, fa(), fb())); return true;
+            case Vop2::kVSubrevF32: float_result(FBin(spv::OpFSub, fb(), fa())); return true;
+            case Vop2::kVMulF32:
+            case Vop2::kVMulLegacyF32: float_result(FBin(spv::OpFMul, fa(), fb())); return true;
+            case Vop2::kVMinF32: float_result(m.Ext(GLSLstd450NMin, t_float_, {fa(), fb()})); return true;
+            case Vop2::kVMaxF32: float_result(m.Ext(GLSLstd450NMax, t_float_, {fa(), fb()})); return true;
+            case Vop2::kVMacF32:
+                float_result(FBin(spv::OpFAdd, FBin(spv::OpFMul, fa(), fb()), AsF(V(d))));
+                return true;
+            case Vop2::kVAddcU32: {
+                const Id sum = Add(Add(a_raw, b_raw), Bit(Mask((w1 >> 18) & 0x7F)));
+                SetV(d, sum);
+                return true;
+            }
+            default: return EmitVop2(op2, d, a, b, in);
+            }
+        }
+        if (op >= 384) {
+            const u32 op1 = op - 384;
+            if (op1 == Vop1::kVMovB32) {
+                SetV(d, a);
+                return true;
+            }
+            const Id result = FloatVop1(op1, fa());
+            if (result != 0) {
+                float_result(result);
+                return true;
+            }
+            return EmitVop1(op1, d, a);
+        }
+        const auto mad = [&] { return FBin(spv::OpFAdd, FBin(spv::OpFMul, fa(), fb()), fc()); };
+        const auto minimum = [&](Id x, Id y) { return m.Ext(GLSLstd450NMin, t_float_, {x, y}); };
+        const auto maximum = [&](Id x, Id y) { return m.Ext(GLSLstd450NMax, t_float_, {x, y}); };
+        switch (op) {
+        case kVMadF32:
+        case kVMadLegacyF32:
+        case kVFmaF32: float_result(mad()); return true;
+        case kVMin3F32: float_result(minimum(fa(), minimum(fb(), fc()))); return true;
+        case kVMax3F32: float_result(maximum(fa(), maximum(fb(), fc()))); return true;
+        case kVMed3F32:
+            float_result(maximum(minimum(fa(), fb()), minimum(maximum(fa(), fb()), fc())));
+            return true;
+        case kVSadU32:
+            SetV(d, Add(Sel(Cmp(spv::OpUGreaterThan, a_raw, b_raw), Sub(a_raw, b_raw), Sub(b_raw, a_raw)),
+                        c_raw));
+            return true;
+        case kVBfeU32:
+        case kVBfeI32: {
+            const Id offset = And(b_raw, Cu(31)), width = And(c_raw, Cu(31));
+            const Id field = And(Shr(a_raw, offset), Sub(Shl(Cu(1), width), Cu(1)));
+            Id value = field;
+            if (op == kVBfeI32) {
+                const Id spare = And(Sub(Cu(32), width), Cu(31));
+                value = Sar(Shl(field, spare), spare);
+            }
+            SetV(d, Sel(Cmp(spv::OpIEqual, width, Cu(0)), Cu(0), value));
+            return true;
+        }
+        case kVBfiB32: SetV(d, Or(And(a_raw, b_raw), And(Not(a_raw), c_raw))); return true;
+        case kVMulLoU32:
+        case kVMulLoI32: SetV(d, Mul(a_raw, b_raw)); return true;
+        case kVMulHiU32:
+        case kVMulHiI32: {
+            const Id pair_type = MulExtendedType();
+            const Id product = m.Op(op == kVMulHiU32 ? spv::OpUMulExtended : spv::OpSMulExtended,
+                                    pair_type, {a_raw, b_raw});
+            SetV(d, m.Op(spv::OpCompositeExtract, t_uint_, {product, 1}));
+            return true;
+        }
+        case kVMadI32I24: SetV(d, Add(Mul(SignExtend24(a_raw), SignExtend24(b_raw)), c_raw)); return true;
+        case kVMadU32U24:
+            SetV(d, Add(Mul(And(a_raw, Cu(0xFFFFFF)), And(b_raw, Cu(0xFFFFFF))), c_raw));
+            return true;
+        default: return false;
+        }
+    }
+    Id MulExtendedType() {
+        if (mul_extended_type_ == 0) {
+            mul_extended_type_ = m.Struct({t_uint_, t_uint_});
+        }
+        return mul_extended_type_;
+    }
+
+    bool EmitSop2(const Inst& in) {
+        using namespace Sop2;
+        const u32 op = (in.w0 >> 23) & 0x7F, d = (in.w0 >> 16) & 0x7F;
+        const u32 a_n = in.w0 & 0xFF, b_n = (in.w0 >> 8) & 0xFF;
+        const bool mask_register = (d & 0x7E) == kExec || (d & 0x7E) == kVcc;
+        switch (op) {
+        case kSAndB64:
+        case kSOrB64:
+        case kSXorB64:
+        case kSAndn2B64:
+        case kSOrn2B64:
+        case kSNandB64:
+        case kSNorB64:
+        case kSXnorB64: {
+            const Pair a = Operand64(a_n, in), b = Operand64(b_n, in);
+            const auto half = [&](Id x, Id y) {
+                switch (op) {
+                case kSAndB64: return And(x, y);
+                case kSOrB64: return Or(x, y);
+                case kSXorB64: return Xor(x, y);
+                case kSAndn2B64: return And(x, Not(y));
+                case kSOrn2B64: return Or(x, Not(y));
+                case kSNandB64: return Not(And(x, y));
+                case kSNorB64: return Not(Or(x, y));
+                default: return Not(Xor(x, y));
+                }
+            };
+            Id low = half(a.low, b.low), high = half(a.high, b.high);
+            if (mask_register) {
+                low = And(low, Cu(1));
+                high = Cu(0);
+            }
+            SetPair(d, low, high);
+            SetScc(NotZero(Or(low, high)));
+            return true;
+        }
+        case kSCselectB64: {
+            const Pair a = Operand64(a_n, in), b = Operand64(b_n, in);
+            const Id condition = Scc();
+            SetPair(d, Sel(condition, a.low, b.low), Sel(condition, a.high, b.high));
+            return true;
+        }
+        default: break;
+        }
+        const Id a = Operand(a_n, in), b = Operand(b_n, in);
+        Id r;
+        switch (op) {
+        case kSAddU32: r = Add(a, b); SetScc(Cmp(spv::OpULessThan, r, a)); break;
+        case kSSubU32: r = Sub(a, b); SetScc(Cmp(spv::OpUGreaterThan, b, a)); break;
+        case kSAddI32:
+            r = Add(a, b);
+            SetScc(NotZero(Shr(And(Not(Xor(a, b)), Xor(a, r)), Cu(31))));
+            break;
+        case kSSubI32:
+            r = Sub(a, b);
+            SetScc(NotZero(Shr(And(Xor(a, b), Xor(a, r)), Cu(31))));
+            break;
+        case kSMinI32: r = Sel(Cmp(spv::OpSLessThan, a, b), a, b); SetScc(Cmp(spv::OpIEqual, r, a)); break;
+        case kSMinU32: r = Sel(Cmp(spv::OpULessThan, a, b), a, b); SetScc(Cmp(spv::OpIEqual, r, a)); break;
+        case kSMaxI32: r = Sel(Cmp(spv::OpSGreaterThan, a, b), a, b); SetScc(Cmp(spv::OpIEqual, r, a)); break;
+        case kSMaxU32: r = Sel(Cmp(spv::OpUGreaterThan, a, b), a, b); SetScc(Cmp(spv::OpIEqual, r, a)); break;
+        case kSCselectB32: r = Sel(Scc(), a, b); break;
+        case kSAndB32: r = And(a, b); SetScc(NotZero(r)); break;
+        case kSOrB32: r = Or(a, b); SetScc(NotZero(r)); break;
+        case kSXorB32: r = Xor(a, b); SetScc(NotZero(r)); break;
+        case kSAndn2B32: r = And(a, Not(b)); SetScc(NotZero(r)); break;
+        case kSOrn2B32: r = Or(a, Not(b)); SetScc(NotZero(r)); break;
+        case kSLshlB32: r = Shl(a, And(b, Cu(31))); SetScc(NotZero(r)); break;
+        case kSLshrB32: r = Shr(a, And(b, Cu(31))); SetScc(NotZero(r)); break;
+        case kSAshrI32: r = Sar(a, And(b, Cu(31))); SetScc(NotZero(r)); break;
+        case kSBfmB32: r = Shl(Sub(Shl(Cu(1), And(a, Cu(31))), Cu(1)), And(b, Cu(31))); break;
+        case kSMulI32: r = Mul(a, b); break;
+        case kSBfeU32: {
+            const Id offset = And(b, Cu(31)), width = And(Shr(b, Cu(16)), Cu(0x7F));
+            const Id mask = Sel(Cmp(spv::OpUGreaterThanEqual, width, Cu(32)), Cu(0xFFFFFFFFu),
+                                Sub(Shl(Cu(1), And(width, Cu(31))), Cu(1)));
+            r = Sel(Cmp(spv::OpIEqual, width, Cu(0)), Cu(0), And(Shr(a, offset), mask));
+            SetScc(NotZero(r));
+            break;
+        }
+        default: return false;
+        }
+        SetS(d, r);
+        return true;
+    }
+
+    bool EmitSop1(const Inst& in) {
+        using namespace Sop1;
+        const u32 op = (in.w0 >> 8) & 0xFF, d = (in.w0 >> 16) & 0x7F, a_n = in.w0 & 0xFF;
+        const u64 next = in.address + 4ull * in.words;
+        switch (op) {
+        case kSMovB32: SetS(d, Operand(a_n, in)); return true;
+        case kSMovB64: {
+            const Pair a = Operand64(a_n, in);
+            SetPair(d, a.low, a.high);
+            return true;
+        }
+        case kSCmovB32: SetS(d, Sel(Scc(), Operand(a_n, in), S(d))); return true;
+        case kSNotB32: {
+            const Id r = Not(Operand(a_n, in));
+            SetS(d, r);
+            SetScc(NotZero(S(d)));
+            return true;
+        }
+        case kSNotB64:
+        case kSWqmB64: {
+            Pair a = Operand64(a_n, in);
+            if (op == kSNotB64) {
+                a = {Not(a.low), Not(a.high)};
+            }
+            SetPair(d, a.low, a.high);
+            SetScc(NotZero(Or(S(d), S(d + 1))));
+            return true;
+        }
+        case kSSwappcB64:
+        case kSGetpcB64:
+            SetPair(d, Cu(static_cast<u32>(next)), Cu(static_cast<u32>(next >> 32)));
+            return true;
+        case kSSetpcB64: return true;
+        case kSAndSaveexecB64:
+        case kSOrSaveexecB64:
+        case kSXorSaveexecB64:
+        case kSAndn2SaveexecB64:
+        case kSOrn2SaveexecB64:
+        case kSNandSaveexecB64:
+        case kSNorSaveexecB64:
+        case kSXnorSaveexecB64: {
+            const Id exec = S(kExec);
+            const Id a = Operand64(a_n, in).low;
+            SetPair(d, exec, S(kExec + 1));
+            const Id r = op == kSAndSaveexecB64     ? And(a, exec)
+                         : op == kSOrSaveexecB64    ? Or(a, exec)
+                         : op == kSXorSaveexecB64   ? Xor(a, exec)
+                         : op == kSAndn2SaveexecB64 ? And(a, Not(exec))
+                         : op == kSOrn2SaveexecB64  ? Or(a, Not(exec))
+                         : op == kSNandSaveexecB64  ? Not(And(a, exec))
+                         : op == kSNorSaveexecB64   ? Not(Or(a, exec))
+                                                    : Not(Xor(a, exec));
+            const Id lane = And(r, Cu(1));
+            SetPair(kExec, lane, Cu(0));
+            SetScc(NotZero(lane));
+            return true;
+        }
+        default: return false;
+        }
+    }
+
+    bool EmitSopc(const Inst& in) {
+        using namespace Sopc;
+        const u32 op = (in.w0 >> 16) & 0x7F;
+        const Id a = Operand(in.w0 & 0xFF, in), b = Operand((in.w0 >> 8) & 0xFF, in);
+        switch (op) {
+        case kSCmpEqI32:
+        case kSCmpEqU32: SetScc(Cmp(spv::OpIEqual, a, b)); return true;
+        case kSCmpLgI32:
+        case kSCmpLgU32: SetScc(Cmp(spv::OpINotEqual, a, b)); return true;
+        case kSCmpGtI32: SetScc(Cmp(spv::OpSGreaterThan, a, b)); return true;
+        case kSCmpGeI32: SetScc(Cmp(spv::OpSGreaterThanEqual, a, b)); return true;
+        case kSCmpLtI32: SetScc(Cmp(spv::OpSLessThan, a, b)); return true;
+        case kSCmpLeI32: SetScc(Cmp(spv::OpSLessThanEqual, a, b)); return true;
+        case kSCmpGtU32: SetScc(Cmp(spv::OpUGreaterThan, a, b)); return true;
+        case kSCmpGeU32: SetScc(Cmp(spv::OpUGreaterThanEqual, a, b)); return true;
+        case kSCmpLtU32: SetScc(Cmp(spv::OpULessThan, a, b)); return true;
+        case kSCmpLeU32: SetScc(Cmp(spv::OpULessThanEqual, a, b)); return true;
+        case kSBitcmp0B32:
+            SetScc(Cmp(spv::OpIEqual, And(Shr(a, And(b, Cu(31))), Cu(1)), Cu(0)));
+            return true;
+        case kSBitcmp1B32: SetScc(NotZero(And(Shr(a, And(b, Cu(31))), Cu(1)))); return true;
+        default: return false;
+        }
+    }
+
+    bool EmitSopk(const Inst& in) {
+        using namespace Sopk;
+        const u32 op = (in.w0 >> 23) & 0x1F, d = (in.w0 >> 16) & 0x7F;
+        const s32 imm = static_cast<s16>(in.w0 & 0xFFFF);
+        const Id simm = Cu(static_cast<u32>(imm)), uimm = Cu(in.w0 & 0xFFFF);
+        switch (op) {
+        case kSMovkI32: SetS(d, simm); return true;
+        case kSCmovkI32: SetS(d, Sel(Scc(), simm, S(d))); return true;
+        case kSCmpkEqI32: SetScc(Cmp(spv::OpIEqual, S(d), simm)); return true;
+        case kSCmpkLgI32: SetScc(Cmp(spv::OpINotEqual, S(d), simm)); return true;
+        case kSCmpkGtI32: SetScc(Cmp(spv::OpSGreaterThan, S(d), simm)); return true;
+        case kSCmpkGeI32: SetScc(Cmp(spv::OpSGreaterThanEqual, S(d), simm)); return true;
+        case kSCmpkLtI32: SetScc(Cmp(spv::OpSLessThan, S(d), simm)); return true;
+        case kSCmpkLeI32: SetScc(Cmp(spv::OpSLessThanEqual, S(d), simm)); return true;
+        case kSCmpkEqU32: SetScc(Cmp(spv::OpIEqual, S(d), uimm)); return true;
+        case kSCmpkLgU32: SetScc(Cmp(spv::OpINotEqual, S(d), uimm)); return true;
+        case kSCmpkGtU32: SetScc(Cmp(spv::OpUGreaterThan, S(d), uimm)); return true;
+        case kSCmpkGeU32: SetScc(Cmp(spv::OpUGreaterThanEqual, S(d), uimm)); return true;
+        case kSCmpkLtU32: SetScc(Cmp(spv::OpULessThan, S(d), uimm)); return true;
+        case kSCmpkLeU32: SetScc(Cmp(spv::OpULessThanEqual, S(d), uimm)); return true;
+        case kSAddkI32: SetS(d, Add(S(d), simm)); return true;
+        case kSMulkI32: SetS(d, Mul(S(d), simm)); return true;
+        default: return false;
+        }
+    }
+
+    bool EmitSmrd(const Inst& in) {
+        using namespace Smrd;
+        const u32 w = in.w0;
+        const u32 op = (w >> 22) & 0x1F, d = (w >> 15) & 0x7F, base_reg = ((w >> 9) & 0x3F) * 2;
+        const bool immediate = ((w >> 8) & 1) != 0;
+        const u32 offset = w & 0xFF;
+        u32 count;
+        bool through_descriptor;
+        switch (op) {
+        case kSLoadDword: count = 1; through_descriptor = false; break;
+        case kSLoadDwordx2: count = 2; through_descriptor = false; break;
+        case kSLoadDwordx4: count = 4; through_descriptor = false; break;
+        case kSLoadDwordx8: count = 8; through_descriptor = false; break;
+        case kSLoadDwordx16: count = 16; through_descriptor = false; break;
+        case kSBufferLoadDword: count = 1; through_descriptor = true; break;
+        case kSBufferLoadDwordx2: count = 2; through_descriptor = true; break;
+        case kSBufferLoadDwordx4: count = 4; through_descriptor = true; break;
+        case kSBufferLoadDwordx8: count = 8; through_descriptor = true; break;
+        case kSBufferLoadDwordx16: count = 16; through_descriptor = true; break;
+        default: return false;
+        }
+        // Both kinds start at the address in the register's low word: a plain pointer, or the
+        // first word of a buffer descriptor.
+        Id address = S(base_reg);
+        if (!through_descriptor) {
+            address = And(address, Cu(0xFFFFFFFCu));
+        }
+        address = Add(address, immediate ? Cu(4 * offset) : And(S(offset), Cu(0xFFFFFFFCu)));
+        const Id index = Shr(Relative(address), Cu(2));
+        Id values[16];
+        for (u32 i = 0; i < count; ++i) {
+            values[i] = Memory(Add(index, Cu(i)));
+        }
+        for (u32 i = 0; i < count; ++i) {
+            SetS(d + i, values[i]);
+        }
+        return true;
+    }
+
+    bool EmitBufferLoad(const Inst& in) {
+        const bool typed = in.format == Format::Mtbuf;
+        const u32 w0 = in.w0, w1 = in.w1;
+        const u32 op = typed ? (w0 >> 16) & 7 : (w0 >> 18) & 0x7F;
+        const u32 vaddr = w1 & 0xFF, vdata = (w1 >> 8) & 0xFF, desc_reg = ((w1 >> 16) & 0x1F) * 4;
+        const bool index_enable = ((w0 >> 13) & 1) != 0, offset_enable = ((w0 >> 12) & 1) != 0;
+        const Id d1 = S(desc_reg + 1), d3 = S(desc_reg + 3);
+        Id address = Add(S(desc_reg), Cu(w0 & 0xFFF));
+        const u32 scalar_offset = w1 >> 24;
+        if (scalar_offset != 128) { // 128 is the constant zero
+            address = Add(address, Operand(scalar_offset, in));
+        }
+        if (offset_enable) {
+            address = Add(address, V(vaddr + (index_enable ? 1 : 0)));
+        }
+        if (index_enable) {
+            address = Add(address, Mul(And(Shr(d1, Cu(16)), Cu(0x3FFF)), V(vaddr)));
+        }
+        const Id offset = Relative(address);
+        const auto word_at = [&](u32 n) {
+            return m.Op(spv::OpFunctionCall, t_uint_, {read_word_, Add(offset, Cu(4 * n))});
+        };
+
+        u32 formatted = 0, raw_words = 0;
+        if (typed) {
+            if (op > Mtbuf::kTbufferLoadFormatXyzw) {
+                return false;
+            }
+            formatted = op + 1;
+        } else if (op <= Mubuf::kBufferLoadFormatXyzw) {
+            formatted = op + 1;
+        } else if (op == Mubuf::kBufferLoadDword) {
+            raw_words = 1;
+        } else if (op == Mubuf::kBufferLoadDwordx2) {
+            raw_words = 2;
+        } else if (op == Mubuf::kBufferLoadDwordx3) {
+            raw_words = 3;
+        } else if (op == Mubuf::kBufferLoadDwordx4) {
+            raw_words = 4;
+        } else if (op == Mubuf::kBufferLoadUbyte) {
+            SetV(vdata, And(word_at(0), Cu(0xFF)));
+            return true;
+        } else if (op == Mubuf::kBufferLoadSbyte) {
+            SetV(vdata, Sar(Shl(word_at(0), Cu(24)), Cu(24)));
+            return true;
+        } else if (op == Mubuf::kBufferLoadUshort) {
+            SetV(vdata, And(word_at(0), Cu(0xFFFF)));
+            return true;
+        } else if (op == Mubuf::kBufferLoadSshort) {
+            SetV(vdata, Sar(Shl(word_at(0), Cu(16)), Cu(16)));
+            return true;
+        } else {
+            return false;
+        }
+
+        Id values[4];
+        if (raw_words != 0) {
+            for (u32 i = 0; i < raw_words; ++i) {
+                values[i] = word_at(i);
+            }
+            for (u32 i = 0; i < raw_words; ++i) {
+                SetV(vdata + i, values[i]);
+            }
+            return true;
+        }
+        const Id data_format = typed ? Cu((w0 >> 19) & 0xF) : And(Shr(d3, Cu(15)), Cu(0xF));
+        const Id number_format = typed ? Cu((w0 >> 23) & 7) : And(Shr(d3, Cu(12)), Cu(7));
+        const Id element = m.Op(spv::OpFunctionCall, t_uvec4_,
+                                {load_element_, offset, data_format, number_format});
+        const Id integer = BoolOr(Cmp(spv::OpIEqual, number_format, Cu(4)),
+                                  Cmp(spv::OpIEqual, number_format, Cu(5)));
+        const Id one = Sel(integer, Cu(1), Cu(std::bit_cast<u32>(1.0f)));
+        for (u32 i = 0; i < formatted; ++i) {
+            const Id select = And(Shr(d3, Cu(3 * i)), Cu(7));
+            const Id component = m.Op(spv::OpVectorExtractDynamic, t_uint_,
+                                      {element, And(Sub(select, Cu(4)), Cu(3))});
+            values[i] = Sel(Cmp(spv::OpUGreaterThanEqual, select, Cu(4)), component,
+                            Sel(Cmp(spv::OpIEqual, select, Cu(1)), one, Cu(0)));
+        }
+        for (u32 i = 0; i < formatted; ++i) {
+            SetV(vdata + i, values[i]);
+        }
+        return true;
+    }
+
+    bool EmitExport(const Inst& in) {
+        const u32 target = (in.w0 >> 4) & 0x3F, enable = in.w0 & 0xF;
+        Id* slot = nullptr;
+        if (target == kExportPosition0) {
+            slot = position_;
+        } else if (target >= kExportParameter0 && target < kExportParameter0 + 32) {
+            const u32 n = target - kExportParameter0;
+            if ((parameters_ & (1u << n)) == 0) {
+                parameters_ |= 1u << n;
+                for (u32 i = 0; i < 4; ++i) {
+                    parameter_[n][i] = m.Local(t_uint_, Cu(0));
+                }
+            }
+            slot = parameter_[n];
+        } else {
+            return true; // the other position slots (point size, clip distances): not used yet
+        }
+        if (((in.w0 >> 10) & 1) != 0) {
+            return false; // packed 16-bit exports: a pixel program's way of writing colours
+        }
+        for (u32 i = 0; i < 4; ++i) {
+            if (((enable >> i) & 1) == 0) {
+                continue;
+            }
+            Id value = V((in.w1 >> (8 * i)) & 0xFF);
+            if (exec_dynamic_) {
+                value = Sel(Active(), value, m.Load(t_uint_, slot[i]));
+            }
+            m.Store(slot[i], value);
+        }
+        return true;
+    }
+
+    void EmitInst(const Inst& in) {
+        const u32 w = in.w0;
+        bool known = true;
+        switch (in.format) {
+        case Format::Sopc: known = EmitSopc(in); break;
+        case Format::Sop1: known = EmitSop1(in); break;
+        case Format::Sopk: known = EmitSopk(in); break;
+        case Format::Sop2: known = EmitSop2(in); break;
+        case Format::Smrd: known = EmitSmrd(in); break;
+        case Format::Vop3: known = EmitVop3(in); break;
+        case Format::Mubuf:
+        case Format::Mtbuf: known = EmitBufferLoad(in); break;
+        case Format::Exp: known = EmitExport(in); break;
+        case Format::Mimg: { // a texture read; no textures here yet
+            reads_textures_ = true;
+            const u32 vdata = (in.w1 >> 8) & 0xFF;
+            for (u32 i = 0, n = 0; i < 4; ++i) {
+                if ((w >> (8 + i)) & 1) {
+                    SetV(vdata + n++, Cu(0));
+                }
+            }
+            break;
+        }
+        case Format::Vop1:
+            known = EmitVop1((w >> 9) & 0xFF, (w >> 17) & 0xFF, Operand(w & 0x1FF, in));
+            break;
+        case Format::Vopc:
+            known = EmitCompare((w >> 17) & 0xFF, Operand(w & 0x1FF, in), V((w >> 9) & 0xFF), kVcc);
+            break;
+        case Format::Vop2:
+            known = EmitVop2((w >> 25) & 0x3F, (w >> 17) & 0xFF, Operand(w & 0x1FF, in),
+                             V((w >> 9) & 0xFF), in);
+            break;
+        default: known = false; break;
+        }
+        if (!known) {
+            Fail("instruction not translated", in);
+        }
+    }
+
+    void EmitBlock(const Block& block) {
+        for (const Inst& in : block.insts) {
+            EmitInst(in);
+        }
+    }
+
+    Id BranchCondition(u32 op) {
+        switch (op) {
+        case Sopp::kSCbranchScc0: return BoolNot(Scc());
+        case Sopp::kSCbranchScc1: return Scc();
+        case Sopp::kSCbranchVccz: return PairIsZero(kVcc);
+        case Sopp::kSCbranchVccnz: return BoolNot(PairIsZero(kVcc));
+        case Sopp::kSCbranchExecz: return PairIsZero(kExec);
+        default: return BoolNot(PairIsZero(kExec));
+        }
+    }
+
+    // The blocks as the cases of a switch inside a loop; `next` says which one runs.
+    void EmitDispatch() {
+        std::map<u64, u32> index_of;
+        for (size_t i = 0; i < p_.blocks.size(); ++i) {
+            index_of[p_.blocks[i].address] = static_cast<u32>(i);
+        }
+        const Id next = m.Local(t_uint_, Cu(static_cast<u32>(p_.entry)));
+        const Id head = m.NewId(), dispatch = m.NewId(), resume = m.NewId(), exit = m.NewId();
+        const Id after_switch = m.NewId(), stray = m.NewId();
+        std::vector<Id> labels(p_.blocks.size());
+        for (Id& label : labels) {
+            label = m.NewId();
+        }
+        m.Do(spv::OpBranch, {head});
+        m.Label(head);
+        m.Do(spv::OpLoopMerge, {exit, resume, 0});
+        m.Do(spv::OpBranch, {dispatch});
+        m.Label(dispatch);
+        std::vector<u32> cases = {m.Load(t_uint_, next), stray};
+        for (size_t i = 0; i < labels.size(); ++i) {
+            cases.push_back(static_cast<u32>(i));
+            cases.push_back(labels[i]);
+        }
+        m.Do(spv::OpSelectionMerge, {after_switch, 0});
+        m.Do(spv::OpSwitch, cases);
+        for (size_t i = 0; i < p_.blocks.size(); ++i) {
+            const Block& block = p_.blocks[i];
+            m.Label(labels[i]);
+            EmitBlock(block);
+            if (block.end == Block::End::Stop) {
+                m.Do(spv::OpBranch, {exit});
+                continue;
+            }
+            const auto target = index_of.find(block.target);
+            const auto otherwise = index_of.find(block.otherwise);
+            if (target == index_of.end() ||
+                (block.end == Block::End::Branch && otherwise == index_of.end())) {
+                if (error_.empty()) {
+                    error_ = "a branch leaves the program";
+                }
+                m.Do(spv::OpBranch, {exit});
+                continue;
+            }
+            if (block.end == Block::End::Jump) {
+                m.Store(next, Cu(target->second));
+            } else {
+                m.Store(next, Sel(BranchCondition(block.condition), Cu(target->second),
+                                  Cu(otherwise->second)));
+            }
+            m.Do(spv::OpBranch, {after_switch});
+        }
+        m.Label(stray);
+        m.Do(spv::OpBranch, {exit});
+        m.Label(after_switch);
+        m.Do(spv::OpBranch, {resume});
+        m.Label(resume);
+        m.Do(spv::OpBranch, {head});
+        m.Label(exit);
+    }
+
+    void WriteOutputs() {
+        const auto compose = [&](const Id* slot) {
+            Id parts[4];
+            for (u32 i = 0; i < 4; ++i) {
+                parts[i] = AsF(m.Load(t_uint_, slot[i]));
+            }
+            return m.Op(spv::OpCompositeConstruct, t_vec4_, {parts[0], parts[1], parts[2], parts[3]});
+        };
+        m.Store(position_out_, compose(position_));
+        for (u32 n = 0; n < 32; ++n) {
+            if ((parameters_ & (1u << n)) != 0) {
+                const Id out = m.Global(t_vec4_, spv::StorageClassOutput);
+                m.Decorate(out, spv::DecorationLocation, {n});
+                m.Store(out, compose(parameter_[n]));
+            }
+        }
+    }
+
+    // What the registers hold when the program starts.
+    void WritePrologue() {
+        m.SelectPrologue(true);
+        for (u32 n = 0; n < 16; ++n) {
+            if (scalar_[n] != 0) {
+                const Id pointer =
+                    m.Op(spv::OpAccessChain, constant_pointer_, {constants_, Cu(0), Cu(n)});
+                m.Store(scalar_[n], m.Load(t_uint_, pointer));
+            }
+        }
+        if (scalar_[kExec] != 0) {
+            m.Store(scalar_[kExec], Cu(1));
+        }
+        if (vector_[0] != 0) {
+            const Id index = m.Global(t_int_, spv::StorageClassInput);
+            m.Decorate(index, spv::DecorationBuiltIn, {spv::BuiltInVertexIndex});
+            m.Store(vector_[0], AsU(m.Load(t_int_, index)));
+        }
+        if (vector_[1] != 0 || vector_[2] != 0 || vector_[3] != 0) {
+            const Id index = m.Global(t_int_, spv::StorageClassInput);
+            m.Decorate(index, spv::DecorationBuiltIn, {spv::BuiltInInstanceIndex});
+            const Id instance = AsU(m.Load(t_int_, index));
+            for (u32 n = 1; n <= 3; ++n) {
+                if (vector_[n] != 0) {
+                    m.Store(vector_[n], instance);
+                }
+            }
+        }
+        m.SelectPrologue(false);
+    }
+
+    const Program& p_;
+    const bool capture_;
+    Spirv::Module m;
+    Id t_void_ = 0, t_bool_ = 0, t_uint_ = 0, t_int_ = 0, t_float_ = 0, t_vec4_ = 0, t_uvec4_ = 0;
+    Id memory_ = 0, memory_word_pointer_ = 0, constants_ = 0, constant_pointer_ = 0;
+    Id position_out_ = 0, read_word_ = 0, load_element_ = 0, mul_extended_type_ = 0;
+    Id scalar_[128] = {}, vector_[256] = {}, scc_ = 0;
+    Id position_[4] = {}, parameter_[32][4] = {};
+    u32 parameters_ = 0;
+    bool exec_dynamic_ = false;
+    bool reads_textures_ = false;
+    std::string error_;
+};
+
+} // namespace
+
+Translation TranslateVertexProgram(u64 program, const u32 user_data[16], bool capture_position) {
+    Translation out;
+    Program discovered;
+    if (!Discover(program, user_data, &discovered)) {
+        out.error = discovered.error;
+        return out;
+    }
+    out.call_register = discovered.call_register;
+    out.call_target = discovered.call_target;
+    out.instructions = discovered.instructions;
+    out.blocks = static_cast<u32>(discovered.blocks.size());
+    Emitter emitter(discovered, capture_position);
+    out.ok = emitter.Run(&out);
+    return out;
+}
+
+} // namespace Gcn

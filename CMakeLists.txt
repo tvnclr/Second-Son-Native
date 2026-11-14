@@ -20,7 +20,11 @@ target_include_directories(ssn PRIVATE "${CMAKE_SOURCE_DIR}/src")
 if(NOT EXISTS "${CMAKE_SOURCE_DIR}/third_party/Vulkan-Headers/include/vulkan/vulkan_core.h")
     message(FATAL_ERROR "Vulkan headers missing: run tools/fetch-deps.ps1 first.")
 endif()
-target_include_directories(ssn SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/Vulkan-Headers/include")
+if(NOT EXISTS "${CMAKE_SOURCE_DIR}/third_party/SPIRV-Headers/include/spirv/unified1/spirv.hpp")
+    message(FATAL_ERROR "SPIR-V headers missing: run tools/fetch-deps.ps1 first.")
+endif()
+target_include_directories(ssn SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/Vulkan-Headers/include"
+                                              "${CMAKE_SOURCE_DIR}/third_party/SPIRV-Headers/include")
 target_compile_definitions(ssn PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 target_compile_options(ssn PRIVATE /W3 /EHsc /Zi /utf-8)
 # /HIGHENTROPYVA:NO keeps Windows' own heaps and stacks in the low 4 GB, so the fixed guest ranges

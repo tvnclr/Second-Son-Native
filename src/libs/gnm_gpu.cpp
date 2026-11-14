@@ -10,6 +10,7 @@
 #include "base/log.h"
 #include "core/runtime.h"
 #include "gpu/geometry_view.h"
+#include "gpu/renderer.h"
 #include "kernel/equeue.h"
 #include "libs/gnm_census.h"
 #include "libs/gnm_pm4.h"
@@ -118,6 +119,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
     State& state = GetState();
     const bool census = Census::Enabled();
     const bool geometry = !stream.compute && GeometryView::Enabled();
+    const bool render = !stream.compute && Renderer::Enabled();
     u32 i = 0;
     while (i < count) {
         const u32 header = words[i];
@@ -144,6 +146,9 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
         if (geometry) {
             GeometryView::OnPacket(header, body, body_words);
         }
+        if (render) {
+            Renderer::OnPacket(header, body, body_words);
+        }
         switch (op) {
         case Pm4::kOpNop:
             if (body_words >= 1 && body[0] == Pm4::kMarkFlipPatched) {
@@ -154,6 +159,9 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 }
                 if (geometry) {
                     GeometryView::OnFlip();
+                }
+                if (render) {
+                    Renderer::OnFlip();
                 }
             }
             break;
@@ -338,6 +346,9 @@ void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_w
     }
     if (draw_words != nullptr && draw_count != 0) {
         Run(stream, draw_words, draw_count, 0);
+    }
+    if (Renderer::Enabled()) {
+        Renderer::OnSubmitEnd();
     }
 }
 

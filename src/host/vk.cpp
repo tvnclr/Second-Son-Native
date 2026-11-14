@@ -9,6 +9,8 @@ namespace Vk {
 SSN_VK_GLOBAL_FUNCTIONS(SSN_VK_DEFINE)
 SSN_VK_INSTANCE_FUNCTIONS(SSN_VK_DEFINE)
 SSN_VK_DEVICE_FUNCTIONS(SSN_VK_DEFINE)
+SSN_VK_INSTANCE_OPTIONAL_FUNCTIONS(SSN_VK_DEFINE)
+SSN_VK_DEVICE_OPTIONAL_FUNCTIONS(SSN_VK_DEFINE)
 #undef SSN_VK_DEFINE
 
 namespace {
@@ -58,6 +60,9 @@ bool LoadInstance(VkInstance instance, std::string* error) {
     }
     SSN_VK_INSTANCE_FUNCTIONS(SSN_VK_LOAD)
 #undef SSN_VK_LOAD
+#define SSN_VK_LOAD(name) name = reinterpret_cast<PFN_##name>(g_get_instance_proc(instance, #name));
+    SSN_VK_INSTANCE_OPTIONAL_FUNCTIONS(SSN_VK_LOAD)
+#undef SSN_VK_LOAD
     return true;
 }
 
@@ -69,6 +74,9 @@ bool LoadDevice(VkDevice device, std::string* error) {
         return false;                                                                              \
     }
     SSN_VK_DEVICE_FUNCTIONS(SSN_VK_LOAD)
+#undef SSN_VK_LOAD
+#define SSN_VK_LOAD(name) name = reinterpret_cast<PFN_##name>(vkGetDeviceProcAddr(device, #name));
+    SSN_VK_DEVICE_OPTIONAL_FUNCTIONS(SSN_VK_LOAD)
 #undef SSN_VK_LOAD
     return true;
 }
