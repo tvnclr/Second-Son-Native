@@ -25,6 +25,7 @@
     X(vkEnumeratePhysicalDevices)                                                                  \
     X(vkGetPhysicalDeviceProperties)                                                               \
     X(vkGetPhysicalDeviceQueueFamilyProperties)                                                    \
+    X(vkGetPhysicalDeviceMemoryProperties)                                                         \
     X(vkGetPhysicalDeviceSurfaceSupportKHR)                                                        \
     X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR)                                                   \
     X(vkGetPhysicalDeviceSurfaceFormatsKHR)                                                        \
@@ -51,6 +52,12 @@
     X(vkResetFences)                                                                               \
     X(vkQueueSubmit)                                                                               \
     X(vkCmdPipelineBarrier)                                                                        \
+    X(vkCreateBuffer)                                                                              \
+    X(vkGetBufferMemoryRequirements)                                                               \
+    X(vkAllocateMemory)                                                                            \
+    X(vkBindBufferMemory)                                                                          \
+    X(vkMapMemory)                                                                                 \
+    X(vkCmdCopyBufferToImage)                                                                      \
     X(vkCmdBeginRendering)                                                                         \
     X(vkCmdEndRendering)
 

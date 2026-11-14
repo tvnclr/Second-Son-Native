@@ -201,6 +201,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.window) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"display") {
         return ParseU32(value, &s.display) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"geometry_view") {
+        return ParseU32(value, &s.geometry_view) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"geometry_save") {
+        return ParseU32(value, &s.geometry_save) ? SetResult::Ok : SetResult::BadValue;
     } else {
         return SetResult::UnknownKey;
     }

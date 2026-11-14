@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 #include "base/log.h"
@@ -15,8 +16,8 @@ namespace Host::Presenter {
 namespace {
 
 constexpr const char* kLog = "presenter";
-constexpr u32 kWindowWidth = 1280;
-constexpr u32 kWindowHeight = 720;
+constexpr u32 kWindowWidth = kPictureWidth;
+constexpr u32 kWindowHeight = kPictureHeight;
 constexpr u64 kFlipsPerColourTurn = 600; // the test colour goes round once every 10 s of game
 
 struct Context {
@@ -37,6 +38,12 @@ struct Context {
     VkSemaphore image_acquired = VK_NULL_HANDLE;
     VkSemaphore rendered = VK_NULL_HANDLE;
     VkFence frame_done = VK_NULL_HANDLE;
+    // A picture made on the CPU, waiting in memory the graphics card can copy from.
+    VkBuffer picture_buffer = VK_NULL_HANDLE;
+    u32* picture_pixels = nullptr;
+    SRWLOCK picture_lock = SRWLOCK_INIT;
+    bool have_picture = false;
+    bool started = false;
 };
 
 Context g_context;
@@ -202,7 +209,7 @@ bool CreateSwapchain(Context& c, std::string* error) {
     info.imageColorSpace = chosen.colorSpace;
     info.imageExtent = c.extent;
     info.imageArrayLayers = 1;
-    info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     info.preTransform = caps.currentTransform;
     info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -262,6 +269,50 @@ bool CreateFrameObjects(Context& c, std::string* error) {
     return true;
 }
 
+// Memory both sides can reach, for pictures made on the CPU.
+bool CreatePictureBuffer(Context& c, std::string* error) {
+    VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    info.size = 4ull * kPictureWidth * kPictureHeight;
+    info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkResult result = Vk::vkCreateBuffer(c.device, &info, nullptr, &c.picture_buffer);
+    if (result != VK_SUCCESS) {
+        return Fail(error, "vkCreateBuffer", result);
+    }
+    VkMemoryRequirements needs{};
+    Vk::vkGetBufferMemoryRequirements(c.device, c.picture_buffer, &needs);
+    VkPhysicalDeviceMemoryProperties memory{};
+    Vk::vkGetPhysicalDeviceMemoryProperties(c.physical, &memory);
+    const VkMemoryPropertyFlags wanted =
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    u32 type = memory.memoryTypeCount;
+    for (u32 i = 0; i < memory.memoryTypeCount; ++i) {
+        if (((needs.memoryTypeBits >> i) & 1) != 0 &&
+            (memory.memoryTypes[i].propertyFlags & wanted) == wanted) {
+            type = i;
+            break;
+        }
+    }
+    if (type == memory.memoryTypeCount) {
+        if (error != nullptr) {
+            *error = "the graphics card offers no memory the CPU can write";
+        }
+        return false;
+    }
+    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocate.allocationSize = needs.size;
+    allocate.memoryTypeIndex = type;
+    VkDeviceMemory block = VK_NULL_HANDLE;
+    void* mapped = nullptr;
+    if ((result = Vk::vkAllocateMemory(c.device, &allocate, nullptr, &block)) != VK_SUCCESS ||
+        (result = Vk::vkBindBufferMemory(c.device, c.picture_buffer, block, 0)) != VK_SUCCESS ||
+        (result = Vk::vkMapMemory(c.device, block, 0, VK_WHOLE_SIZE, 0, &mapped)) != VK_SUCCESS) {
+        return Fail(error, "memory for CPU pictures", result);
+    }
+    c.picture_pixels = static_cast<u32*>(mapped);
+    return true;
+}
+
 // A fully saturated colour for a position on the colour wheel (0..1).
 VkClearColorValue WheelColour(float turn) {
     const float two_pi = 6.2831853f;
@@ -304,29 +355,46 @@ bool PresentOne(Context& c, u64 flips) {
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Vk::vkBeginCommandBuffer(c.commands, &begin);
-    Barrier(c.commands, c.images[index], VK_IMAGE_LAYOUT_UNDEFINED,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-
-    VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    attachment.imageView = c.views[index];
-    attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    attachment.clearValue.color =
-        WheelColour(static_cast<float>(flips % kFlipsPerColourTurn) / kFlipsPerColourTurn);
-    VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    rendering.renderArea = VkRect2D{{0, 0}, c.extent};
-    rendering.layerCount = 1;
-    rendering.colorAttachmentCount = 1;
-    rendering.pColorAttachments = &attachment;
-    Vk::vkCmdBeginRendering(c.commands, &rendering);
-    Vk::vkCmdEndRendering(c.commands);
-
-    Barrier(c.commands, c.images[index], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0,
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+    AcquireSRWLockShared(&c.picture_lock);
+    const bool picture = c.have_picture && c.extent.width == kPictureWidth &&
+                         c.extent.height == kPictureHeight;
+    if (picture) {
+        // The CPU picture goes straight into the window's image.
+        Barrier(c.commands, c.images[index], VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkBufferImageCopy region{};
+        region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.imageExtent = VkExtent3D{c.extent.width, c.extent.height, 1};
+        Vk::vkCmdCopyBufferToImage(c.commands, c.picture_buffer, c.images[index],
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        Barrier(c.commands, c.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+    } else {
+        Barrier(c.commands, c.images[index], VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+        VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        attachment.imageView = c.views[index];
+        attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        attachment.clearValue.color =
+            WheelColour(static_cast<float>(flips % kFlipsPerColourTurn) / kFlipsPerColourTurn);
+        VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        rendering.renderArea = VkRect2D{{0, 0}, c.extent};
+        rendering.layerCount = 1;
+        rendering.colorAttachmentCount = 1;
+        rendering.pColorAttachments = &attachment;
+        Vk::vkCmdBeginRendering(c.commands, &rendering);
+        Vk::vkCmdEndRendering(c.commands);
+        Barrier(c.commands, c.images[index], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+    }
     Vk::vkEndCommandBuffer(c.commands);
 
     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -339,6 +407,11 @@ bool PresentOne(Context& c, u64 flips) {
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores = &c.rendered;
     result = Vk::vkQueueSubmit(c.queue, 1, &submit, c.frame_done);
+    if (result == VK_SUCCESS && picture) {
+        // The copy reads the picture's memory: let it finish before the next picture may land.
+        Vk::vkWaitForFences(c.device, 1, &c.frame_done, VK_TRUE, UINT64_MAX);
+    }
+    ReleaseSRWLockShared(&c.picture_lock);
     if (result != VK_SUCCESS) {
         LOG_ERROR(kLog, "vkQueueSubmit: %s; presenting stops", Vk::ResultName(result));
         return false;
@@ -379,7 +452,9 @@ DWORD WINAPI PresentThread(void*) {
         if (now - last_title_time >= 500 && flips != last_title_flips) {
             wchar_t title[160];
             std::swprintf(title, std::size(title),
-                          L"Second Son Native — tela de teste — quadro %llu do jogo", flips);
+                          L"Second Son Native \u2014 %ls \u2014 quadro %llu do jogo",
+                          c.have_picture ? L"geometria do jogo (sem texturas)" : L"tela de teste",
+                          flips);
             Window::SetTitle(title);
             last_title_time = now;
             last_title_flips = flips;
@@ -395,7 +470,8 @@ bool Start(std::string* error) {
         return false;
     }
     if (!CreateInstance(c, error) || !CreateSurface(c, error) || !PickDevice(c, error) ||
-        !CreateDevice(c, error) || !CreateSwapchain(c, error) || !CreateFrameObjects(c, error)) {
+        !CreateDevice(c, error) || !CreateSwapchain(c, error) || !CreateFrameObjects(c, error) ||
+        !CreatePictureBuffer(c, error)) {
         return false;
     }
     const HANDLE thread = CreateThread(nullptr, 0, &PresentThread, nullptr, 0, nullptr);
@@ -406,7 +482,19 @@ bool Start(std::string* error) {
         return false;
     }
     CloseHandle(thread);
+    c.started = true;
     return true;
+}
+
+void ShowPicture(const u32* pixels) {
+    Context& c = g_context;
+    if (!c.started || c.picture_pixels == nullptr || pixels == nullptr) {
+        return;
+    }
+    AcquireSRWLockExclusive(&c.picture_lock);
+    std::memcpy(c.picture_pixels, pixels, 4ull * kPictureWidth * kPictureHeight);
+    c.have_picture = true;
+    ReleaseSRWLockExclusive(&c.picture_lock);
 }
 
 } // namespace Host::Presenter

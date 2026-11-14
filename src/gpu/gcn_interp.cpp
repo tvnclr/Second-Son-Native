@@ -1,0 +1,977 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "gpu/gcn_interp.h"
+
+#include <bit>
+#include <cmath>
+#include <cstring>
+
+#include "gpu/gcn_opcodes.h"
+#include "kernel/memory.h"
+
+// Facts this file rests on (AMD's published instruction set for this GPU family, and the PS4's
+// conventions on top of it):
+//
+// * Instruction formats: see tools/gcndis.py, which lists them field by field.
+// * Operand numbers: 0..103 scalar registers, 106/107 VCC (the compare result mask), 124 M0,
+//   126/127 EXEC, 128..192 the integers 0..64, 193..208 the integers -1..-16, 240..247 the
+//   floats 0.5, -0.5, 1, -1, 2, -2, 4, -4, 251 "VCC is zero", 252 "EXEC is zero", 253 SCC,
+//   255 a 32-bit constant in the next word, 256..511 vector registers.
+// * A vertex program starts with the user-data registers in s0..s15, the vertex number in v0 and
+//   the instance number in v1..v3 (v1 and v2 are the instance number divided by the two step
+//   rates, which the game leaves at 1).
+// * A buffer descriptor is four words: address (44 bits), stride (bits 16..29 of the second
+//   word), element count, and in the fourth word what each of x, y, z, w receives (three bits
+//   each: 0 = zero, 1 = one, 4..7 = the element's first..fourth component), the number format
+//   (bits 12..14) and the data format (bits 15..18).
+// * s_swappc_b64 jumps to an address held in a register pair and leaves the return address
+//   there: that is how a program calls its vertex-fetch subroutine.
+namespace Gcn {
+namespace {
+
+constexpr u32 kStepLimit = 20000;
+constexpr u32 kVcc = 106;
+constexpr u32 kExec = 126;
+constexpr u32 kExportPosition0 = 12;
+
+float F(u32 bits) { return std::bit_cast<float>(bits); }
+u32 U(float value) { return std::bit_cast<u32>(value); }
+
+float HalfToFloat(u16 half) {
+    const u32 sign = (half >> 15) & 1;
+    const u32 exponent = (half >> 10) & 0x1F;
+    const u32 mantissa = half & 0x3FF;
+    u32 bits;
+    if (exponent == 0) {
+        if (mantissa == 0) {
+            bits = sign << 31;
+        } else {
+            // Subnormal: normalise it.
+            u32 m = mantissa;
+            s32 e = -1;
+            do {
+                ++e;
+                m <<= 1;
+            } while ((m & 0x400) == 0);
+            bits = (sign << 31) | (static_cast<u32>(112 - e) << 23) | ((m & 0x3FF) << 13);
+        }
+    } else if (exponent == 31) {
+        bits = (sign << 31) | 0x7F800000u | (mantissa << 13);
+    } else {
+        bits = (sign << 31) | ((exponent + 112) << 23) | (mantissa << 13);
+    }
+    return F(bits);
+}
+
+// Memory the game has mapped. The last mapping that answered is remembered: shaders read the
+// same few buffers over and over.
+bool Readable(u64 address, u64 size) {
+    thread_local u64 cached_begin = 0, cached_end = 0;
+    if (address >= cached_begin && address + size <= cached_end) {
+        return true;
+    }
+    Kernel::Memory::Mapping mapping;
+    if (!Kernel::Memory::Find(address, &mapping) || mapping.reserved_only ||
+        address + size > mapping.address + mapping.size) {
+        return false;
+    }
+    cached_begin = mapping.address;
+    cached_end = mapping.address + mapping.size;
+    return true;
+}
+
+struct BufferDescriptor {
+    u64 base;
+    u32 stride;
+    u32 count;
+    u32 select[4];
+    u32 number_format;
+    u32 data_format;
+};
+
+BufferDescriptor Describe(const u32* d) {
+    BufferDescriptor b;
+    b.base = d[0] | (static_cast<u64>(d[1] & 0xFFF) << 32);
+    b.stride = (d[1] >> 16) & 0x3FFF;
+    b.count = d[2];
+    for (u32 i = 0; i < 4; ++i) {
+        b.select[i] = (d[3] >> (3 * i)) & 7;
+    }
+    b.number_format = (d[3] >> 12) & 7;
+    b.data_format = (d[3] >> 15) & 0xF;
+    return b;
+}
+
+// One element of a buffer as four 32-bit values (float bit patterns unless the number format is
+// an integer one). False for a format that is not implemented.
+bool ReadElement(u64 address, u32 data_format, u32 number_format, u32 out[4]) {
+    static constexpr struct {
+        u8 components;
+        u8 bits;
+    } kLayout[16] = {{0, 0}, {1, 8},  {1, 16}, {2, 8},  {1, 32}, {2, 16}, {0, 0}, {0, 0},
+                     {0, 0}, {0, 0},  {4, 8},  {2, 32}, {4, 16}, {3, 32}, {4, 32}, {0, 0}};
+    out[0] = out[1] = out[2] = 0;
+    out[3] = (number_format == 4 || number_format == 5) ? 1 : U(1.0f);
+    const u8* p = reinterpret_cast<const u8*>(address);
+    if (data_format == 8 || data_format == 9) {
+        // 10_10_10_2 (x in the low bits) and 2_10_10_10 (w in the low bits).
+        u32 packed;
+        std::memcpy(&packed, p, 4);
+        u32 raw[4];
+        if (data_format == 8) {
+            raw[0] = packed & 0x3FF, raw[1] = (packed >> 10) & 0x3FF, raw[2] = (packed >> 20) & 0x3FF;
+            raw[3] = packed >> 30;
+        } else {
+            raw[3] = packed & 3, raw[2] = (packed >> 2) & 0x3FF, raw[1] = (packed >> 12) & 0x3FF;
+            raw[0] = packed >> 22;
+        }
+        for (u32 i = 0; i < 4; ++i) {
+            const u32 bits = i == 3 ? 2 : 10;
+            const u32 max = (1u << bits) - 1;
+            const s32 as_signed = static_cast<s32>(raw[i] << (32 - bits)) >> (32 - bits);
+            switch (number_format) {
+            case 0: out[i] = U(static_cast<float>(raw[i]) / static_cast<float>(max)); break;
+            case 1:
+            case 6: {
+                const float v = static_cast<float>(as_signed) / static_cast<float>(max >> 1);
+                out[i] = U(v < -1.0f ? -1.0f : v);
+                break;
+            }
+            case 2: out[i] = U(static_cast<float>(raw[i])); break;
+            case 3: out[i] = U(static_cast<float>(as_signed)); break;
+            case 4: out[i] = raw[i]; break;
+            case 5: out[i] = static_cast<u32>(as_signed); break;
+            default: return false;
+            }
+        }
+        return true;
+    }
+    const auto layout = kLayout[data_format & 0xF];
+    if (layout.components == 0) {
+        return false;
+    }
+    for (u32 i = 0; i < layout.components; ++i) {
+        u32 raw = 0;
+        std::memcpy(&raw, p + i * (layout.bits / 8), layout.bits / 8);
+        const u32 max = layout.bits == 32 ? 0xFFFFFFFFu : (1u << layout.bits) - 1;
+        const s32 as_signed = layout.bits == 32
+                                  ? static_cast<s32>(raw)
+                                  : static_cast<s32>(raw << (32 - layout.bits)) >> (32 - layout.bits);
+        switch (number_format) {
+        case 0: out[i] = U(static_cast<float>(static_cast<double>(raw) / max)); break;
+        case 1:
+        case 6: {
+            const float v = static_cast<float>(static_cast<double>(as_signed) / (max >> 1));
+            out[i] = U(v < -1.0f ? -1.0f : v);
+            break;
+        }
+        case 2: out[i] = U(static_cast<float>(raw)); break;
+        case 3: out[i] = U(static_cast<float>(as_signed)); break;
+        case 4: out[i] = raw; break;
+        case 5: out[i] = static_cast<u32>(as_signed); break;
+        case 7:
+            if (layout.bits == 32) {
+                out[i] = raw;
+            } else if (layout.bits == 16) {
+                out[i] = U(HalfToFloat(static_cast<u16>(raw)));
+            } else {
+                return false;
+            }
+            break;
+        default: return false;
+        }
+    }
+    return true;
+}
+
+struct Machine {
+    u32 s[128] = {};
+    u32 v[256] = {};
+    bool scc = false;
+    const u32* pc = nullptr;
+    const u32* start = nullptr;
+    float position[4] = {0, 0, 0, 1};
+    bool have_position = false;
+    RunStatus fault = RunStatus::Ok;
+
+    // The constant that follows the instruction, fetched once however many operands name it.
+    bool literal_read = false;
+    u32 literal = 0;
+    u32 Literal() {
+        if (!literal_read) {
+            literal = *pc++;
+            literal_read = true;
+        }
+        return literal;
+    }
+
+    bool Active() const { return (s[kExec] & 1) != 0; }
+    u64 Pair(u32 n) const { return s[n] | (static_cast<u64>(s[(n + 1) & 127]) << 32); }
+    void SetPair(u32 n, u64 value) {
+        s[n] = static_cast<u32>(value);
+        s[(n + 1) & 127] = static_cast<u32>(value >> 32);
+    }
+
+    u32 Scalar(u32 n) {
+        if (n <= 127) {
+            return s[n];
+        }
+        if (n <= 192) {
+            return n - 128;
+        }
+        if (n <= 208) {
+            return static_cast<u32>(-static_cast<s32>(n - 192));
+        }
+        switch (n) {
+        case 240: return U(0.5f);
+        case 241: return U(-0.5f);
+        case 242: return U(1.0f);
+        case 243: return U(-1.0f);
+        case 244: return U(2.0f);
+        case 245: return U(-2.0f);
+        case 246: return U(4.0f);
+        case 247: return U(-4.0f);
+        case 251: return Pair(kVcc) == 0;
+        case 252: return Pair(kExec) == 0;
+        case 253: return scc;
+        case 255: return Literal();
+        default: return 0;
+        }
+    }
+    u64 Scalar64(u32 n) {
+        if (n <= 127) {
+            return Pair(n);
+        }
+        if (n >= 193 && n <= 208) {
+            return static_cast<u64>(-static_cast<s64>(n - 192));
+        }
+        return Scalar(n);
+    }
+    u32 Operand(u32 n) { return n >= 256 ? v[n - 256] : Scalar(n); }
+    void SetV(u32 n, u32 value) {
+        if (Active()) {
+            v[n & 255] = value;
+        }
+    }
+    // Compare results: one bit per lane, and this wave has one lane.
+    void SetMask(u32 reg, bool bit) { SetPair(reg, bit && Active() ? 1 : 0); }
+    bool Mask(u32 reg) const { return (s[reg & 127] & 1) != 0; }
+};
+
+bool CompareFloat(u32 kind, float a, float b) {
+    switch (kind & 15) {
+    case 0: return false;
+    case 1: return a < b;
+    case 2: return a == b;
+    case 3: return a <= b;
+    case 4: return a > b;
+    case 5: return a < b || a > b;
+    case 6: return a >= b;
+    case 7: return !std::isnan(a) && !std::isnan(b);
+    case 8: return std::isnan(a) || std::isnan(b);
+    case 9: return !(a >= b);
+    case 10: return !(a < b || a > b);
+    case 11: return !(a > b);
+    case 12: return !(a <= b);
+    case 13: return !(a == b);
+    case 14: return !(a < b);
+    default: return true;
+    }
+}
+
+template <typename T>
+bool CompareInt(u32 kind, T a, T b) {
+    switch (kind & 7) {
+    case 0: return false;
+    case 1: return a < b;
+    case 2: return a == b;
+    case 3: return a <= b;
+    case 4: return a > b;
+    case 5: return a != b;
+    case 6: return a >= b;
+    default: return true;
+    }
+}
+
+// A compare instruction (VOPC numbering). `result_reg` is VCC for the short form.
+bool RunCompare(Machine& m, u32 op, u32 a, u32 b, u32 result_reg) {
+    bool bit;
+    bool also_exec;
+    if (op < 0x20 || (op >= 0x40 && op < 0x60)) { // f32, quiet and signalling
+        bit = CompareFloat(op, F(a), F(b));
+        also_exec = (op & 0x10) != 0;
+    } else if (op >= 0x80 && op < 0x88) {
+        bit = CompareInt<s32>(op, static_cast<s32>(a), static_cast<s32>(b));
+        also_exec = false;
+    } else if (op >= 0x90 && op < 0x98) {
+        bit = CompareInt<s32>(op, static_cast<s32>(a), static_cast<s32>(b));
+        also_exec = true;
+    } else if (op >= 0xC0 && op < 0xC8) {
+        bit = CompareInt<u32>(op, a, b);
+        also_exec = false;
+    } else if (op >= 0xD0 && op < 0xD8) {
+        bit = CompareInt<u32>(op, a, b);
+        also_exec = true;
+    } else {
+        return false;
+    }
+    m.SetMask(result_reg, bit);
+    if (also_exec) {
+        m.SetPair(kExec, bit && m.Active() ? 1 : 0);
+    }
+    return true;
+}
+
+// Two-operand vector instructions (VOP2 numbering); also reached from the three-operand form.
+bool RunVop2(Machine& m, u32 op, u32 d, u32 a, u32 b) {
+    using namespace Vop2;
+    const float fa = F(a), fb = F(b);
+    switch (op) {
+    case kVCndmaskB32: m.SetV(d, m.Mask(kVcc) ? b : a); return true;
+    case kVAddF32: m.SetV(d, U(fa + fb)); return true;
+    case kVSubF32: m.SetV(d, U(fa - fb)); return true;
+    case kVSubrevF32: m.SetV(d, U(fb - fa)); return true;
+    case kVMulF32:
+    case kVMulLegacyF32: m.SetV(d, U(fa * fb)); return true;
+    case kVMinF32:
+    case kVMinLegacyF32: m.SetV(d, U(std::fmin(fa, fb))); return true;
+    case kVMaxF32:
+    case kVMaxLegacyF32: m.SetV(d, U(std::fmax(fa, fb))); return true;
+    case kVMinI32: m.SetV(d, static_cast<s32>(a) < static_cast<s32>(b) ? a : b); return true;
+    case kVMaxI32: m.SetV(d, static_cast<s32>(a) > static_cast<s32>(b) ? a : b); return true;
+    case kVMinU32: m.SetV(d, a < b ? a : b); return true;
+    case kVMaxU32: m.SetV(d, a > b ? a : b); return true;
+    case kVLshrB32: m.SetV(d, a >> (b & 31)); return true;
+    case kVLshrrevB32: m.SetV(d, b >> (a & 31)); return true;
+    case kVAshrI32: m.SetV(d, static_cast<u32>(static_cast<s32>(a) >> (b & 31))); return true;
+    case kVAshrrevI32: m.SetV(d, static_cast<u32>(static_cast<s32>(b) >> (a & 31))); return true;
+    case kVLshlB32: m.SetV(d, a << (b & 31)); return true;
+    case kVLshlrevB32: m.SetV(d, b << (a & 31)); return true;
+    case kVAndB32: m.SetV(d, a & b); return true;
+    case kVOrB32: m.SetV(d, a | b); return true;
+    case kVXorB32: m.SetV(d, a ^ b); return true;
+    case kVBfmB32: m.SetV(d, ((1u << (a & 31)) - 1) << (b & 31)); return true;
+    case kVMacF32: m.SetV(d, U(fa * fb + F(m.v[d & 255]))); return true;
+    case kVMadmkF32: m.SetV(d, U(fa * F(m.Literal()) + fb)); return true;
+    case kVMadakF32: m.SetV(d, U(fa * fb + F(m.Literal()))); return true;
+    case kVAddI32: {
+        const u64 sum = static_cast<u64>(a) + b;
+        m.SetV(d, static_cast<u32>(sum));
+        m.SetMask(kVcc, (sum >> 32) != 0);
+        return true;
+    }
+    case kVSubI32:
+        m.SetV(d, a - b);
+        m.SetMask(kVcc, b > a);
+        return true;
+    case kVSubrevI32:
+        m.SetV(d, b - a);
+        m.SetMask(kVcc, a > b);
+        return true;
+    case kVAddcU32: {
+        const u64 sum = static_cast<u64>(a) + b + (m.Mask(kVcc) ? 1 : 0);
+        m.SetV(d, static_cast<u32>(sum));
+        m.SetMask(kVcc, (sum >> 32) != 0);
+        return true;
+    }
+    case kVMulI32I24: {
+        const s32 x = static_cast<s32>(a << 8) >> 8, y = static_cast<s32>(b << 8) >> 8;
+        m.SetV(d, static_cast<u32>(x * y));
+        return true;
+    }
+    default: return false;
+    }
+}
+
+// One-operand vector instructions (VOP1 numbering).
+bool RunVop1(Machine& m, u32 op, u32 d, u32 a) {
+    using namespace Vop1;
+    const float fa = F(a);
+    switch (op) {
+    case kVNop: return true;
+    case kVMovB32: m.SetV(d, a); return true;
+    case kVCvtF32I32: m.SetV(d, U(static_cast<float>(static_cast<s32>(a)))); return true;
+    case kVCvtF32U32: m.SetV(d, U(static_cast<float>(a))); return true;
+    case kVCvtU32F32:
+        m.SetV(d, std::isnan(fa) || fa <= 0.0f ? 0u
+                  : fa >= 4294967296.0f ? 0xFFFFFFFFu : static_cast<u32>(fa));
+        return true;
+    case kVCvtI32F32:
+        m.SetV(d, std::isnan(fa) ? 0u
+                  : fa >= 2147483648.0f ? 0x7FFFFFFFu
+                  : fa <= -2147483648.0f ? 0x80000000u : static_cast<u32>(static_cast<s32>(fa)));
+        return true;
+    case kVFractF32: m.SetV(d, U(fa - std::floor(fa))); return true;
+    case kVTruncF32: m.SetV(d, U(std::trunc(fa))); return true;
+    case kVCeilF32: m.SetV(d, U(std::ceil(fa))); return true;
+    case kVRndneF32: m.SetV(d, U(std::nearbyint(fa))); return true;
+    case kVFloorF32: m.SetV(d, U(std::floor(fa))); return true;
+    case kVExpF32: m.SetV(d, U(std::exp2(fa))); return true;
+    case kVLogF32:
+    case kVLogClampF32: m.SetV(d, U(std::log2(fa))); return true;
+    case kVRcpF32:
+    case kVRcpClampF32:
+    case kVRcpLegacyF32:
+    case kVRcpIflagF32: m.SetV(d, U(1.0f / fa)); return true;
+    case kVRsqF32:
+    case kVRsqClampF32:
+    case kVRsqLegacyF32: m.SetV(d, U(1.0f / std::sqrt(fa))); return true;
+    case kVSqrtF32: m.SetV(d, U(std::sqrt(fa))); return true;
+    case kVSinF32: m.SetV(d, U(std::sin(fa))); return true;
+    case kVCosF32: m.SetV(d, U(std::cos(fa))); return true;
+    case kVNotB32: m.SetV(d, ~a); return true;
+    default: return false;
+    }
+}
+
+float Modify(float value, bool absolute, bool negate) {
+    if (absolute) {
+        value = std::fabs(value);
+    }
+    return negate ? -value : value;
+}
+
+// The three-operand form (two words): its own instructions, plus the VOP2, VOP1 and compare
+// instructions with modifiers on the operands and on the result.
+bool RunVop3(Machine& m, u32 w0, u32 w1) {
+    using namespace Vop3;
+    const u32 op = (w0 >> 17) & 0x1FF;
+    const u32 d = w0 & 0xFF;
+    const u32 abs_bits = (w0 >> 8) & 7;
+    const bool clamp = ((w0 >> 11) & 1) != 0;
+    const u32 neg_bits = w1 >> 29;
+    const u32 omod = (w1 >> 27) & 3;
+    const u32 a_raw = m.Operand(w1 & 0x1FF);
+    const u32 b_raw = m.Operand((w1 >> 9) & 0x1FF);
+    const u32 c_raw = m.Operand((w1 >> 18) & 0x1FF);
+    // Modifiers are for floating-point operands; the integer instructions never set them.
+    const auto modified = [&](u32 raw, u32 index) {
+        const bool absolute = ((abs_bits >> index) & 1) != 0, negate = ((neg_bits >> index) & 1) != 0;
+        return absolute || negate ? U(Modify(F(raw), absolute, negate)) : raw;
+    };
+    const u32 a = modified(a_raw, 0), b = modified(b_raw, 1), c = modified(c_raw, 2);
+    const float fa = F(a), fb = F(b), fc = F(c);
+    const auto float_result = [&](float value) {
+        if (omod == 1) {
+            value *= 2.0f;
+        } else if (omod == 2) {
+            value *= 4.0f;
+        } else if (omod == 3) {
+            value *= 0.5f;
+        }
+        if (clamp) {
+            value = std::isnan(value) ? 0.0f : std::fmin(std::fmax(value, 0.0f), 1.0f);
+        }
+        m.SetV(d, U(value));
+    };
+
+    if (op < 256) { // compares: the result goes to the scalar register pair named by `d`
+        return RunCompare(m, op, a, b, d & 127);
+    }
+    if (op < 320) {
+        const u32 op2 = op - 256;
+        switch (op2) {
+        case Vop2::kVCndmaskB32: m.SetV(d, m.Mask((w1 >> 18) & 0x7F) ? b : a); return true;
+        case Vop2::kVAddF32: float_result(fa + fb); return true;
+        case Vop2::kVSubF32: float_result(fa - fb); return true;
+        case Vop2::kVSubrevF32: float_result(fb - fa); return true;
+        case Vop2::kVMulF32:
+        case Vop2::kVMulLegacyF32: float_result(fa * fb); return true;
+        case Vop2::kVMinF32: float_result(std::fmin(fa, fb)); return true;
+        case Vop2::kVMaxF32: float_result(std::fmax(fa, fb)); return true;
+        case Vop2::kVMacF32: float_result(fa * fb + F(m.v[d])); return true;
+        case Vop2::kVAddcU32: {
+            const u32 carry_reg = (w1 >> 18) & 0x7F;
+            const u64 sum = static_cast<u64>(a_raw) + b_raw + (m.Mask(carry_reg) ? 1 : 0);
+            m.SetV(d, static_cast<u32>(sum));
+            return true;
+        }
+        default: return RunVop2(m, op2, d, a, b);
+        }
+    }
+    if (op >= 384) {
+        const u32 op1 = op - 384;
+        switch (op1) {
+        case Vop1::kVRcpF32: float_result(1.0f / fa); return true;
+        case Vop1::kVRsqF32: float_result(1.0f / std::sqrt(fa)); return true;
+        case Vop1::kVSqrtF32: float_result(std::sqrt(fa)); return true;
+        case Vop1::kVLogF32: float_result(std::log2(fa)); return true;
+        case Vop1::kVExpF32: float_result(std::exp2(fa)); return true;
+        case Vop1::kVFractF32: float_result(fa - std::floor(fa)); return true;
+        case Vop1::kVFloorF32: float_result(std::floor(fa)); return true;
+        case Vop1::kVMovB32: m.SetV(d, a); return true;
+        default: return RunVop1(m, op1, d, a);
+        }
+    }
+    switch (op) {
+    case kVMadF32:
+    case kVMadLegacyF32:
+    case kVFmaF32: float_result(fa * fb + fc); return true;
+    case kVMin3F32: float_result(std::fmin(fa, std::fmin(fb, fc))); return true;
+    case kVMax3F32: float_result(std::fmax(fa, std::fmax(fb, fc))); return true;
+    case kVMed3F32: float_result(std::fmax(std::fmin(fa, fb), std::fmin(std::fmax(fa, fb), fc))); return true;
+    case kVSadU32: m.SetV(d, (a_raw > b_raw ? a_raw - b_raw : b_raw - a_raw) + c_raw); return true;
+    case kVBfeU32: {
+        const u32 offset = b_raw & 31, width = c_raw & 31;
+        m.SetV(d, width == 0 ? 0 : (a_raw >> offset) & ((1u << width) - 1));
+        return true;
+    }
+    case kVBfeI32: {
+        const u32 offset = b_raw & 31, width = c_raw & 31;
+        const u32 field = width == 0 ? 0 : (a_raw >> offset) & ((1u << width) - 1);
+        m.SetV(d, width == 0 ? 0 : static_cast<u32>(static_cast<s32>(field << (32 - width)) >> (32 - width)));
+        return true;
+    }
+    case kVBfiB32: m.SetV(d, (a_raw & b_raw) | (~a_raw & c_raw)); return true;
+    case kVMulLoU32:
+    case kVMulLoI32: m.SetV(d, a_raw * b_raw); return true;
+    case kVMulHiU32: m.SetV(d, static_cast<u32>((static_cast<u64>(a_raw) * b_raw) >> 32)); return true;
+    case kVMulHiI32:
+        m.SetV(d, static_cast<u32>((static_cast<s64>(static_cast<s32>(a_raw)) * static_cast<s32>(b_raw)) >> 32));
+        return true;
+    case kVMadI32I24: {
+        const s32 x = static_cast<s32>(a_raw << 8) >> 8, y = static_cast<s32>(b_raw << 8) >> 8;
+        m.SetV(d, static_cast<u32>(x * y) + c_raw);
+        return true;
+    }
+    case kVMadU32U24: m.SetV(d, (a_raw & 0xFFFFFF) * (b_raw & 0xFFFFFF) + c_raw); return true;
+    default: return false;
+    }
+}
+
+bool RunSop2(Machine& m, u32 op, u32 d, u32 a_n, u32 b_n) {
+    using namespace Sop2;
+    switch (op) {
+    case kSAndB64:
+    case kSOrB64:
+    case kSXorB64:
+    case kSAndn2B64:
+    case kSOrn2B64:
+    case kSNandB64:
+    case kSNorB64:
+    case kSXnorB64: {
+        const u64 a = m.Scalar64(a_n), b = m.Scalar64(b_n);
+        const u64 r = op == kSAndB64     ? a & b
+                      : op == kSOrB64    ? a | b
+                      : op == kSXorB64   ? a ^ b
+                      : op == kSAndn2B64 ? a & ~b
+                      : op == kSOrn2B64  ? a | ~b
+                      : op == kSNandB64  ? ~(a & b)
+                      : op == kSNorB64   ? ~(a | b)
+                                         : ~(a ^ b);
+        m.SetPair(d, r);
+        m.scc = r != 0;
+        return true;
+    }
+    case kSCselectB64: m.SetPair(d, m.scc ? m.Scalar64(a_n) : m.Scalar64(b_n)); return true;
+    case kSLshlB64: {
+        const u64 r = m.Scalar64(a_n) << (m.Scalar(b_n) & 63);
+        m.SetPair(d, r);
+        m.scc = r != 0;
+        return true;
+    }
+    case kSLshrB64: {
+        const u64 r = m.Scalar64(a_n) >> (m.Scalar(b_n) & 63);
+        m.SetPair(d, r);
+        m.scc = r != 0;
+        return true;
+    }
+    default: break;
+    }
+    const u32 a = m.Scalar(a_n), b = m.Scalar(b_n);
+    u32 r;
+    switch (op) {
+    case kSAddU32: r = a + b; m.scc = r < a; break;
+    case kSSubU32: r = a - b; m.scc = b > a; break;
+    case kSAddI32: r = a + b; m.scc = ((~(a ^ b) & (a ^ r)) >> 31) != 0; break;
+    case kSSubI32: r = a - b; m.scc = (((a ^ b) & (a ^ r)) >> 31) != 0; break;
+    case kSMinI32: r = static_cast<s32>(a) < static_cast<s32>(b) ? a : b; m.scc = r == a; break;
+    case kSMinU32: r = a < b ? a : b; m.scc = r == a; break;
+    case kSMaxI32: r = static_cast<s32>(a) > static_cast<s32>(b) ? a : b; m.scc = r == a; break;
+    case kSMaxU32: r = a > b ? a : b; m.scc = r == a; break;
+    case kSCselectB32: r = m.scc ? a : b; break;
+    case kSAndB32: r = a & b; m.scc = r != 0; break;
+    case kSOrB32: r = a | b; m.scc = r != 0; break;
+    case kSXorB32: r = a ^ b; m.scc = r != 0; break;
+    case kSAndn2B32: r = a & ~b; m.scc = r != 0; break;
+    case kSOrn2B32: r = a | ~b; m.scc = r != 0; break;
+    case kSLshlB32: r = a << (b & 31); m.scc = r != 0; break;
+    case kSLshrB32: r = a >> (b & 31); m.scc = r != 0; break;
+    case kSAshrI32: r = static_cast<u32>(static_cast<s32>(a) >> (b & 31)); m.scc = r != 0; break;
+    case kSBfmB32: r = ((1u << (a & 31)) - 1) << (b & 31); break;
+    case kSMulI32: r = a * b; break;
+    case kSBfeU32: {
+        const u32 offset = b & 31, width = (b >> 16) & 0x7F;
+        r = width == 0 ? 0 : (a >> offset) & (width >= 32 ? 0xFFFFFFFFu : (1u << width) - 1);
+        m.scc = r != 0;
+        break;
+    }
+    default: return false;
+    }
+    m.s[d] = r;
+    return true;
+}
+
+bool RunSop1(Machine& m, u32 op, u32 d, u32 a_n) {
+    using namespace Sop1;
+    switch (op) {
+    case kSMovB32: m.s[d] = m.Scalar(a_n); return true;
+    case kSMovB64: m.SetPair(d, m.Scalar64(a_n)); return true;
+    case kSCmovB32:
+        if (m.scc) {
+            m.s[d] = m.Scalar(a_n);
+        }
+        return true;
+    case kSNotB32: m.s[d] = ~m.Scalar(a_n); m.scc = m.s[d] != 0; return true;
+    case kSNotB64: {
+        const u64 r = ~m.Scalar64(a_n);
+        m.SetPair(d, r);
+        m.scc = r != 0;
+        return true;
+    }
+    case kSWqmB64: { // "whole quad mode": with one lane the mask is unchanged
+        const u64 r = m.Scalar64(a_n);
+        m.SetPair(d, r);
+        m.scc = r != 0;
+        return true;
+    }
+    case kSSwappcB64: {
+        const u64 target = m.Scalar64(a_n);
+        m.SetPair(d, reinterpret_cast<u64>(m.pc));
+        if (!Readable(target, 8)) {
+            m.fault = RunStatus::BadMemory;
+            return true;
+        }
+        m.pc = reinterpret_cast<const u32*>(target);
+        return true;
+    }
+    case kSSetpcB64: {
+        const u64 target = m.Scalar64(a_n);
+        if (!Readable(target, 8)) {
+            m.fault = RunStatus::BadMemory;
+            return true;
+        }
+        m.pc = reinterpret_cast<const u32*>(target);
+        return true;
+    }
+    case kSGetpcB64: m.SetPair(d, reinterpret_cast<u64>(m.pc)); return true;
+    case kSAndSaveexecB64:
+    case kSOrSaveexecB64:
+    case kSXorSaveexecB64:
+    case kSAndn2SaveexecB64:
+    case kSOrn2SaveexecB64:
+    case kSNandSaveexecB64:
+    case kSNorSaveexecB64:
+    case kSXnorSaveexecB64: {
+        const u64 exec = m.Pair(kExec), a = m.Scalar64(a_n);
+        m.SetPair(d, exec);
+        const u64 r = (op == kSAndSaveexecB64     ? a & exec
+                       : op == kSOrSaveexecB64    ? a | exec
+                       : op == kSXorSaveexecB64   ? a ^ exec
+                       : op == kSAndn2SaveexecB64 ? a & ~exec
+                       : op == kSOrn2SaveexecB64  ? a | ~exec
+                       : op == kSNandSaveexecB64  ? ~(a & exec)
+                       : op == kSNorSaveexecB64   ? ~(a | exec)
+                                                  : ~(a ^ exec)) & 1; // one lane
+        m.SetPair(kExec, r);
+        m.scc = r != 0;
+        return true;
+    }
+    default: return false;
+    }
+}
+
+bool RunSopc(Machine& m, u32 op, u32 a_n, u32 b_n) {
+    using namespace Sopc;
+    const u32 a = m.Scalar(a_n), b = m.Scalar(b_n);
+    const s32 sa = static_cast<s32>(a), sb = static_cast<s32>(b);
+    switch (op) {
+    case kSCmpEqI32:
+    case kSCmpEqU32: m.scc = a == b; return true;
+    case kSCmpLgI32:
+    case kSCmpLgU32: m.scc = a != b; return true;
+    case kSCmpGtI32: m.scc = sa > sb; return true;
+    case kSCmpGeI32: m.scc = sa >= sb; return true;
+    case kSCmpLtI32: m.scc = sa < sb; return true;
+    case kSCmpLeI32: m.scc = sa <= sb; return true;
+    case kSCmpGtU32: m.scc = a > b; return true;
+    case kSCmpGeU32: m.scc = a >= b; return true;
+    case kSCmpLtU32: m.scc = a < b; return true;
+    case kSCmpLeU32: m.scc = a <= b; return true;
+    case kSBitcmp0B32: m.scc = ((a >> (b & 31)) & 1) == 0; return true;
+    case kSBitcmp1B32: m.scc = ((a >> (b & 31)) & 1) != 0; return true;
+    default: return false;
+    }
+}
+
+bool RunSopk(Machine& m, u32 op, u32 d, s32 imm) {
+    using namespace Sopk;
+    const u32 uimm = static_cast<u32>(imm) & 0xFFFF;
+    const s32 value = static_cast<s32>(m.s[d]);
+    switch (op) {
+    case kSMovkI32: m.s[d] = static_cast<u32>(imm); return true;
+    case kSCmovkI32:
+        if (m.scc) {
+            m.s[d] = static_cast<u32>(imm);
+        }
+        return true;
+    case kSCmpkEqI32: m.scc = value == imm; return true;
+    case kSCmpkLgI32: m.scc = value != imm; return true;
+    case kSCmpkGtI32: m.scc = value > imm; return true;
+    case kSCmpkGeI32: m.scc = value >= imm; return true;
+    case kSCmpkLtI32: m.scc = value < imm; return true;
+    case kSCmpkLeI32: m.scc = value <= imm; return true;
+    case kSCmpkEqU32: m.scc = m.s[d] == uimm; return true;
+    case kSCmpkLgU32: m.scc = m.s[d] != uimm; return true;
+    case kSCmpkGtU32: m.scc = m.s[d] > uimm; return true;
+    case kSCmpkGeU32: m.scc = m.s[d] >= uimm; return true;
+    case kSCmpkLtU32: m.scc = m.s[d] < uimm; return true;
+    case kSCmpkLeU32: m.scc = m.s[d] <= uimm; return true;
+    case kSAddkI32: m.s[d] = static_cast<u32>(value + imm); return true;
+    case kSMulkI32: m.s[d] = static_cast<u32>(value * imm); return true;
+    default: return false;
+    }
+}
+
+// Scalar memory reads: N words from a plain address or from a buffer descriptor's memory.
+bool RunSmrd(Machine& m, u32 w) {
+    using namespace Smrd;
+    const u32 op = (w >> 22) & 0x1F, d = (w >> 15) & 0x7F, base_reg = ((w >> 9) & 0x3F) * 2;
+    const bool immediate = ((w >> 8) & 1) != 0;
+    const u32 offset = w & 0xFF;
+    u32 count;
+    bool through_descriptor;
+    switch (op) {
+    case kSLoadDword: count = 1; through_descriptor = false; break;
+    case kSLoadDwordx2: count = 2; through_descriptor = false; break;
+    case kSLoadDwordx4: count = 4; through_descriptor = false; break;
+    case kSLoadDwordx8: count = 8; through_descriptor = false; break;
+    case kSLoadDwordx16: count = 16; through_descriptor = false; break;
+    case kSBufferLoadDword: count = 1; through_descriptor = true; break;
+    case kSBufferLoadDwordx2: count = 2; through_descriptor = true; break;
+    case kSBufferLoadDwordx4: count = 4; through_descriptor = true; break;
+    case kSBufferLoadDwordx8: count = 8; through_descriptor = true; break;
+    case kSBufferLoadDwordx16: count = 16; through_descriptor = true; break;
+    default: return false;
+    }
+    u64 address = through_descriptor ? Describe(&m.s[base_reg]).base
+                                     : m.Pair(base_reg) & 0xFFFFFFFFFFFCull;
+    address += immediate ? 4ull * offset : (m.s[offset & 127] & ~3u);
+    if (!Readable(address, 4ull * count)) {
+        m.fault = RunStatus::BadMemory;
+        return true;
+    }
+    u32 values[16];
+    std::memcpy(values, reinterpret_cast<const void*>(address), 4ull * count);
+    for (u32 i = 0; i < count; ++i) {
+        m.s[(d + i) & 127] = values[i];
+    }
+    return true;
+}
+
+// Vector memory reads through a buffer descriptor (MUBUF and MTBUF formats).
+bool RunBufferLoad(Machine& m, u32 w0, u32 w1, bool typed) {
+    const u32 op = typed ? (w0 >> 16) & 7 : (w0 >> 18) & 0x7F;
+    const u32 vaddr = w1 & 0xFF, vdata = (w1 >> 8) & 0xFF, desc_reg = ((w1 >> 16) & 0x1F) * 4;
+    const bool index_enable = ((w0 >> 13) & 1) != 0, offset_enable = ((w0 >> 12) & 1) != 0;
+    const BufferDescriptor desc = Describe(&m.s[desc_reg]);
+    const u32 index = index_enable ? m.v[vaddr] : 0;
+    const u32 vector_offset = offset_enable ? m.v[(vaddr + (index_enable ? 1 : 0)) & 255] : 0;
+    const u64 address = desc.base + m.Scalar(w1 >> 24) + (w0 & 0xFFF) + vector_offset +
+                        static_cast<u64>(desc.stride) * index;
+
+    u32 formatted = 0; // components of a formatted load, 0 = a raw one
+    u32 raw_words = 0;
+    if (typed) {
+        if (op > Mtbuf::kTbufferLoadFormatXyzw) {
+            return false;
+        }
+        formatted = op + 1;
+    } else if (op <= Mubuf::kBufferLoadFormatXyzw) {
+        formatted = op + 1;
+    } else if (op == Mubuf::kBufferLoadDword) {
+        raw_words = 1;
+    } else if (op == Mubuf::kBufferLoadDwordx2) {
+        raw_words = 2;
+    } else if (op == Mubuf::kBufferLoadDwordx3) { // numbered after the four-word form
+        raw_words = 3;
+    } else if (op == Mubuf::kBufferLoadDwordx4) {
+        raw_words = 4;
+    } else if (op == Mubuf::kBufferLoadUbyte || op == Mubuf::kBufferLoadSbyte ||
+               op == Mubuf::kBufferLoadUshort || op == Mubuf::kBufferLoadSshort) {
+        const u32 bytes = (op == Mubuf::kBufferLoadUbyte || op == Mubuf::kBufferLoadSbyte) ? 1 : 2;
+        if (!Readable(address, bytes)) {
+            m.fault = RunStatus::BadMemory;
+            return true;
+        }
+        u32 value = 0;
+        std::memcpy(&value, reinterpret_cast<const void*>(address), bytes);
+        if (op == Mubuf::kBufferLoadSbyte) {
+            value = static_cast<u32>(static_cast<s32>(static_cast<s8>(value)));
+        } else if (op == Mubuf::kBufferLoadSshort) {
+            value = static_cast<u32>(static_cast<s32>(static_cast<s16>(value)));
+        }
+        m.SetV(vdata, value);
+        return true;
+    } else {
+        return false;
+    }
+
+    if (raw_words != 0) {
+        if (!Readable(address, 4ull * raw_words)) {
+            m.fault = RunStatus::BadMemory;
+            return true;
+        }
+        u32 values[4];
+        std::memcpy(values, reinterpret_cast<const void*>(address), 4ull * raw_words);
+        for (u32 i = 0; i < raw_words; ++i) {
+            m.SetV(vdata + i, values[i]);
+        }
+        return true;
+    }
+    if (!Readable(address, 16)) {
+        m.fault = RunStatus::BadMemory;
+        return true;
+    }
+    const u32 data_format = typed ? (w0 >> 19) & 0xF : desc.data_format;
+    const u32 number_format = typed ? (w0 >> 23) & 7 : desc.number_format;
+    u32 element[4];
+    if (!ReadElement(address, data_format, number_format, element)) {
+        return false;
+    }
+    const bool integer = number_format == 4 || number_format == 5;
+    for (u32 i = 0; i < formatted; ++i) {
+        const u32 select = desc.select[i];
+        const u32 value = select >= 4   ? element[select - 4]
+                          : select == 1 ? (integer ? 1u : U(1.0f))
+                                        : 0u;
+        m.SetV(vdata + i, value);
+    }
+    return true;
+}
+
+RunReport Run(Machine& m) {
+    RunReport report;
+    while (report.steps < kStepLimit) {
+        ++report.steps;
+        const u32* at = m.pc;
+        const u32 w = *m.pc++;
+        m.literal_read = false;
+        bool known = true;
+        const u32 top6 = w >> 26;
+
+        if ((w >> 23) == 0b101111111) { // SOPP
+            const u32 op = (w >> 16) & 0x7F;
+            const s32 imm = static_cast<s16>(w & 0xFFFF);
+            bool taken = false;
+            switch (op) {
+            case Sopp::kSNop:
+            case Sopp::kSWaitcnt:
+            case Sopp::kSBarrier: break;
+            case Sopp::kSEndpgm:
+                report.status = m.have_position ? RunStatus::Ok : RunStatus::NoPosition;
+                return report;
+            case Sopp::kSBranch: taken = true; break;
+            case Sopp::kSCbranchScc0: taken = !m.scc; break;
+            case Sopp::kSCbranchScc1: taken = m.scc; break;
+            case Sopp::kSCbranchVccz: taken = m.Pair(kVcc) == 0; break;
+            case Sopp::kSCbranchVccnz: taken = m.Pair(kVcc) != 0; break;
+            case Sopp::kSCbranchExecz: taken = m.Pair(kExec) == 0; break;
+            case Sopp::kSCbranchExecnz: taken = m.Pair(kExec) != 0; break;
+            default: known = false; break;
+            }
+            if (taken) {
+                m.pc += imm;
+            }
+        } else if ((w >> 23) == 0b101111110) {
+            known = RunSopc(m, (w >> 16) & 0x7F, w & 0xFF, (w >> 8) & 0xFF);
+        } else if ((w >> 23) == 0b101111101) {
+            known = RunSop1(m, (w >> 8) & 0xFF, (w >> 16) & 0x7F, w & 0xFF);
+        } else if ((w >> 28) == 0b1011) {
+            known = RunSopk(m, (w >> 23) & 0x1F, (w >> 16) & 0x7F, static_cast<s16>(w & 0xFFFF));
+        } else if ((w >> 30) == 0b10) {
+            known = RunSop2(m, (w >> 23) & 0x7F, (w >> 16) & 0x7F, w & 0xFF, (w >> 8) & 0xFF);
+        } else if ((w >> 27) == 0b11000) {
+            known = RunSmrd(m, w);
+        } else if (top6 == 0b110100) {
+            const u32 w1 = *m.pc++;
+            known = RunVop3(m, w, w1);
+        } else if (top6 == 0b111000 || top6 == 0b111010) {
+            const u32 w1 = *m.pc++;
+            known = RunBufferLoad(m, w, w1, top6 == 0b111010);
+        } else if (top6 == 0b111110) { // EXP
+            const u32 w1 = *m.pc++;
+            if (m.Active() && ((w >> 4) & 0x3F) == kExportPosition0) {
+                for (u32 i = 0; i < 4; ++i) {
+                    if ((w >> i) & 1) {
+                        m.position[i] = F(m.v[(w1 >> (8 * i)) & 0xFF]);
+                    }
+                }
+                m.have_position = true;
+            }
+        } else if (top6 == 0b111100) { // MIMG: a texture read; no textures here yet
+            const u32 w1 = *m.pc++;
+            const u32 vdata = (w1 >> 8) & 0xFF;
+            for (u32 i = 0, n = 0; i < 4; ++i) {
+                if ((w >> (8 + i)) & 1) {
+                    m.SetV(vdata + n++, 0);
+                }
+            }
+        } else if (top6 == 0b110010 || top6 == 0b110110) {
+            known = false; // interpolation and local data share: not in vertex programs
+        } else if ((w >> 25) == 0b0111111) {
+            known = RunVop1(m, (w >> 9) & 0xFF, (w >> 17) & 0xFF, m.Operand(w & 0x1FF));
+        } else if ((w >> 25) == 0b0111110) {
+            known = RunCompare(m, (w >> 17) & 0xFF, m.Operand(w & 0x1FF), m.v[(w >> 9) & 0xFF], kVcc);
+        } else if ((w >> 31) == 0) {
+            known = RunVop2(m, (w >> 25) & 0x3F, (w >> 17) & 0xFF, m.Operand(w & 0x1FF),
+                            m.v[(w >> 9) & 0xFF]);
+        } else {
+            known = false;
+        }
+
+        if (!known || m.fault != RunStatus::Ok) {
+            report.status = !known ? RunStatus::UnknownInstruction : m.fault;
+            report.word = w;
+            const s64 distance = (at - m.start) * 4;
+            report.offset = distance >= 0 && distance < (1 << 20) ? static_cast<u32>(distance) : 0;
+            return report;
+        }
+    }
+    report.status = RunStatus::StepLimit;
+    return report;
+}
+
+} // namespace
+
+RunReport RunVertexProgram(u64 program, const u32 user_data[16], u32 vertex_id, u32 instance_id,
+                           float position[4]) {
+    RunReport report;
+    if (!Readable(program, 8)) {
+        report.status = RunStatus::BadMemory;
+        return report;
+    }
+    Machine m;
+    std::memcpy(m.s, user_data, 16 * sizeof(u32));
+    m.s[kExec] = 1;
+    m.v[0] = vertex_id;
+    m.v[1] = instance_id;
+    m.v[2] = instance_id;
+    m.v[3] = instance_id;
+    m.pc = m.start = reinterpret_cast<const u32*>(program);
+    report = Run(m);
+    std::memcpy(position, m.position, sizeof(m.position));
+    return report;
+}
+
+const char* StatusName(RunStatus status) {
+    switch (status) {
+    case RunStatus::Ok: return "ok";
+    case RunStatus::UnknownInstruction: return "instruction not implemented";
+    case RunStatus::BadMemory: return "read of unmapped memory";
+    case RunStatus::StepLimit: return "step limit";
+    case RunStatus::NoPosition: return "no position exported";
+    }
+    return "?";
+}
+
+} // namespace Gcn

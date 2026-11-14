@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 14/11/2026 — Marco 3: primeira imagem da cena do jogo
+- `src\gpu\gcn_interp.cpp`: interpretador dos programas de shader do jogo (código de máquina da placa do PS4), um vértice por vez, no processador. Cobre as instruções que os shaders de vértice usam, as leituras de buffers com todos os formatos de vértice vistos e a chamada da sub-rotina de busca de vértices. Vai servir de gabarito do tradutor.
+- `src\gpu\geometry_view.cpp` e as opções `geometry_view=N` e `geometry_save=N`: a cada N quadros, acompanha os desenhos da etapa principal da cena, roda os shaders de vértice do próprio jogo pra cada vértice e preenche os triângulos com um desenhista simples no processador (sombreamento liso, sem texturas). A imagem vai pra janela e pra `local\captures\geometry-<quadro>.png`.
+- `src\host\presenter.cpp`: a janela mostra uma imagem montada no processador, copiada direto pra imagem da janela. `src\base\png.cpp`: gravação de PNG.
+- `tools\gen_gcn_opcodes.py` gera `src\gpu\gcn_opcodes.h` (números das instruções) a partir da tabela do desmontador.
+- Conferido olhando a imagem: a cena de abertura (o personagem no cais de madeira, o prédio com janela, caixotes, boias, corrimão) aparece inteira e na perspectiva certa. Números do quadro: 244 desenhos, 331.819 vértices calculados, 307.530 triângulos, 1,7 s por imagem.
+- Limites conhecidos: é imagem de conferência, não o desenho final (sem texturas, sem luz do jogo, feita no processador a 1,7 s por imagem); triângulos que cruzam o plano da câmera são descartados (66 mil no quadro); folhagem e detritos aparecem como cacos porque a forma deles vem da textura; 3 desenhos ficaram de fora por não serem lista de triângulos.
+
 ### 14/11/2026 — Marco 3, passo 4 (início): desmontador e raio-x dos shaders
 - `tools\gcndis.py` e `tools\gcn_tables.py`: desmontam os programas de shader capturados (código de máquina da placa do PS4) e contam o que todos usam.
 - Resultado: 314 programas, 84.098 instruções de uns 170 tipos; os de vértice usam uns 90. Resumo em `docs\PROJETO.md`, seção 9.

@@ -25,7 +25,7 @@ Quem recebe esses quadros é uma placa de vídeo "de mentira": ela executa só o
 
 Das 417 funções do sistema que o jogo pede, 316 existem; as outras respondem zero e ficam registradas no log (`python tools\coverage.py` lista as que faltam).
 
-O trabalho está no marco 3 de 6, a primeira imagem: o raio-x de um quadro está feito (seção 8 de [docs/PROJETO.md](docs/PROJETO.md)) e a janela com Vulkan já abre, por enquanto com uma tela de teste.
+O trabalho está no marco 3 de 6. Já existe a primeira imagem da cena do jogo: a cada tantos quadros, os shaders de vértice do próprio jogo são executados no processador e a geometria é desenhada na janela, sem texturas nem luz. É uma imagem de conferência (1,7 s cada); o desenho de verdade, na placa de vídeo, vem com o tradutor de shaders.
 
 ## Pastas
 
@@ -38,6 +38,7 @@ O trabalho está no marco 3 de 6, a primeira imagem: o raio-x de um quadro está
 | `src\kernel\` | Sistema do PS4: memória, tarefas, arquivos, relógio |
 | `src\libs\` | As outras bibliotecas do PS4 que o jogo usa |
 | `src\host\` | O lado do PC: janela e Vulkan |
+| `src\gpu\` | Shaders do jogo: interpretador e a imagem de conferência da geometria |
 | `tools\` | Ferramentas de análise e de compilação |
 | `docs\` | Projeto técnico e contratos entre as partes |
 | `third_party\` | Só na máquina: cabeçalhos oficiais do Vulkan, baixados por `tools\fetch-deps.ps1` |
@@ -74,11 +75,12 @@ Opções úteis:
 - `--window=1` abre uma janela. Por enquanto ela mostra uma tela de teste: uma cor que gira no ritmo dos quadros do jogo.
 - `--display=2` escolhe a segunda tela a partir da esquerda (0 = a principal).
 - `--frame_census=1200` grava o raio-x do quadro 1.200 em `local\captures\`.
+- `--geometry_view=300` desenha a geometria da cena a cada 300 quadros (precisa de `--window=1`); `--geometry_save=3` grava as três primeiras em `local\captures\`.
 
 ## Próximo passo
 
-1. Marco 3, passo 3: trocar a placa "de mentira" por um leitor de comandos de verdade (estado da placa, alvos de desenho, texturas e buffers).
-2. Marco 3, passo 4: tradutor dos shaders do jogo pro formato do Vulkan (vértice, pixel e computação).
-3. Marco 3, passo 5: primeiro desenho do jogo na janela.
+1. Tradutor dos shaders pro formato do Vulkan, conferido contra o interpretador, começando pelos shaders de vértice.
+2. Leitor de comandos de verdade no lugar da placa "de mentira": alvos de desenho, buffers e texturas na placa de vídeo.
+3. Primeiro desenho feito pela placa de vídeo, com textura.
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).
