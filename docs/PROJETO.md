@@ -140,3 +140,20 @@ Tirado com `ssn.exe --frame_census=1200` (quadro 1.200, uns 20 s depois da parti
 4. Três quartos dos desenhos são de sombra: é a primeira etapa a tratar com cuidado quando chegar a hora do desempenho.
 
 Limite desta medida: é um quadro só, de uma cena só. Outras cenas podem usar shaders e pacotes que este quadro não usa.
+
+## 9. Raio-x dos shaders (14/11/2026)
+
+Tirado com `python tools\gcndis.py --census local\captures\shaders` sobre os 314 programas capturados até o quadro 1.200.
+
+| O que | Quanto |
+|---|---|
+| Programas | 100 de vértice, 190 de pixel, 24 de computação |
+| Instruções no total | 84.098 |
+| Tipos de instrução | cerca de 170 (248 contando as duas formas de codificar a mesma conta) |
+| As dez mais usadas | multiplicar-e-somar, multiplicar, interpolar, somar, subtrair, mover: contas simples de ponto flutuante |
+| Desvios e laços | 772 desvios condicionais por máscara, 80 saltos |
+| Leituras de textura | 1.119 amostragens comuns e cerca de 300 de outros tipos |
+
+Os shaders de vértice usam uns 90 tipos de instrução. 79 dos 100 chamam uma sub-rotina de busca de vértices gerada pelo jogo; os outros 21 montam triângulos de tela cheia a partir do número do vértice.
+
+**Decisão que sai daqui:** antes do tradutor pro Vulkan, um interpretador que executa esses shaders no processador. Ele é bem mais simples que o tradutor, lê a memória do jogo direto, dá a primeira imagem da geometria real e depois serve de gabarito: o resultado do tradutor é comparado com o dele, instrução por instrução.

@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 14/11/2026 — Marco 3, passo 4 (início): desmontador e raio-x dos shaders
+- `tools\gcndis.py` e `tools\gcn_tables.py`: desmontam os programas de shader capturados (código de máquina da placa do PS4) e contam o que todos usam.
+- Resultado: 314 programas, 84.098 instruções de uns 170 tipos; os de vértice usam uns 90. Resumo em `docs\PROJETO.md`, seção 9.
+- Decisão: escrever primeiro um interpretador de shaders no processador (primeira imagem da geometria e gabarito do tradutor), depois o tradutor pro Vulkan.
+- Não conferido: algumas poucas palavras aparecem como instrução desconhecida (dados no meio do código ou instrução ainda sem nome na tabela).
+
 ### 14/11/2026 — Marco 3, passo 2: primeira janela, com Vulkan
 - `src\host\window.cpp`: janela própria numa thread só dela, aberta sem roubar o foco do teclado, na tela escolhida pela opção `display` (0 = principal, n = n-ésima a partir da esquerda).
 - `src\host\vk.cpp`: as funções do Vulkan são achadas em tempo de execução no `vulkan-1.dll` do driver; não precisa de kit instalado pra rodar.
