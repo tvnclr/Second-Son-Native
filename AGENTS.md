@@ -4,7 +4,7 @@ Instruções pra qualquer agente que trabalhe neste repositório. Leia antes: `R
 
 ## Regras do projeto
 
-1. **Autoria.** Todo código aqui é escrito neste projeto. Outros projetos (shadPS4, portes da comunidade) podem ser lidos pra aprender fatos: formatos de arquivo, significado de uma função do PS4, layout de uma estrutura, endereços no executável. Nunca copie nem translitere código deles. Um layout ditado pelo PS4 é um fato; escreva-o a partir do fato.
+1. **Autoria.** Todo código aqui é escrito neste projeto. Outros projetos (shadPS4, portes da comunidade) podem ser lidos pra aprender fatos: formatos de arquivo, significado de uma função do PS4, layout de uma estrutura, endereços no executável. Nunca copie nem translitere código deles. Um layout ditado pelo PS4 é um fato; escreva-o a partir do fato. Interfaces oficiais do sistema não entram nessa regra: o kit do Windows e os cabeçalhos do Vulkan (Khronos) são dependências, ficam em `third_party\` fora do repositório e são baixados por `tools\fetch-deps.ps1`.
 2. **Nada do jogo no repositório.** Executáveis, desmontagens, dados, saves e análises que contenham código do jogo ficam em `local\`.
 3. **Entender antes de medir.** Primeiro o que o jogo faz e pede (arquivos dele, censo de importações, log de execução); medição só confirma uma mudança específica.
 4. **Documentação faz parte do passo.** Cada passo atualiza `README.md` (estado e "Próximo passo") e `CHANGELOG.md` (entrada com data).
@@ -21,6 +21,7 @@ Instruções pra qualquer agente que trabalhe neste repositório. Leia antes: `R
 ## Comandos
 
 ```powershell
+.\tools\fetch-deps.ps1                        # uma vez: cabeçalhos oficiais do Vulkan em third_party\
 .\build.ps1                                   # compila tudo: build\RelWithDebInfo\ssn.exe
 .\tools\check.ps1 src\kernel\memory.cpp       # confere um arquivo sozinho, sem mexer em build\
 .\tools\check.ps1 -Exe out\t\t.exe a.cpp b.cpp # monta um programa de teste pequeno
@@ -29,7 +30,7 @@ python tools\selfdump.py local\game-bin\eboot.bin --report out.md   # censo de u
 
 ## Execução segura
 
-- `ssn.exe` é console, sem janela. Rode sempre com `--timeout_seconds=N`.
+- `ssn.exe` é console; só abre janela com `--window=1` (tela escolhida por `--display=N`). Rode sempre com `--timeout_seconds=N`.
 - O jogo só pode escrever em `local\user\`. As pastas do jogo são somente leitura.
 - Há um teto de memória entregue ao jogo (`AddrSpace::SetCommitLimit`); não o remova em testes.
 

@@ -25,7 +25,7 @@ Quem recebe esses quadros é uma placa de vídeo "de mentira": ela executa só o
 
 Das 417 funções do sistema que o jogo pede, 316 existem; as outras respondem zero e ficam registradas no log (`python tools\coverage.py` lista as que faltam).
 
-O próximo é o marco 3 de 6: a primeira imagem. Os marcos estão em [docs/PROJETO.md](docs/PROJETO.md).
+O trabalho está no marco 3 de 6, a primeira imagem: o raio-x de um quadro está feito (seção 8 de [docs/PROJETO.md](docs/PROJETO.md)) e a janela com Vulkan já abre, por enquanto com uma tela de teste.
 
 ## Pastas
 
@@ -37,8 +37,10 @@ O próximo é o marco 3 de 6: a primeira imagem. Os marcos estão em [docs/PROJE
 | `src\hle\` | Registro das funções do PS4 que o projeto implementa |
 | `src\kernel\` | Sistema do PS4: memória, tarefas, arquivos, relógio |
 | `src\libs\` | As outras bibliotecas do PS4 que o jogo usa |
+| `src\host\` | O lado do PC: janela e Vulkan |
 | `tools\` | Ferramentas de análise e de compilação |
 | `docs\` | Projeto técnico e contratos entre as partes |
+| `third_party\` | Só na máquina: cabeçalhos oficiais do Vulkan, baixados por `tools\fetch-deps.ps1` |
 | `local\` | Só na máquina, nunca versionada: arquivos do jogo, análises, saves de teste, logs, configuração |
 
 ## Como compilar
@@ -46,6 +48,7 @@ O próximo é o marco 3 de 6: a primeira imagem. Os marcos estão em [docs/PROJE
 Precisa de Visual Studio 2022 (ferramentas de C++) e LLVM (clang-cl).
 
 ```powershell
+.\tools\fetch-deps.ps1   # uma vez: baixa os cabeçalhos oficiais do Vulkan pra third_party\
 .\build.ps1
 ```
 
@@ -66,9 +69,16 @@ game_patch_dir = D:\jogos\CUSA00004-patch
 
 É um programa de console. O log fica em `local\logs\ssn.log`.
 
+Opções úteis:
+
+- `--window=1` abre uma janela. Por enquanto ela mostra uma tela de teste: uma cor que gira no ritmo dos quadros do jogo.
+- `--display=2` escolhe a segunda tela a partir da esquerda (0 = a principal).
+- `--frame_census=1200` grava o raio-x do quadro 1.200 em `local\captures\`.
+
 ## Próximo passo
 
-1. Marco 3: primeira imagem. Janela e Vulkan, leitor de comandos de verdade no lugar da placa "de mentira", tradução dos shaders do jogo.
-2. Em paralelo ao marco 3, conforme o jogo pedir: bibliotecas que faltam (decodificação de vídeo e de áudio, troféus, rede).
+1. Marco 3, passo 3: trocar a placa "de mentira" por um leitor de comandos de verdade (estado da placa, alvos de desenho, texturas e buffers).
+2. Marco 3, passo 4: tradutor dos shaders do jogo pro formato do Vulkan (vértice, pixel e computação).
+3. Marco 3, passo 5: primeiro desenho do jogo na janela.
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).
