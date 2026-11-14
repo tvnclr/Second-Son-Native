@@ -1,0 +1,24 @@
+cmake_minimum_required(VERSION 3.24)
+project(SecondSonNative LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# The game's code uses the System V AMD64 calling convention. Every function the game calls into
+# is declared __attribute__((sysv_abi)), which MSVC does not have: build with clang-cl.
+if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "Build with clang-cl (see build.ps1).")
+endif()
+
+file(GLOB_RECURSE SSN_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.cpp")
+list(FILTER SSN_SOURCES EXCLUDE REGEX "/tests/")
+
+add_executable(ssn ${SSN_SOURCES})
+target_include_directories(ssn PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_compile_definitions(ssn PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+target_compile_options(ssn PRIVATE /W3 /EHsc /Zi /utf-8)
+# /HIGHENTROPYVA:NO keeps Windows' own heaps and stacks in the low 4 GB, so the fixed guest ranges
+# (32 GB and up, see src/core/addrspace.h) are free when the process starts.
+target_link_options(ssn PRIVATE /DEBUG /HIGHENTROPYVA:NO)
+target_link_libraries(ssn PRIVATE bcrypt synchronization)

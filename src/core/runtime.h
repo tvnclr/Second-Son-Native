@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <string>
+#include <string_view>
+
+#include "base/types.h"
+#include "core/modules.h"
+
+// Start-up, shutdown and the pieces that glue the game's code to ours.
+
+namespace Config {
+
+struct Settings {
+    std::wstring root_dir;       // project folder (holds local\); found from the executable's place
+    std::wstring game_base_dir;  // dump of the base game: the folder holding eboot.bin, art and sce_module
+    std::wstring game_patch_dir; // dump of the update, laid over the base game; may be empty
+    std::wstring user_dir;       // the only folder the game may write to (saves, settings)
+    std::wstring log_file;
+    std::wstring names_file;     // optional "NID<TAB>name" dictionary for logs
+    std::string log_level = "info";
+    u32 timeout_seconds = 0;     // watchdog: 0 = none
+    bool load_only = false;      // stop after LoadGame and print what was mapped and bound
+    bool stop_at_first_gpu_submit = false;
+    bool trace_imports = false;  // log every call to a missing import, not only the first of each
+};
+
+// Reads <root>\local\ssn.cfg ("key = value" lines, # comments) and then "--key=value" arguments,
+// which win. Keys are the field names above.
+bool Load(int argc, wchar_t** argv, std::string* error);
+const Settings& Get();
+
+} // namespace Config
+
+namespace Linker {
+
+// Loads eboot.bin and the libraries it needs that the game ships (sce_module\*.prx; the update's
+// files win over the base game's), maps them, binds every import (another game module, a
+// registered Hle export, or a stub that reports the call), applies the relocations, rewrites the
+// thread-pointer loads and sets the page protections.
+bool LoadGame(std::string* error);
+
+// Runs the libraries' start routines, then the executable's entry point, on the calling thread
+// (which must be a guest thread). Returns only if the game's entry returns.
+void RunGame();
+
+// A library the game asks for at run time (sceKernelLoadStartModule). Null on failure.
+Modules::Module* LoadLibrary(const std::wstring& host_path, std::string* error);
+// Calls a library's start routine with the PS4's (args, argp) pair; returns what it returned.
+s32 StartModule(Modules::Module* m, u64 args, const void* argp);
+
+} // namespace Linker
+
+namespace Thunks {
+
+bool Init(std::string* error);
+// Address of a stub for an imported function nothing provides. A call through it is counted, the
+// first one is logged with its arguments, and 0 goes back to the game.
+u64 MissingFunction(std::string_view library, std::string_view nid);
+// Zero-filled placeholder for an imported object nothing provides.
+u64 MissingObject(std::string_view library, std::string_view nid, u64 size);
+void LogSummary(); // every missing import the game actually called, with counts
+
+} // namespace Thunks
+
+namespace Crash {
+
+void Install();          // reports access violations and the like with game-relative addresses
+void DumpGuestThreads(); // where every guest thread is right now
+
+} // namespace Crash
+
+namespace Runtime {
+
+// Ends the process in an orderly way: logs the reason and the summary of missing imports.
+[[noreturn]] void Shutdown(int exit_code, const char* reason_fmt, ...) __attribute__((format(printf, 2, 3)));
+// The graphics layer calls this the first time the game submits GPU commands (milestone 1).
+void OnFirstGpuSubmit(const char* function_name);
+// After `seconds`, logs where every guest thread is and shuts down. 0 = no watchdog.
+void StartWatchdog(u32 seconds);
+
+} // namespace Runtime

@@ -1,0 +1,13 @@
+# Build output
+/build/
+/out/
+
+# Everything machine-specific or derived from the game stays here and is never versioned:
+# game binaries, analyses of the game's code, test saves, logs, local settings.
+/local/
+
+# Machine- and owner-specific agent notes
+*.local.md
+
+.vs/
+*.user
