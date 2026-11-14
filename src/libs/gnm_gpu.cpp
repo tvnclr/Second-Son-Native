@@ -8,6 +8,7 @@
 #include <intrin.h>
 
 #include "base/log.h"
+#include "core/runtime.h"
 #include "kernel/equeue.h"
 #include "libs/gnm_pm4.h"
 #include "libs/videoout.h"
@@ -332,6 +333,18 @@ void SubmitCompute(u32 pipe, const u32* words, u32 count) {
         Run(Stream{true, pipe}, words, count, 0);
     }
 }
+
+namespace {
+void LogReport() {
+    const Counters c = GetCounters();
+    LOG_INFO(kLog, "stand-in GPU: %llu graphics submits, %llu compute submits, %llu draws and "
+                   "%llu dispatches skipped, %llu memory writes, %llu interrupts, %llu flips, "
+                   "%llu packets of unknown kind",
+             c.graphics_submits, c.compute_submits, c.draws, c.dispatches, c.memory_writes,
+             c.interrupts, c.flips, c.unknown_packets);
+}
+const int g_report_registered = (Runtime::AddShutdownReport(&LogReport), 0);
+} // namespace
 
 Counters GetCounters() {
     const State& state = GetState();

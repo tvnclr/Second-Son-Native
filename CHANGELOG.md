@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 14/11/2026 — Marco 2 concluído: laço principal estável a 60 quadros por segundo
+- `src\libs\savedata.cpp`: a montagem de saves passa pela camada de arquivos (`/savedata0` leva à pasta do save em `local\user\savedata`). O jogo cria os dois saves automáticos de um jogo novo, grava o ícone e desmonta.
+- `Runtime::AddShutdownReport`: cada parte pode registrar um relatório de fim de execução. A placa "de mentira" registra os contadores dela.
+- Conferido rodando 60 s: 3.586 trocas de tela (59,8 por segundo), 190.520 envios de comandos, 6.759.940 desenhos e 130.916 tarefas de computação contados, 14.850 interrupções, nenhum pacote desconhecido, nenhuma falha. Memória entregue ao jogo: 4.930 MiB.
+- Não conferido: o que o jogo está mostrando (não há imagem; pelo volume de desenhos é uma cena 3D completa); entrada do controle; o filme de abertura (a decodificação de vídeo ainda responde zero).
+
 ### 14/11/2026 — Marco 1 concluído: primeiro quadro enviado à placa de vídeo
 - `src\libs\gnm.cpp`: as 85 funções do driver de vídeo que o jogo usa. As que escrevem comandos conferem o tamanho reservado pelo jogo e escrevem os pacotes palavra por palavra; envio de comandos, filas de computação e interrupções vão pra placa "de mentira".
 - `src\libs\gnm_gpu.cpp`: placa "de mentira". Lê os comandos enviados e executa na hora o que o jogo consegue observar sem imagem: escritas em memória, interrupções de fim de quadro e de computação, ponto de troca de tela. Desenhos são só contados.

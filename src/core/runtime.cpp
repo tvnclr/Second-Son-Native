@@ -16,6 +16,10 @@ namespace {
 std::atomic<bool> g_shutting_down{false};
 std::atomic<bool> g_first_submit_seen{false};
 
+constexpr u32 kMaxReports = 16;
+void (*g_reports[kMaxReports])() = {};
+std::atomic<u32> g_report_count{0};
+
 DWORD WINAPI WatchdogMain(void* parameter) {
     const u32 seconds = static_cast<u32>(reinterpret_cast<uintptr_t>(parameter));
     Sleep(seconds * 1000);
@@ -44,6 +48,12 @@ void Shutdown(int exit_code, const char* reason_fmt, ...) {
     } else {
         LOG_ERROR("runtime", "shutting down (exit code %d): %s", exit_code, reason);
     }
+    const u32 reports = g_report_count.load();
+    for (u32 i = 0; i < reports && i < kMaxReports; ++i) {
+        if (g_reports[i] != nullptr) {
+            g_reports[i]();
+        }
+    }
     Thunks::LogSummary();
     const AddrSpace::Stats stats = AddrSpace::GetStats();
     LOG_INFO("runtime", "memory given to the game: %llu MiB committed (limit %llu MiB)",
@@ -53,6 +63,13 @@ void Shutdown(int exit_code, const char* reason_fmt, ...) {
     TerminateProcess(GetCurrentProcess(), static_cast<UINT>(exit_code));
     Sleep(INFINITE);
     __builtin_unreachable();
+}
+
+void AddShutdownReport(void (*report)()) {
+    const u32 index = g_report_count.fetch_add(1);
+    if (index < kMaxReports) {
+        g_reports[index] = report;
+    }
 }
 
 void OnFirstGpuSubmit(const char* function_name) {

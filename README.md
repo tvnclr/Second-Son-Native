@@ -10,19 +10,22 @@ O código original do jogo roda direto no processador do PC. Este projeto fornec
 
 ## Estado atual (14/11/2026)
 
-**Marco 1 concluído: o código do jogo roda dentro do programa até mandar quadros pra placa de vídeo. Ainda não há imagem.**
+**Marcos 1 e 2 concluídos: o jogo roda inteiro por dentro, quadro após quadro, a 60 por segundo. Ainda não há imagem nem som.**
 
-Num teste de 20 segundos o jogo:
+Num teste de 60 segundos o jogo:
 
 - é carregado na memória com todas as contas batendo com o censo (95.231 relocações, 3.616 leituras do ponteiro de thread reescritas);
 - inicia as duas bibliotecas que traz (`libSceFios2.prx`, `libc.prx`) e entra no próprio ponto de entrada;
 - abre os arquivos de dados, pede 4,8 GB de memória, cria 19 threads (arquivos, tarefas, som, vídeo, troféus, estado do jogo);
-- inicializa usuário, controle, saves, saída de som e de vídeo, registra as telas de 1920x1080 e manda o primeiro quadro em 0,3 s;
-- segue com o laço principal a 60 quadros por segundo, respondido por uma placa de vídeo "de mentira" que executa só o que o jogo consegue observar (escritas em memória, interrupções, troca de tela).
+- inicializa usuário, controle, saves, saída de som e de vídeo, e manda o primeiro quadro em 0,3 s;
+- cria os dois saves automáticos de um jogo novo;
+- monta e envia 3.586 quadros (59,8 por segundo, o ritmo da tela), cada um com cerca de 1.900 desenhos e 36 tarefas de computação.
 
-Ele para mais adiante, ao abrir o save automático: a montagem de saves ainda não está ligada à camada de arquivos. Das 417 funções do sistema que o jogo pede, 316 existem; as outras respondem zero e ficam registradas no log (`python tools\coverage.py` lista as que faltam).
+Quem recebe esses quadros é uma placa de vídeo "de mentira": ela executa só o que o jogo consegue observar (escritas em memória, interrupções, troca de tela) e conta os desenhos sem desenhar. O controle está "parado" e o som é descartado.
 
-O trabalho entra no marco 2 de 6. Os marcos estão em [docs/PROJETO.md](docs/PROJETO.md).
+Das 417 funções do sistema que o jogo pede, 316 existem; as outras respondem zero e ficam registradas no log (`python tools\coverage.py` lista as que faltam).
+
+O próximo é o marco 3 de 6: a primeira imagem. Os marcos estão em [docs/PROJETO.md](docs/PROJETO.md).
 
 ## Pastas
 
@@ -65,7 +68,7 @@ game_patch_dir = D:\jogos\CUSA00004-patch
 
 ## Próximo passo
 
-1. Marco 2: ligar a montagem de saves aos arquivos, responder os diálogos de save e seguir o que o laço principal pedir até ele ficar estável por minutos.
-2. Marco 3: primeira imagem (leitor de comandos de verdade, tradução de shaders, Vulkan).
+1. Marco 3: primeira imagem. Janela e Vulkan, leitor de comandos de verdade no lugar da placa "de mentira", tradução dos shaders do jogo.
+2. Em paralelo ao marco 3, conforme o jogo pedir: bibliotecas que faltam (decodificação de vídeo e de áudio, troféus, rede).
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).

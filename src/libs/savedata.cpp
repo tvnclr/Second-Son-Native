@@ -4,12 +4,8 @@
 // game reads and writes ordinary files there until it unmounts it.
 //
 // Saves live on the host under <user_dir>\savedata\<title id>\<directory name>\, the same layout
-// the test saves in local\test-saves use. What works: initialise / terminate, searching the
-// existing saves by name pattern, deleting a save, and every argument and state check of mount,
-// unmount, set-param and save-icon. What does not work yet: actually mounting. That needs the
-// file-system layer to route "/savedataN" to the save's folder (see AttachMountPoint); until then
-// a mount of a missing save fails with "not found" as on the PS4, and a mount that would succeed
-// fails with an internal error and a warning.
+// the test saves in local\test-saves use. Mounting routes "/savedataN" to the save's folder through
+// the file-system layer (Vfs::Mount).
 #include <windows.h>
 
 #include <algorithm>
@@ -23,6 +19,7 @@
 #include "base/types.h"
 #include "core/runtime.h"
 #include "hle/hle.h"
+#include "kernel/vfs.h"
 #include "libs/syslib_util.h"
 
 namespace {
@@ -179,17 +176,12 @@ enum ParamType : u32 { kParamAll = 0, kParamTitle = 1, kParamSubTitle = 2, kPara
 
 // --- host side ----------------------------------------------------------------------------------
 
-// The one thing this file needs from the file-system layer: make the game path `mount_point`
-// ("/savedata0") lead to the host folder `host_dir`. That layer's interface did not exist when
-// this file was written. Until these two functions call it, no save can be mounted.
+// Makes the game path `mount_point` ("/savedata0") lead to the host folder `host_dir`.
 bool AttachMountPoint(const char* mount_point, const std::wstring& host_dir, bool read_only) {
-    (void)mount_point;
-    (void)host_dir;
-    (void)read_only;
-    return false;
+    return Vfs::Mount(mount_point, host_dir, read_only);
 }
 void DetachMountPoint(const char* mount_point) {
-    (void)mount_point;
+    Vfs::Unmount(mount_point);
 }
 
 // Copies a fixed-size, possibly unterminated field into a string.
@@ -481,8 +473,7 @@ HLE_FUNCTION("libSceSaveData", "sceSaveDataDirNameSearch", sceSaveDataDirNameSea
 
 // sceSaveDataMount2: mounts a save (creating it when the mode says so) and returns the path it is
 // reachable under. A missing save without a create bit fails with "not found", an existing one
-// with the plain create bit fails with "exists": both as on the PS4. The mount itself needs the
-// file-system layer (AttachMountPoint) and fails with an internal error until that is connected.
+// with the plain create bit fails with "exists": both as on the PS4.
 PS4_ABI s32 sceSaveDataMount2(const Mount2* mount, MountResult* result) {
     std::lock_guard lock(g_mutex);
     if (!g_initialized) {
@@ -551,8 +542,8 @@ PS4_ABI s32 sceSaveDataMount2(const Mount2* mount, MountResult* result) {
         if (!exists) {
             RemoveTree(host_dir); // leave nothing half-made behind
         }
-        LOG_WARN(kChannel, "sceSaveDataMount2(\"%s\", mode=0x%x, blocks=%llu): mounting is not "
-                           "connected to the file-system layer yet -> internal error",
+        LOG_WARN(kChannel, "sceSaveDataMount2(\"%s\", mode=0x%x, blocks=%llu): the file-system "
+                           "layer refused the mount point -> internal error",
                  name.c_str(), mode, static_cast<unsigned long long>(mount->blocks));
         return kErrInternal;
     }

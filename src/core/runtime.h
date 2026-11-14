@@ -74,6 +74,9 @@ namespace Runtime {
 
 // Ends the process in an orderly way: logs the reason and the summary of missing imports.
 [[noreturn]] void Shutdown(int exit_code, const char* reason_fmt, ...) __attribute__((format(printf, 2, 3)));
+// Registers a function that logs a subsystem's end-of-run report; Shutdown calls them in order.
+// Meant for static initialisers (at most 16).
+void AddShutdownReport(void (*report)());
 // The graphics layer calls this the first time the game submits GPU commands (milestone 1).
 void OnFirstGpuSubmit(const char* function_name);
 // After `seconds`, logs where every guest thread is and shuts down. 0 = no watchdog.
