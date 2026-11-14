@@ -10,7 +10,7 @@ O código original do jogo roda direto no processador do PC. Este projeto fornec
 
 ## Estado atual (14/11/2026)
 
-**Marcos 1 e 2 concluídos: o jogo roda inteiro por dentro, quadro após quadro, a 60 por segundo. Marco 3 em andamento: a placa de vídeo já desenha a geometria da cena, ainda sem texturas. Não há som.**
+**Marcos 1 e 2 concluídos: o jogo roda inteiro por dentro, quadro após quadro, a 60 por segundo. Marco 3 em andamento: a placa de vídeo já desenha a cena com as texturas e os shaders do próprio jogo, ainda sem luz. Não há som.**
 
 Num teste de 60 segundos o jogo:
 
@@ -25,7 +25,9 @@ Quem recebe esses quadros é uma placa de vídeo "de mentira": ela executa só o
 
 Das 417 funções do sistema que o jogo pede, 316 existem; as outras respondem zero e ficam registradas no log (`python tools\coverage.py` lista as que faltam).
 
-O trabalho está no marco 3 de 6. Com `--gpu_view=1`, a placa de vídeo desenha a cada quadro a geometria da etapa principal da cena (cerca de 240 desenhos, 1920x1080, 60 quadros por segundo): os shaders de vértice do jogo são traduzidos pro formato do Vulkan e leem a memória do jogo direto, sem cópia. Ainda não há texturas, luz nem os shaders de pixel do jogo: a superfície sai num cinza que mostra o relevo. A tradução é conferida contra um interpretador que roda os mesmos shaders no processador (`--translator_check=1`): os 120 shaders de vértice da cena de abertura batem. Na primeira execução a cena aparece aos poucos durante uns 5 segundos, enquanto o driver da placa prepara os shaders em segundo plano; o jogo não espera.
+O trabalho está no marco 3 de 6. Com `--gpu_view=1`, a placa de vídeo desenha a cada quadro a etapa principal da cena (cerca de 240 desenhos, 1920x1080, 60 quadros por segundo) com os shaders de vértice e de pixel do próprio jogo, traduzidos pro formato do Vulkan, e com as texturas do jogo. A placa lê a memória do jogo direto, sem cópia; as texturas são lidas da memória do jogo e reorganizadas. O que aparece é a cor do material de cada superfície: ainda não há luz, sombra nem céu, que vêm das outras etapas do quadro.
+
+A tradução é conferida de três jeitos: os shaders de vértice contra um interpretador que roda os mesmos shaders no processador (`--translator_check=1`, 120 de 120 batem), todos os shaders no verificador oficial (`spirv-val`), e a execução com a camada de validação do Vulkan. Na primeira execução a cena aparece aos poucos durante alguns segundos, enquanto o driver da placa prepara os shaders em segundo plano; o jogo não espera.
 
 ## Pastas
 
@@ -38,7 +40,7 @@ O trabalho está no marco 3 de 6. Com `--gpu_view=1`, a placa de vídeo desenha 
 | `src\kernel\` | Sistema do PS4: memória, tarefas, arquivos, relógio |
 | `src\libs\` | As outras bibliotecas do PS4 que o jogo usa |
 | `src\host\` | O lado do PC: janela e Vulkan |
-| `src\gpu\` | Shaders do jogo: interpretador, tradutor pro Vulkan e o desenhista da placa de vídeo |
+| `src\gpu\` | Shaders do jogo (interpretador e tradutor pro Vulkan), texturas e o desenhista da placa de vídeo |
 | `tools\` | Ferramentas de análise e de compilação |
 | `docs\` | Projeto técnico e contratos entre as partes |
 | `third_party\` | Só na máquina: cabeçalhos oficiais do Vulkan e do SPIR-V, baixados por `tools\fetch-deps.ps1` |
@@ -75,15 +77,16 @@ Opções úteis:
 - `--window=1` abre uma janela. Por enquanto ela mostra uma tela de teste: uma cor que gira no ritmo dos quadros do jogo.
 - `--display=2` escolhe a segunda tela a partir da esquerda (0 = a principal).
 - `--frame_census=1200` grava o raio-x do quadro 1.200 em `local\captures\`.
-- `--gpu_view=1` desenha a geometria da cena na placa de vídeo, a cada quadro (precisa de `--window=1`); `--gpu_save=600` grava o quadro 600 em `local\captures\`.
+- `--gpu_view=1` desenha a cena na placa de vídeo, a cada quadro (precisa de `--window=1`); `--gpu_save=600` grava o quadro 600 em `local\captures\`.
+- `--gpu_target=1` mostra outro alvo de desenho da cena (0 = cor do material, o padrão); `--gpu_stand_in=1` troca os shaders de pixel do jogo por um cinza que mostra o relevo.
 - `--translator_check=1` compara cada shader traduzido com o interpretador; `--shader_dump=1` grava os shaders traduzidos em `local\captures\spirv\`.
 - `--vk_validation=1` liga a camada de validação do Vulkan; precisa do kit do Vulkan instalado e de `vulkan_sdk_dir` no `ssn.cfg`.
 - `--geometry_view=300` desenha a geometria da cena no processador a cada 300 quadros (precisa de `--window=1`); `--geometry_save=3` grava as três primeiras em `local\captures\`.
 
 ## Próximo passo
 
-1. Tradutor dos shaders de pixel e leitura de texturas.
-2. Alvos de desenho e etapas do próprio jogo no lugar da imagem de reserva: o primeiro quadro com textura.
-3. Shaders de computação e o resto das etapas do quadro (sombras, luz, pós-processamento).
+1. Mapas de cubo e os outros tipos de textura que faltam.
+2. As outras etapas do quadro (profundidade, sombras, luz, pós-processamento), com os alvos de desenho de uma etapa servindo de textura pra seguinte: a imagem final do jogo.
+3. Shaders de computação.
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).

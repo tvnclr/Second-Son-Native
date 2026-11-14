@@ -12,37 +12,109 @@
 // the GPU reads the same memory as the CPU; here the graphics card is handed that memory as one
 // array of 32-bit words, and a read at address A becomes element (A - base) / 4 of the array.
 //
-// The interpreter in gcn_interp.cpp runs the same programs on the CPU and is the reference this
+// Textures are the exception: the card cannot use them where they lie. A program names a texture
+// by a descriptor it loads into registers; the translator works out where each descriptor comes
+// from (PixelResources), the renderer reads them before a draw, puts the textures on the card and
+// tells the program, through ShaderConstants, in which slot of the texture array each one sits.
+//
+// The interpreter in gcn_interp.cpp runs vertex programs on the CPU and is the reference the
 // translator is checked against.
 namespace Gcn {
 
+inline constexpr u32 kTextureSlots = 2048; // size of the texture array the programs index
+inline constexpr u32 kSamplerSlots = 128;
+inline constexpr u32 kMaxProgramTextures = 32;
+inline constexpr u32 kMaxProgramSamplers = 16;
+
 // What a translated program expects around it; the renderer provides it.
 //   descriptor set 0, binding 0   the memory array (a storage buffer)
+//   descriptor set 1, binding 0   texture2D textures[kTextureSlots]
+//   descriptor set 1, binding 1   sampler samplers[kSamplerSlots]
 //   push constants                ShaderConstants
 struct ShaderConstants {
-    u32 user_data[16];    // the stage's user-data registers (s0..s15 when the program starts)
-    u32 memory_base;      // low 32 bits of the address of the array's first word
-    u32 memory_last_word; // index of the array's last word; reads beyond it land on it
+    u32 vertex_user_data[16]; // the vertex stage's user-data registers (s0..s15 at its start)
+    u32 memory_base;          // low 32 bits of the address of the array's first word
+    u32 memory_last_word;     // index of the array's last word; reads beyond it land on it
+    u32 pixel_user_data[16];  // the pixel stage's user-data registers
+    u16 texture_slot[kMaxProgramTextures]; // where the pixel program's n-th texture sits
+    u8 sampler_slot[kMaxProgramSamplers];  // and its n-th sampler
 };
 
 struct Translation {
     bool ok = false;
     std::string error;      // why not, when ok is false
     std::vector<u32> spirv;
-    // The program calls a subroutine whose address it takes from this user-data register pair
-    // (the vertex-fetch routine); -1 when it calls none. The translation contains that
-    // subroutine: it is only valid while the pair holds `call_target`.
+    // Vertex programs: the program calls a subroutine whose address it takes from this user-data
+    // register pair (the vertex-fetch routine); -1 when it calls none. The translation contains
+    // that subroutine: it is only valid while the pair holds `call_target`.
     s32 call_register = -1;
     u64 call_target = 0;
-    u32 parameters = 0;     // bit n: the program writes parameter n (output location n)
+    u32 parameters = 0;     // vertex: bit n = writes parameter n (output location n)
+    u32 targets = 0;        // pixel: bit n = writes colour target n (output location n)
     u32 instructions = 0;
     u32 blocks = 0;         // 1 = straight-line code
-    bool reads_textures = false; // texture reads are not translated yet: they give zero
+    bool reads_textures = false; // a texture read that is not translated yet: it gives zero
 };
 
 // A vertex program. Outputs: the position (built-in) and one vec4 per parameter written.
 // `capture_position` also marks the position for capture into buffer 0 (16 bytes a vertex),
 // which is how the result is compared with the interpreter's.
 Translation TranslateVertexProgram(u64 program, const u32 user_data[16], bool capture_position);
+
+// Where a pixel program's texture and sampler descriptors come from. A descriptor is a run of
+// words (8 for a texture, 4 for a sampler) either in the user-data registers or in memory the
+// program loads through a pointer; such a load can itself start from a loaded pointer.
+struct PixelResources {
+    struct Load {
+        s16 parent;      // -1: the address is in user-data registers `word` and `word + 1`;
+        u16 word;        //     otherwise in words `word`, `word + 1` of loads[parent]
+        u32 offset;      // bytes added to the address
+        u32 words;
+    };
+    struct Ref {
+        s16 load;        // -1: user-data registers from `word` on; else words of loads[load]
+        u16 word;
+    };
+    std::vector<Load> loads;
+    std::vector<Ref> textures;
+    std::vector<Ref> samplers;
+};
+
+struct PixelInfo {
+    bool ok = false;
+    std::string error;
+    PixelResources resources;
+    u32 attributes = 0; // bit n: the program reads interpolated attribute n
+    u32 instructions = 0;
+};
+// What can be known about a pixel program from its code alone.
+PixelInfo AnalyzePixelProgram(u64 program);
+
+struct TextureWords {
+    u32 w[8];
+};
+struct SamplerWords {
+    u32 w[4];
+};
+// The descriptors a program would load right now, in the order of `resources`. False when a
+// pointer leads outside mapped memory.
+bool ReadPixelResources(const PixelResources& resources, const u32 user_data[16],
+                        std::vector<TextureWords>* textures, std::vector<SamplerWords>* samplers);
+
+// The GPU state a pixel program's translation depends on.
+struct PixelSetup {
+    u32 input_control[32]; // per attribute: which vertex parameter feeds it (SPI_PS_INPUT_CNTL_n)
+    u32 input_layout;      // which registers hold what at the start (SPI_PS_INPUT_ADDR)
+    u32 export_formats;    // how packed colours are encoded, 4 bits a target (SPI_SHADER_COL_FORMAT)
+    u32 targets;           // bit n: colour target n exists; colours for the others are dropped
+    u8 texture_kind[kMaxProgramTextures]; // per texture: one of the kinds below
+};
+inline constexpr u8 kTextureNone = 0; // reads of it give zero
+inline constexpr u8 kTexture2D = 1;   // a two-dimensional texture with float results
+inline constexpr u8 kTexture1D = 2;   // a one-dimensional one: the program gives one coordinate
+
+// A pixel program. Inputs: one vec4 per vertex parameter it reads; outputs: one vec4 per colour
+// target it writes.
+Translation TranslatePixelProgram(u64 program, const PixelSetup& setup);
 
 } // namespace Gcn

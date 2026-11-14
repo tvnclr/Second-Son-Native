@@ -30,6 +30,8 @@ struct Settings {
     u32 geometry_save = 0;       // save that many of those pictures as PNG under local/captures
     bool gpu_view = false;       // draw the scene's geometry on the graphics card, every frame
     u32 gpu_save = 0;            // save the GPU view's picture of this frame as PNG (0 = none)
+    u32 gpu_target = 0;          // which colour target of the scene passes the GPU view shows
+    bool gpu_stand_in = false;   // draw with the stand-in pixel program instead of the game's
     bool translator_check = false; // compare each translated vertex program with the interpreter
     bool shader_dump = false;    // write every translated shader to local/captures/spirv
     bool vk_validation = false;  // run Vulkan's validation layer and log what it reports

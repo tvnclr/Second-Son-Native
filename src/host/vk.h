@@ -89,6 +89,8 @@
     X(vkCmdSetScissor)                                                                             \
     X(vkCmdSetDepthCompareOp)                                                                      \
     X(vkCmdBlitImage)                                                                              \
+    X(vkCmdClearColorImage)                                                                        \
+    X(vkCreateSampler)                                                                             \
     X(vkCmdCopyImageToBuffer)
 
 // Functions of extensions: null when the driver or the device does not have them.

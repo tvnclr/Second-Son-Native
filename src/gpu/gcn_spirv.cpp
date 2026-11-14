@@ -45,8 +45,10 @@ constexpr u32 kExportParameter0 = 32;
 constexpr size_t kMaxInstructions = 16384;
 
 enum class Format : u8 {
-    Unknown, Sopp, Sopc, Sop1, Sopk, Sop2, Smrd, Vop3, Mubuf, Mtbuf, Exp, Mimg, Vop1, Vopc, Vop2,
+    Unknown, Sopp, Sopc, Sop1, Sopk, Sop2, Smrd, Vop3, Mubuf, Mtbuf, Exp, Mimg, Vintrp, Vop1, Vopc, Vop2,
 };
+
+enum class Stage : u8 { Vertex, Pixel };
 
 struct Inst {
     u64 address = 0;
@@ -97,8 +99,10 @@ Inst Decode(u64 address) {
             literal = (in.w1 & 0x1FF) == 255 || ((in.w1 >> 9) & 0x1FF) == 255 ||
                       ((in.w1 >> 18) & 0x1FF) == 255;
         }
-    } else if (top6 == 0b110010 || top6 == 0b110110) {
-        in.format = Format::Unknown; // interpolation and local data share: not in vertex programs
+    } else if (top6 == 0b110010) {
+        in.format = Format::Vintrp;
+    } else if (top6 == 0b110110) {
+        in.format = Format::Unknown; // local data share: only compute programs use it
     } else if ((w >> 25) == 0b0111111) {
         in.format = Format::Vop1;
         literal = (w & 0x1FF) == 255;
@@ -127,7 +131,17 @@ struct Block {
     u64 otherwise = 0; // Branch: where to when it does not
 };
 
+// Which of the program's textures and samplers a texture read uses (-1: could not be found).
+struct ImageSite {
+    s16 texture = -1;
+    s16 sampler = -1;
+};
+
 struct Program {
+    Stage stage = Stage::Vertex;
+    std::map<u64, ImageSite> sites; // by the texture read's address
+    PixelResources resources;
+    u32 attributes = 0;
     std::vector<Block> blocks;
     size_t entry = 0;
     s32 call_register = -1;
@@ -187,6 +201,164 @@ bool WritesExec(const Inst& in) {
         return op < 256 && ((op & 0x10) != 0 || ((in.w0 & 0xFF) & 0x7E) == kExec);
     }
     default: return false;
+    }
+}
+
+// Follows, in address order, where the words in the scalar registers come from, to learn which
+// memory holds the texture and sampler descriptors of every texture read. Programs load their
+// descriptors once, near the start and outside any condition, so the order of the addresses is
+// the order of execution for this purpose.
+void FindResources(const std::map<u64, Inst>& insts, Program* out) {
+    struct Origin {
+        s16 load = -2; // -2: not known; -1: user-data register `word`; else word of that load
+        u16 word = 0;
+    };
+    Origin origin[128];
+    for (u16 n = 0; n < 16; ++n) {
+        origin[n] = Origin{-1, n};
+    }
+    std::vector<PixelResources::Load> loads;
+    const auto forget = [&](u32 first, u32 count) {
+        for (u32 i = 0; i < count; ++i) {
+            origin[(first + i) & 127] = Origin{};
+        }
+    };
+    // `count` registers from `first` on that hold consecutive words of one place.
+    const auto run = [&](u32 first, u32 count, PixelResources::Ref* ref) {
+        const Origin start = origin[first & 127];
+        if (start.load == -2) {
+            return false;
+        }
+        for (u32 i = 1; i < count; ++i) {
+            const Origin o = origin[(first + i) & 127];
+            if (o.load != start.load || o.word != start.word + i) {
+                return false;
+            }
+        }
+        *ref = PixelResources::Ref{start.load, start.word};
+        return true;
+    };
+    const auto index_of = [](std::vector<PixelResources::Ref>& list, PixelResources::Ref ref, size_t limit) {
+        for (size_t i = 0; i < list.size(); ++i) {
+            if (list[i].load == ref.load && list[i].word == ref.word) {
+                return static_cast<s16>(i);
+            }
+        }
+        if (list.size() >= limit) {
+            return static_cast<s16>(-1);
+        }
+        list.push_back(ref);
+        return static_cast<s16>(list.size() - 1);
+    };
+    for (const auto& [address, in] : insts) {
+        switch (in.format) {
+        case Format::Smrd: {
+            const u32 op = (in.w0 >> 22) & 0x1F, d = (in.w0 >> 15) & 0x7F;
+            const u32 base_reg = ((in.w0 >> 9) & 0x3F) * 2;
+            const bool immediate = ((in.w0 >> 8) & 1) != 0;
+            const u32 count = op == Smrd::kSLoadDword || op == Smrd::kSBufferLoadDword       ? 1
+                              : op == Smrd::kSLoadDwordx2 || op == Smrd::kSBufferLoadDwordx2 ? 2
+                              : op == Smrd::kSLoadDwordx4 || op == Smrd::kSBufferLoadDwordx4 ? 4
+                              : op == Smrd::kSLoadDwordx8 || op == Smrd::kSBufferLoadDwordx8 ? 8
+                                                                                             : 16;
+            const bool plain = op == Smrd::kSLoadDword || op == Smrd::kSLoadDwordx2 ||
+                               op == Smrd::kSLoadDwordx4 || op == Smrd::kSLoadDwordx8 ||
+                               op == Smrd::kSLoadDwordx16;
+            PixelResources::Ref base;
+            if (plain && immediate && loads.size() < 0x7FFF && run(base_reg, 2, &base)) {
+                loads.push_back(PixelResources::Load{base.load, base.word, 4 * (in.w0 & 0xFF), count});
+                for (u32 i = 0; i < count; ++i) {
+                    origin[(d + i) & 127] =
+                        Origin{static_cast<s16>(loads.size() - 1), static_cast<u16>(i)};
+                }
+            } else {
+                forget(d, count);
+            }
+            break;
+        }
+        case Format::Sop1: {
+            const u32 op = (in.w0 >> 8) & 0xFF, d = (in.w0 >> 16) & 0x7F, a = in.w0 & 0xFF;
+            if (op == Sop1::kSMovB32 && a <= 127) {
+                origin[d] = origin[a];
+            } else if (op == Sop1::kSMovB64 && a <= 126) {
+                const Origin low = origin[a], high = origin[a + 1];
+                origin[d] = low;
+                origin[(d + 1) & 127] = high;
+            } else {
+                forget(d, 2);
+            }
+            break;
+        }
+        case Format::Sop2: {
+            const u32 op = (in.w0 >> 23) & 0x7F;
+            const bool one_word = op == Sop2::kSAddU32 || op == Sop2::kSSubU32 || op == Sop2::kSAddI32 ||
+                                  op == Sop2::kSSubI32 || op == Sop2::kSMinI32 || op == Sop2::kSMinU32 ||
+                                  op == Sop2::kSMaxI32 || op == Sop2::kSMaxU32 || op == Sop2::kSCselectB32 ||
+                                  op == Sop2::kSAndB32 || op == Sop2::kSOrB32 || op == Sop2::kSXorB32 ||
+                                  op == Sop2::kSAndn2B32 || op == Sop2::kSOrn2B32 || op == Sop2::kSLshlB32 ||
+                                  op == Sop2::kSLshrB32 || op == Sop2::kSAshrI32 || op == Sop2::kSBfmB32 ||
+                                  op == Sop2::kSMulI32 || op == Sop2::kSBfeU32;
+            forget((in.w0 >> 16) & 0x7F, one_word ? 1 : 2);
+            break;
+        }
+        case Format::Sopk: forget((in.w0 >> 16) & 0x7F, 1); break;
+        case Format::Vop3:
+            if (((in.w0 >> 17) & 0x1FF) < 256) {
+                forget(in.w0 & 0x7F, 2);
+            }
+            break;
+        case Format::Mimg: {
+            ImageSite site;
+            PixelResources::Ref ref;
+            if (run(((in.w1 >> 16) & 0x1F) * 4, 8, &ref)) {
+                site.texture = index_of(out->resources.textures, ref, kMaxProgramTextures);
+            }
+            if (((in.w0 >> 18) & 0x7F) >= Mimg::kImageSample &&
+                run(((in.w1 >> 21) & 0x1F) * 4, 4, &ref)) {
+                site.sampler = index_of(out->resources.samplers, ref, kMaxProgramSamplers);
+            }
+            out->sites[address] = site;
+            break;
+        }
+        case Format::Vintrp:
+            if (((in.w0 >> 10) & 0x3F) < 32) {
+                out->attributes |= 1u << ((in.w0 >> 10) & 0x3F);
+            }
+            break;
+        default: break;
+        }
+    }
+    // Only the loads that lead to a descriptor are kept. A load's parent always comes before it.
+    std::vector<bool> needed(loads.size(), false);
+    for (const auto* list : {&out->resources.textures, &out->resources.samplers}) {
+        for (const PixelResources::Ref& ref : *list) {
+            if (ref.load >= 0) {
+                needed[ref.load] = true;
+            }
+        }
+    }
+    for (size_t i = loads.size(); i-- > 0;) {
+        if (needed[i] && loads[i].parent >= 0) {
+            needed[loads[i].parent] = true;
+        }
+    }
+    std::vector<s16> renumbered(loads.size(), -1);
+    for (size_t i = 0; i < loads.size(); ++i) {
+        if (needed[i]) {
+            PixelResources::Load load = loads[i];
+            if (load.parent >= 0) {
+                load.parent = renumbered[load.parent];
+            }
+            renumbered[i] = static_cast<s16>(out->resources.loads.size());
+            out->resources.loads.push_back(load);
+        }
+    }
+    for (auto* list : {&out->resources.textures, &out->resources.samplers}) {
+        for (PixelResources::Ref& ref : *list) {
+            if (ref.load >= 0) {
+                ref.load = renumbered[ref.load];
+            }
+        }
     }
 }
 
@@ -260,7 +432,7 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out) {
                                                      ((in.w0 >> 8) & 0xFF) == Sop1::kSSetpcB64)) {
                 const bool swap = ((in.w0 >> 8) & 0xFF) == Sop1::kSSwappcB64;
                 const u32 source = in.w0 & 0xFF, destination = (in.w0 >> 16) & 0x7F;
-                if (swap && out->call_register < 0 && first_run && source < 15 &&
+                if (swap && user_data != nullptr && out->call_register < 0 && first_run && source < 15 &&
                     (low_written & (3u << source)) == 0) {
                     // A call through a user-data register pair that still holds what the game
                     // put there: the address is known now.
@@ -288,6 +460,10 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out) {
             at = next;
         }
         first_run = false;
+    }
+
+    if (out->stage == Stage::Pixel) {
+        FindResources(insts, out);
     }
 
     // Cut into blocks, in address order.
@@ -365,7 +541,8 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out) {
 
 class Emitter {
 public:
-    Emitter(const Program& program, bool capture) : p_(program), capture_(capture) {}
+    Emitter(const Program& program, bool capture, const PixelSetup* setup)
+        : p_(program), stage_(program.stage), capture_(capture), setup_(setup) {}
 
     bool Run(Translation* out) {
         t_void_ = m.Void();
@@ -373,6 +550,7 @@ public:
         t_uint_ = m.Uint();
         t_int_ = m.Int();
         t_float_ = m.Float();
+        t_vec2_ = m.Vector(t_float_, 2);
         t_vec4_ = m.Vector(t_float_, 4);
         t_uvec4_ = m.Vector(t_uint_, 4);
         exec_dynamic_ = p_.writes_exec;
@@ -384,23 +562,35 @@ public:
             BuildLoadElement();
         }
 
+        const bool vertex = stage_ == Stage::Vertex;
         const Id main = m.BeginFunction(t_void_);
         char name[40]; // shows up in SPIR-V tools and graphics debuggers
-        std::snprintf(name, sizeof(name), "vs_%llx", p_.blocks[p_.entry].address);
+        std::snprintf(name, sizeof(name), "%s_%llx", vertex ? "vs" : "ps", p_.blocks[p_.entry].address);
         m.Name(main, name);
-        for (u32 i = 0; i < 4; ++i) {
-            position_[i] = m.Local(t_uint_, Cu(i == 3 ? std::bit_cast<u32>(1.0f) : 0));
+        if (vertex) {
+            for (u32 i = 0; i < 4; ++i) {
+                position_[i] = m.Local(t_uint_, Cu(i == 3 ? std::bit_cast<u32>(1.0f) : 0));
+            }
         }
         if (p_.blocks.size() == 1) {
             EmitBlock(p_.blocks[0]);
         } else if (!EmitGuarded()) {
             EmitDispatch();
         }
-        WriteOutputs();
+        BeginBlockValues();
+        if (vertex) {
+            WriteVertexOutputs();
+        } else {
+            WritePixelOutputs();
+        }
         m.Do(spv::OpReturn, {});
         WritePrologue();
         m.EndFunction();
-        m.EntryPoint(spv::ExecutionModelVertex, main, "main");
+        m.EntryPoint(vertex ? spv::ExecutionModelVertex : spv::ExecutionModelFragment, main, "main");
+        if (!vertex) {
+            m.ExecutionMode(main, spv::ExecutionModeOriginUpperLeft);
+            m.Capability(spv::CapabilityDerivativeControl);
+        }
         if (capture_) {
             m.Capability(spv::CapabilityTransformFeedback);
             m.ExecutionMode(main, spv::ExecutionModeXfb);
@@ -411,6 +601,7 @@ public:
         }
         out->spirv = m.Assemble();
         out->parameters = parameters_;
+        out->targets = targets_;
         out->reads_textures = reads_textures_;
         return true;
     }
@@ -432,22 +623,42 @@ private:
         memory_word_pointer_ = m.Pointer(spv::StorageClassStorageBuffer, t_uint_);
 
         // ShaderConstants.
-        const Id user_data = m.Array(t_uint_, 16);
-        m.Decorate(user_data, spv::DecorationArrayStride, {4});
-        const Id constants_type = m.Struct({user_data, t_uint_, t_uint_});
+        const Id sixteen_words = m.Array(t_uint_, 16);
+        m.Decorate(sixteen_words, spv::DecorationArrayStride, {4});
+        const Id four_words = m.Array(t_uint_, 4);
+        m.Decorate(four_words, spv::DecorationArrayStride, {4});
+        const Id constants_type =
+            m.Struct({sixteen_words, t_uint_, t_uint_, sixteen_words, sixteen_words, four_words});
         m.Decorate(constants_type, spv::DecorationBlock);
         m.MemberDecorate(constants_type, 0, spv::DecorationOffset, {0});
         m.MemberDecorate(constants_type, 1, spv::DecorationOffset, {64});
         m.MemberDecorate(constants_type, 2, spv::DecorationOffset, {68});
+        m.MemberDecorate(constants_type, 3, spv::DecorationOffset, {72});
+        m.MemberDecorate(constants_type, 4, spv::DecorationOffset, {136});
+        m.MemberDecorate(constants_type, 5, spv::DecorationOffset, {200});
         constants_ = m.Global(constants_type, spv::StorageClassPushConstant);
         constant_pointer_ = m.Pointer(spv::StorageClassPushConstant, t_uint_);
 
-        position_out_ = m.Global(t_vec4_, spv::StorageClassOutput);
-        m.Decorate(position_out_, spv::DecorationBuiltIn, {spv::BuiltInPosition});
-        if (capture_) {
-            m.Decorate(position_out_, spv::DecorationXfbBuffer, {0});
-            m.Decorate(position_out_, spv::DecorationXfbStride, {16});
-            m.Decorate(position_out_, spv::DecorationOffset, {0});
+        if (stage_ == Stage::Vertex) {
+            position_out_ = m.Global(t_vec4_, spv::StorageClassOutput);
+            m.Decorate(position_out_, spv::DecorationBuiltIn, {spv::BuiltInPosition});
+            if (capture_) {
+                m.Decorate(position_out_, spv::DecorationXfbBuffer, {0});
+                m.Decorate(position_out_, spv::DecorationXfbStride, {16});
+                m.Decorate(position_out_, spv::DecorationOffset, {0});
+            }
+        } else if (!p_.resources.textures.empty()) {
+            // texture2D textures[kTextureSlots]; sampler samplers[kSamplerSlots];
+            image_type_ = m.Type(spv::OpTypeImage,
+                                 {t_float_, spv::Dim2D, 0, 0, 0, 1, spv::ImageFormatUnknown});
+            sampler_type_ = m.Type(spv::OpTypeSampler, {});
+            sampled_image_type_ = m.Type(spv::OpTypeSampledImage, {image_type_});
+            textures_ = m.Global(m.Array(image_type_, kTextureSlots), spv::StorageClassUniformConstant);
+            m.Decorate(textures_, spv::DecorationDescriptorSet, {1});
+            m.Decorate(textures_, spv::DecorationBinding, {0});
+            samplers_ = m.Global(m.Array(sampler_type_, kSamplerSlots), spv::StorageClassUniformConstant);
+            m.Decorate(samplers_, spv::DecorationDescriptorSet, {1});
+            m.Decorate(samplers_, spv::DecorationBinding, {1});
         }
     }
 
@@ -692,7 +903,30 @@ private:
         scc_value_ = condition;
         scc_dirty_ = true;
     }
-    Id PairIsZero(u32 n) { return Cmp(spv::OpIEqual, Or(S(n), S(n + 1)), Cu(0)); }
+    // "Some lane has this bit set." On the GPU a program's flow belongs to the whole wave: a
+    // branch is taken or not for all its lanes at once. The lanes that matter to one another are
+    // the four pixels of a quad, because texture reads take their slopes from the neighbours. So
+    // a pixel program asks the other three through the screen-space derivatives, which keeps the
+    // flow the same for the four, as on the GPU. A vertex has no neighbours: its lane is all.
+    Id AnyLane(Id mask) {
+        const Id mine = And(mask, Cu(1));
+        if (stage_ != Stage::Pixel) {
+            return NotZero(mine);
+        }
+        const Id value = m.Op(spv::OpConvertUToF, t_float_, {mine});
+        const Id column = m.Ext(
+            GLSLstd450FMax, t_float_,
+            {value, FloatExt(GLSLstd450FAbs, m.Op(spv::OpDPdyFine, t_float_, {value}))});
+        const Id quad = m.Ext(
+            GLSLstd450FMax, t_float_,
+            {column, FloatExt(GLSLstd450FAbs, m.Op(spv::OpDPdxFine, t_float_, {column}))});
+        return Cmp(spv::OpFOrdGreaterThan, quad, Cf(0.5f));
+    }
+    // A 64-bit value that is a lane mask (bit 0 = this lane) or, rarely, plain data.
+    Id MaskNotZero(Id low, Id high) {
+        return BoolOr(AnyLane(low), NotZero(Or(And(low, Cu(0xFFFFFFFEu)), high)));
+    }
+    Id PairIsZero(u32 n) { return BoolNot(MaskNotZero(S(n), S(n + 1))); }
 
     Id Operand(u32 n, const Inst& in) {
         if (n >= 256) {
@@ -873,6 +1107,26 @@ private:
             return true;
         }
         case kVMulI32I24: SetV(d, Mul(SignExtend24(a), SignExtend24(b))); return true;
+        case kVBcntU32B32: SetV(d, Add(m.Op(spv::OpBitCount, t_uint_, {a}), b)); return true;
+        case kVCvtPkrtzF16F32: // two floats as 16-bit floats in one word, the first in the low half
+            SetV(d, m.Ext(GLSLstd450PackHalf2x16, t_uint_,
+                          {m.Op(spv::OpCompositeConstruct, t_vec2_, {AsF(a), AsF(b)})}));
+            return true;
+        case kVCvtPknormU16F32:
+        case kVCvtPknormI16F32: { // the same with 16-bit normalised integers
+            const bool is_signed = op == kVCvtPknormI16F32;
+            const auto half = [&](Id x) {
+                const Id clamped = m.Ext(GLSLstd450NClamp, t_float_,
+                                         {AsF(x), Cf(is_signed ? -1.0f : 0.0f), Cf(1.0f)});
+                const Id scaled = FloatExt(GLSLstd450Round,
+                                           FBin(spv::OpFMul, clamped, Cf(is_signed ? 32767.0f : 65535.0f)));
+                return is_signed ? And(AsU(m.Op(spv::OpConvertFToS, t_int_, {scaled})), Cu(0xFFFF))
+                                 : m.Op(spv::OpConvertFToU, t_uint_, {scaled});
+            };
+            const Id low = half(a);
+            SetV(d, Or(low, Shl(half(b), Cu(16))));
+            return true;
+        }
         default: return false;
         }
     }
@@ -1055,6 +1309,42 @@ private:
             SetV(d, m.Op(spv::OpCompositeExtract, t_uint_, {product, 1}));
             return true;
         }
+        case kVCubeidF32:
+        case kVCubescF32:
+        case kVCubetcF32:
+        case kVCubemaF32: {
+            // A direction (x, y, z) as a place on one of a cube's six faces: the face is the one
+            // the longest component points at (z wins ties, then y); its number is 0, 1 for +x,
+            // -x, then 2, 3 for y and 4, 5 for z. The four instructions give the face number, the
+            // two coordinates on the face (before the division by the longest component) and
+            // twice the longest component.
+            const Id x = fa(), y = fb(), z = fc();
+            const auto magnitude = [&](Id v) { return FloatExt(GLSLstd450FAbs, v); };
+            const auto negative = [&](Id v) { return Cmp(spv::OpFOrdLessThan, v, Cf(0.0f)); };
+            const auto minus = [&](Id v) { return m.Op(spv::OpFNegate, t_float_, {v}); };
+            const auto pick = [&](Id condition, Id yes, Id no) {
+                return m.Op(spv::OpSelect, t_float_, {condition, yes, no});
+            };
+            const Id z_longest = BoolAnd(Cmp(spv::OpFOrdGreaterThanEqual, magnitude(z), magnitude(x)),
+                                         Cmp(spv::OpFOrdGreaterThanEqual, magnitude(z), magnitude(y)));
+            const Id y_longest = Cmp(spv::OpFOrdGreaterThanEqual, magnitude(y), magnitude(x));
+            Id result;
+            if (op == kVCubeidF32) {
+                result = pick(z_longest, pick(negative(z), Cf(5.0f), Cf(4.0f)),
+                              pick(y_longest, pick(negative(y), Cf(3.0f), Cf(2.0f)),
+                                   pick(negative(x), Cf(1.0f), Cf(0.0f))));
+            } else if (op == kVCubescF32) {
+                result = pick(z_longest, pick(negative(z), minus(x), x),
+                              pick(y_longest, x, pick(negative(x), z, minus(z))));
+            } else if (op == kVCubetcF32) {
+                result = pick(z_longest, minus(y),
+                              pick(y_longest, pick(negative(y), minus(z), z), minus(y)));
+            } else {
+                result = FBin(spv::OpFMul, Cf(2.0f), pick(z_longest, z, pick(y_longest, y, x)));
+            }
+            float_result(result);
+            return true;
+        }
         case kVMadI32I24: SetV(d, Add(Mul(SignExtend24(a_raw), SignExtend24(b_raw)), c_raw)); return true;
         case kVMadU32U24:
             SetV(d, Add(Mul(And(a_raw, Cu(0xFFFFFF)), And(b_raw, Cu(0xFFFFFF))), c_raw));
@@ -1102,7 +1392,7 @@ private:
                 high = Cu(0);
             }
             SetPair(d, low, high);
-            SetScc(NotZero(Or(low, high)));
+            SetScc(MaskNotZero(low, high));
             return true;
         }
         case kSCselectB64: {
@@ -1178,9 +1468,12 @@ private:
             Pair a = Operand64(a_n, in);
             if (op == kSNotB64) {
                 a = {Not(a.low), Not(a.high)};
+            } else if (stage_ == Stage::Pixel) {
+                // Whole quad mode: a lane runs when any lane of its quad is wanted.
+                a = {Bit(AnyLane(a.low)), Cu(0)};
             }
             SetPair(d, a.low, a.high);
-            SetScc(NotZero(Or(S(d), S(d + 1))));
+            SetScc(MaskNotZero(S(d), S(d + 1)));
             return true;
         }
         case kSSwappcB64:
@@ -1209,7 +1502,7 @@ private:
                                                     : Not(Xor(a, exec));
             const Id lane = And(r, Cu(1));
             SetPair(kExec, lane, Cu(0));
-            SetScc(NotZero(lane));
+            SetScc(AnyLane(lane));
             return true;
         }
         default: return false;
@@ -1391,8 +1684,63 @@ private:
         return true;
     }
 
+    // A 16-bit field of a packed colour export as a float's bits.
+    Id UnpackColour(Id field, u32 format) {
+        const auto sign_extended = [&] { return AsI(Sar(Shl(field, Cu(16)), Cu(16))); };
+        switch (format) {
+        case 5: // 16-bit unsigned normalised
+            return AsU(FBin(spv::OpFDiv, m.Op(spv::OpConvertUToF, t_float_, {field}), Cf(65535.0f)));
+        case 6: // 16-bit signed normalised
+            return AsU(m.Ext(GLSLstd450NMax, t_float_,
+                             {FBin(spv::OpFDiv, m.Op(spv::OpConvertSToF, t_float_, {sign_extended()}),
+                                   Cf(32767.0f)),
+                              Cf(-1.0f)}));
+        case 7: return AsU(m.Op(spv::OpConvertUToF, t_float_, {field}));
+        case 8: return AsU(m.Op(spv::OpConvertSToF, t_float_, {sign_extended()}));
+        default: // 16-bit floats
+            return AsU(m.Op(spv::OpCompositeExtract, t_float_,
+                            {m.Ext(GLSLstd450UnpackHalf2x16, t_vec2_, {field}), 0}));
+        }
+    }
+
     bool EmitExport(const Inst& in) {
         const u32 target = (in.w0 >> 4) & 0x3F, enable = in.w0 & 0xF;
+        const bool packed = ((in.w0 >> 10) & 1) != 0;
+        if (stage_ == Stage::Pixel) {
+            if (target >= 8) {
+                return true; // depth, stencil and coverage written by the program: not used yet
+            }
+            if ((targets_ & (1u << target)) == 0) {
+                targets_ |= 1u << target;
+                for (u32 i = 0; i < 4; ++i) {
+                    target_[target][i] = m.Local(t_uint_, Cu(0));
+                }
+            }
+            const u32 format = (setup_->export_formats >> (4 * target)) & 0xF;
+            for (u32 i = 0; i < 4; ++i) {
+                if (((enable >> i) & 1) == 0) {
+                    continue;
+                }
+                Id value;
+                if (packed) { // two 16-bit values a register: x and y in the first, z and w in the second
+                    const Id pair = V((in.w1 >> (8 * (i / 2))) & 0xFF);
+                    value = UnpackColour(And(Shr(pair, Cu(16 * (i & 1))), Cu(0xFFFF)), format);
+                } else {
+                    value = V((in.w1 >> (8 * i)) & 0xFF);
+                }
+                if (exec_dynamic_) {
+                    value = Sel(Active(), value, m.Load(t_uint_, target_[target][i]));
+                }
+                m.Store(target_[target][i], value);
+            }
+            if (exec_dynamic_) { // a lane that is off when the colour is written draws nothing
+                if (discarded_ == 0) {
+                    discarded_ = m.Local(t_bool_, m.ConstBool(false));
+                }
+                m.Store(discarded_, BoolNot(Active()));
+            }
+            return true;
+        }
         Id* slot = nullptr;
         if (target == kExportPosition0) {
             slot = position_;
@@ -1408,8 +1756,8 @@ private:
         } else {
             return true; // the other position slots (point size, clip distances): not used yet
         }
-        if (((in.w0 >> 10) & 1) != 0) {
-            return false; // packed 16-bit exports: a pixel program's way of writing colours
+        if (packed) {
+            return false;
         }
         for (u32 i = 0; i < 4; ++i) {
             if (((enable >> i) & 1) == 0) {
@@ -1420,6 +1768,117 @@ private:
                 value = Sel(Active(), value, m.Load(t_uint_, slot[i]));
             }
             m.Store(slot[i], value);
+        }
+        return true;
+    }
+
+    // An interpolated attribute. The GPU does it in two instructions (one per barycentric
+    // weight) into the same register; here the second one delivers the finished value.
+    bool EmitInterp(const Inst& in) {
+        const u32 op = (in.w0 >> 16) & 3, d = (in.w0 >> 18) & 0xFF;
+        const u32 attribute = (in.w0 >> 10) & 0x3F, channel = (in.w0 >> 8) & 3;
+        if (stage_ != Stage::Pixel || op > Vintrp::kVInterpMovF32 || attribute >= 32) {
+            return false;
+        }
+        if (op == Vintrp::kVInterpP1F32) {
+            return true;
+        }
+        const u32 control = setup_->input_control[attribute];
+        if ((control & 0x20) != 0) { // a constant instead of a vertex parameter
+            const u32 choice = (control >> 8) & 3;
+            const float constant = channel == 3 ? ((choice & 1) != 0 ? 1.0f : 0.0f) : (choice >= 2 ? 1.0f : 0.0f);
+            SetV(d, Cu(std::bit_cast<u32>(constant)));
+            return true;
+        }
+        const u32 location = control & 0x1F;
+        if (input_[location] == 0) {
+            input_[location] = m.Global(t_vec4_, spv::StorageClassInput);
+            m.Decorate(input_[location], spv::DecorationLocation, {location});
+            if (((control >> 10) & 1) != 0 || op == Vintrp::kVInterpMovF32) {
+                m.Decorate(input_[location], spv::DecorationFlat);
+            }
+        }
+        SetV(d, AsU(m.Op(spv::OpCompositeExtract, t_float_, {m.Load(t_vec4_, input_[location]), channel})));
+        return true;
+    }
+
+    Id PushedWord(u32 member, u32 index) {
+        return m.Load(t_uint_, m.Op(spv::OpAccessChain, constant_pointer_, {constants_, Cu(member), Cu(index)}));
+    }
+
+    // A texture read. One- and two-dimensional textures with float results so far; the others,
+    // and texture reads in vertex programs, give zero. A one-dimensional texture is on the card
+    // as a two-dimensional one a single row high.
+    bool EmitImage(const Inst& in) {
+        const u32 op = (in.w0 >> 18) & 0x7F, mask = (in.w0 >> 8) & 0xF;
+        const u32 vaddr = in.w1 & 0xFF, vdata = (in.w1 >> 8) & 0xFF;
+        const auto site = p_.sites.find(in.address);
+        const s32 texture = site != p_.sites.end() ? site->second.texture : -1;
+        const s32 sampler = site != p_.sites.end() ? site->second.sampler : -1;
+        const bool samples = op >= Mimg::kImageSample;
+        Id texel = 0;
+        const u8 kind = stage_ == Stage::Pixel && texture >= 0 ? setup_->texture_kind[texture] : kTextureNone;
+        const u32 axes = kind == kTexture1D ? 1 : 2; // coordinates the program provides
+        if (kind != kTextureNone && (!samples || sampler >= 0)) {
+            const Id slot = And(Shr(PushedWord(4, static_cast<u32>(texture) / 2), Cu(16 * (texture & 1))),
+                                Cu(0xFFFF));
+            const Id image = m.Load(image_type_,
+                                    m.Op(spv::OpAccessChain,
+                                         m.Pointer(spv::StorageClassUniformConstant, image_type_),
+                                         {textures_, slot}));
+            const auto sampled = [&] {
+                const Id sampler_slot = And(
+                    Shr(PushedWord(5, static_cast<u32>(sampler) / 4), Cu(8 * (sampler & 3))), Cu(0xFF));
+                const Id object = m.Load(sampler_type_,
+                                         m.Op(spv::OpAccessChain,
+                                              m.Pointer(spv::StorageClassUniformConstant, sampler_type_),
+                                              {samplers_, sampler_slot}));
+                return m.Op(spv::OpSampledImage, sampled_image_type_, {image, object});
+            };
+            const auto place = [&](u32 first) {
+                return m.Op(spv::OpCompositeConstruct, t_vec2_,
+                            {AsF(V(vaddr + first)), axes == 2 ? AsF(V(vaddr + first + 1)) : Cf(0.0f)});
+            };
+            switch (op) {
+            case Mimg::kImageSample:
+                texel = m.Op(spv::OpImageSampleImplicitLod, t_vec4_, {sampled(), place(0)});
+                break;
+            case Mimg::kImageSampleLz:
+                texel = m.Op(spv::OpImageSampleExplicitLod, t_vec4_,
+                             {sampled(), place(0), spv::ImageOperandsLodMask, Cf(0.0f)});
+                break;
+            case Mimg::kImageSampleL:
+                texel = m.Op(spv::OpImageSampleExplicitLod, t_vec4_,
+                             {sampled(), place(0), spv::ImageOperandsLodMask, AsF(V(vaddr + axes))});
+                break;
+            case Mimg::kImageSampleB:
+                texel = m.Op(spv::OpImageSampleImplicitLod, t_vec4_,
+                             {sampled(), place(1), spv::ImageOperandsBiasMask, AsF(V(vaddr))});
+                break;
+            case Mimg::kImageLoad:
+            case Mimg::kImageLoadMip: {
+                const Id where = m.Op(spv::OpCompositeConstruct, m.Vector(t_int_, 2),
+                                      {AsI(V(vaddr)), axes == 2 ? AsI(V(vaddr + 1)) : m.ConstI(0)});
+                texel = m.Op(spv::OpImageFetch, t_vec4_,
+                             {image, where, spv::ImageOperandsLodMask,
+                              op == Mimg::kImageLoadMip ? AsI(V(vaddr + axes)) : m.ConstI(0)});
+                break;
+            }
+            default: return false;
+            }
+        } else {
+            reads_textures_ = true;
+        }
+        Id values[4];
+        u32 count = 0;
+        for (u32 i = 0; i < 4; ++i) {
+            if (((mask >> i) & 1) != 0) {
+                values[count++] =
+                    texel != 0 ? AsU(m.Op(spv::OpCompositeExtract, t_float_, {texel, i})) : Cu(0);
+            }
+        }
+        for (u32 i = 0; i < count; ++i) {
+            SetV(vdata + i, values[i]);
         }
         return true;
     }
@@ -1437,16 +1896,8 @@ private:
         case Format::Mubuf:
         case Format::Mtbuf: known = EmitBufferLoad(in); break;
         case Format::Exp: known = EmitExport(in); break;
-        case Format::Mimg: { // a texture read; no textures here yet
-            reads_textures_ = true;
-            const u32 vdata = (in.w1 >> 8) & 0xFF;
-            for (u32 i = 0, n = 0; i < 4; ++i) {
-                if ((w >> (8 + i)) & 1) {
-                    SetV(vdata + n++, Cu(0));
-                }
-            }
-            break;
-        }
+        case Format::Mimg: known = EmitImage(in); break;
+        case Format::Vintrp: known = EmitInterp(in); break;
         case Format::Vop1:
             known = EmitVop1((w >> 9) & 0xFF, (w >> 17) & 0xFF, Operand(w & 0x1FF, in));
             break;
@@ -1624,20 +2075,41 @@ private:
         m.Label(exit);
     }
 
-    void WriteOutputs() {
-        const auto compose = [&](const Id* slot) {
-            Id parts[4];
-            for (u32 i = 0; i < 4; ++i) {
-                parts[i] = AsF(m.Load(t_uint_, slot[i]));
-            }
-            return m.Op(spv::OpCompositeConstruct, t_vec4_, {parts[0], parts[1], parts[2], parts[3]});
-        };
-        m.Store(position_out_, compose(position_));
+    Id Compose(const Id* slot) {
+        Id parts[4];
+        for (u32 i = 0; i < 4; ++i) {
+            parts[i] = AsF(m.Load(t_uint_, slot[i]));
+        }
+        return m.Op(spv::OpCompositeConstruct, t_vec4_, {parts[0], parts[1], parts[2], parts[3]});
+    }
+
+    void WriteVertexOutputs() {
+        m.Store(position_out_, Compose(position_));
         for (u32 n = 0; n < 32; ++n) {
             if ((parameters_ & (1u << n)) != 0) {
                 const Id out = m.Global(t_vec4_, spv::StorageClassOutput);
                 m.Decorate(out, spv::DecorationLocation, {n});
-                m.Store(out, compose(parameter_[n]));
+                m.Store(out, Compose(parameter_[n]));
+            }
+        }
+    }
+
+    void WritePixelOutputs() {
+        if (discarded_ != 0) {
+            const Id stop = m.NewId(), go_on = m.NewId();
+            const Id discarded = m.Load(t_bool_, discarded_);
+            m.Do(spv::OpSelectionMerge, {go_on, 0});
+            m.Do(spv::OpBranchConditional, {discarded, stop, go_on});
+            m.Label(stop);
+            m.Do(spv::OpTerminateInvocation, {});
+            m.Label(go_on);
+        }
+        targets_ &= setup_->targets;
+        for (u32 n = 0; n < 8; ++n) {
+            if ((targets_ & (1u << n)) != 0) {
+                const Id out = m.Global(t_vec4_, spv::StorageClassOutput);
+                m.Decorate(out, spv::DecorationLocation, {n});
+                m.Store(out, Compose(target_[n]));
             }
         }
     }
@@ -1645,38 +2117,93 @@ private:
     // What the registers hold when the program starts.
     void WritePrologue() {
         m.SelectPrologue(true);
+        float_view_.clear();
+        const u32 user_data = stage_ == Stage::Vertex ? 0 : 3;
         for (u32 n = 0; n < 16; ++n) {
             if (scalar_[n] != 0) {
-                const Id pointer =
-                    m.Op(spv::OpAccessChain, constant_pointer_, {constants_, Cu(0), Cu(n)});
-                m.Store(scalar_[n], m.Load(t_uint_, pointer));
+                m.Store(scalar_[n], PushedWord(user_data, n));
             }
         }
         if (scalar_[kExec] != 0) {
             m.Store(scalar_[kExec], Cu(1));
         }
-        if (vector_[0] != 0) {
-            const Id index = m.Global(t_int_, spv::StorageClassInput);
-            m.Decorate(index, spv::DecorationBuiltIn, {spv::BuiltInVertexIndex});
-            m.Store(vector_[0], AsU(m.Load(t_int_, index)));
-        }
-        if (vector_[1] != 0 || vector_[2] != 0 || vector_[3] != 0) {
-            const Id index = m.Global(t_int_, spv::StorageClassInput);
-            m.Decorate(index, spv::DecorationBuiltIn, {spv::BuiltInInstanceIndex});
-            const Id instance = AsU(m.Load(t_int_, index));
-            for (u32 n = 1; n <= 3; ++n) {
-                if (vector_[n] != 0) {
-                    m.Store(vector_[n], instance);
+        if (stage_ == Stage::Vertex) {
+            if (vector_[0] != 0) {
+                const Id index = m.Global(t_int_, spv::StorageClassInput);
+                m.Decorate(index, spv::DecorationBuiltIn, {spv::BuiltInVertexIndex});
+                m.Store(vector_[0], AsU(m.Load(t_int_, index)));
+            }
+            if (vector_[1] != 0 || vector_[2] != 0 || vector_[3] != 0) {
+                const Id index = m.Global(t_int_, spv::StorageClassInput);
+                m.Decorate(index, spv::DecorationBuiltIn, {spv::BuiltInInstanceIndex});
+                const Id instance = AsU(m.Load(t_int_, index));
+                for (u32 n = 1; n <= 3; ++n) {
+                    if (vector_[n] != 0) {
+                        m.Store(vector_[n], instance);
+                    }
                 }
             }
+        } else {
+            WritePixelInputs();
         }
         m.SelectPrologue(false);
     }
 
+    // What the rasteriser hands a pixel program, in the order of the layout bits: seven sets of
+    // barycentric weights (two registers each, three for the fourth), then single values. The
+    // weights are not provided: interpolation is done by the card (EmitInterp).
+    void WritePixelInputs() {
+        static constexpr u8 kRegisters[16] = {2, 2, 2, 3, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+        Id coordinate = 0;
+        const auto position = [&](u32 component) {
+            if (coordinate == 0) {
+                const Id input = m.Global(t_vec4_, spv::StorageClassInput);
+                m.Decorate(input, spv::DecorationBuiltIn, {spv::BuiltInFragCoord});
+                coordinate = m.Load(t_vec4_, input);
+            }
+            return m.Op(spv::OpCompositeExtract, t_float_, {coordinate, component});
+        };
+        u32 reg = 0;
+        for (u32 bit = 0; bit < 16; ++bit) {
+            if (((setup_->input_layout >> bit) & 1) == 0) {
+                continue;
+            }
+            if (bit >= 8 && vector_[reg & 255] != 0) {
+                Id value = 0;
+                switch (bit) {
+                case 8: value = AsU(position(0)); break;
+                case 9: value = AsU(position(1)); break;
+                case 10: value = AsU(position(2)); break;
+                case 11: value = AsU(FBin(spv::OpFDiv, Cf(1.0f), position(3))); break; // w itself
+                case 12: {
+                    const Id input = m.Global(t_bool_, spv::StorageClassInput);
+                    m.Decorate(input, spv::DecorationBuiltIn, {spv::BuiltInFrontFacing});
+                    value = Bit(m.Load(t_bool_, input));
+                    break;
+                }
+                case 15: // the pixel's place as integers: x in the low half, y in the high half
+                    value = Or(m.Op(spv::OpConvertFToU, t_uint_, {position(0)}),
+                               Shl(m.Op(spv::OpConvertFToU, t_uint_, {position(1)}), Cu(16)));
+                    break;
+                default: break; // sample number and coverage: one sample, number zero
+                }
+                if (value != 0) {
+                    m.Store(vector_[reg & 255], value);
+                }
+            }
+            reg += kRegisters[bit];
+        }
+    }
+
     const Program& p_;
+    const Stage stage_;
     const bool capture_;
+    const PixelSetup* const setup_;
     Spirv::Module m;
-    Id t_void_ = 0, t_bool_ = 0, t_uint_ = 0, t_int_ = 0, t_float_ = 0, t_vec4_ = 0, t_uvec4_ = 0;
+    Id t_void_ = 0, t_bool_ = 0, t_uint_ = 0, t_int_ = 0, t_float_ = 0, t_vec2_ = 0, t_vec4_ = 0, t_uvec4_ = 0;
+    Id image_type_ = 0, sampler_type_ = 0, sampled_image_type_ = 0, textures_ = 0, samplers_ = 0;
+    Id input_[32] = {}, target_[8][4] = {}, discarded_ = 0;
+    u32 targets_ = 0;
     Id memory_ = 0, memory_word_pointer_ = 0, constants_ = 0, constant_pointer_ = 0;
     Id position_out_ = 0, read_word_ = 0, load_element_ = 0, mul_extended_type_ = 0;
     Id scalar_[128] = {}, vector_[256] = {}, scc_ = 0;
@@ -1704,7 +2231,79 @@ Translation TranslateVertexProgram(u64 program, const u32 user_data[16], bool ca
     out.call_target = discovered.call_target;
     out.instructions = discovered.instructions;
     out.blocks = static_cast<u32>(discovered.blocks.size());
-    Emitter emitter(discovered, capture_position);
+    Emitter emitter(discovered, capture_position, nullptr);
+    out.ok = emitter.Run(&out);
+    return out;
+}
+
+PixelInfo AnalyzePixelProgram(u64 program) {
+    PixelInfo info;
+    Program discovered;
+    discovered.stage = Stage::Pixel;
+    if (!Discover(program, nullptr, &discovered)) {
+        info.error = discovered.error;
+        return info;
+    }
+    info.ok = true;
+    info.resources = std::move(discovered.resources);
+    info.attributes = discovered.attributes;
+    info.instructions = discovered.instructions;
+    return info;
+}
+
+bool ReadPixelResources(const PixelResources& resources, const u32 user_data[16],
+                        std::vector<TextureWords>* textures, std::vector<SamplerWords>* samplers) {
+    std::vector<std::vector<u32>> loaded(resources.loads.size());
+    // The words a reference starts in, when `count` of them are there.
+    const auto words = [&](s16 load, u16 word, u32 count) -> const u32* {
+        const u32* source = load < 0 ? user_data : loaded[load].data();
+        const size_t available = load < 0 ? 16 : loaded[load].size();
+        return word + count <= available ? source + word : nullptr;
+    };
+    for (size_t i = 0; i < resources.loads.size(); ++i) {
+        const PixelResources::Load& load = resources.loads[i];
+        const u32* pointer = words(load.parent, load.word, 2);
+        if (pointer == nullptr) {
+            return false;
+        }
+        const u64 address =
+            ((pointer[0] | (static_cast<u64>(pointer[1]) << 32)) & 0xFFFFFFFFFFFCull) + load.offset;
+        if (!Readable(address, 4ull * load.words)) {
+            return false;
+        }
+        loaded[i].resize(load.words);
+        std::memcpy(loaded[i].data(), reinterpret_cast<const void*>(address), 4ull * load.words);
+    }
+    textures->clear();
+    samplers->clear();
+    for (const PixelResources::Ref& ref : resources.textures) {
+        const u32* source = words(ref.load, ref.word, 8);
+        if (source == nullptr) {
+            return false;
+        }
+        std::memcpy(textures->emplace_back().w, source, sizeof(TextureWords));
+    }
+    for (const PixelResources::Ref& ref : resources.samplers) {
+        const u32* source = words(ref.load, ref.word, 4);
+        if (source == nullptr) {
+            return false;
+        }
+        std::memcpy(samplers->emplace_back().w, source, sizeof(SamplerWords));
+    }
+    return true;
+}
+
+Translation TranslatePixelProgram(u64 program, const PixelSetup& setup) {
+    Translation out;
+    Program discovered;
+    discovered.stage = Stage::Pixel;
+    if (!Discover(program, nullptr, &discovered)) {
+        out.error = discovered.error;
+        return out;
+    }
+    out.instructions = discovered.instructions;
+    out.blocks = static_cast<u32>(discovered.blocks.size());
+    Emitter emitter(discovered, false, &setup);
     out.ok = emitter.Run(&out);
     return out;
 }

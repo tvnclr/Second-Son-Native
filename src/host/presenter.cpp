@@ -252,6 +252,16 @@ bool CreateDevice(Context& c, std::string* error) {
     g.depth_clip_control = has(VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME);
 
     VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    VkPhysicalDeviceFeatures2 offered{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    Vk::vkGetPhysicalDeviceFeatures2(c.physical, &offered);
+    // For the game's textures: block-compressed formats, anisotropic filtering, and arrays of
+    // textures indexed by a number that is only known when a draw runs.
+    features.features.textureCompressionBC = offered.features.textureCompressionBC;
+    features.features.samplerAnisotropy = offered.features.samplerAnisotropy;
+    features.features.shaderSampledImageArrayDynamicIndexing =
+        offered.features.shaderSampledImageArrayDynamicIndexing;
+    // The game's colour targets each have their own write mask.
+    features.features.independentBlend = offered.features.independentBlend;
     VkPhysicalDeviceVulkan13Features features13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     features13.dynamicRendering = VK_TRUE;
     features13.synchronization2 = VK_TRUE;
@@ -299,6 +309,9 @@ bool CreateDevice(Context& c, std::string* error) {
         Vk::vkGetPhysicalDeviceProperties2(c.physical, &properties);
         g.host_pointer_alignment = host.minImportedHostPointerAlignment;
     }
+    VkPhysicalDeviceProperties basic{};
+    Vk::vkGetPhysicalDeviceProperties(c.physical, &basic);
+    g.push_constant_bytes = basic.limits.maxPushConstantsSize;
     g.instance = c.instance;
     g.physical = c.physical;
     g.device = c.device;

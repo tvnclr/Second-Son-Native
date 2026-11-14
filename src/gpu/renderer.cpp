@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gpu/renderer.h"
 
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cmath>
+#include <compare>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -17,12 +19,26 @@
 #include "gpu/gcn_interp.h"
 #include "gpu/gcn_spirv.h"
 #include "gpu/spirv.h"
+#include "gpu/textures.h"
 #include "host/presenter.h"
 #include "kernel/memory.h"
 #include "libs/gnm_pm4.h"
 
-// Register numbers used here are listed at the top of geometry_view.cpp; one more:
-//   context 0x204 clipping control (bit 19: clip space z runs from 0 to w; clear: from -w to w)
+// Register numbers used here (the GPU's, relative to their space):
+//
+//   context  0x00D screen scissor bottom-right     0x010 depth info (bits 0..1: 0 = no depth)
+//            0x08E colour target write masks, four bits a target
+//            0x102 number added to every index
+//            0x10F..0x114 viewport: x scale, x offset, y scale, y offset, z scale, z offset
+//            0x191 + n which vertex parameter feeds pixel attribute n
+//            0x1B3 / 0x1B4 what the rasteriser hands the pixel program, and in which registers
+//            0x1C5 how the pixel program packs each colour it writes, four bits a target
+//            0x200 depth control (bits 4..6: compare function, 4 and 6 = "greater")
+//            0x204 clipping control (bit 19: clip space z runs from 0 to w; clear: from -w to w)
+//            0x318 + 15 * n colour target n: address / 256; + 4: its format word
+//   shader   0x008 / 0x009 pixel program address, 0x00C..0x01B its 16 user-data registers
+//            0x048 / 0x049 vertex program address, 0x04C..0x05B its 16 user-data registers
+//   user     0x242 primitive type (4 = triangle list)
 namespace Gpu::Renderer {
 namespace {
 
@@ -32,37 +48,65 @@ constexpr const char* kLog = "gpu.render";
 constexpr u32 kSpaceSize = 0x400;
 constexpr u32 kWidth = 1920; // the game's own picture size
 constexpr u32 kHeight = 1080;
-constexpr VkFormat kColourFormat = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
 constexpr u32 kCheckVertices = 255; // vertices compared per program by translator_check
+constexpr u32 kMaxTargets = 8;
 
-struct PipelineKind {
-    bool capture;        // for translator_check: no picture, positions into a buffer
-    bool z_minus_w_to_w; // the game's clip space
-};
-
-// One translation of a vertex program as the card takes it. The graphics driver needs a few
-// tenths of a second to make each pipeline, so helper threads do that; until a pipeline is
-// ready, the draws that need it are left out and the game does not wait.
-struct Variant {
-    enum : u8 { kWaiting, kReady, kRefused };
-    std::atomic<u8> state{kWaiting};
-    std::atomic<VkPipeline> pipeline{VK_NULL_HANDLE};
-    bool compared = false; // translator_check has looked at it
-};
-
-struct Job {
-    Variant* variant;
+struct VertexVariant {
     std::vector<u32> spirv;
-    PipelineKind kind;
-    u64 program;
+    u32 parameters = 0;
 };
 
 struct VertexProgram {
     bool known = false;
     bool failed = false;
     s32 call_register = -1;
-    std::map<u64, Variant> variants; // by subroutine address and clip-space kind
+    std::map<u64, VertexVariant> variants; // by the address of the subroutine it calls
+};
+
+struct PixelVariant {
+    bool ok = false;
+    std::vector<u32> spirv;
+    u32 targets = 0;
+};
+
+struct PixelProgram {
+    bool analysed = false;
+    Gcn::PixelInfo info;
+    std::map<u64, PixelVariant> variants; // by the GPU state the translation depends on
+};
+
+// Everything a pipeline is made from. The graphics driver needs a few tenths of a second to make
+// one, so helper threads do that; until a pipeline is ready, the draws that need it are left out
+// and the game does not wait.
+struct PipelineKey {
+    const VertexVariant* vertex = nullptr;
+    const PixelVariant* pixel = nullptr;         // null: the stand-in pixel program
+    std::array<VkFormat, kMaxTargets> formats{}; // per colour target; undefined = none
+    u32 write_mask = 0;                          // four bits a target
+    bool z_minus_w_to_w = false;                 // the game's clip space
+    bool capture = false;                        // for translator_check: positions into a buffer
+    auto operator<=>(const PipelineKey&) const = default;
+};
+
+struct Pipeline {
+    enum : u8 { kWaiting, kReady, kRefused };
+    std::atomic<u8> state{kWaiting};
+    std::atomic<VkPipeline> pipeline{VK_NULL_HANDLE};
+};
+
+struct Job {
+    Pipeline* pipeline;
+    PipelineKey key;
+};
+
+// A picture the game draws into, known by its address in the game's memory.
+struct Target {
+    VkImage image = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    u64 cleared_in_frame = 0;
 };
 
 struct State {
@@ -83,24 +127,39 @@ struct State {
     VkCommandBuffer commands = VK_NULL_HANDLE; // the frame's draws
     VkCommandBuffer side = VK_NULL_HANDLE;     // presenting and checks
     VkFence fence = VK_NULL_HANDLE;
-    VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
-    VkDescriptorSet set = VK_NULL_HANDLE;
+    VkDescriptorSet memory_set = VK_NULL_HANDLE;
+    VkDescriptorSet texture_set = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
-    VkShaderModule fragment = VK_NULL_HANDLE;
-    VkImage colour = VK_NULL_HANDLE, depth = VK_NULL_HANDLE;
-    VkImageView colour_view = VK_NULL_HANDLE, depth_view = VK_NULL_HANDLE;
-    VkImageLayout colour_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    bool depth_ready = false;
+    VkShaderModule stand_in = VK_NULL_HANDLE;
+    Target depth;
+    Target blank;           // shown when a frame has no scene draws
+    Target capture_picture; // gpu_save: the shown picture as 8-bit colours
+    Textures::Cache textures;
 
     // The game's memory as the card sees it.
     VkBuffer memory = VK_NULL_HANDLE;
     u64 memory_base = 0, memory_size = 0;
     bool memory_failed = false;
 
-    bool recording = false;     // `commands` is open, inside the picture's rendering scope
-    bool frame_started = false; // this frame's picture has been cleared
+    // What is being recorded into `commands`.
+    bool recording = false; // `commands` is open
+    bool in_scope = false;  // inside a rendering scope
+    std::array<Target*, kMaxTargets> scope_targets{};
     u32 recorded_draws = 0;
-    std::map<u64, VertexProgram> programs;
+    Target* shown = nullptr; // what goes to the window at the end of the frame
+
+    std::map<u64, VertexProgram> vertex_programs;
+    std::map<u64, PixelProgram> pixel_programs;
+    std::map<PipelineKey, Pipeline> pipelines;
+    std::map<u64, Target> targets;
+
+    // Work for the helper threads that make pipelines.
+    SRWLOCK jobs_lock = SRWLOCK_INIT;
+    CONDITION_VARIABLE jobs_wake = CONDITION_VARIABLE_INIT;
+    std::deque<Job> jobs;
+    u32 helpers = 0;
+    std::atomic<u32> made{0}, refused{0};
+    std::atomic<u64> driver_microseconds{0};
 
     // translator_check
     VkBuffer capture = VK_NULL_HANDLE;
@@ -112,19 +171,10 @@ struct State {
     VkBuffer readback = VK_NULL_HANDLE;
     const u8* readback_data = nullptr;
 
-    u32 frame_draws = 0, frame_skipped = 0;
+    u32 frame_draws = 0, frame_skipped = 0, frame_waiting = 0, frame_stand_in = 0;
     u64 total_draws = 0, total_frames = 0;
-    u32 not_translated = 0;
+    u32 vertex_translated = 0, vertex_failed = 0, pixel_translated = 0, pixel_failed = 0;
     double translate_ms = 0;
-    u32 frame_waiting = 0;
-
-    // Work for the helper threads that make pipelines.
-    SRWLOCK jobs_lock = SRWLOCK_INIT;
-    CONDITION_VARIABLE jobs_wake = CONDITION_VARIABLE_INIT;
-    std::deque<Job> jobs;
-    u32 helpers = 0;
-    std::atomic<u32> made{0}, refused{0};
-    std::atomic<u64> driver_microseconds{0};
     bool clip_warned = false;
     u64 first_scene_frame = 0, first_complete_frame = 0;
     ULONGLONG last_log = 0;
@@ -155,8 +205,8 @@ u32 MemoryType(const Graphics& g, u32 allowed, VkMemoryPropertyFlags wanted) {
     return ~0u;
 }
 
-bool CreateImage(State& s, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect,
-                 VkImage* image, VkImageView* view) {
+bool CreateTarget(State& s, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect,
+                  Target* out) {
     const Graphics& g = *s.g;
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.imageType = VK_IMAGE_TYPE_2D;
@@ -168,25 +218,27 @@ bool CreateImage(State& s, VkFormat format, VkImageUsageFlags usage, VkImageAspe
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
     info.usage = usage;
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (!Check(s, Vk::vkCreateImage(g.device, &info, nullptr, image), "vkCreateImage")) {
+    if (!Check(s, Vk::vkCreateImage(g.device, &info, nullptr, &out->image), "vkCreateImage")) {
         return false;
     }
     VkMemoryRequirements needs{};
-    Vk::vkGetImageMemoryRequirements(g.device, *image, &needs);
+    Vk::vkGetImageMemoryRequirements(g.device, out->image, &needs);
     VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     allocate.allocationSize = needs.size;
     allocate.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     VkDeviceMemory block = VK_NULL_HANDLE;
     if (!Check(s, Vk::vkAllocateMemory(g.device, &allocate, nullptr, &block), "image memory") ||
-        !Check(s, Vk::vkBindImageMemory(g.device, *image, block, 0), "vkBindImageMemory")) {
+        !Check(s, Vk::vkBindImageMemory(g.device, out->image, block, 0), "vkBindImageMemory")) {
         return false;
     }
-    VkImageViewCreateInfo view_info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    view_info.image = *image;
-    view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    view_info.format = format;
-    view_info.subresourceRange = VkImageSubresourceRange{aspect, 0, 1, 0, 1};
-    return Check(s, Vk::vkCreateImageView(g.device, &view_info, nullptr, view), "vkCreateImageView");
+    VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    view.image = out->image;
+    view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view.format = format;
+    view.subresourceRange = VkImageSubresourceRange{aspect, 0, 1, 0, 1};
+    out->format = format;
+    out->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    return Check(s, Vk::vkCreateImageView(g.device, &view, nullptr, &out->view), "vkCreateImageView");
 }
 
 // A buffer the CPU can read, kept mapped.
@@ -225,10 +277,11 @@ VkShaderModule CreateModule(State& s, const std::vector<u32>& words) {
     return module;
 }
 
-// The stand-in pixel program: a grey that says how much the surface faces the viewer, fading to
-// a haze colour with distance. The surface's direction comes from how the view-space position
-// changes from pixel to pixel, so it needs nothing from the vertex program but the position.
-std::vector<u32> BuildFragmentProgram() {
+// The stand-in pixel program, for draws whose own pixel program is not translated: a grey that
+// says how much the surface faces the viewer, fading to a haze colour with distance. The
+// surface's direction comes from how the view-space position changes from pixel to pixel, so it
+// needs nothing from the vertex program but the position.
+std::vector<u32> BuildStandInProgram() {
     using Spirv::Id;
     Spirv::Module m;
     const Id t_void = m.Void(), t_float = m.Float();
@@ -273,6 +326,51 @@ std::vector<u32> BuildFragmentProgram() {
     return m.Assemble();
 }
 
+void ImageBarrier(VkCommandBuffer commands, VkImage image, VkImageAspectFlags aspect,
+                  VkImageLayout from, VkImageLayout to) {
+    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT |
+                            VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    barrier.dstAccessMask = barrier.srcAccessMask | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+    barrier.oldLayout = from;
+    barrier.newLayout = to;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image;
+    barrier.subresourceRange = VkImageSubresourceRange{aspect, 0, 1, 0, 1};
+    Vk::vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+}
+
+void MoveTo(VkCommandBuffer commands, Target& target, VkImageLayout layout, bool keep_contents = true) {
+    if (target.layout != layout) {
+        ImageBarrier(commands, target.image,
+                     target.format == kDepthFormat ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
+                     keep_contents ? target.layout : VK_IMAGE_LAYOUT_UNDEFINED, layout);
+        target.layout = layout;
+    }
+}
+
+// Sends a finished command buffer to the card and waits until the card is done with it.
+bool SubmitAndWait(State& s, VkCommandBuffer commands, const Host::Presenter::Target* target) {
+    const Graphics& g = *s.g;
+    const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &commands;
+    if (target != nullptr) {
+        submit.waitSemaphoreCount = 1;
+        submit.pWaitSemaphores = &target->acquired;
+        submit.pWaitDstStageMask = &wait_stage;
+        submit.signalSemaphoreCount = 1;
+        submit.pSignalSemaphores = &target->rendered;
+    }
+    Vk::vkResetFences(g.device, 1, &s.fence);
+    return Check(s, Vk::vkQueueSubmit(g.queue, 1, &submit, s.fence), "vkQueueSubmit") &&
+           Check(s, Vk::vkWaitForFences(g.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+}
+
 bool Init(State& s) {
     s.g = Host::Presenter::GetGraphics();
     if (s.g == nullptr) {
@@ -284,8 +382,14 @@ bool Init(State& s) {
                         "(VK_EXT_external_memory_host is missing): no GPU view");
         return false;
     }
+    if (g.push_constant_bytes < sizeof(Gcn::ShaderConstants)) {
+        LOG_ERROR(kLog, "the graphics card takes %u bytes of per-draw constants and %zu are needed: "
+                        "no GPU view",
+                  g.push_constant_bytes, sizeof(Gcn::ShaderConstants));
+        return false;
+    }
     Host::Presenter::TakeOver();
-    Host::Presenter::SetStatus(L"geometria do jogo desenhada pela placa de vídeo (sem texturas)");
+    Host::Presenter::SetStatus(L"cena do jogo desenhada pela placa de vídeo");
 
     VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pool.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -306,53 +410,84 @@ bool Init(State& s) {
     s.commands = buffers[0];
     s.side = buffers[1];
 
-    // What translated programs expect around them (gcn_spirv.h).
-    VkDescriptorSetLayoutBinding binding{};
-    binding.binding = 0;
-    binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    binding.descriptorCount = 1;
-    binding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-    VkDescriptorSetLayoutCreateInfo set_layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    set_layout.bindingCount = 1;
-    set_layout.pBindings = &binding;
-    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+    // What translated programs expect around them (gcn_spirv.h): the game's memory in set 0, the
+    // textures and samplers in set 1, and the per-draw constants.
+    const VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutBinding memory_binding{};
+    memory_binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    memory_binding.descriptorCount = 1;
+    memory_binding.stageFlags = stages;
+    VkDescriptorSetLayoutBinding texture_bindings[2] = {};
+    texture_bindings[0].binding = 0;
+    texture_bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    texture_bindings[0].descriptorCount = Gcn::kTextureSlots;
+    texture_bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    texture_bindings[1].binding = 1;
+    texture_bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    texture_bindings[1].descriptorCount = Gcn::kSamplerSlots;
+    texture_bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo memory_layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    memory_layout.bindingCount = 1;
+    memory_layout.pBindings = &memory_binding;
+    VkDescriptorSetLayoutCreateInfo texture_layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    texture_layout.bindingCount = 2;
+    texture_layout.pBindings = texture_bindings;
+    const VkDescriptorPoolSize pool_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
+                                               {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, Gcn::kTextureSlots},
+                                               {VK_DESCRIPTOR_TYPE_SAMPLER, Gcn::kSamplerSlots}};
     VkDescriptorPoolCreateInfo descriptor_pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    descriptor_pool.maxSets = 1;
-    descriptor_pool.poolSizeCount = 1;
-    descriptor_pool.pPoolSizes = &pool_size;
+    descriptor_pool.maxSets = 2;
+    descriptor_pool.poolSizeCount = static_cast<u32>(std::size(pool_sizes));
+    descriptor_pool.pPoolSizes = pool_sizes;
     VkDescriptorPool descriptors = VK_NULL_HANDLE;
-    if (!Check(s, Vk::vkCreateDescriptorSetLayout(g.device, &set_layout, nullptr, &s.set_layout),
+    VkDescriptorSetLayout layouts[2] = {};
+    if (!Check(s, Vk::vkCreateDescriptorSetLayout(g.device, &memory_layout, nullptr, &layouts[0]),
+               "vkCreateDescriptorSetLayout") ||
+        !Check(s, Vk::vkCreateDescriptorSetLayout(g.device, &texture_layout, nullptr, &layouts[1]),
                "vkCreateDescriptorSetLayout") ||
         !Check(s, Vk::vkCreateDescriptorPool(g.device, &descriptor_pool, nullptr, &descriptors),
                "vkCreateDescriptorPool")) {
         return false;
     }
+    VkDescriptorSet sets[2] = {};
     VkDescriptorSetAllocateInfo set{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     set.descriptorPool = descriptors;
-    set.descriptorSetCount = 1;
-    set.pSetLayouts = &s.set_layout;
-    VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Gcn::ShaderConstants)};
+    set.descriptorSetCount = 2;
+    set.pSetLayouts = layouts;
+    VkPushConstantRange range{stages, 0, sizeof(Gcn::ShaderConstants)};
     VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    layout.setLayoutCount = 1;
-    layout.pSetLayouts = &s.set_layout;
+    layout.setLayoutCount = 2;
+    layout.pSetLayouts = layouts;
     layout.pushConstantRangeCount = 1;
     layout.pPushConstantRanges = &range;
-    if (!Check(s, Vk::vkAllocateDescriptorSets(g.device, &set, &s.set), "vkAllocateDescriptorSets") ||
+    if (!Check(s, Vk::vkAllocateDescriptorSets(g.device, &set, sets), "vkAllocateDescriptorSets") ||
         !Check(s, Vk::vkCreatePipelineLayout(g.device, &layout, nullptr, &s.layout),
                "vkCreatePipelineLayout")) {
         return false;
     }
+    s.memory_set = sets[0];
+    s.texture_set = sets[1];
 
-    s.fragment = CreateModule(s, BuildFragmentProgram());
-    if (s.fragment == VK_NULL_HANDLE) {
+    s.stand_in = CreateModule(s, BuildStandInProgram());
+    if (s.stand_in == VK_NULL_HANDLE) {
         s.broken = true;
         return false;
     }
-    if (!CreateImage(s, kColourFormat,
-                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                     VK_IMAGE_ASPECT_COLOR_BIT, &s.colour, &s.colour_view) ||
-        !CreateImage(s, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                     VK_IMAGE_ASPECT_DEPTH_BIT, &s.depth, &s.depth_view)) {
+    const VkImageUsageFlags colour_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                           VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!CreateTarget(s, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                      VK_IMAGE_ASPECT_DEPTH_BIT, &s.depth) ||
+        !CreateTarget(s, VK_FORMAT_R8G8B8A8_UNORM, colour_usage, VK_IMAGE_ASPECT_COLOR_BIT, &s.blank) ||
+        !CreateTarget(s, VK_FORMAT_R8G8B8A8_UNORM, colour_usage, VK_IMAGE_ASPECT_COLOR_BIT,
+                      &s.capture_picture)) {
+        return false;
+    }
+    Textures::Setup setup;
+    setup.graphics = s.g;
+    setup.pool = s.pool;
+    setup.descriptor_set = s.texture_set;
+    if (!s.textures.Start(setup)) {
+        s.broken = true;
         return false;
     }
     if (Config::Get().translator_check) {
@@ -367,8 +502,9 @@ bool Init(State& s) {
             s.capture_data = static_cast<const float*>(data);
         }
     }
-    LOG_INFO(kLog, "GPU view on: the scene's geometry is drawn by the graphics card, %ux%u", kWidth,
-             kHeight);
+    LOG_INFO(kLog, "GPU view on: the scene is drawn by the graphics card, %ux%u, showing colour "
+                   "target %u of the scene passes",
+             kWidth, kHeight, Config::Get().gpu_target);
     return true;
 }
 
@@ -451,7 +587,7 @@ bool EnsureMemory(State& s) {
     }
     VkDescriptorBufferInfo range{buffer, 0, VK_WHOLE_SIZE};
     VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    write.dstSet = s.set;
+    write.dstSet = s.memory_set;
     write.dstBinding = 0;
     write.descriptorCount = 1;
     write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -466,40 +602,22 @@ bool EnsureMemory(State& s) {
     return true;
 }
 
-void ImageBarrier(VkCommandBuffer commands, VkImage image, VkImageAspectFlags aspect,
-                  VkImageLayout from, VkImageLayout to) {
-    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT |
-                            VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    barrier.dstAccessMask = barrier.srcAccessMask | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
-    barrier.oldLayout = from;
-    barrier.newLayout = to;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = image;
-    barrier.subresourceRange = VkImageSubresourceRange{aspect, 0, 1, 0, 1};
-    Vk::vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+void EndScope(State& s) {
+    if (s.in_scope) {
+        Vk::vkCmdEndRendering(s.commands);
+        s.in_scope = false;
+    }
 }
 
-// Sends a finished command buffer to the card and waits until the card is done with it.
-bool SubmitAndWait(State& s, VkCommandBuffer commands, const Host::Presenter::Target* target) {
-    const Graphics& g = *s.g;
-    const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &commands;
-    if (target != nullptr) {
-        submit.waitSemaphoreCount = 1;
-        submit.pWaitSemaphores = &target->acquired;
-        submit.pWaitDstStageMask = &wait_stage;
-        submit.signalSemaphoreCount = 1;
-        submit.pSignalSemaphores = &target->rendered;
+// Sends what was recorded to the card and waits for it.
+void Flush(State& s) {
+    if (!s.recording) {
+        return;
     }
-    Vk::vkResetFences(g.device, 1, &s.fence);
-    return Check(s, Vk::vkQueueSubmit(g.queue, 1, &submit, s.fence), "vkQueueSubmit") &&
-           Check(s, Vk::vkWaitForFences(g.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    EndScope(s);
+    Vk::vkEndCommandBuffer(s.commands);
+    s.recording = false;
+    SubmitAndWait(s, s.commands, nullptr);
 }
 
 void BeginRecording(State& s) {
@@ -507,57 +625,58 @@ void BeginRecording(State& s) {
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Vk::vkResetCommandBuffer(s.commands, 0);
     Vk::vkBeginCommandBuffer(s.commands, &begin);
-    const bool clear = !s.frame_started;
-    if (s.colour_layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
-        ImageBarrier(s.commands, s.colour, VK_IMAGE_ASPECT_COLOR_BIT,
-                     clear ? VK_IMAGE_LAYOUT_UNDEFINED : s.colour_layout,
-                     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        s.colour_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    const VkDescriptorSet sets[2] = {s.memory_set, s.texture_set};
+    Vk::vkCmdBindDescriptorSets(s.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0,
+                                nullptr);
+    s.recording = true;
+    s.in_scope = false;
+    s.recorded_draws = 0;
+}
+
+// Starts drawing into `targets` (and the depth picture). A picture is cleared the first time a
+// frame draws into it.
+void BeginScope(State& s, const std::array<Target*, kMaxTargets>& targets) {
+    EndScope(s);
+    VkRenderingAttachmentInfo colours[kMaxTargets] = {};
+    u32 count = 0;
+    for (u32 n = 0; n < kMaxTargets; ++n) {
+        colours[n].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        Target* target = targets[n];
+        if (target == nullptr) {
+            continue;
+        }
+        const bool clear = target->cleared_in_frame != s.frame;
+        target->cleared_in_frame = s.frame;
+        MoveTo(s.commands, *target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, !clear);
+        colours[n].imageView = target->view;
+        colours[n].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        colours[n].loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        colours[n].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        count = n + 1;
     }
-    if (!s.depth_ready) {
-        ImageBarrier(s.commands, s.depth, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                     VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
-        s.depth_ready = true;
-    }
-    VkRenderingAttachmentInfo colour{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    colour.imageView = s.colour_view;
-    colour.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    colour.loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-    colour.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    colour.clearValue.color = VkClearColorValue{{0.10f, 0.11f, 0.14f, 1.0f}};
+    const bool clear_depth = s.depth.cleared_in_frame != s.frame;
+    s.depth.cleared_in_frame = s.frame;
+    MoveTo(s.commands, s.depth, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, !clear_depth);
     VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    depth.imageView = s.depth_view;
+    depth.imageView = s.depth.view;
     depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-    depth.loadOp = colour.loadOp;
+    depth.loadOp = clear_depth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
     depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     depth.clearValue.depthStencil = VkClearDepthStencilValue{s.nearer_is_greater ? 0.0f : 1.0f, 0};
     VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
     rendering.renderArea = VkRect2D{{0, 0}, {kWidth, kHeight}};
     rendering.layerCount = 1;
-    rendering.colorAttachmentCount = 1;
-    rendering.pColorAttachments = &colour;
+    rendering.colorAttachmentCount = count;
+    rendering.pColorAttachments = colours;
     rendering.pDepthAttachment = &depth;
     Vk::vkCmdBeginRendering(s.commands, &rendering);
-    Vk::vkCmdBindDescriptorSets(s.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 1, &s.set,
-                                0, nullptr);
     const VkRect2D scissor{{0, 0}, {kWidth, kHeight}};
     Vk::vkCmdSetScissor(s.commands, 0, 1, &scissor);
-    s.recording = true;
-    s.frame_started = true;
-    s.recorded_draws = 0;
+    s.in_scope = true;
+    s.scope_targets = targets;
 }
 
-void Flush(State& s) {
-    if (!s.recording) {
-        return;
-    }
-    Vk::vkCmdEndRendering(s.commands);
-    Vk::vkEndCommandBuffer(s.commands);
-    s.recording = false;
-    SubmitAndWait(s, s.commands, nullptr);
-}
-
-VkPipeline CreatePipeline(State& s, VkShaderModule vertex, PipelineKind kind) {
+VkPipeline CreatePipeline(State& s, VkShaderModule vertex, VkShaderModule fragment, const PipelineKey& key) {
     const Graphics& g = *s.g;
     VkPipelineShaderStageCreateInfo stages[2] = {};
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -566,7 +685,7 @@ VkPipeline CreatePipeline(State& s, VkShaderModule vertex, PipelineKind kind) {
     stages[0].pName = "main";
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = s.fragment;
+    stages[1].module = fragment;
     stages[1].pName = "main";
     VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo assembly{
@@ -578,7 +697,7 @@ VkPipeline CreatePipeline(State& s, VkShaderModule vertex, PipelineKind kind) {
     VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     viewport.viewportCount = 1;
     viewport.scissorCount = 1;
-    if (kind.z_minus_w_to_w && g.depth_clip_control) {
+    if (key.z_minus_w_to_w && g.depth_clip_control) {
         viewport.pNext = &clip;
     }
     VkPipelineRasterizationStateCreateInfo raster{
@@ -587,7 +706,7 @@ VkPipeline CreatePipeline(State& s, VkShaderModule vertex, PipelineKind kind) {
     raster.cullMode = VK_CULL_MODE_NONE;
     raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     raster.lineWidth = 1.0f;
-    raster.rasterizerDiscardEnable = kind.capture ? VK_TRUE : VK_FALSE;
+    raster.rasterizerDiscardEnable = key.capture ? VK_TRUE : VK_FALSE;
     VkPipelineMultisampleStateCreateInfo multisample{
         VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
@@ -595,12 +714,17 @@ VkPipeline CreatePipeline(State& s, VkShaderModule vertex, PipelineKind kind) {
     depth.depthTestEnable = VK_TRUE;
     depth.depthWriteEnable = VK_TRUE;
     depth.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
-    VkPipelineColorBlendAttachmentState attachment{};
-    attachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                                VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendAttachmentState attachments[kMaxTargets] = {};
+    u32 count = 0;
+    for (u32 n = 0; n < kMaxTargets; ++n) {
+        if (key.formats[n] != VK_FORMAT_UNDEFINED) {
+            attachments[n].colorWriteMask = (key.write_mask >> (4 * n)) & 0xF; // same bit order
+            count = n + 1;
+        }
+    }
     VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    blend.attachmentCount = 1;
-    blend.pAttachments = &attachment;
+    blend.attachmentCount = count;
+    blend.pAttachments = attachments;
     const VkDynamicState dynamic_states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
                                              VK_DYNAMIC_STATE_DEPTH_COMPARE_OP};
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
@@ -614,11 +738,11 @@ VkPipeline CreatePipeline(State& s, VkShaderModule vertex, PipelineKind kind) {
     info.pInputAssemblyState = &assembly;
     info.pRasterizationState = &raster;
     info.layout = s.layout;
-    if (kind.capture) {
+    if (key.capture) {
         info.stageCount = 1;
     } else {
-        rendering.colorAttachmentCount = 1;
-        rendering.pColorAttachmentFormats = &kColourFormat;
+        rendering.colorAttachmentCount = count;
+        rendering.pColorAttachmentFormats = key.formats.data();
         rendering.depthAttachmentFormat = kDepthFormat;
         info.stageCount = 2;
         info.pViewportState = &viewport;
@@ -637,6 +761,24 @@ VkPipeline CreatePipeline(State& s, VkShaderModule vertex, PipelineKind kind) {
     return pipeline;
 }
 
+// The pipeline for `key`, made here and now.
+VkPipeline MakePipeline(State& s, const PipelineKey& key) {
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    const VkShaderModule vertex = CreateModule(s, key.vertex->spirv);
+    const VkShaderModule fragment =
+        key.pixel != nullptr ? CreateModule(s, key.pixel->spirv) : VK_NULL_HANDLE;
+    if (vertex != VK_NULL_HANDLE && (key.pixel == nullptr || fragment != VK_NULL_HANDLE)) {
+        pipeline = CreatePipeline(s, vertex, key.pixel != nullptr ? fragment : s.stand_in, key);
+    }
+    if (vertex != VK_NULL_HANDLE) {
+        Vk::vkDestroyShaderModule(s.g->device, vertex, nullptr);
+    }
+    if (fragment != VK_NULL_HANDLE) {
+        Vk::vkDestroyShaderModule(s.g->device, fragment, nullptr);
+    }
+    return pipeline;
+}
+
 DWORD WINAPI PipelineHelper(void*) {
     SetThreadDescription(GetCurrentThread(), L"pipeline helper");
     State& s = GetState();
@@ -647,34 +789,26 @@ DWORD WINAPI PipelineHelper(void*) {
         while (s.jobs.empty()) {
             SleepConditionVariableSRW(&s.jobs_wake, &s.jobs_lock, INFINITE, 0);
         }
-        Job job = std::move(s.jobs.front());
+        const Job job = s.jobs.front();
         s.jobs.pop_front();
         ReleaseSRWLockExclusive(&s.jobs_lock);
 
         LARGE_INTEGER start, end;
         QueryPerformanceCounter(&start);
-        VkPipeline pipeline = VK_NULL_HANDLE;
-        const VkShaderModule module = CreateModule(s, job.spirv);
-        if (module != VK_NULL_HANDLE) {
-            pipeline = CreatePipeline(s, module, job.kind);
-            Vk::vkDestroyShaderModule(s.g->device, module, nullptr);
-        }
+        const VkPipeline pipeline = MakePipeline(s, job.key);
         QueryPerformanceCounter(&end);
-        const u64 microseconds =
-            static_cast<u64>((end.QuadPart - start.QuadPart) * 1000000 / frequency.QuadPart);
-        s.driver_microseconds.fetch_add(microseconds, std::memory_order_relaxed);
+        s.driver_microseconds.fetch_add(
+            static_cast<u64>((end.QuadPart - start.QuadPart) * 1000000 / frequency.QuadPart),
+            std::memory_order_relaxed);
         if (pipeline == VK_NULL_HANDLE) {
-            LOG_WARN(kLog, "vertex program at %#llx: the card did not take the translation; its "
-                           "draws are left out",
-                     job.program);
+            LOG_WARN(kLog, "the card did not take a pair of translated programs; their draws are "
+                           "left out");
             s.refused.fetch_add(1, std::memory_order_relaxed);
-            job.variant->state.store(Variant::kRefused, std::memory_order_release);
+            job.pipeline->state.store(Pipeline::kRefused, std::memory_order_release);
         } else {
-            LOG_DEBUG(kLog, "vertex program %#llx: pipeline made in %.1f ms", job.program,
-                      static_cast<double>(microseconds) / 1000.0);
             s.made.fetch_add(1, std::memory_order_relaxed);
-            job.variant->pipeline.store(pipeline, std::memory_order_relaxed);
-            job.variant->state.store(Variant::kReady, std::memory_order_release);
+            job.pipeline->pipeline.store(pipeline, std::memory_order_relaxed);
+            job.pipeline->state.store(Pipeline::kReady, std::memory_order_release);
         }
     }
 }
@@ -695,17 +829,17 @@ void QueuePipeline(State& s, Job job) {
         LOG_INFO(kLog, "%u helper threads make the pipelines", s.helpers);
     }
     AcquireSRWLockExclusive(&s.jobs_lock);
-    s.jobs.push_back(std::move(job));
+    s.jobs.push_back(job);
     ReleaseSRWLockExclusive(&s.jobs_lock);
     WakeConditionVariable(&s.jobs_wake);
 }
 
-void DumpShader(u64 program, u64 subroutine, const std::vector<u32>& words) {
+void DumpShader(const char* stage, u64 program, u64 variant, const std::vector<u32>& words) {
     const std::wstring folder = Config::Get().root_dir + L"\\local\\captures\\spirv";
     std::error_code ignored;
     std::filesystem::create_directories(folder, ignored);
     wchar_t name[96];
-    std::swprintf(name, std::size(name), L"\\vs_%llx_%llx.spv", program, subroutine);
+    std::swprintf(name, std::size(name), L"\\%hs_%llx_%llx.spv", stage, program, variant);
     const HANDLE file = CreateFileW((folder + name).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                     FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file != INVALID_HANDLE_VALUE) {
@@ -724,12 +858,6 @@ struct DrawCall {
     s32 index_offset;
 };
 
-void FillConstants(const State& s, const DrawCall& draw, Gcn::ShaderConstants* out) {
-    std::memcpy(out->user_data, draw.user_data, sizeof(out->user_data));
-    out->memory_base = static_cast<u32>(s.memory_base);
-    out->memory_last_word = static_cast<u32>(s.memory_size / 4 - 1);
-}
-
 // Runs the first vertices of `draw` through the translated program on the card and through the
 // interpreter on the CPU, and compares the positions.
 void CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w) {
@@ -740,18 +868,23 @@ void CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w)
     if (!translation.ok) {
         return;
     }
-    const VkShaderModule module = CreateModule(s, translation.spirv);
-    if (module == VK_NULL_HANDLE) {
-        return;
-    }
-    const VkPipeline pipeline = CreatePipeline(s, module, PipelineKind{true, z_minus_w_to_w});
-    Vk::vkDestroyShaderModule(s.g->device, module, nullptr);
+    VertexVariant variant;
+    variant.spirv = translation.spirv;
+    PipelineKey key;
+    key.vertex = &variant;
+    key.z_minus_w_to_w = z_minus_w_to_w;
+    key.capture = true;
+    const VkPipeline pipeline = MakePipeline(s, key);
     if (pipeline == VK_NULL_HANDLE) {
         return;
     }
     const u32 count = (draw.index_count < kCheckVertices ? draw.index_count : kCheckVertices) / 3 * 3;
-    Gcn::ShaderConstants constants;
-    FillConstants(s, draw, &constants);
+    Gcn::ShaderConstants constants{};
+    std::memcpy(constants.vertex_user_data, draw.user_data, sizeof(constants.vertex_user_data));
+    constants.memory_base = static_cast<u32>(s.memory_base);
+    constants.memory_last_word = static_cast<u32>(s.memory_size / 4 - 1);
+    const bool was_recording = s.recording;
+    Flush(s); // the capture uses the queue: what was recorded goes first
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Vk::vkResetCommandBuffer(s.side, 0);
@@ -761,9 +894,10 @@ void CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w)
     rendering.layerCount = 1;
     Vk::vkCmdBeginRendering(s.side, &rendering);
     Vk::vkCmdBindPipeline(s.side, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-    Vk::vkCmdBindDescriptorSets(s.side, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 1, &s.set, 0,
-                                nullptr);
-    Vk::vkCmdPushConstants(s.side, s.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(constants), &constants);
+    Vk::vkCmdBindDescriptorSets(s.side, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 1, &s.memory_set,
+                                0, nullptr);
+    Vk::vkCmdPushConstants(s.side, s.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                           sizeof(constants), &constants);
     const VkDeviceSize zero = 0;
     Vk::vkCmdBindTransformFeedbackBuffersEXT(s.side, 0, 1, &s.capture, &zero, nullptr);
     Vk::vkCmdBeginTransformFeedbackEXT(s.side, 0, 0, nullptr, nullptr);
@@ -779,6 +913,9 @@ void CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w)
     Vk::vkEndCommandBuffer(s.side);
     const bool ran = SubmitAndWait(s, s.side, nullptr);
     Vk::vkDestroyPipeline(s.g->device, pipeline, nullptr);
+    if (was_recording && !s.broken) {
+        BeginRecording(s);
+    }
     if (!ran) {
         return;
     }
@@ -830,17 +967,22 @@ void CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w)
         LOG_WARN(kLog, "translator check: program %#llx differs from the interpreter by %.3g of the "
                        "position's size at vertex %u (card: %g %g %g %g)",
                  draw.program, worst, worst_vertex, got[0], got[1], got[2], got[3]);
-    } else {
-        LOG_DEBUG(kLog, "translator check: program %#llx agrees over %u vertices (worst %.2g)",
-                  draw.program, count, worst);
     }
 }
 
-// The pipeline for a draw, or null while it is not ready (or cannot be made).
-VkPipeline PipelineFor(State& s, const DrawCall& draw, bool z_minus_w_to_w) {
-    VertexProgram& program = s.programs[draw.program];
+double MillisecondsSince(const LARGE_INTEGER& start) {
+    LARGE_INTEGER frequency, now;
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&now);
+    return static_cast<double>(now.QuadPart - start.QuadPart) * 1000.0 /
+           static_cast<double>(frequency.QuadPart);
+}
+
+// The translation of the vertex program a draw uses, or null.
+const VertexVariant* VertexFor(State& s, const DrawCall& draw, bool z_minus_w_to_w) {
+    VertexProgram& program = s.vertex_programs[draw.program];
     if (program.failed) {
-        return VK_NULL_HANDLE;
+        return nullptr;
     }
     if (program.known) {
         u64 subroutine = 0;
@@ -848,49 +990,183 @@ VkPipeline PipelineFor(State& s, const DrawCall& draw, bool z_minus_w_to_w) {
             subroutine = draw.user_data[program.call_register] |
                          (static_cast<u64>(draw.user_data[program.call_register + 1]) << 32);
         }
-        const auto found = program.variants.find(subroutine | (z_minus_w_to_w ? 1ull << 63 : 0));
+        const auto found = program.variants.find(subroutine);
         if (found != program.variants.end()) {
-            Variant& variant = found->second;
-            const u8 state = variant.state.load(std::memory_order_acquire);
-            if (state != Variant::kReady) {
-                s.frame_waiting += state == Variant::kWaiting ? 1 : 0;
-                return VK_NULL_HANDLE;
-            }
-            if (Config::Get().translator_check && !variant.compared) {
-                variant.compared = true;
-                CompareWithInterpreter(s, draw, z_minus_w_to_w);
-            }
-            return variant.pipeline.load(std::memory_order_relaxed);
+            return &found->second;
         }
     }
-    LARGE_INTEGER frequency, start, end;
-    QueryPerformanceFrequency(&frequency);
+    LARGE_INTEGER start;
     QueryPerformanceCounter(&start);
     Gcn::Translation translation = Gcn::TranslateVertexProgram(draw.program, draw.user_data, false);
-    QueryPerformanceCounter(&end);
-    s.translate_ms += static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
-                      static_cast<double>(frequency.QuadPart);
+    s.translate_ms += MillisecondsSince(start);
     if (!translation.ok) {
         LOG_WARN(kLog, "vertex program at %#llx is not translated: %s; its draws are left out",
                  draw.program, translation.error.c_str());
         program.failed = true;
-        ++s.not_translated;
-        return VK_NULL_HANDLE;
+        ++s.vertex_failed;
+        return nullptr;
     }
     program.known = true;
     program.call_register = translation.call_register;
-    Variant& variant = program.variants[translation.call_target | (z_minus_w_to_w ? 1ull << 63 : 0)];
+    VertexVariant& variant = program.variants[translation.call_target];
+    variant.spirv = std::move(translation.spirv);
+    variant.parameters = translation.parameters;
+    ++s.vertex_translated;
     LOG_DEBUG(kLog, "vertex program %#llx (+ subroutine %#llx): %u instructions, %u block(s), %zu "
                     "words of SPIR-V%s",
               draw.program, translation.call_target, translation.instructions, translation.blocks,
-              translation.spirv.size(), translation.reads_textures ? ", reads textures (as zero)" : "");
+              variant.spirv.size(), translation.reads_textures ? ", reads textures (as zero)" : "");
     if (Config::Get().shader_dump) {
-        DumpShader(draw.program, translation.call_target, translation.spirv);
+        DumpShader("vs", draw.program, translation.call_target, variant.spirv);
     }
-    QueuePipeline(s, Job{&variant, std::move(translation.spirv), PipelineKind{false, z_minus_w_to_w},
-                         draw.program});
-    ++s.frame_waiting;
-    return VK_NULL_HANDLE;
+    if (Config::Get().translator_check) {
+        CompareWithInterpreter(s, draw, z_minus_w_to_w);
+    }
+    return &variant;
+}
+
+u64 Mix(u64 hash, u64 value) { return (hash ^ value) * 0x100000001B3ull; }
+
+// The translation of the pixel program the registers name, for the state they hold, with the
+// textures and samplers it uses put on the card. Null when the stand-in has to do.
+const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, Gcn::ShaderConstants* constants) {
+    const u64 address = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+                        (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
+    if (address == 0) {
+        return nullptr;
+    }
+    PixelProgram& program = s.pixel_programs[address];
+    if (!program.analysed) {
+        program.analysed = true;
+        program.info = Gcn::AnalyzePixelProgram(address);
+        if (!program.info.ok) {
+            LOG_WARN(kLog, "pixel program at %#llx is not translated: %s; the stand-in draws instead",
+                     address, program.info.error.c_str());
+            ++s.pixel_failed;
+        }
+    }
+    if (!program.info.ok) {
+        return nullptr;
+    }
+    const u32* user_data = &s.sh[Pm4::kShPgmLoPs + 4];
+    std::vector<Gcn::TextureWords> textures;
+    std::vector<Gcn::SamplerWords> samplers;
+    if (!Gcn::ReadPixelResources(program.info.resources, user_data, &textures, &samplers)) {
+        return nullptr;
+    }
+    Gcn::PixelSetup setup{};
+    u64 key = 0xCBF29CE484222325ull;
+    u32 needed = 0; // vertex parameters the program reads
+    for (u32 n = 0; n < 32; ++n) {
+        if ((program.info.attributes & (1u << n)) != 0) {
+            setup.input_control[n] = s.ctx[0x191 + n] & 0x73F;
+            key = Mix(key, setup.input_control[n] | (static_cast<u64>(n) << 32));
+            if ((setup.input_control[n] & 0x20) == 0) {
+                needed |= 1u << (setup.input_control[n] & 0x1F);
+            }
+        }
+    }
+    setup.input_layout = s.ctx[0x1B4] != 0 ? s.ctx[0x1B4] : s.ctx[0x1B3];
+    setup.export_formats = s.ctx[0x1C5];
+    for (u32 n = 0; n < kMaxTargets; ++n) {
+        if (s.ctx[0x318 + 15 * n] != 0 && ((s.ctx[0x08E] >> (4 * n)) & 0xF) != 0) {
+            setup.targets |= 1u << n;
+        }
+    }
+    key = Mix(Mix(Mix(key, setup.input_layout), setup.export_formats), setup.targets);
+    for (size_t i = 0; i < textures.size(); ++i) {
+        setup.texture_kind[i] = Textures::Kind(textures[i]);
+        key = Mix(key, setup.texture_kind[i]);
+    }
+    if ((vertex.parameters & needed) != needed) {
+        return nullptr; // the vertex program does not provide what this one reads
+    }
+    auto found = program.variants.find(key);
+    if (found == program.variants.end()) {
+        LARGE_INTEGER start;
+        QueryPerformanceCounter(&start);
+        Gcn::Translation translation = Gcn::TranslatePixelProgram(address, setup);
+        s.translate_ms += MillisecondsSince(start);
+        found = program.variants.emplace(std::piecewise_construct, std::forward_as_tuple(key),
+                                         std::forward_as_tuple()).first;
+        PixelVariant& variant = found->second;
+        variant.ok = translation.ok;
+        if (!translation.ok) {
+            LOG_WARN(kLog, "pixel program at %#llx is not translated: %s; the stand-in draws instead",
+                     address, translation.error.c_str());
+            ++s.pixel_failed;
+        } else {
+            variant.spirv = std::move(translation.spirv);
+            variant.targets = translation.targets;
+            ++s.pixel_translated;
+            LOG_DEBUG(kLog, "pixel program %#llx: %u instructions, %u block(s), %zu words of SPIR-V, "
+                            "%zu texture(s), %zu sampler(s), colour targets %#x%s",
+                      address, translation.instructions, translation.blocks, variant.spirv.size(),
+                      textures.size(), samplers.size(), translation.targets,
+                      translation.reads_textures ? ", some texture reads give zero" : "");
+            if (Config::Get().shader_dump) {
+                DumpShader("ps", address, key, variant.spirv);
+            }
+        }
+    }
+    if (!found->second.ok) {
+        return nullptr;
+    }
+    std::memcpy(constants->pixel_user_data, user_data, sizeof(constants->pixel_user_data));
+    for (size_t i = 0; i < textures.size(); ++i) {
+        if (setup.texture_kind[i] != Gcn::kTextureNone && s.recording && !s.textures.Known(textures[i])) {
+            Flush(s); // a new texture is sent to the card on the queue: recorded draws go first
+        }
+        constants->texture_slot[i] = static_cast<u16>(s.textures.Slot(textures[i]));
+    }
+    for (size_t i = 0; i < samplers.size(); ++i) {
+        constants->sampler_slot[i] = static_cast<u8>(s.textures.SamplerSlot(samplers[i]));
+    }
+    return &found->second;
+}
+
+// The Vulkan format for a colour target's format word (bits 2..6: layout, bits 8..10: number
+// type, where 6 is sRGB and 7 float). Layouts not listed draw into 16-bit floats.
+VkFormat TargetFormat(u32 info) {
+    const u32 layout = (info >> 2) & 0x1F, number = (info >> 8) & 7;
+    const bool is_float = number == 7;
+    switch (layout) {
+    case 1: return VK_FORMAT_R8_UNORM;
+    case 2: return is_float ? VK_FORMAT_R16_SFLOAT : VK_FORMAT_R16_UNORM;
+    case 3: return VK_FORMAT_R8G8_UNORM;
+    case 4: return VK_FORMAT_R32_SFLOAT;
+    case 5: return is_float ? VK_FORMAT_R16G16_SFLOAT : VK_FORMAT_R16G16_UNORM;
+    case 7: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    case 8:
+    case 9: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+    case 10: return number == 6 ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+    case 11: return VK_FORMAT_R32G32_SFLOAT;
+    case 12: return is_float ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R16G16B16A16_UNORM;
+    case 14: return VK_FORMAT_R32G32B32A32_SFLOAT;
+    default: return VK_FORMAT_R16G16B16A16_SFLOAT;
+    }
+}
+
+// The picture behind colour target `n` of the registers, or null when the draw does not write it.
+Target* TargetFor(State& s, u32 n) {
+    const u64 address = static_cast<u64>(s.ctx[0x318 + 15 * n]) << 8;
+    if (address == 0 || ((s.ctx[0x08E] >> (4 * n)) & 0xF) == 0) {
+        return nullptr;
+    }
+    const VkFormat format = TargetFormat(s.ctx[0x31C + 15 * n]);
+    Target& target = s.targets[address ^ (static_cast<u64>(format) << 44)];
+    if (target.image == VK_NULL_HANDLE) {
+        if (!CreateTarget(s, format,
+                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                              VK_IMAGE_USAGE_SAMPLED_BIT,
+                          VK_IMAGE_ASPECT_COLOR_BIT, &target)) {
+            return nullptr;
+        }
+        LOG_INFO(kLog, "colour target at %#llx (slot %u of a scene pass): format word %#x, drawn as "
+                       "Vulkan format %d",
+                 address, n, s.ctx[0x31C + 15 * n], static_cast<int>(format));
+    }
+    return &target;
 }
 
 // The scene's geometry: full-size passes with a depth buffer that write the material targets
@@ -941,13 +1217,65 @@ void Draw(State& s, u64 index_address, u32 index_count) {
         LOG_WARN(kLog, "the game's clip space has z from -w to w and this card cannot be asked for "
                        "that: the near half of the depth range is cut off");
     }
-    const VkPipeline pipeline = PipelineFor(s, draw, z_minus_w_to_w);
-    if (pipeline == VK_NULL_HANDLE || s.broken) {
+    const VertexVariant* vertex = VertexFor(s, draw, z_minus_w_to_w);
+    if (vertex == nullptr || s.broken) {
         ++s.frame_skipped;
         return;
     }
+    Gcn::ShaderConstants constants{};
+    std::memcpy(constants.vertex_user_data, draw.user_data, sizeof(constants.vertex_user_data));
+    constants.memory_base = static_cast<u32>(s.memory_base);
+    constants.memory_last_word = static_cast<u32>(s.memory_size / 4 - 1);
+    const PixelVariant* pixel = Config::Get().gpu_stand_in ? nullptr : PixelFor(s, *vertex, &constants);
+    if (s.broken) {
+        return;
+    }
+
+    // The pictures the draw writes, and the pipeline that goes with them.
+    std::array<Target*, kMaxTargets> targets{};
+    PipelineKey key;
+    key.vertex = vertex;
+    key.pixel = pixel;
+    key.z_minus_w_to_w = z_minus_w_to_w;
+    bool first = true;
+    for (u32 n = 0; n < kMaxTargets; ++n) {
+        targets[n] = TargetFor(s, n);
+        if (targets[n] == nullptr) {
+            continue;
+        }
+        key.formats[n] = targets[n]->format;
+        // The stand-in writes one colour: it goes to the first target, the others stay as they are.
+        if (pixel != nullptr ? (pixel->targets & (1u << n)) != 0 : first) {
+            key.write_mask |= (pixel != nullptr ? (s.ctx[0x08E] >> (4 * n)) & 0xF : 0xFu) << (4 * n);
+        }
+        first = false;
+    }
+    if (s.broken) {
+        return;
+    }
+    auto found = s.pipelines.find(key);
+    if (found == s.pipelines.end()) {
+        found = s.pipelines.emplace(std::piecewise_construct, std::forward_as_tuple(key),
+                                    std::forward_as_tuple()).first;
+        QueuePipeline(s, Job{&found->second, key});
+    }
+    const u8 state = found->second.state.load(std::memory_order_acquire);
+    if (state != Pipeline::kReady) {
+        s.frame_waiting += state == Pipeline::kWaiting ? 1 : 0;
+        ++s.frame_skipped;
+        return;
+    }
+    const VkPipeline pipeline = found->second.pipeline.load(std::memory_order_relaxed);
+
     if (!s.recording) {
         BeginRecording(s);
+    }
+    if (!s.in_scope || targets != s.scope_targets) {
+        BeginScope(s, targets);
+    }
+    const u32 wanted = Config::Get().gpu_target;
+    if (wanted < kMaxTargets && targets[wanted] != nullptr) {
+        s.shown = targets[wanted];
     }
     // Which way "nearer" goes is taken from the draws that say it (less or greater). Draws that
     // test for equality rely on a depth pass this view does not draw: they get the direction of
@@ -970,10 +1298,8 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     viewport.minDepth = unit(z_minus_w_to_w ? z_offset - z_scale : z_offset);
     viewport.maxDepth = unit(z_offset + z_scale);
     Vk::vkCmdSetViewport(s.commands, 0, 1, &viewport);
-    Gcn::ShaderConstants constants;
-    FillConstants(s, draw, &constants);
-    Vk::vkCmdPushConstants(s.commands, s.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(constants),
-                           &constants);
+    Vk::vkCmdPushConstants(s.commands, s.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(constants), &constants);
     Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     const u32 instances = s.instances == 0 ? 1 : s.instances;
     if (index_address != 0) {
@@ -985,6 +1311,7 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     }
     ++s.recorded_draws;
     ++s.frame_draws;
+    s.frame_stand_in += pixel == nullptr ? 1 : 0;
 }
 
 void SavePicture(State& s) {
@@ -1005,10 +1332,17 @@ void SavePicture(State& s) {
     }
 }
 
+void Blit(VkCommandBuffer commands, VkImage from, VkImage to, VkExtent2D to_size) {
+    VkImageBlit blit{};
+    blit.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    blit.srcOffsets[1] = VkOffset3D{static_cast<s32>(kWidth), static_cast<s32>(kHeight), 1};
+    blit.dstSubresource = blit.srcSubresource;
+    blit.dstOffsets[1] = VkOffset3D{static_cast<s32>(to_size.width), static_cast<s32>(to_size.height), 1};
+    Vk::vkCmdBlitImage(commands, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+}
+
 void Present(State& s) {
-    if (!s.frame_started) {
-        BeginRecording(s); // a frame without scene draws still shows the cleared picture
-    }
     Flush(s);
     if (s.broken) {
         return;
@@ -1021,8 +1355,8 @@ void Present(State& s) {
             s.readback_data = static_cast<const u8*>(data);
         }
     }
-    Host::Presenter::Target target;
-    const bool show = Host::Presenter::AcquireTarget(&target);
+    Host::Presenter::Target window;
+    const bool show = Host::Presenter::AcquireTarget(&window);
     if (!show && !save) {
         return;
     }
@@ -1030,36 +1364,40 @@ void Present(State& s) {
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Vk::vkResetCommandBuffer(s.side, 0);
     Vk::vkBeginCommandBuffer(s.side, &begin);
-    ImageBarrier(s.side, s.colour, VK_IMAGE_ASPECT_COLOR_BIT, s.colour_layout,
-                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    s.colour_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    Target* picture = s.shown;
+    if (picture == nullptr) { // no scene draws in this frame: a dark picture
+        picture = &s.blank;
+        MoveTo(s.side, s.blank, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+        const VkClearColorValue dark{{0.10f, 0.11f, 0.14f, 1.0f}};
+        const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        Vk::vkCmdClearColorImage(s.side, s.blank.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dark, 1,
+                                 &whole);
+    }
+    MoveTo(s.side, *picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     if (show) {
-        ImageBarrier(s.side, target.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+        ImageBarrier(s.side, window.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        VkImageBlit blit{};
-        blit.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        blit.srcOffsets[1] = VkOffset3D{static_cast<s32>(kWidth), static_cast<s32>(kHeight), 1};
-        blit.dstSubresource = blit.srcSubresource;
-        blit.dstOffsets[1] = VkOffset3D{static_cast<s32>(target.extent.width),
-                                        static_cast<s32>(target.extent.height), 1};
-        Vk::vkCmdBlitImage(s.side, s.colour, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.image,
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
-        ImageBarrier(s.side, target.image, VK_IMAGE_ASPECT_COLOR_BIT,
+        Blit(s.side, picture->image, window.image, window.extent);
+        ImageBarrier(s.side, window.image, VK_IMAGE_ASPECT_COLOR_BIT,
                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
     if (save && s.readback != VK_NULL_HANDLE) {
+        // Through an 8-bit picture, whatever the format of the one shown.
+        MoveTo(s.side, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+        Blit(s.side, picture->image, s.capture_picture.image, VkExtent2D{kWidth, kHeight});
+        MoveTo(s.side, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         VkBufferImageCopy region{};
         region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.imageExtent = VkExtent3D{kWidth, kHeight, 1};
-        Vk::vkCmdCopyImageToBuffer(s.side, s.colour, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.readback,
-                                   1, &region);
+        Vk::vkCmdCopyImageToBuffer(s.side, s.capture_picture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                   s.readback, 1, &region);
     }
     Vk::vkEndCommandBuffer(s.side);
-    if (!SubmitAndWait(s, s.side, show ? &target : nullptr)) {
+    if (!SubmitAndWait(s, s.side, show ? &window : nullptr)) {
         return;
     }
     if (show) {
-        Host::Presenter::PresentTarget(target);
+        Host::Presenter::PresentTarget(window);
     }
     if (save && s.readback != VK_NULL_HANDLE) {
         SavePicture(s);
@@ -1067,23 +1405,25 @@ void Present(State& s) {
 }
 
 void LogReport() {
-    const State& s = GetState();
+    State& s = GetState();
     if (!s.enabled) {
         return;
     }
-    LOG_INFO(kLog, "GPU view: %llu frames, %llu draws by the card (%.0f a frame); vertex programs: "
-                   "%u translated, %u not",
+    LOG_INFO(kLog, "GPU view: %llu frames, %llu draws by the card (%.0f a frame); translated: %u "
+                   "vertex and %u pixel programs (not: %u and %u); %u pipelines made, %u refused",
              s.total_frames, s.total_draws,
              s.total_frames != 0 ? static_cast<double>(s.total_draws) / s.total_frames : 0.0,
-             s.made.load(), s.not_translated + s.refused.load());
-    LOG_INFO(kLog, "making the vertex programs took %.0f ms of translation and %.0f ms of the "
-                   "graphics driver's time, spread over %u helper threads",
+             s.vertex_translated, s.pixel_translated, s.vertex_failed, s.pixel_failed, s.made.load(),
+             s.refused.load());
+    LOG_INFO(kLog, "making the programs took %.0f ms of translation and %.0f ms of the graphics "
+                   "driver's time, spread over %u helper threads",
              s.translate_ms, static_cast<double>(s.driver_microseconds.load()) / 1000.0, s.helpers);
     if (Config::Get().translator_check) {
         LOG_INFO(kLog, "translator check: %u programs compared with the interpreter over %llu "
                        "vertices: %u agree, %u differ; largest difference %.2g of the position's size",
                  s.checked, s.checked_vertices, s.agreed, s.checked - s.agreed, s.worst);
     }
+    s.textures.LogReport();
 }
 const int g_report = (Runtime::AddShutdownReport(&LogReport), 0);
 
@@ -1166,10 +1506,9 @@ void OnFlip() {
     const ULONGLONG now = GetTickCount64();
     if (now - s.last_log >= 10000) {
         s.last_log = now;
-        LOG_INFO(kLog, "frame %llu: %u scene draws by the card, %u left out (%u of them waiting "
-                       "for a pipeline); %u vertex programs translated, %u not",
-                 s.frame, s.frame_draws, s.frame_skipped, s.frame_waiting, s.made.load(),
-                 s.not_translated + s.refused.load());
+        LOG_INFO(kLog, "frame %llu: %u scene draws by the card (%u with the stand-in pixel program), "
+                       "%u left out (%u of them waiting for a pipeline)",
+                 s.frame, s.frame_draws, s.frame_stand_in, s.frame_skipped, s.frame_waiting);
     }
     if (s.first_scene_frame == 0 && s.frame_draws + s.frame_waiting != 0) {
         s.first_scene_frame = s.frame;
@@ -1181,8 +1520,8 @@ void OnFlip() {
                  s.frame, s.frame_draws, s.first_scene_frame);
     }
     s.frame += 1;
-    s.frame_started = false;
-    s.frame_draws = s.frame_skipped = s.frame_waiting = 0;
+    s.shown = nullptr;
+    s.frame_draws = s.frame_skipped = s.frame_waiting = s.frame_stand_in = 0;
 }
 
 } // namespace Gpu::Renderer

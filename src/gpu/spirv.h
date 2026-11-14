@@ -42,6 +42,8 @@ public:
     Id RuntimeArray(Id element);
     Id Struct(std::initializer_list<Id> members); // a new type on every call
     Id Pointer(spv::StorageClass storage, Id type);
+    // Any other type, by its instruction and operands (images, samplers).
+    Id Type(spv::Op op, std::initializer_list<u32> operands) { return Declared(op, operands, false); }
 
     // Constants.
     Id ConstU(u32 value);

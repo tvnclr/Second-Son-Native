@@ -181,3 +181,24 @@ Os shaders de vértice usam uns 90 tipos de instrução. 79 dos 100 chamam uma s
 | Desenhos por quadro na placa | 241, a 59,9 quadros por segundo |
 
 **O que a medição ensinou.** O driver leva uns 0,45 ms por instrução do programa original, e o dobro na forma "laço + `switch`". Diminuir o código gerado em 37% não mudou esse tempo. Por isso a solução foi dupla: forma mais simples pros desvios e preparo em segundo plano, com os desenhos entrando conforme os pipelines ficam prontos.
+
+## 11. Shaders de pixel e texturas (14/11/2026)
+
+**O que muda de um shader de vértice pra um de pixel.**
+
+- *Entradas.* O shader de pixel interpola os parâmetros que o de vértice escreveu. Na GPU isso são duas instruções por componente (uma por peso); a tradução entrega o valor pronto na segunda, lendo uma entrada interpolada pela placa. Qual parâmetro alimenta qual atributo vem de registradores da GPU, que entram na chave da tradução.
+- *Saídas.* Uma cor por alvo de desenho. Quando o shader manda a cor empacotada em 16 bits, o formato do pacote também vem de um registrador.
+- *Descarte.* Um pixel descartado não para: ele segue calculando, porque os vizinhos precisam dos valores dele pra escolher o nível de detalhe da textura, e só não escreve no fim.
+- *Desvios.* Na GPU o desvio vale pra onda inteira. Pra um pixel, a "onda" que importa é o quadradinho 2x2 a que ele pertence. O tradutor responde "algum dos quatro tem este bit?" com as derivadas de tela. Assim os quatro seguem o mesmo caminho.
+
+**Texturas.** Um shader nomeia a textura por um descritor de oito palavras que ele carrega em registradores. O tradutor descobre de onde cada descritor vem; o desenhista lê os descritores antes do desenho; o módulo de texturas lê os pixels da memória do jogo, desfaz a arrumação do PS4 e manda pra placa na primeira vez que vê cada descritor. As texturas ficam numa lista que todos os shaders enxergam, e cada desenho informa as posições.
+
+| Medida (cena de abertura) | Valor |
+|---|---|
+| Shaders de pixel traduzidos | 124, nenhum recusado |
+| Texturas vistas | 481; 471 na placa (131 MiB) |
+| Formatos | BC4 (uma componente) 223, BC5 (duas) 108, BC1 107, BC3 27, outros 16 |
+| Arrumação na memória | blocos de 8x8 em 467; linhas simples em 2; blocos grandes em 4; o resto são cubos e camadas |
+| Tempo pra ler e mandar as texturas | 0,4 s no total |
+| Alvos de desenho da etapa principal | cinco: três de 8 bits por componente, um de 16 bits, um de 10+11+11 bits em ponto flutuante |
+
