@@ -104,8 +104,12 @@ struct ModuleImage {
     std::vector<Reloc> relocations;      // SCE_RELA table
     std::vector<Reloc> plt_relocations;  // SCE_JMPREL table
 
-    u64 init = 0; // DT_INIT vaddr (0 = none); for a library this is its start routine
+    u64 init = 0; // DT_INIT vaddr; for a library this is its start routine
     u64 fini = 0;
+    // Whether the file has the entry at all: the game's libraries have DT_INIT = 0, meaning
+    // "the start routine is the first function of the image", not "none".
+    bool has_init = false;
+    bool has_fini = false;
     u64 init_array = 0, init_array_size = 0;       // vaddr and size in bytes
     u64 fini_array = 0, fini_array_size = 0;
     u64 preinit_array = 0, preinit_array_size = 0;

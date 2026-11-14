@@ -1,0 +1,565 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "core/runtime.h"
+
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include <windows.h>
+
+#include "base/log.h"
+#include "core/addrspace.h"
+#include "core/modules.h"
+#include "core/tls.h"
+#include "hle/hle.h"
+#include "loader/module_image.h"
+
+// Puts the game's program files into memory and connects them to each other and to this program.
+//
+// Facts this file rests on (from the census of the game's own files, local\analysis\census.md):
+//
+// * The executable is position independent; it is mapped at AddrSpace::kImageBase so addresses
+//   found in analyses of the game are valid in a running process. Each further module goes to the
+//   next 16 MiB boundary.
+// * The linking tables are never mapped on the PS4 either: they are read from the file. Only
+//   PT_LOAD and SCE_RELRO occupy memory.
+// * A symbol is identified by its NID plus the library it belongs to. The game's own libc.prx
+//   exports library "libc"; libSceFios2.prx imports the C functions it needs from the system's
+//   "libSceLibcInternal", which is a different library with the same NIDs. Binding therefore
+//   compares the library name too, so that Fios2 gets our implementation and not the game's libc.
+// * The executable's entry point calls the executable's own DT_INIT. Only libraries have their
+//   start routine called from here.
+// * A library's start routine (DT_INIT) receives (argument size, argument pointer, a third
+//   pointer that is null when the system starts the library). The executable's entry point
+//   receives rdi = pointer to {int argc; pad; char* argv[]...} and rsi = a function to register
+//   with atexit; it is an ordinary function entered with a call (its first instruction is
+//   "push rbp").
+namespace Linker {
+namespace {
+
+constexpr u64 kModuleSpacing = 16_MB;
+
+struct Counters {
+    u32 relative = 0, abs64 = 0, glob_dat = 0, jump_slot = 0, tls = 0, unknown = 0;
+    u32 from_game = 0, from_hle = 0, stubs = 0;
+    u32 tp_loads = 0;
+};
+
+// Where a symbol ended up. For thread-local symbols `value` is the offset inside the block of
+// the module with TLS index `tls_index`; for everything else it is an address.
+struct Target {
+    u64 value = 0;
+    u32 tls_index = 0;
+    bool resolved = false;
+};
+
+struct Provider {
+    Modules::Module* module = nullptr;
+    u32 symbol = 0;
+};
+
+struct State {
+    std::recursive_mutex lock;
+    u64 next_base = AddrSpace::kImageBase;
+    std::unordered_map<std::string, Provider> by_nid_and_library; // "NID#library"
+    std::unordered_map<std::string, Provider> by_nid;             // first module that exports it
+    std::vector<std::string> stubbed;                             // imports nothing provides
+};
+
+State& GetState() {
+    static State* state = new State;
+    return *state;
+}
+
+bool FileExists(const std::wstring& path) {
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+std::wstring Widen(std::string_view text) {
+    return std::wstring(text.begin(), text.end()); // file names inside PS4 files are ASCII
+}
+
+std::string Narrow(const std::wstring& text) {
+    if (text.empty()) {
+        return {};
+    }
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                                         nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<size_t>(size), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size,
+                        nullptr, nullptr);
+    return out;
+}
+
+// A file of the game: the update's copy wins over the base game's. Empty when neither has it.
+std::wstring FindGameFile(const std::wstring& relative) {
+    const Config::Settings& config = Config::Get();
+    for (const std::wstring* folder : {&config.game_patch_dir, &config.game_base_dir}) {
+        if (folder->empty()) {
+            continue;
+        }
+        std::wstring path = *folder + L"\\" + relative;
+        if (FileExists(path)) {
+            return path;
+        }
+    }
+    return {};
+}
+
+std::string NameForLog(const Loader::Symbol& symbol) {
+    const std::string_view name = Hle::NameOf(symbol.nid);
+    std::string text = symbol.library.empty() ? "?" : symbol.library;
+    text += ':';
+    text += name.empty() ? std::string_view(symbol.nid) : name;
+    return text;
+}
+
+u32 ProtectionOf(const Loader::Segment& segment) {
+    if (segment.type == Loader::kPtSceRelro) {
+        return AddrSpace::kRead; // written by the relocations, read-only for the game
+    }
+    u32 prot = AddrSpace::kNone;
+    if (segment.flags & Loader::kPfRead) {
+        prot |= AddrSpace::kRead;
+    }
+    if (segment.flags & Loader::kPfWrite) {
+        prot |= AddrSpace::kRead | AddrSpace::kWrite;
+    }
+    if (segment.flags & Loader::kPfExec) {
+        prot |= AddrSpace::kRead | AddrSpace::kExec;
+    }
+    return prot;
+}
+
+// Reserves and fills the memory of one module and records it. Relocations come later, when the
+// exports of every module are known.
+Modules::Module* MapModule(Loader::ModuleImage&& image, std::string* error) {
+    State& state = GetState();
+    const u64 base = state.next_base;
+    const u64 size = image.image_size;
+    if (size == 0 || base + size > AddrSpace::kImageBase + AddrSpace::kImageSize) {
+        *error = image.file_name + ": image of 0x" + std::to_string(size) +
+                 " bytes does not fit the image area";
+        return nullptr;
+    }
+    if (AddrSpace::Reserve(base, size, AddrSpace::kPageSize, true) != base) {
+        *error = image.file_name + ": cannot reserve its address range";
+        return nullptr;
+    }
+    if (!AddrSpace::Commit(base, size, AddrSpace::kRead | AddrSpace::kWrite)) {
+        *error = image.file_name + ": cannot commit memory for its image";
+        return nullptr;
+    }
+    for (const Loader::Segment& segment : image.segments) {
+        if (segment.filesz != 0) {
+            std::memcpy(reinterpret_cast<void*>(base + segment.vaddr),
+                        image.file.data() + segment.data_offset, segment.filesz);
+        }
+    }
+    state.next_base = AlignUp(base + size, kModuleSpacing);
+
+    Modules::Module record;
+    record.name = image.file_name;
+    record.handle = static_cast<s32>(Modules::All().size());
+    record.base = base;
+    record.size = size;
+    record.entry = image.entry != 0 ? base + image.entry : 0;
+    record.init = image.has_init ? base + image.init : 0; // DT_INIT = 0 is a real address
+    record.fini = image.has_fini ? base + image.fini : 0;
+    if (image.proc_param_size != 0) {
+        record.proc_param = base + image.proc_param;
+        record.proc_param_size = image.proc_param_size;
+    }
+    if (image.eh_frame_hdr_size != 0) {
+        record.eh_frame_hdr = base + image.eh_frame_hdr;
+        record.eh_frame_hdr_size = image.eh_frame_hdr_size;
+    }
+    if (image.tls.present && image.tls.memsz != 0) {
+        Tls::ModuleTls tls;
+        tls.image_addr = base + image.tls.vaddr;
+        tls.init_size = image.tls.filesz;
+        tls.total_size = image.tls.memsz;
+        tls.align = image.tls.align != 0 ? image.tls.align : 1;
+        record.tls_index = Tls::RegisterModule(tls);
+        if (record.tls_index == 0) {
+            *error = image.file_name + ": its thread-local block could not be registered";
+            return nullptr;
+        }
+    }
+    // The file's bytes are in memory now; the tables stay.
+    image.file.clear();
+    image.file.shrink_to_fit();
+    record.image = std::move(image);
+
+    Modules::Module* module = Modules::Add(std::move(record));
+    for (u32 i = 0; i < module->image.symbols.size(); ++i) {
+        const Loader::Symbol& symbol = module->image.symbols[i];
+        const bool exported = symbol.defined && !symbol.nid.empty() &&
+                              (symbol.bind == Loader::SymbolBind::Global ||
+                               symbol.bind == Loader::SymbolBind::Weak);
+        if (!exported) {
+            continue;
+        }
+        if (symbol.type != Loader::SymbolType::Tls) {
+            module->exports.emplace(symbol.nid, base + symbol.value);
+        }
+        state.by_nid_and_library.emplace(symbol.nid + "#" + symbol.library, Provider{module, i});
+        state.by_nid.emplace(symbol.nid, Provider{module, i});
+    }
+    LOG_INFO("linker", "%s mapped at 0x%llx..0x%llx (%zu segments, %zu symbols, TLS index %u)",
+             module->name.c_str(), base, base + size, module->image.segments.size(),
+             module->image.symbols.size(), module->tls_index);
+    return module;
+}
+
+Target FromProvider(const Provider& provider) {
+    const Loader::Symbol& symbol = provider.module->image.symbols[provider.symbol];
+    Target target;
+    target.resolved = true;
+    target.tls_index = provider.module->tls_index;
+    target.value = symbol.type == Loader::SymbolType::Tls ? symbol.value
+                                                          : provider.module->base + symbol.value;
+    return target;
+}
+
+// Finds what symbol `index` of `module` refers to. Binding order for an import:
+//   1. an export with the same NID and library name in another game module;
+//   2. a function or object of ours registered with Hle;
+//   3. any game module that exports the NID under another library name (better than nothing:
+//      the same NID is the same function name);
+//   4. a stub that reports the call and returns 0, or zero-filled memory for an object.
+Target Resolve(Modules::Module* module, u32 index, Counters& counters) {
+    State& state = GetState();
+    const Loader::Symbol& symbol = module->image.symbols[index];
+    Target target;
+    if (symbol.defined) {
+        target.resolved = true;
+        target.tls_index = module->tls_index;
+        target.value =
+            symbol.type == Loader::SymbolType::Tls ? symbol.value : module->base + symbol.value;
+        return target;
+    }
+    if (symbol.nid.empty()) {
+        // The unnamed local section symbol: thread-local relocations use it to say "this
+        // module". The callers treat an unresolved target that way.
+        if (symbol.bind != Loader::SymbolBind::Local) {
+            LOG_WARN("linker", "%s: symbol %u is undefined and has no NID", module->name.c_str(),
+                     index);
+        }
+        return target;
+    }
+    if (auto it = state.by_nid_and_library.find(symbol.nid + "#" + symbol.library);
+        it != state.by_nid_and_library.end() && it->second.module != module) {
+        ++counters.from_game;
+        return FromProvider(it->second);
+    }
+    if (symbol.type == Loader::SymbolType::Tls) {
+        LOG_ERROR("linker", "%s: thread-local import %s has no provider", module->name.c_str(),
+                  NameForLog(symbol).c_str());
+        return target;
+    }
+    if (void* ours = Hle::Find(symbol.library, symbol.nid)) {
+        ++counters.from_hle;
+        target.resolved = true;
+        target.value = reinterpret_cast<u64>(ours);
+        return target;
+    }
+    if (auto it = state.by_nid.find(symbol.nid);
+        it != state.by_nid.end() && it->second.module != module) {
+        LOG_INFO("linker", "%s: %s bound to %s, which exports it under another library name",
+                 module->name.c_str(), NameForLog(symbol).c_str(),
+                 it->second.module->name.c_str());
+        ++counters.from_game;
+        return FromProvider(it->second);
+    }
+    ++counters.stubs;
+    state.stubbed.push_back(module->name + " <- " + NameForLog(symbol) +
+                            (symbol.type == Loader::SymbolType::Object ? " (object)" : ""));
+    target.resolved = true;
+    target.value = symbol.type == Loader::SymbolType::Object
+                       ? Thunks::MissingObject(symbol.library, symbol.nid, symbol.size)
+                       : Thunks::MissingFunction(symbol.library, symbol.nid);
+    return target;
+}
+
+void Relocate(Modules::Module* module, Counters& counters) {
+    const Loader::ModuleImage& image = module->image;
+    std::vector<Target> cache(image.symbols.size());
+    std::vector<bool> cached(image.symbols.size(), false);
+    const auto target_of = [&](u32 index) -> Target {
+        if (index == 0 || index >= image.symbols.size()) {
+            return {};
+        }
+        if (!cached[index]) {
+            cache[index] = Resolve(module, index, counters);
+            cached[index] = true;
+        }
+        return cache[index];
+    };
+
+    for (const std::vector<Loader::Reloc>* table : {&image.relocations, &image.plt_relocations}) {
+        for (const Loader::Reloc& reloc : *table) {
+            u64 value = 0;
+            switch (reloc.type) {
+            case Loader::kRelRelative:
+                value = module->base + static_cast<u64>(reloc.addend);
+                ++counters.relative;
+                break;
+            case Loader::kRel64:
+                value = target_of(reloc.symbol).value + static_cast<u64>(reloc.addend);
+                ++counters.abs64;
+                break;
+            case Loader::kRelGlobDat:
+                value = target_of(reloc.symbol).value;
+                ++counters.glob_dat;
+                break;
+            case Loader::kRelJumpSlot:
+                value = target_of(reloc.symbol).value;
+                ++counters.jump_slot;
+                break;
+            case Loader::kRelDtpMod64:
+                // Which module's block: the one that defines the symbol, or this module.
+                if (const Target target = target_of(reloc.symbol); target.resolved) {
+                    value = target.tls_index;
+                } else {
+                    value = module->tls_index;
+                }
+                ++counters.tls;
+                break;
+            case Loader::kRelDtpOff64:
+                value = (reloc.symbol != 0 ? target_of(reloc.symbol).value : 0) +
+                        static_cast<u64>(reloc.addend);
+                ++counters.tls;
+                break;
+            case Loader::kRelTpOff64: {
+                // Offset from the thread pointer: negative, the blocks lie below it.
+                const Target target = target_of(reloc.symbol);
+                const u32 tls_index = target.resolved ? target.tls_index : module->tls_index;
+                const u64 static_offset = Tls::StaticOffset(tls_index);
+                if (static_offset == 0) {
+                    LOG_ERROR("linker",
+                              "%s: relocation at +0x%llx needs a fixed thread-pointer offset, "
+                              "but TLS module %u is not part of the start-up layout",
+                              module->name.c_str(), reloc.offset, tls_index);
+                }
+                value = target.value + static_cast<u64>(reloc.addend) - static_offset;
+                ++counters.tls;
+                break;
+            }
+            default:
+                if (counters.unknown++ == 0) {
+                    LOG_ERROR("linker", "%s: relocation type %u at +0x%llx is not supported",
+                              module->name.c_str(), reloc.type, reloc.offset);
+                }
+                continue;
+            }
+            std::memcpy(reinterpret_cast<void*>(module->base + reloc.offset), &value,
+                        sizeof(value));
+        }
+    }
+}
+
+// Rewrites the thread-pointer loads in the code and gives every segment its final access rights.
+bool Seal(Modules::Module* module, Counters& counters, std::string* error) {
+    for (const Loader::Segment& segment : module->image.segments) {
+        if ((segment.flags & Loader::kPfExec) != 0 && segment.filesz != 0) {
+            counters.tp_loads += Tls::PatchCode(
+                reinterpret_cast<u8*>(module->base + segment.vaddr), segment.filesz);
+        }
+    }
+    for (const Loader::Segment& segment : module->image.segments) {
+        const u64 begin = AlignDown(module->base + segment.vaddr, AddrSpace::kPageSize);
+        const u64 end = AlignUp(module->base + segment.vaddr + segment.memsz, AddrSpace::kPageSize);
+        if (end > begin && !AddrSpace::Protect(begin, end - begin, ProtectionOf(segment))) {
+            *error = module->name + ": cannot set the access rights of the segment at +0x" +
+                     std::to_string(segment.vaddr);
+            return false;
+        }
+    }
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(module->base),
+                          module->size);
+    return true;
+}
+
+bool Link(Modules::Module* module, std::string* error) {
+    Counters counters;
+    Relocate(module, counters);
+    if (!Seal(module, counters, error)) {
+        return false;
+    }
+    LOG_INFO("linker",
+             "%s linked: relocations %u relative, %u absolute, %u GOT, %u PLT, %u TLS, %u "
+             "unsupported; imports %u from game modules, %u from this program, %u stubs; %u "
+             "thread-pointer loads rewritten",
+             module->name.c_str(), counters.relative, counters.abs64, counters.glob_dat,
+             counters.jump_slot, counters.tls, counters.unknown, counters.from_game,
+             counters.from_hle, counters.stubs, counters.tp_loads);
+    return counters.unknown == 0;
+}
+
+// Libraries before the modules that need them.
+void StartOrder(Modules::Module* module, std::unordered_set<Modules::Module*>& seen,
+                std::vector<Modules::Module*>& order) {
+    if (!seen.insert(module).second) {
+        return;
+    }
+    for (const std::string& needed : module->image.needed_files) {
+        if (Modules::Module* dependency = Modules::ByName(needed)) {
+            StartOrder(dependency, seen, order);
+        }
+    }
+    order.push_back(module);
+}
+
+struct EntryArguments {
+    s32 argc;
+    u32 padding;
+    const char* argv[3];
+};
+
+PS4_ABI void AtExitFromEntry() {
+    LOG_INFO("linker", "the exit function handed to the game's entry point was called");
+}
+
+} // namespace
+
+bool LoadGame(std::string* error) {
+    State& state = GetState();
+    std::lock_guard guard(state.lock);
+    std::string local_error;
+    if (error == nullptr) {
+        error = &local_error;
+    }
+
+    const std::wstring executable = FindGameFile(L"eboot.bin");
+    if (executable.empty()) {
+        *error = "eboot.bin not found in game_patch_dir nor game_base_dir (see local\\ssn.cfg)";
+        return false;
+    }
+
+    // The executable, then every library it (or a library it loads) names that the game ships.
+    // Names the game does not ship are system libraries: their functions come from Hle.
+    std::vector<Modules::Module*> loaded;
+    std::unordered_set<std::string> seen_names;
+    std::vector<std::wstring> queue{executable};
+    u32 system_libraries = 0;
+    while (!queue.empty()) {
+        const std::wstring path = queue.front();
+        queue.erase(queue.begin());
+        Loader::ModuleImage image;
+        if (!Loader::LoadModuleImage(path, &image, error)) {
+            *error = Narrow(path) + ": " + *error;
+            return false;
+        }
+        LOG_INFO("linker", "read %s", Narrow(path).c_str());
+        const std::vector<std::string> needed = image.needed_files;
+        Modules::Module* module = MapModule(std::move(image), error);
+        if (module == nullptr) {
+            return false;
+        }
+        loaded.push_back(module);
+        for (const std::string& name : needed) {
+            if (!seen_names.insert(name).second) {
+                continue;
+            }
+            const std::wstring found = FindGameFile(L"sce_module\\" + Widen(name));
+            if (found.empty()) {
+                ++system_libraries;
+                LOG_DEBUG("linker", "%s is a system library (provided by this program)",
+                          name.c_str());
+            } else {
+                queue.push_back(found);
+            }
+        }
+    }
+
+    for (Modules::Module* module : loaded) {
+        if (!Link(module, error)) {
+            if (error->empty()) {
+                *error = module->name + ": unsupported relocations";
+            }
+            return false;
+        }
+    }
+
+    const bool list = Config::Get().load_only;
+    LOG_INFO("linker", "%zu game modules loaded, %u system libraries named, %zu imports got stubs",
+             loaded.size(), system_libraries, state.stubbed.size());
+    for (const std::string& line : state.stubbed) {
+        if (list) {
+            LOG_INFO("linker", "  stub: %s", line.c_str());
+        } else {
+            LOG_DEBUG("linker", "  stub: %s", line.c_str());
+        }
+    }
+    return true;
+}
+
+Modules::Module* LoadLibrary(const std::wstring& host_path, std::string* error) {
+    State& state = GetState();
+    std::lock_guard guard(state.lock);
+    std::string local_error;
+    if (error == nullptr) {
+        error = &local_error;
+    }
+    Loader::ModuleImage image;
+    if (!Loader::LoadModuleImage(host_path, &image, error)) {
+        return nullptr;
+    }
+    if (Modules::Module* existing = Modules::ByName(image.file_name)) {
+        return existing;
+    }
+    Modules::Module* module = MapModule(std::move(image), error);
+    if (module == nullptr || !Link(module, error)) {
+        return nullptr;
+    }
+    return module;
+}
+
+s32 StartModule(Modules::Module* m, u64 args, const void* argp) {
+    if (m == nullptr) {
+        return -1;
+    }
+    if (m->init == 0) {
+        m->started = true;
+        return 0;
+    }
+    using StartRoutine = PS4_ABI s32 (*)(u64, const void*, void*);
+    LOG_INFO("linker", "starting %s (start routine at %s)", m->name.c_str(),
+             Modules::Describe(m->init).c_str());
+    const s32 result = reinterpret_cast<StartRoutine>(m->init)(args, argp, nullptr);
+    m->started = true;
+    LOG_INFO("linker", "%s started, result %d", m->name.c_str(), result);
+    return result;
+}
+
+void RunGame() {
+    Modules::Module* main_module = Modules::Main();
+    if (main_module == nullptr || main_module->entry == 0) {
+        Runtime::Shutdown(1, "no executable with an entry point is loaded");
+    }
+    std::unordered_set<Modules::Module*> seen;
+    std::vector<Modules::Module*> order;
+    for (Modules::Module* module : Modules::All()) {
+        StartOrder(module, seen, order);
+    }
+    for (Modules::Module* module : order) {
+        if (module != main_module && !module->started) {
+            StartModule(module, 0, nullptr);
+        }
+    }
+
+    static EntryArguments arguments{1, 0, {"eboot.bin", nullptr, nullptr}};
+    using ExitFunction = PS4_ABI void (*)();
+    using EntryPoint = PS4_ABI void (*)(const EntryArguments*, ExitFunction);
+    LOG_INFO("linker", "entering the game at %s", Modules::Describe(main_module->entry).c_str());
+    Log::Flush();
+    reinterpret_cast<EntryPoint>(main_module->entry)(&arguments, &AtExitFromEntry);
+    LOG_INFO("linker", "the game's entry point returned");
+}
+
+} // namespace Linker

@@ -11,3 +11,4 @@
 
 .vs/
 *.user
+__pycache__/

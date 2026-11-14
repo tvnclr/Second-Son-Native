@@ -4,6 +4,20 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 14/11/2026 — O jogo roda pela primeira vez (sem imagem)
+- Leitor dos arquivos de programa (`src\loader`): lê SELF/ELF do PS4 com as tabelas da Sony. Teste próprio contra os três arquivos reais e contra cópias danificadas: 1.257 conferências, nenhuma falha.
+- Núcleo (`src\core`): memória do jogo em três áreas fixas, ligador (relocações, importações por NID e biblioteca, proteção das páginas), ponteiro de thread reescrito pra um slot do Windows, threads com pilha toda comprometida, stubs que registram chamadas a funções que ainda não existem, relatório de falha e cão de guarda.
+- Sistema (`src\kernel`): threads, mutex, variáveis de condição, semáforos, sinalizadores e filas de eventos; memória direta e flexível; arquivos com a atualização sobre o jogo base; relógios (o contador do processador é medido na máquina); informações de módulo e parâmetros do processo.
+- Bibliotecas (`src\libs`): funções de C pra biblioteca de arquivos do jogo, usuário, sistema, controle (parado, conectado), saída de som (descarta o áudio, mantém o ritmo), PlayGo (tudo instalado), saves, diálogos, mapa do disco.
+- `tools\coverage.py`: lista as funções do censo que ainda não existem.
+- Conferido rodando: carga com os números do censo (95.231 relativas, 448 absolutas, 460 de PLT, 3.616 leituras do ponteiro de thread); o jogo inicia `libSceFios2.prx` e `libc.prx`, entra no ponto de entrada, aloca 4,8 GB, cria 18 threads e chega a montar comandos de desenho. Para esperando resposta da placa de vídeo (`sceGnmDingDong` / `sceGnmSubmitDone`), que ainda são stubs.
+- Não conferido: comportamento fino de mutex e filas sob disputa (os testes separados dessas partes não foram escritos); as dez bibliotecas de rede, PSN, troféus, AJM e decodificação de vídeo ainda não existem.
+
+### 14/11/2026 — Censo dos arquivos do jogo
+- `tools\selfdump.py`: lê os arquivos de programa do PS4 (SELF/ELF) e lista o que o carregador precisa: segmentos, tabelas dinâmicas, módulos e bibliotecas, símbolos, relocações, modelo de TLS e os padrões de bytes do ponteiro de thread. Os relatórios saem em `local\analysis\` e não vão pro repositório.
+- Resultado no jogo 1.07: o executável e as duas bibliotecas que ele traz (`libc.prx`, `libSceFios2.prx`) pedem **417 símbolos do sistema em 27 bibliotecas**; outros 153 são resolvidos entre os três arquivos. O executável não exporta nada, tem 95.231 relocações relativas e 3.616 leituras do ponteiro de thread, todas na mesma forma.
+- Fato que muda o carregador: o ponto de entrada do executável chama a própria rotina de inicialização; o carregador não pode chamá-la de novo.
+
 ### 14/11/2026 — Projeto criado
 - Decisão do dono: reescrever o porte do zero, só com código escrito neste projeto. O build anterior (fork do shadPS4 do axylpup) foi separado e fica como versão jogável e modelo de comparação.
 - Estrutura do repositório, licença GPL-3.0, compilação com clang-cl + CMake + Ninja (`build.ps1`), conferência de arquivo isolado (`tools\check.ps1`). Conferido: uma chamada na convenção do PS4 (`PS4_ABI`) compila e roda.

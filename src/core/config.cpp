@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "core/runtime.h"
+
+#include <cstdio>
+#include <cwctype>
+#include <string>
+
+#include <windows.h>
+
+#include "base/log.h"
+
+// Settings come from three places, later ones winning: built-in defaults derived from the project
+// folder, <root>\local\ssn.cfg, and "--key=value" arguments. Keys are the names of the fields of
+// Config::Settings.
+namespace Config {
+namespace {
+
+Settings g_settings;
+
+bool Exists(const std::wstring& path, bool want_directory) {
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+    return ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) == want_directory;
+}
+
+std::wstring ParentOf(const std::wstring& path) {
+    const size_t slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) {
+        return {};
+    }
+    if (slash == 2 && path.size() > 1 && path[1] == L':') {
+        return path.size() > 3 ? path.substr(0, 3) : std::wstring{}; // "C:\x" -> "C:\"
+    }
+    return path.substr(0, slash);
+}
+
+// The project folder is the first folder, going up from the executable, that holds AGENTS.md and
+// src\ (ssn.exe normally sits in <root>\build\<config>\).
+std::wstring FindRoot() {
+    wchar_t buffer[32768];
+    const DWORD length = GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(std::size(buffer)));
+    if (length == 0 || length >= std::size(buffer)) {
+        return {};
+    }
+    std::wstring folder = ParentOf(buffer);
+    while (!folder.empty()) {
+        std::wstring prefix = folder;
+        if (prefix.back() != L'\\' && prefix.back() != L'/') {
+            prefix += L'\\';
+        }
+        if (Exists(prefix + L"AGENTS.md", false) && Exists(prefix + L"src", true)) {
+            return folder;
+        }
+        std::wstring parent = ParentOf(folder);
+        if (parent == folder) {
+            break;
+        }
+        folder = std::move(parent);
+    }
+    return {};
+}
+
+std::wstring Join(const std::wstring& folder, const wchar_t* rest) {
+    std::wstring out = folder;
+    if (!out.empty() && out.back() != L'\\' && out.back() != L'/') {
+        out += L'\\';
+    }
+    out += rest;
+    return out;
+}
+
+std::wstring Widen(const std::string& utf8) {
+    if (utf8.empty()) {
+        return {};
+    }
+    const int needed =
+        MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    std::wstring out(static_cast<size_t>(needed > 0 ? needed : 0), L'\0');
+    if (needed > 0) {
+        MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(),
+                            needed);
+    }
+    return out;
+}
+
+std::string Narrow(const std::wstring& wide) {
+    if (wide.empty()) {
+        return {};
+    }
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                                           nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<size_t>(needed > 0 ? needed : 0), '\0');
+    if (needed > 0) {
+        WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(),
+                            needed, nullptr, nullptr);
+    }
+    return out;
+}
+
+std::wstring Trim(const std::wstring& text) {
+    size_t begin = 0;
+    size_t end = text.size();
+    while (begin < end && std::iswspace(text[begin])) {
+        ++begin;
+    }
+    while (end > begin && std::iswspace(text[end - 1])) {
+        --end;
+    }
+    return text.substr(begin, end - begin);
+}
+
+bool IsAbsolute(const std::wstring& path) {
+    if (path.size() >= 2 && path[1] == L':') {
+        return true; // "C:\..."
+    }
+    return path.size() >= 2 && (path[0] == L'\\' || path[0] == L'/') &&
+           (path[1] == L'\\' || path[1] == L'/'); // "\\server\share"
+}
+
+// A path given in the settings: as it is when absolute, else below the project folder.
+std::wstring ResolvePath(const std::wstring& value) {
+    if (value.empty() || IsAbsolute(value) || g_settings.root_dir.empty()) {
+        return value;
+    }
+    return Join(g_settings.root_dir, value.c_str());
+}
+
+bool ParseBool(const std::wstring& value, bool* out) {
+    std::wstring lower;
+    for (const wchar_t c : value) {
+        lower += static_cast<wchar_t>(std::towlower(c));
+    }
+    if (lower == L"1" || lower == L"true" || lower == L"yes" || lower == L"on" || lower.empty()) {
+        *out = true; // a bare "--load_only" means true
+        return true;
+    }
+    if (lower == L"0" || lower == L"false" || lower == L"no" || lower == L"off") {
+        *out = false;
+        return true;
+    }
+    return false;
+}
+
+bool ParseU32(const std::wstring& value, u32* out) {
+    if (value.empty()) {
+        return false;
+    }
+    u64 number = 0;
+    for (const wchar_t c : value) {
+        if (c < L'0' || c > L'9') {
+            return false;
+        }
+        number = number * 10 + static_cast<u64>(c - L'0');
+        if (number > 0xFFFFFFFFull) {
+            return false;
+        }
+    }
+    *out = static_cast<u32>(number);
+    return true;
+}
+
+enum class SetResult { Ok, UnknownKey, BadValue };
+
+SetResult Set(const std::wstring& key, const std::wstring& value) {
+    Settings& s = g_settings;
+    if (key == L"root_dir") {
+        s.root_dir = value;
+    } else if (key == L"game_base_dir") {
+        s.game_base_dir = ResolvePath(value);
+    } else if (key == L"game_patch_dir") {
+        s.game_patch_dir = ResolvePath(value);
+    } else if (key == L"user_dir") {
+        s.user_dir = ResolvePath(value);
+    } else if (key == L"log_file") {
+        s.log_file = ResolvePath(value);
+    } else if (key == L"names_file") {
+        s.names_file = ResolvePath(value);
+    } else if (key == L"log_level") {
+        std::string level = Narrow(value);
+        for (char& c : level) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        if (level != "trace" && level != "debug" && level != "info" && level != "warn" &&
+            level != "error") {
+            return SetResult::BadValue;
+        }
+        s.log_level = std::move(level);
+    } else if (key == L"timeout_seconds") {
+        return ParseU32(value, &s.timeout_seconds) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"load_only") {
+        return ParseBool(value, &s.load_only) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"stop_at_first_gpu_submit") {
+        return ParseBool(value, &s.stop_at_first_gpu_submit) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"trace_imports") {
+        return ParseBool(value, &s.trace_imports) ? SetResult::Ok : SetResult::BadValue;
+    } else {
+        return SetResult::UnknownKey;
+    }
+    return SetResult::Ok;
+}
+
+// "key = value" lines; '#' starts a comment line; UTF-8 with or without a byte order mark.
+bool ReadFile(const std::wstring& path, std::string* error) {
+    FILE* file = _wfopen(path.c_str(), L"rb");
+    if (file == nullptr) {
+        return true; // the file is optional
+    }
+    std::string text;
+    char chunk[4096];
+    size_t got;
+    while ((got = std::fread(chunk, 1, sizeof(chunk), file)) > 0) {
+        text.append(chunk, got);
+    }
+    std::fclose(file);
+    if (text.size() >= 3 && text.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+        text.erase(0, 3);
+    }
+
+    size_t position = 0;
+    u32 line_number = 0;
+    while (position < text.size()) {
+        size_t end = text.find('\n', position);
+        if (end == std::string::npos) {
+            end = text.size();
+        }
+        const std::wstring line = Trim(Widen(text.substr(position, end - position)));
+        position = end + 1;
+        ++line_number;
+        if (line.empty() || line[0] == L'#') {
+            continue;
+        }
+        const size_t equals = line.find(L'=');
+        if (equals == std::wstring::npos) {
+            *error = "ssn.cfg line " + std::to_string(line_number) + ": expected \"key = value\"";
+            return false;
+        }
+        const std::wstring key = Trim(line.substr(0, equals));
+        const std::wstring value = Trim(line.substr(equals + 1));
+        switch (Set(key, value)) {
+        case SetResult::Ok:
+            break;
+        case SetResult::UnknownKey:
+            // Not fatal: a settings file may be shared with a newer or older build.
+            LOG_WARN("config", "ssn.cfg line %u: unknown key \"%s\" ignored", line_number,
+                     Narrow(key).c_str());
+            break;
+        case SetResult::BadValue:
+            *error = "ssn.cfg line " + std::to_string(line_number) + ": bad value for \"" +
+                     Narrow(key) + "\"";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool SplitArgument(const wchar_t* argument, std::wstring* key, std::wstring* value) {
+    if (argument[0] != L'-' || argument[1] != L'-' || argument[2] == L'\0') {
+        return false;
+    }
+    const std::wstring body = argument + 2;
+    const size_t equals = body.find(L'=');
+    *key = body.substr(0, equals);
+    *value = equals == std::wstring::npos ? std::wstring{} : body.substr(equals + 1);
+    return true;
+}
+
+} // namespace
+
+bool Load(int argc, wchar_t** argv, std::string* error) {
+    std::string local_error;
+    if (error == nullptr) {
+        error = &local_error;
+    }
+    g_settings = Settings{};
+
+    // --root_dir is looked at first because everything else depends on it.
+    for (int i = 1; i < argc; ++i) {
+        std::wstring key, value;
+        if (SplitArgument(argv[i], &key, &value) && key == L"root_dir") {
+            g_settings.root_dir = value;
+        }
+    }
+    if (g_settings.root_dir.empty()) {
+        g_settings.root_dir = FindRoot();
+    }
+    if (g_settings.root_dir.empty()) {
+        *error = "project folder not found: no folder above the executable holds AGENTS.md and "
+                 "src\\ (pass --root_dir=<folder>)";
+        return false;
+    }
+    const std::wstring root = g_settings.root_dir;
+    g_settings.user_dir = Join(root, L"local\\user");
+    g_settings.log_file = Join(root, L"local\\logs\\ssn.log");
+    g_settings.names_file = Join(root, L"local\\names\\nid-names.tsv");
+
+    if (!ReadFile(Join(root, L"local\\ssn.cfg"), error)) {
+        return false;
+    }
+    g_settings.root_dir = root; // the file cannot move the folder it was found in
+
+    for (int i = 1; i < argc; ++i) {
+        std::wstring key, value;
+        if (!SplitArgument(argv[i], &key, &value)) {
+            *error = "argument \"" + Narrow(argv[i]) + "\": expected --key=value";
+            return false;
+        }
+        if (key == L"root_dir") {
+            continue;
+        }
+        switch (Set(key, value)) {
+        case SetResult::Ok:
+            break;
+        case SetResult::UnknownKey:
+            *error = "unknown setting \"--" + Narrow(key) + "\"";
+            return false;
+        case SetResult::BadValue:
+            *error = "bad value for \"--" + Narrow(key) + "\"";
+            return false;
+        }
+    }
+    return true;
+}
+
+const Settings& Get() {
+    return g_settings;
+}
+
+} // namespace Config

@@ -10,7 +10,16 @@ O código original do jogo roda direto no processador do PC. Este projeto fornec
 
 ## Estado atual (14/11/2026)
 
-**Ainda não roda o jogo.** O trabalho está no marco 1 de 6: carregar o executável e dar a partida até o primeiro comando à placa de vídeo. Os marcos estão em [docs/PROJETO.md](docs/PROJETO.md).
+**O código do jogo já roda dentro do programa, ainda sem imagem.** Num teste de 20 segundos o jogo:
+
+- é carregado na memória com todas as contas batendo com o censo (95.231 relocações, 3.616 leituras do ponteiro de thread reescritas);
+- inicia as duas bibliotecas que traz (`libSceFios2.prx`, `libc.prx`) e entra no próprio ponto de entrada;
+- abre os arquivos de dados, pede 4,8 GB de memória, cria 18 threads (arquivos, tarefas, som, vídeo, troféus);
+- inicializa usuário, controle, saves, saída de som e de vídeo, e começa a montar comandos pra placa de vídeo.
+
+Ele para esperando a placa de vídeo responder, que é a próxima parte a escrever. Das 417 funções do sistema que o jogo pede, 218 existem; as outras respondem zero e ficam registradas no log (`python tools\coverage.py` lista as que faltam).
+
+O trabalho está no marco 1 de 6. Os marcos estão em [docs/PROJETO.md](docs/PROJETO.md).
 
 ## Pastas
 
@@ -53,7 +62,7 @@ game_patch_dir = D:\jogos\CUSA00004-patch
 
 ## Próximo passo
 
-1. Terminar o marco 1: o jogo rodar a própria inicialização até o primeiro comando à placa.
-2. Marco 2: laço principal estável com uma placa "de mentira".
+1. Placa de vídeo "de mentira" (`src\libs\gnm.cpp`, `src\libsideoout.cpp`): aceitar os comandos do jogo e responder como uma placa que termina na hora, pra ele sair da espera e fechar o marco 1.
+2. Marco 2: laço principal estável, quadro após quadro, ainda sem imagem.
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).
