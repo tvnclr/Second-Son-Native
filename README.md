@@ -10,16 +10,19 @@ O código original do jogo roda direto no processador do PC. Este projeto fornec
 
 ## Estado atual (14/11/2026)
 
-**O código do jogo já roda dentro do programa, ainda sem imagem.** Num teste de 20 segundos o jogo:
+**Marco 1 concluído: o código do jogo roda dentro do programa até mandar quadros pra placa de vídeo. Ainda não há imagem.**
+
+Num teste de 20 segundos o jogo:
 
 - é carregado na memória com todas as contas batendo com o censo (95.231 relocações, 3.616 leituras do ponteiro de thread reescritas);
 - inicia as duas bibliotecas que traz (`libSceFios2.prx`, `libc.prx`) e entra no próprio ponto de entrada;
-- abre os arquivos de dados, pede 4,8 GB de memória, cria 18 threads (arquivos, tarefas, som, vídeo, troféus);
-- inicializa usuário, controle, saves, saída de som e de vídeo, e começa a montar comandos pra placa de vídeo.
+- abre os arquivos de dados, pede 4,8 GB de memória, cria 19 threads (arquivos, tarefas, som, vídeo, troféus, estado do jogo);
+- inicializa usuário, controle, saves, saída de som e de vídeo, registra as telas de 1920x1080 e manda o primeiro quadro em 0,3 s;
+- segue com o laço principal a 60 quadros por segundo, respondido por uma placa de vídeo "de mentira" que executa só o que o jogo consegue observar (escritas em memória, interrupções, troca de tela).
 
-Ele para esperando a placa de vídeo responder, que é a próxima parte a escrever. Das 417 funções do sistema que o jogo pede, 218 existem; as outras respondem zero e ficam registradas no log (`python tools\coverage.py` lista as que faltam).
+Ele para mais adiante, ao abrir o save automático: a montagem de saves ainda não está ligada à camada de arquivos. Das 417 funções do sistema que o jogo pede, 316 existem; as outras respondem zero e ficam registradas no log (`python tools\coverage.py` lista as que faltam).
 
-O trabalho está no marco 1 de 6. Os marcos estão em [docs/PROJETO.md](docs/PROJETO.md).
+O trabalho entra no marco 2 de 6. Os marcos estão em [docs/PROJETO.md](docs/PROJETO.md).
 
 ## Pastas
 
@@ -62,7 +65,7 @@ game_patch_dir = D:\jogos\CUSA00004-patch
 
 ## Próximo passo
 
-1. Placa de vídeo "de mentira" (`src\libs\gnm.cpp`, `src\libsideoout.cpp`): aceitar os comandos do jogo e responder como uma placa que termina na hora, pra ele sair da espera e fechar o marco 1.
-2. Marco 2: laço principal estável, quadro após quadro, ainda sem imagem.
+1. Marco 2: ligar a montagem de saves aos arquivos, responder os diálogos de save e seguir o que o laço principal pedir até ele ficar estável por minutos.
+2. Marco 3: primeira imagem (leitor de comandos de verdade, tradução de shaders, Vulkan).
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).

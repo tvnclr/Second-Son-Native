@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "libs/gnm_gpu.h"
+
+#include <atomic>
+#include <cstring>
+#include <mutex>
+
+#include <intrin.h>
+
+#include "base/log.h"
+#include "kernel/equeue.h"
+#include "libs/gnm_pm4.h"
+#include "libs/videoout.h"
+
+// Packet layouts used here (body words after the header; facts of the GPU's command set):
+//
+//   WRITE_DATA      [0] control: bits 8..11 destination (1, 5 = memory), bit 16 = all data words
+//                       go to one address; [1] address low, [2] address high; [3..] data
+//   EVENT_WRITE_EOP [0] event; [1] address low; [2] address high (bits 0..15), bits 24..25
+//                       interrupt select (0 = none), bits 29..31 what to write (1 = 32-bit data,
+//                       2 = 64-bit data, 3 = GPU clock, 4 = performance counter); [3] data low,
+//                       [4] data high
+//   EVENT_WRITE_EOS [0] event; [1] address low; [2] address high (bits 0..15), bits 29..31
+//                       command (2 = write the 32-bit word that follows); [3] data
+//   RELEASE_MEM     [0] event; [1] bits 24..26 interrupt select, bits 29..31 what to write (as
+//                       EOP); [2] address low, [3] address high; [4] data low, [5] data high
+//   COPY_DATA       [0] bits 0..3 source (1 = memory, 5 = the value itself, 9 = GPU clock),
+//                       bits 8..11 destination (1, 5 = memory), bit 16 = 64 bits;
+//                       [1] source low, [2] source high; [3] destination low, [4] high
+//   DMA_DATA        [0] bits 20..21 destination (0 = memory), bits 29..30 source (0 = memory,
+//                       2 = the value in [1]); [1] source low or value, [2] source high;
+//                       [3] destination low, [4] high; [5] bits 0..20 byte count
+//   INDIRECT_BUFFER [0] address low, [1] address high (bits 0..15), [2] bits 0..19 word count
+//   WAIT_REG_MEM    the GPU waits for a memory word to take a value. Skipped: this GPU finishes
+//                   everything at once, so there is nothing to wait for.
+namespace Gpu {
+namespace {
+
+constexpr const char* kLog = "gpu";
+constexpr u32 kMaxNesting = 8;
+
+struct State {
+    std::mutex lock; // one command stream at a time
+    std::atomic<u64> graphics_submits{0}, compute_submits{0}, draws{0}, dispatches{0},
+        memory_writes{0}, interrupts{0}, flips{0}, unknown_packets{0};
+};
+
+State& GetState() {
+    static State* state = new State;
+    return *state;
+}
+
+u64 Address(u32 low, u32 high_bits, u32 high_mask = 0xFFFFFFFFu) {
+    return (static_cast<u64>(high_bits & high_mask) << 32) | low;
+}
+
+// The game's memory lies between the image area and the end of the arena; anything else in a
+// packet is a mistake of ours or a register-style destination we do not model.
+bool Writable(u64 address, u64 size) {
+    return address >= 0x10000 && address + size > address && address + size <= (1ull << 47);
+}
+
+void Write32(u64 address, u32 value) {
+    if (!Writable(address, 4)) {
+        LOG_WARN(kLog, "skipped a 32-bit write to %#llx", address);
+        return;
+    }
+    std::memcpy(reinterpret_cast<void*>(address), &value, sizeof(value));
+    GetState().memory_writes.fetch_add(1, std::memory_order_relaxed);
+}
+
+void Write64(u64 address, u64 value) {
+    if (!Writable(address, 8)) {
+        LOG_WARN(kLog, "skipped a 64-bit write to %#llx", address);
+        return;
+    }
+    std::memcpy(reinterpret_cast<void*>(address), &value, sizeof(value));
+    GetState().memory_writes.fetch_add(1, std::memory_order_relaxed);
+}
+
+// What EOP and RELEASE_MEM write, chosen by their 3-bit selector.
+void WriteSelected(u32 selector, u64 address, u32 data_low, u32 data_high) {
+    switch (selector) {
+    case 0:
+        break;
+    case 1:
+        Write32(address, data_low);
+        break;
+    case 2:
+        Write64(address, Address(data_low, data_high));
+        break;
+    case 3: // GPU clock
+    case 4: // performance counter
+        Write64(address, __rdtsc());
+        break;
+    default:
+        LOG_WARN(kLog, "end-of-pipe data selector %u is not known", selector);
+        break;
+    }
+}
+
+void Interrupt(u64 ident) {
+    GetState().interrupts.fetch_add(1, std::memory_order_relaxed);
+    const u32 queues = Kernel::Equeue::Trigger(ident, Kernel::Equeue::kFilterGraphicsCore,
+                                               static_cast<s64>(ident));
+    LOG_DEBUG(kLog, "interrupt %#llx delivered to %u event queue(s)", ident, queues);
+}
+
+struct Stream {
+    bool compute;
+    u32 pipe;
+};
+
+void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
+    State& state = GetState();
+    u32 i = 0;
+    while (i < count) {
+        const u32 header = words[i];
+        const u32 type = Pm4::PacketType(header);
+        if (type == 2) { // one-word filler
+            ++i;
+            continue;
+        }
+        if (type != 3) { // type 0 register write (type 1 does not exist on this GPU)
+            i += 1 + (((header >> 16) & 0x3FFFu) + 1);
+            continue;
+        }
+        const u32 body_words = Pm4::BodyWords(header);
+        if (i + 1 + body_words > count) {
+            LOG_WARN(kLog, "packet %#x at word %u runs past the end of its buffer (%u words)",
+                     header, i, count);
+            return;
+        }
+        const u32* body = words + i + 1;
+        const u32 op = Pm4::PacketOp(header);
+        switch (op) {
+        case Pm4::kOpNop:
+            if (body_words >= 1 && body[0] == Pm4::kMarkFlipPatched) {
+                state.flips.fetch_add(1, std::memory_order_relaxed);
+                VideoOut::FlipReady();
+            }
+            break;
+        case Pm4::kOpWriteData: {
+            if (body_words < 4) {
+                break;
+            }
+            const u32 destination = (body[0] >> Pm4::kWriteDataDstShift) & 0xF;
+            if (destination != Pm4::kWriteDataDstMemorySync &&
+                destination != Pm4::kWriteDataDstMemoryAsync) {
+                break; // registers and caches: nothing a game reads back
+            }
+            const u64 address = Address(body[1] & ~3u, body[2]);
+            const bool one_address = (body[0] & Pm4::kWriteDataOneAddress) != 0;
+            for (u32 k = 3; k < body_words; ++k) {
+                Write32(one_address ? address : address + 4ull * (k - 3), body[k]);
+            }
+            break;
+        }
+        case Pm4::kOpEventWriteEop: {
+            if (body_words < 5) {
+                break;
+            }
+            const u64 address = Address(body[1] & ~3u, body[2], 0xFFFF);
+            WriteSelected((body[2] >> 29) & 7, address, body[3], body[4]);
+            if (((body[2] >> 24) & 3) != 0) {
+                Interrupt(kInterruptGraphicsEndOfPipe);
+            }
+            break;
+        }
+        case Pm4::kOpEventWriteEos: {
+            if (body_words < 4) {
+                break;
+            }
+            if (((body[2] >> 29) & 7) == 2) {
+                Write32(Address(body[1] & ~3u, body[2], 0xFFFF), body[3]);
+            }
+            break;
+        }
+        case Pm4::kOpReleaseMem: {
+            if (body_words < 6) {
+                break;
+            }
+            const u64 address = Address(body[2] & ~3u, body[3]);
+            WriteSelected((body[1] >> 29) & 7, address, body[4], body[5]);
+            if (((body[1] >> 24) & 7) != 0) {
+                Interrupt(stream.compute ? kInterruptComputeReleaseMem0 + stream.pipe
+                                         : kInterruptGraphicsEndOfPipe);
+            }
+            break;
+        }
+        case Pm4::kOpCopyData: {
+            if (body_words < 5) {
+                break;
+            }
+            const u32 source = body[0] & 0xF;
+            const u32 destination = (body[0] >> 8) & 0xF;
+            const bool wide = (body[0] & (1u << 16)) != 0;
+            if (destination != 1 && destination != 5) {
+                break;
+            }
+            u64 value = 0;
+            if (source == 1) {
+                const u64 from = Address(body[1], body[2]);
+                if (!Writable(from, 8)) {
+                    break;
+                }
+                std::memcpy(&value, reinterpret_cast<const void*>(from), wide ? 8 : 4);
+            } else if (source == 5) {
+                value = Address(body[1], body[2]);
+            } else if (source == 9) {
+                value = __rdtsc();
+            } else {
+                break; // registers and counters we do not model
+            }
+            const u64 to = Address(body[3], body[4]);
+            if (wide) {
+                Write64(to, value);
+            } else {
+                Write32(to, static_cast<u32>(value));
+            }
+            break;
+        }
+        case Pm4::kOpDmaData: {
+            if (body_words < 6) {
+                break;
+            }
+            const u32 destination = (body[0] >> 20) & 3;
+            const u32 source = (body[0] >> 29) & 3;
+            const u64 to = Address(body[3], body[4]);
+            const u32 bytes = body[5] & 0x1FFFFF;
+            if (destination != 0 || bytes == 0 || !Writable(to, bytes)) {
+                break;
+            }
+            if (source == 0) {
+                const u64 from = Address(body[1], body[2]);
+                if (Writable(from, bytes)) {
+                    std::memmove(reinterpret_cast<void*>(to), reinterpret_cast<const void*>(from),
+                                 bytes);
+                    state.memory_writes.fetch_add(1, std::memory_order_relaxed);
+                }
+            } else if (source == 2) {
+                const u32 value = body[1];
+                u8* out = reinterpret_cast<u8*>(to);
+                for (u32 k = 0; k < bytes; ++k) {
+                    out[k] = static_cast<u8>(value >> (8 * (k & 3)));
+                }
+                state.memory_writes.fetch_add(1, std::memory_order_relaxed);
+            }
+            break;
+        }
+        case Pm4::kOpIndirectBuffer: {
+            if (body_words < 3) {
+                break;
+            }
+            const u64 address = Address(body[0] & ~3u, body[1], 0xFFFF);
+            const u32 nested_count = body[2] & 0xFFFFF;
+            if (depth >= kMaxNesting || !Writable(address, 4ull * nested_count)) {
+                LOG_WARN(kLog, "indirect buffer at %#llx (%u words) not followed", address,
+                         nested_count);
+                break;
+            }
+            Run(stream, reinterpret_cast<const u32*>(address), nested_count, depth + 1);
+            break;
+        }
+        case Pm4::kOpDrawIndex2:
+        case Pm4::kOpDrawIndexAuto:
+        case Pm4::kOpDrawIndexOffset2:
+        case Pm4::kOpDrawIndirect:
+        case Pm4::kOpDrawIndexIndirect:
+        case Pm4::kOpDrawIndirectMulti:
+        case Pm4::kOpDrawIndexIndirectMulti:
+        case Pm4::kOpDrawIndexIndirectCountMulti:
+            state.draws.fetch_add(1, std::memory_order_relaxed);
+            break;
+        case Pm4::kOpDispatchDirect:
+        case Pm4::kOpDispatchIndirect:
+            state.dispatches.fetch_add(1, std::memory_order_relaxed);
+            break;
+        case Pm4::kOpSetBase:
+        case Pm4::kOpClearState:
+        case Pm4::kOpIndexBufferSize:
+        case Pm4::kOpCondExec:
+        case Pm4::kOpIndexBase:
+        case Pm4::kOpContextControl:
+        case Pm4::kOpIndexType:
+        case Pm4::kOpNumInstances:
+        case Pm4::kOpMemSemaphore:
+        case Pm4::kOpWaitRegMem:
+        case Pm4::kOpEventWrite:
+        case Pm4::kOpAcquireMem:
+        case Pm4::kOpRewind:
+        case Pm4::kOpSetConfigReg:
+        case Pm4::kOpSetContextReg:
+        case Pm4::kOpSetShReg:
+        case Pm4::kOpSetQueueReg:
+        case Pm4::kOpSetUconfigReg:
+            break; // state for drawing, or waits that an instant GPU never needs
+        default:
+            if (state.unknown_packets.fetch_add(1, std::memory_order_relaxed) < 32) {
+                LOG_INFO(kLog, "packet with operation %#x (%u body words) is not known; skipped",
+                         op, body_words);
+            }
+            break;
+        }
+        i += 1 + body_words;
+    }
+}
+
+} // namespace
+
+void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_words,
+                    u32 constant_count) {
+    State& state = GetState();
+    std::lock_guard guard(state.lock);
+    state.graphics_submits.fetch_add(1, std::memory_order_relaxed);
+    const Stream stream{false, 0};
+    // The constant buffer only carries data for the draws; it is walked for the same observable
+    // packets, before the draw buffer that uses it.
+    if (constant_words != nullptr && constant_count != 0) {
+        Run(stream, constant_words, constant_count, 0);
+    }
+    if (draw_words != nullptr && draw_count != 0) {
+        Run(stream, draw_words, draw_count, 0);
+    }
+}
+
+void SubmitCompute(u32 pipe, const u32* words, u32 count) {
+    State& state = GetState();
+    std::lock_guard guard(state.lock);
+    state.compute_submits.fetch_add(1, std::memory_order_relaxed);
+    if (words != nullptr && count != 0) {
+        Run(Stream{true, pipe}, words, count, 0);
+    }
+}
+
+Counters GetCounters() {
+    const State& state = GetState();
+    return Counters{state.graphics_submits.load(), state.compute_submits.load(),
+                    state.draws.load(),            state.dispatches.load(),
+                    state.memory_writes.load(),    state.interrupts.load(),
+                    state.flips.load(),            state.unknown_packets.load()};
+}
+
+} // namespace Gpu

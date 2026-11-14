@@ -4,6 +4,16 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 14/11/2026 — Marco 1 concluído: primeiro quadro enviado à placa de vídeo
+- `src\libs\gnm.cpp`: as 85 funções do driver de vídeo que o jogo usa. As que escrevem comandos conferem o tamanho reservado pelo jogo e escrevem os pacotes palavra por palavra; envio de comandos, filas de computação e interrupções vão pra placa "de mentira".
+- `src\libs\gnm_gpu.cpp`: placa "de mentira". Lê os comandos enviados e executa na hora o que o jogo consegue observar sem imagem: escritas em memória, interrupções de fim de quadro e de computação, ponto de troca de tela. Desenhos são só contados.
+- `src\libs\videoout.cpp`: saída de vídeo sem janela. Guarda as telas registradas e os contadores de troca, com as trocas no ritmo de 59,94 Hz.
+- `src\libs\gnm_init_state.h`: valores padrão de registradores que o driver escreve, pacote por pacote.
+- Shaders embutidos do driver: em vez do binário da Sony, um bloco marcador por shader, pra o tradutor de shaders fornecer um equivalente próprio.
+- Conferido rodando: `MILESTONE 1: first GPU submit (sceGnmSubmitAndFlipCommandBuffers)` aos 0,297 s, com 4 pares de buffers. Sem parar ali, o laço principal gira a cerca de 60 voltas por segundo durante os 20 s do teste, sem falha.
+- Onde para agora: aos 7 s a thread de estado do jogo tenta montar o save `infamousssAuto1`; a montagem responde erro interno (ainda não ligada à camada de arquivos) e o jogo abre um diálogo de save que não existe.
+- Não conferido: conteúdo dos pacotes contra um console real (só os tamanhos batem com o que o jogo reserva); `sceGnmDrawOpaqueAuto` usa a codificação natural, sem comparação; dois tipos de desenho raros recusam a chamada.
+
 ### 14/11/2026 — O jogo roda pela primeira vez (sem imagem)
 - Leitor dos arquivos de programa (`src\loader`): lê SELF/ELF do PS4 com as tabelas da Sony. Teste próprio contra os três arquivos reais e contra cópias danificadas: 1.257 conferências, nenhuma falha.
 - Núcleo (`src\core`): memória do jogo em três áreas fixas, ligador (relocações, importações por NID e biblioteca, proteção das páginas), ponteiro de thread reescrito pra um slot do Windows, threads com pilha toda comprometida, stubs que registram chamadas a funções que ainda não existem, relatório de falha e cão de guarda.
