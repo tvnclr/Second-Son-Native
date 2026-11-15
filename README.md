@@ -90,7 +90,7 @@ Opções úteis:
 
 ## Próximo passo
 
-1. Cores: achar por que a imagem sai desbotada. Pista: três imagens são lidas antes de o jogo desenhar nelas pela primeira vez, e o que o código entrega ali (branco) fica preso na cadeia que passa dados de um quadro pro outro. Seguir essa cadeia (etapas 45 a 48) e comparar com o build antigo.
+1. Cores: achar por que a imagem sai desbotada. O que já se sabe: a cor do material e a imagem iluminada têm cor; ela se perde depois, entre a exposição, o ajuste final com a tabela de cores, o brilho e a neblina. Olhar a imagem antes e depois de cada uma dessas etapas, no mesmo segundo. Segunda pista: três imagens são lidas antes de o jogo desenhar nelas pela primeira vez, e o que o código entrega ali (branco) parece ficar preso na cadeia que passa dados de um quadro pro outro (etapas 45 a 48).
 2. Texturas: ler as de uma dimensão em camadas e detectar quando o jogo muda uma textura que já foi enviada à placa.
 3. Velocidade: voltar aos 60 quadros por segundo com o quadro inteiro.
 
