@@ -39,6 +39,8 @@ struct Shared {
     bool connected = false;
     Reading latest;
     HANDLE device = INVALID_HANDLE_VALUE;
+    HANDLE motors = INVALID_HANDLE_VALUE; // a second handle, for writing (see Rumble)
+    std::wstring path;
     bool bluetooth = false;
     u8 sequence = 0;
     u8 large = 0, small = 0; // what the motors were last told
@@ -65,7 +67,7 @@ Shared& GetShared() {
 }
 
 // The first DualSense among the HID devices, opened for reading; INVALID_HANDLE_VALUE if none.
-HANDLE Find(USHORT* product) {
+HANDLE Find(USHORT* product, std::wstring* path) {
     GUID hid;
     HidD_GetHidGuid(&hid);
     const HDEVINFO set = SetupDiGetClassDevsW(&hid, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
@@ -92,6 +94,7 @@ HANDLE Find(USHORT* product) {
         if (HidD_GetAttributes(device, &attributes) && attributes.VendorID == kSony &&
             (attributes.ProductID == kDualSense || attributes.ProductID == kDualSenseEdge)) {
             *product = attributes.ProductID;
+            *path = detail->DevicePath;
             found = device;
         } else {
             CloseHandle(device);
@@ -136,7 +139,8 @@ DWORD WINAPI Reader(void*) {
     Shared& shared = GetShared();
     for (;;) {
         USHORT product = 0;
-        const HANDLE device = Find(&product);
+        std::wstring path;
+        const HANDLE device = Find(&product, &path);
         if (device == INVALID_HANDLE_VALUE) {
             Sleep(3000);
             continue;
@@ -156,6 +160,7 @@ DWORD WINAPI Reader(void*) {
         {
             std::lock_guard guard(shared.lock);
             shared.device = device;
+            shared.path = path;
             shared.bluetooth = caps.InputReportByteLength > 64;
         }
         for (;;) {
@@ -174,6 +179,10 @@ DWORD WINAPI Reader(void*) {
             std::lock_guard guard(shared.lock);
             shared.connected = false;
             shared.device = INVALID_HANDLE_VALUE;
+            if (shared.motors != INVALID_HANDLE_VALUE) {
+                CloseHandle(shared.motors);
+                shared.motors = INVALID_HANDLE_VALUE;
+            }
         }
         LOG_INFO(kChannel, "the DualSense went away");
         CloseHandle(device);
@@ -211,8 +220,15 @@ void Rumble(u8 large, u8 small) {
         const u32 crc = Crc32(0xA2, report, 74);
         std::memcpy(report + 74, &crc, 4);
     }
+    // A handle of its own: on the reader's synchronous handle the write would wait for its read.
+    if (shared.motors == INVALID_HANDLE_VALUE) {
+        shared.motors = CreateFileW(shared.path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                    OPEN_EXISTING, 0, nullptr);
+    }
     DWORD written = 0;
-    WriteFile(shared.device, report, size, &written, nullptr);
+    if (shared.motors != INVALID_HANDLE_VALUE) {
+        WriteFile(shared.motors, report, size, &written, nullptr);
+    }
 }
 
 bool Read(Reading* out) {

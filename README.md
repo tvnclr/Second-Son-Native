@@ -10,7 +10,7 @@ O código original do jogo roda direto no processador do PC. Este projeto fornec
 
 ## Estado atual (15/11/2026)
 
-**Marcos 1, 2 e 3 concluídos. Marco 4 em andamento: com um save do começo do jogo, o porte passa a abertura, carrega o mundo e mostra o jogo (o cais de Salmon Bay, com o Delsin). No cais a imagem bate com a do build antigo (cores, sombras, personagem, textos); a velocidade é de uns 45 quadros por segundo.**
+**Marcos 1, 2 e 3 concluídos; marcos 4 e 5 em andamento. O porte passa a abertura (com o vídeo), começa um jogo novo ou continua um save, e mostra o jogo: o cais de Salmon Bay e a enfermaria batem com o build antigo. Uns 45 quadros por segundo no cais e 58 na enfermaria. Já tem som, vídeos, e controle (DualSense, controle de Xbox, ou teclado e mouse).**
 
 Num teste de 60 segundos o jogo:
 

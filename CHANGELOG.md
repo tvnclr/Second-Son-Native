@@ -6,6 +6,7 @@ Um passo por entrada, com data.
 
 ### 15/11/2026 — Marco 5: vibração no DualSense
 - Quando o jogo pede vibração, o porte liga os dois motores do DualSense (o forte, à esquerda, e o leve, à direita), por cabo ou Bluetooth, no formato público do controle (por Bluetooth com a soma de conferência que o controle exige).
+- O comando dos motores usa uma ligação própria com o controle, pra não esperar a leitura dos botões.
 - **Ainda não testado com o controle ligado.**
 
 ### 15/11/2026 — Correções do primeiro teste à mão (Alt fechava o jogo, mouse lento)
