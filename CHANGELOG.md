@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 4: velocidade, sexta rodada (o porte não repete estado igual a cada desenho)
+- **O que foi medido.** Cronômetros por parte do trabalho de cada desenho. Dos 15 ms que o porte gastava nos desenhos de um quadro: 6,8 ms escolhendo o programa de pixel e as texturas, 5 ms gravando os comandos, 1,3 ms pedindo memória atualizada e o resto em partes pequenas.
+- **Mudança.** Cada desenho mandava pra placa umas 25 configurações (testes de profundidade e de estêncil, recorte, área de desenho, pipeline), mesmo quando eram iguais às do desenho anterior. Agora o porte guarda o que já mandou no lote e só manda o que mudou.
+- **Resultado.** A gravação caiu de 5 ms pra 2 ms por quadro. O quadro inteiro caiu pouco (de 40 ms pra 39 ms), porque agora quem segura o quadro é a placa: ela trabalha 22 ms, e a iluminação por computação (9 ms) só começa quando o porte chega nela. O tempo que o porte economiza antes vira espera depois.
+- Com `--gpu_times=1` o log mostra o tempo do porte por parte do desenho.
+- **Conferido:** imagem do cais igual à anterior; zero mensagens da camada de validação do Vulkan (ela acusaria um estado que faltasse); nenhum aviso novo no log.
+
 ### 15/11/2026 — Marco 4: velocidade, quinta rodada (lotes que escrevem na memória do jogo também vão sem espera)
 - **O que foi medido primeiro.** Um cronômetro novo separa, dentro do quadro, o tempo do jogo do tempo do porte. No cais, de 48 ms por quadro, só 2 ms são do jogo. Os outros 46 ms são gastos dentro das entregas de comandos: 20 esperando a placa, 8 descobrindo páginas escritas e uns 18 preparando comandos.
 - **O que os projetos de referência fazem.** No shadPS4 (conferido no código do build antigo) a leitura dos comandos roda numa thread separada, atrás do jogo, e o jogo só recebe o aviso de "a placa chegou até aqui" quando ela chega. A thread separada não daria ganho aqui, pela medição acima: o jogo não tem o que fazer enquanto espera. A segunda metade da ideia é a que serve.

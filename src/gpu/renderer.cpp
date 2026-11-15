@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+#include <intrin.h>
+
 #include "base/log.h"
 #include "base/png.h"
 #include "core/addrspace.h"
@@ -251,6 +253,12 @@ struct State {
     // gpu_times: sums over the last frames, for the "pace" line.
     double pace_ms = 0, pace_card_ms = 0, pace_wait_ms = 0, pace_sync_ms = 0, pace_slowest = 0;
     u32 pace_frames = 0;
+    // gpu_times: where the walker's own time of a frame goes, in ticks of the processor's clock.
+    // 0..5: parts of a draw (targets, asking for memory, vertex program, pixel program, pipeline,
+    // recording); 6: dispatches; 7: draws in all.
+    u64 part_ticks[8] = {};
+    u64 frame_ticks_start = 0;
+    double pace_part_ms[8] = {};
     LARGE_INTEGER inside_start{};                    // a submission of the game's is being walked since then
     double frame_inside_ms = 0, pace_inside_ms = 0; // time the game's submissions spent in here
     u32 flush_reasons[8] = {};  // batches sent this frame, by what made them go (FlushFor)
@@ -329,6 +337,14 @@ struct State {
     std::vector<u32> flying;
     bool batch_must_finish = false; // the batch being recorded leaves something to read: wait for it
     bool batch_writes = false;      // the batch being recorded has a program that writes the game's memory
+    // What the draws of the batch being recorded last set (the state the pipelines leave open,
+    // the viewport and scissor, the pipeline): a draw repeats only what changes. All pipelines
+    // leave the same state open, so what was set stays set from draw to draw.
+    u32 set_state[16] = {};
+    bool state_is_set = false, view_is_set = false;
+    VkViewport set_viewport{};
+    VkRect2D set_scissor{};
+    VkPipeline set_pipeline = VK_NULL_HANDLE;
     // Batches that write the game's memory and were sent ahead (gpu_late_writes): the parts of
     // the flags buffer whose flagged pieces are still to be copied back to the game's pages
     // (CopyBack), and whether anything sent still has such writes to make. While it has, the
@@ -1494,6 +1510,8 @@ void BeginRecording(State& s) {
     s.quad_index_used = 0; // nothing recorded reads the quad indices any more
     s.batch_must_finish = false;
     s.batch_writes = false;
+    s.state_is_set = s.view_is_set = false; // a new command buffer starts with nothing set
+    s.set_pipeline = VK_NULL_HANDLE;
     s.recorded.clear();
     if (Config::Get().gpu_times && s.g->timestamp_period > 0.0f) {
         if (s.time_pool == VK_NULL_HANDLE) {
@@ -2496,6 +2514,16 @@ void SetDrawState(State& s, const Scope& scope) {
     const VkCommandBuffer c = s.commands;
     const u32 control = scope.depth != nullptr ? s.ctx[0x200] : 0;
     const bool writable = !scope.depth_read_only;
+    // Everything set below comes from these words: with the same ones as the last draw of the
+    // batch, nothing has to be set again.
+    const u32 now[16] = {control,       writable ? 1u : 0u, s.ctx[0x10B], s.ctx[0x10C], s.ctx[0x10D], s.ctx[0x205],
+                         s.ctx[0x2E1],  s.ctx[0x2DF],       s.ctx[0x2E0], s.ctx[0x105], s.ctx[0x106], s.ctx[0x107],
+                         s.ctx[0x108],  s.ctx[0x008],       s.ctx[0x009], 0};
+    if (s.state_is_set && std::memcmp(now, s.set_state, sizeof(now)) == 0) {
+        return;
+    }
+    std::memcpy(s.set_state, now, sizeof(now));
+    s.state_is_set = true;
     Vk::vkCmdSetDepthTestEnable(c, (control >> 1) & 1);
     Vk::vkCmdSetDepthWriteEnable(c, writable ? (control >> 2) & 1 : 0);
     Vk::vkCmdSetDepthCompareOp(c, static_cast<VkCompareOp>((control >> 4) & 7)); // same numbering
@@ -2945,6 +2973,12 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     if (s.broken) {
         return;
     }
+    u64 mark = __rdtsc();
+    const auto part = [&](u32 n) { // gpu_times: the time since the last call goes to part n
+        const u64 now = __rdtsc();
+        s.part_ticks[n] += now - mark;
+        mark = now;
+    };
     // What the draw goes into.
     const u32 render_control = s.ctx[0x000];
     const u32 colour_mode = (s.ctx[0x202] >> 4) & 7;
@@ -3069,12 +3103,14 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         ++s.frame_other;
         return;
     }
+    part(0);
     // What the draw's programs can read of the game's memory has to be current in the card's copy.
     TouchFrom(s, draw.user_data);
     TouchFrom(s, &s.sh[Pm4::kShPgmLoPs + 4]);
     if (index_address != 0) {
         Touch(s, index_address, static_cast<u64>(index_count) * draw.index_bytes);
     }
+    part(1);
     const u32 clip_control = s.ctx[0x204];
     const bool z_minus_w_to_w = ((clip_control >> 19) & 1) == 0;
     if (z_minus_w_to_w && !s.g->depth_clip_control && !s.clip_warned) {
@@ -3083,6 +3119,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
                        "that: the near half of the depth range is cut off");
     }
     const VertexVariant* vertex = VertexFor(s, draw, z_minus_w_to_w);
+    part(2);
     if (vertex == nullptr || s.broken) {
         ++s.frame_no_vertex;
         return;
@@ -3094,6 +3131,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     std::vector<TextureUse> uses;
     const bool stand_in = Config::Get().gpu_stand_in && IsScenePass(s);
     const PixelVariant* pixel = stand_in ? nullptr : PixelFor(s, *vertex, scope, &constants, &uses);
+    part(3);
     if (s.broken) {
         return;
     }
@@ -3136,6 +3174,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         return;
     }
     const VkPipeline pipeline = found->second.pipeline.load(std::memory_order_relaxed);
+    part(4);
 
     if (!s.recording) {
         BeginRecording(s);
@@ -3207,11 +3246,21 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     viewport.height = 2.0f * y_scale;
     viewport.minDepth = unit(z_minus_w_to_w ? z_offset - z_scale : z_offset);
     viewport.maxDepth = unit(z_offset + z_scale);
-    Vk::vkCmdSetViewport(s.commands, 0, 1, &viewport);
+    if (!s.view_is_set || std::memcmp(&viewport, &s.set_viewport, sizeof(viewport)) != 0) {
+        Vk::vkCmdSetViewport(s.commands, 0, 1, &viewport);
+        s.set_viewport = viewport;
+    }
     const VkRect2D scissor = ScissorOf(s, width, height);
-    Vk::vkCmdSetScissor(s.commands, 0, 1, &scissor);
+    if (!s.view_is_set || std::memcmp(&scissor, &s.set_scissor, sizeof(scissor)) != 0) {
+        Vk::vkCmdSetScissor(s.commands, 0, 1, &scissor);
+        s.set_scissor = scissor;
+    }
+    s.view_is_set = true;
     Vk::vkCmdPushConstants(s.commands, s.layout, kAllStages, 0, sizeof(constants), &constants);
-    Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    if (pipeline != s.set_pipeline) {
+        Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        s.set_pipeline = pipeline;
+    }
     const u32 instances = s.instances == 0 ? 1 : s.instances;
     if (quads) {
         // The card has no quads: every four indices (the game's, or 0, 1, 2... without an index
@@ -3254,6 +3303,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
                           scope.colours[0] != nullptr ? scope.colours[0]->address
                           : scope.depth != nullptr    ? scope.depth->address
                                                       : 0});
+    part(5);
 }
 
 // A texture a compute program writes that no draw has drawn into: a picture made for it.
@@ -3826,17 +3876,23 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
         break;
     case Pm4::kOpDrawIndex2:
         if (body_words >= 4) {
+            const u64 from = __rdtsc();
             Draw(s, body[1] | (static_cast<u64>(body[2]) << 32), body[3]);
+            s.part_ticks[7] += __rdtsc() - from;
         }
         break;
     case Pm4::kOpDrawIndexAuto:
         if (body_words >= 1) {
+            const u64 from = __rdtsc();
             Draw(s, 0, body[0]);
+            s.part_ticks[7] += __rdtsc() - from;
         }
         break;
     case Pm4::kOpDispatchDirect:
         if (body_words >= 3) {
+            const u64 from = __rdtsc();
             Dispatch(s, s.sh, body[0], body[1], body[2]);
+            s.part_ticks[6] += __rdtsc() - from;
         }
         break;
     default:
@@ -3858,7 +3914,9 @@ void OnComputePacket(u32 queue, u32 header, const u32* body, u32 body_words) {
             sh[first + k - 1] = body[k];
         }
     } else if (op == Pm4::kOpDispatchDirect && body_words >= 3) {
+        const u64 from = __rdtsc();
         Dispatch(s, sh.get(), body[0], body[1], body[2]);
+        s.part_ticks[6] += __rdtsc() - from;
     }
 }
 
@@ -3997,6 +4055,10 @@ void OnFlip() {
         s.pace_wait_ms += s.frame_submit_ms;
         s.pace_sync_ms += s.frame_sync_ms;
         s.pace_inside_ms += s.frame_inside_ms;
+        const u64 ticks = __rdtsc() - s.frame_ticks_start; // the frame in the processor's ticks: their length
+        for (u32 n = 0; n < 8 && ticks != 0; ++n) {
+            s.pace_part_ms[n] += static_cast<double>(s.part_ticks[n]) * ms / static_cast<double>(ticks);
+        }
         if (ms > 400.0) {
             LOG_INFO(kLog, "frame %llu was slow: %.0f ms (%u batches, %.1f ms waiting for the card, %.1f ms "
                            "finding written pages, %u conflicts)",
@@ -4008,6 +4070,13 @@ void OnFlip() {
                            "game's submissions spent %.1f ms in here, so %.1f ms were the game's own",
                      s.pace_ms / 50, s.pace_slowest, s.pace_card_ms / 50, s.pace_wait_ms / 50,
                      s.pace_sync_ms / 50, s.pace_inside_ms / 50, (s.pace_ms - s.pace_inside_ms) / 50);
+            LOG_INFO(kLog, "pace, the walker's own time: draws %.1f ms (targets %.1f, asking for memory %.1f, "
+                           "vertex programs %.1f, pixel programs %.1f, pipelines %.1f, recording %.1f), "
+                           "dispatches %.1f ms; waits and page finding inside them count too",
+                     s.pace_part_ms[7] / 50, s.pace_part_ms[0] / 50, s.pace_part_ms[1] / 50,
+                     s.pace_part_ms[2] / 50, s.pace_part_ms[3] / 50, s.pace_part_ms[4] / 50,
+                     s.pace_part_ms[5] / 50, s.pace_part_ms[6] / 50);
+            std::memset(s.pace_part_ms, 0, sizeof(s.pace_part_ms));
             s.pace_ms = s.pace_card_ms = s.pace_wait_ms = s.pace_sync_ms = s.pace_slowest = 0;
             s.pace_inside_ms = 0;
             s.pace_frames = 0;
@@ -4018,6 +4087,8 @@ void OnFlip() {
         s.inside_start = s.frame_start;
     }
     s.frame_inside_ms = 0;
+    s.frame_ticks_start = __rdtsc();
+    std::memset(s.part_ticks, 0, sizeof(s.part_ticks));
     s.frame_submits = 0;
     s.frame_submit_ms = 0;
     s.pass_time.clear();

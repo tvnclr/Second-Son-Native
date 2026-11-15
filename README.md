@@ -92,7 +92,7 @@ Opções úteis:
 
 ## Próximo passo
 
-1. Velocidade: o quadro leva uns 40 ms no cais. Só 2 ms são do jogo; o resto é do porte: uns 18 ms preparando os comandos, 12 ms esperando a placa e 8 ms descobrindo páginas escritas. Atacar, nesta ordem: a preparação dos comandos (medir por parte e guardar o que se repete de um quadro pro outro), o tempo gasto descobrindo páginas escritas, a iluminação por computação (9 ms numa tarefa só, e tudo que vem depois espera por ela) e as esperas que sobraram no começo do quadro.
+1. Velocidade: o quadro leva uns 39 ms no cais. Só 2 ms são do jogo. O porte gasta uns 12 ms nos desenhos (6,5 ms escolhendo o programa de pixel e as texturas de cada desenho, 2 ms gravando, 1,3 ms pedindo memória atualizada) e 8 ms descobrindo páginas escritas; o resto é espera pela placa, que trabalha 22 ms. Hoje quem segura o quadro é a placa: a iluminação por computação (9 ms numa tarefa só) só começa quando o porte chega nela, e tudo depois espera. Atacar, nesta ordem: a iluminação por computação, o tempo gasto descobrindo páginas escritas, a escolha do programa de pixel por desenho (guardar o que se repete) e as esperas que sobraram no começo do quadro.
 2. Vídeo: decodificar de verdade (H.264, com o decodificador do Windows), pra o vídeo de abertura aparecer e pra testar a troca de textura a cada quadro.
 3. Jogo novo: achar por que o vídeo da introdução não toca.
 4. Conferência: comparar também os outros dados que o shader de vértice entrega (não só a posição) e olhar as outras cenas de teste. Na cena 02 (perto das cenas) um programa de computação ainda tem uma instrução sem tradução (0xe0182000).
