@@ -4,6 +4,10 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 5: vibração no DualSense
+- Quando o jogo pede vibração, o porte liga os dois motores do DualSense (o forte, à esquerda, e o leve, à direita), por cabo ou Bluetooth, no formato público do controle (por Bluetooth com a soma de conferência que o controle exige).
+- **Ainda não testado com o controle ligado.**
+
 ### 15/11/2026 — Correções do primeiro teste à mão (Alt fechava o jogo, mouse lento)
 - **Teste do Gabriel:** analógicos e mouse funcionam. O Alt fechava o jogo (três vezes), o mouse estava pouco sensível e às vezes o jogo não abria pelo comando.
 - **Alt.** A rotina que atende a janela, ao tratar o Alt (e o clique e a perda de foco), terminava sem devolver resposta ao Windows e caía num ponto de parada: o porte fechava. Agora toda mensagem não tratada vai pro tratamento padrão do Windows, e o Alt sozinho não abre o menu da janela.

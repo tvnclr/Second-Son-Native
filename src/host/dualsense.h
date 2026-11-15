@@ -15,5 +15,8 @@ struct Reading {
 // The controller's latest state; false when none is connected. The first call starts a thread
 // that looks for one every few seconds and reads its reports.
 bool Read(Reading* out);
+// The two motors (0 = off .. 0xFF): `large` the strong low one (left), `small` the light high one
+// (right). Nothing happens without a DualSense.
+void Rumble(u8 large, u8 small);
 
 } // namespace Host::DualSense

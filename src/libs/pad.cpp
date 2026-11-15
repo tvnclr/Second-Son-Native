@@ -10,6 +10,7 @@
 #include "base/log.h"
 #include "base/types.h"
 #include "hle/hle.h"
+#include "host/dualsense.h"
 #include "host/gamepad.h"
 #include "libs/syslib_util.h"
 
@@ -295,7 +296,8 @@ PS4_ABI s32 scePadSetVibration(s32 handle, const VibrationParam* param) {
         SYSLIB_WARN_ONCE(kChannel, "scePadSetVibration: null parameter");
         return kErrInvalidArg;
     }
-    SYSLIB_CALL(kChannel, "scePadSetVibration(handle=%d, large=%u, small=%u): accepted, no motor driven",
+    Host::DualSense::Rumble(param->large_motor, param->small_motor);
+    SYSLIB_CALL(kChannel, "scePadSetVibration(handle=%d, large=%u, small=%u) (logged once)",
                 handle, param->large_motor, param->small_motor);
     return 0;
 }

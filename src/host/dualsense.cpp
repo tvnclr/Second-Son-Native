@@ -7,6 +7,10 @@
 //     bytes of buttons: d-pad direction in the low 4 bits (0 up, clockwise, 8 none), square 0x10,
 //     cross 0x20, circle 0x40, triangle 0x80; L1 0x01, R1 0x02, L2 0x04, R2 0x08, create 0x10,
 //     options 0x20, L3 0x40, R3 0x80; PS 0x01, touch pad click 0x02.
+//   - Motors: USB output report 0x02 of 48 bytes, Bluetooth report 0x31 of 78 bytes (then a
+//     sequence byte, a tag 0x10, and a CRC-32 at the end over the byte 0xA2 and the report); in
+//     the part common to both, flags 0x03 (motors as a classic rumble), then the right (light)
+//     and the left (strong) motor.
 #include "host/dualsense.h"
 
 #include <windows.h>
@@ -15,6 +19,7 @@
 #include <setupapi.h>
 
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -33,7 +38,26 @@ struct Shared {
     bool started = false;
     bool connected = false;
     Reading latest;
+    HANDLE device = INVALID_HANDLE_VALUE;
+    bool bluetooth = false;
+    u8 sequence = 0;
+    u8 large = 0, small = 0; // what the motors were last told
 };
+
+u32 Crc32(u8 seed, const u8* data, size_t size) {
+    u32 crc = 0xFFFFFFFFu;
+    const auto add = [&](u8 byte) {
+        crc ^= byte;
+        for (int k = 0; k < 8; ++k) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1)));
+        }
+    };
+    add(seed);
+    for (size_t i = 0; i < size; ++i) {
+        add(data[i]);
+    }
+    return ~crc;
+}
 
 Shared& GetShared() {
     static Shared shared;
@@ -129,6 +153,11 @@ DWORD WINAPI Reader(void*) {
         LOG_INFO(kChannel, "a DualSense%s is used as the PS4 controller (reports of %u bytes)",
                  product == kDualSenseEdge ? " Edge" : "", caps.InputReportByteLength);
         std::vector<u8> report(caps.InputReportByteLength > 0 ? caps.InputReportByteLength : 128);
+        {
+            std::lock_guard guard(shared.lock);
+            shared.device = device;
+            shared.bluetooth = caps.InputReportByteLength > 64;
+        }
         for (;;) {
             DWORD length = 0;
             if (!ReadFile(device, report.data(), static_cast<DWORD>(report.size()), &length, nullptr)) {
@@ -144,6 +173,7 @@ DWORD WINAPI Reader(void*) {
         {
             std::lock_guard guard(shared.lock);
             shared.connected = false;
+            shared.device = INVALID_HANDLE_VALUE;
         }
         LOG_INFO(kChannel, "the DualSense went away");
         CloseHandle(device);
@@ -152,6 +182,38 @@ DWORD WINAPI Reader(void*) {
 }
 
 } // namespace
+
+void Rumble(u8 large, u8 small) {
+    Shared& shared = GetShared();
+    std::lock_guard guard(shared.lock);
+    if (shared.device == INVALID_HANDLE_VALUE || (large == shared.large && small == shared.small)) {
+        return;
+    }
+    shared.large = large;
+    shared.small = small;
+    u8 report[78] = {};
+    DWORD size = 48;
+    u8* common = report + 1;
+    if (shared.bluetooth) {
+        report[0] = 0x31;
+        report[1] = static_cast<u8>(shared.sequence << 4);
+        shared.sequence = static_cast<u8>((shared.sequence + 1) & 0xF);
+        report[2] = 0x10;
+        common = report + 3;
+        size = 78;
+    } else {
+        report[0] = 0x02;
+    }
+    common[0] = 0x03; // the motors, as a classic rumble
+    common[2] = small;
+    common[3] = large;
+    if (shared.bluetooth) {
+        const u32 crc = Crc32(0xA2, report, 74);
+        std::memcpy(report + 74, &crc, 4);
+    }
+    DWORD written = 0;
+    WriteFile(shared.device, report, size, &written, nullptr);
+}
 
 bool Read(Reading* out) {
     Shared& shared = GetShared();
