@@ -32,6 +32,18 @@ void OnComputePacket(u32 queue, u32 header, const u32* body, u32 body_words);
 // see: the commands then wait for the next such point or for the end of the frame (the setting
 // gpu_flush_submits sends them at once, as it used to be).
 void OnSubmitEnd(bool settling = false);
+// True while a batch sent to the card without waiting still has to write memory the game can
+// read. A write of the command stream that tells the game "the GPU got this far" has to wait
+// then, until Settle() or until this turns false by itself.
+bool WritesLate();
+// Waits until everything sent has run and what it wrote is back in the game's pages (nothing
+// to do while WritesLate() is false). For a packet that reads or copies the game's memory in
+// the walker itself, after OnSubmitEnd(true), and for the end of the game's call that handed
+// over the command buffers (`call_end`, only for the counts in the log).
+void Settle(bool call_end = false);
+// A submission of the game's starts or ends being walked: the time between the two is spent in
+// here, the rest of a frame is the game's own (the pace report of the setting gpu_times).
+void OnSubmitTime(bool starting);
 // The GPU's global store as the card holds it (Gcn::kGlobalStoreWords words), for the packets
 // that fill it or copy from it; null when the card is not drawing. Call OnSubmitEnd first.
 u8* GlobalStore();

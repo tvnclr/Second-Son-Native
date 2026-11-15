@@ -55,6 +55,8 @@ struct Settings {
     bool gpu_vertex_formats = true; // translate vertex programs for the formats their buffers have
     bool gpu_async = true;          // let the card work on a batch while the game prepares the next
                                     // one, where nothing has to be read back right after it
+    bool gpu_late_writes = true;    // batches that write the game's memory go ahead too; the
+                                    // command stream's writes then wait until that memory is back
     bool gpu_flush_submits = false; // send the recorded commands to the card at the end of every
                                     // submission of the game, not only where the game can see it
     bool gpu_times = false;      // measure the card's time per pass and log the costliest ones

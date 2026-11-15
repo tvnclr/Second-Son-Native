@@ -251,6 +251,8 @@ struct State {
     // gpu_times: sums over the last frames, for the "pace" line.
     double pace_ms = 0, pace_card_ms = 0, pace_wait_ms = 0, pace_sync_ms = 0, pace_slowest = 0;
     u32 pace_frames = 0;
+    LARGE_INTEGER inside_start{};                    // a submission of the game's is being walked since then
+    double frame_inside_ms = 0, pace_inside_ms = 0; // time the game's submissions spent in here
     u32 flush_reasons[8] = {};  // batches sent this frame, by what made them go (FlushFor)
     bool memory_failed = false;
 
@@ -326,6 +328,16 @@ struct State {
     u32 batch = 0;
     std::vector<u32> flying;
     bool batch_must_finish = false; // the batch being recorded leaves something to read: wait for it
+    bool batch_writes = false;      // the batch being recorded has a program that writes the game's memory
+    // Batches that write the game's memory and were sent ahead (gpu_late_writes): the parts of
+    // the flags buffer whose flagged pieces are still to be copied back to the game's pages
+    // (CopyBack), and whether anything sent still has such writes to make. While it has, the
+    // command stream's own writes, which tell the game "the GPU got this far", wait (WritesLate).
+    std::vector<VkBufferCopy> late_flags;
+    bool late_writes = false;
+    u32 frame_late = 0;       // batches sent that way this frame
+    u32 frame_late_met = 0;   // times a page the game wrote lay in a buffer such a batch writes
+    u32 frame_settles[2] = {}; // full waits asked for: by a copy of the command stream, by a call's end
     std::string batch_notes;        // gpu_times: what this frame's batches were
     u32 frame_ahead = 0;            // batches sent ahead this frame
     // The bytes of written pages on their way into the card's copy of the memory (SyncMemory).
@@ -1190,6 +1202,27 @@ u32 SyncMemory(State& s, VkCommandBuffer into) {
     if (regions.empty()) {
         return 0;
     }
+    if (!s.late_flags.empty()) {
+        // A page the game wrote lies in a buffer that a batch sent ahead writes too: what that
+        // batch wrote has to be back in the game's pages before the page is taken, or the old
+        // bytes of the page would go over the new ones in the card's copy.
+        const u64 piece_bytes = 4ull * Gcn::kWrittenPieceWords;
+        bool meets = false;
+        for (size_t i = 0; i < s.late_flags.size() && !meets; ++i) {
+            const u64 start = s.late_flags[i].srcOffset / 4 * piece_bytes;
+            const u64 end = (s.late_flags[i].srcOffset + s.late_flags[i].size) / 4 * piece_bytes;
+            for (const VkBufferCopy& region : regions) {
+                if (region.dstOffset < end && region.dstOffset + region.size > start) {
+                    meets = true;
+                    break;
+                }
+            }
+        }
+        if (meets) {
+            ++s.frame_late_met;
+            FinishAll(s);
+        }
+    }
     u64 total = 0;
     for (const VkBufferCopy& region : regions) {
         total += region.size;
@@ -1257,8 +1290,72 @@ void TakeTimes(State& s, VkQueryPool pool, const std::vector<State::TimeMark>& m
     }
 }
 
-// Waits for the batches that were sent ahead without waiting, if there are any. After it the
-// staging buffer is free again.
+// What compute programs wrote into the card's copy of the game's memory goes back to the game's
+// pages: the pieces they flagged, in the parts of the flags buffer noted in State::late_flags
+// (the flags were read back with the batches). Everything sent has to have run.
+void CopyBack(State& s) {
+    s.late_writes = false;
+    if (s.late_flags.empty()) {
+        return;
+    }
+    const u64 piece_bytes = 4ull * Gcn::kWrittenPieceWords;
+    std::vector<VkBufferCopy>& ranges = s.late_flags;
+    std::sort(ranges.begin(), ranges.end(),
+              [](const VkBufferCopy& a, const VkBufferCopy& b) { return a.srcOffset < b.srcOffset; });
+    size_t last = 0;
+    for (size_t i = 1; i < ranges.size(); ++i) { // batches share buffers: every piece once
+        const u64 reach = ranges[last].srcOffset + ranges[last].size;
+        if (ranges[i].srcOffset <= reach) {
+            const u64 after = ranges[i].srcOffset + ranges[i].size;
+            ranges[last].size += after > reach ? after - reach : 0;
+        } else {
+            ranges[++last] = ranges[i];
+        }
+    }
+    ranges.resize(last + 1);
+    std::vector<VkBufferCopy> back;
+    for (const VkBufferCopy& range : ranges) {
+        for (u64 piece = range.srcOffset / 4; piece < (range.srcOffset + range.size) / 4; ++piece) {
+            if (s.written_flags_data[piece] == 0) {
+                continue;
+            }
+            const u64 start = piece * piece_bytes;
+            const u64 bytes = start + piece_bytes <= s.memory_size ? piece_bytes : s.memory_size - start;
+            if (AddrSpace::CountWrittenPages(s.memory_base + start, bytes) != 0) {
+                ++s.frame_write_conflicts; // the copy wipes what the game wrote there since the last look
+                static bool warned = false;
+                if (!warned) {
+                    warned = true;
+                    LOG_WARN(kLog, "a compute program and the game both wrote the 16 KiB of memory at %#llx "
+                                   "between two looks: the game's writes there are lost (not handled yet)",
+                             s.memory_base + start);
+                }
+            }
+            if (!back.empty() && back.back().srcOffset + back.back().size == start) {
+                back.back().size += bytes;
+            } else {
+                back.push_back(VkBufferCopy{start, start, bytes});
+            }
+            s.frame_copied_back += bytes;
+        }
+    }
+    if (!back.empty()) {
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        Vk::vkResetCommandBuffer(s.side, 0);
+        Vk::vkBeginCommandBuffer(s.side, &begin);
+        Vk::vkCmdCopyBuffer(s.side, s.memory, s.host_memory, static_cast<u32>(back.size()), back.data());
+        for (const VkBufferCopy& range : ranges) {
+            Vk::vkCmdFillBuffer(s.side, s.written_flags, range.srcOffset, range.size, 0);
+        }
+        Vk::vkEndCommandBuffer(s.side);
+        SubmitAndWait(s, s.side, nullptr);
+    }
+    ranges.clear();
+}
+
+// Waits for the batches that were sent ahead without waiting, if there are any, and brings what
+// they wrote back to the game's pages. After it the staging buffer is free again.
 void FinishAll(State& s) {
     if (!s.flying.empty()) {
         LARGE_INTEGER start, end, frequency;
@@ -1276,16 +1373,20 @@ void FinishAll(State& s) {
         s.flying.clear();
     }
     s.stage_used = 0;
+    CopyBack(s);
 }
 
 // Sends what was recorded to the card and waits for it, and for anything sent before.
 //
 // With reason 4 (the game is about to see a write of the command stream, a "settle" point) and
-// a batch that leaves nothing for the game or the renderer to read, the batch is sent without
-// waiting: the card works on it while the game prepares the next ones. That is safe because
-// programs read the card's copy of the game's memory, and the bytes that bring it up to date
-// for this batch were taken before this returns (SyncMemory); whatever the game writes from
-// here on reaches the copy only after this batch, in order.
+// a batch that leaves nothing for the renderer to read, the batch is sent without waiting: the
+// card works on it while the game prepares the next ones. That is safe because programs read
+// the card's copy of the game's memory, and the bytes that bring it up to date for this batch
+// were taken before this returns (SyncMemory); whatever the game writes from here on reaches
+// the copy only after this batch, in order. A batch whose programs write the game's memory goes
+// that way too (gpu_late_writes): what it wrote comes back with the next wait (CopyBack), and
+// until then the command stream's writes wait as well (WritesLate), so the game is told "the
+// GPU got this far" only once the memory is as the GPU left it, as on the PS4.
 void Flush(State& s, u32 reason = 0) {
     if (!s.recording) {
         FinishAll(s);
@@ -1317,13 +1418,13 @@ void Flush(State& s, u32 reason = 0) {
     s.recording = false;
     ++s.flush_reasons[reason & 7];
     State::Batch& batch = s.batches[s.batch];
-    const bool may_go_ahead = reason == 4 && Config::Get().gpu_async && flag_ranges.empty() &&
-                              !s.batch_must_finish && s.memory != s.host_memory;
+    const bool writes = !flag_ranges.empty() || s.batch_writes;
+    const bool may_go_ahead = reason == 4 && Config::Get().gpu_async && !s.batch_must_finish &&
+                              s.memory != s.host_memory && (!writes || Config::Get().gpu_late_writes);
     if (Config::Get().gpu_times && s.batch_notes.size() < 4000) { // one frame's batches, for the log
         char note[96];
         std::snprintf(note, sizeof(note), "[pass %u: %u draws, reason %u%s%s] ", s.pass_number, s.recorded_draws,
-                      reason, !flag_ranges.empty() ? ", written buffers" : "",
-                      s.batch_must_finish ? ", must finish" : "");
+                      reason, writes ? ", writes memory" : "", may_go_ahead ? "" : ", waited for");
         s.batch_notes += note;
     }
     if (may_go_ahead && s.flying.size() + 1 >= kBatches) {
@@ -1339,6 +1440,11 @@ void Flush(State& s, u32 reason = 0) {
         if (Check(s, Vk::vkQueueSubmit(s.g->queue, 1, &submit, batch.fence), "vkQueueSubmit")) {
             s.frame_submits += 1;
             ++s.frame_ahead;
+            if (writes) { // what it writes goes back to the game's pages with the next wait
+                s.late_flags.insert(s.late_flags.end(), flag_ranges.begin(), flag_ranges.end());
+                s.late_writes = true;
+                ++s.frame_late;
+            }
             batch.marks = std::move(s.time_marks);
             s.time_marks.clear();
             s.flying.push_back(s.batch);
@@ -1356,49 +1462,10 @@ void Flush(State& s, u32 reason = 0) {
     const bool sent = SubmitAndWait(s, s.commands, nullptr, synced != 0 ? batch.sync : VK_NULL_HANDLE);
     if (sent) {
         TakeTimes(s, s.time_pool, s.time_marks);
+        s.late_flags.insert(s.late_flags.end(), flag_ranges.begin(), flag_ranges.end());
     }
     s.time_marks.clear();
-    FinishAll(s); // they ran before this one: only their times are left to take
-    if (sent && !flag_ranges.empty()) {
-        std::vector<VkBufferCopy> back;
-        for (const VkBufferCopy& range : flag_ranges) {
-            for (u64 piece = range.srcOffset / 4; piece < (range.srcOffset + range.size) / 4; ++piece) {
-                if (s.written_flags_data[piece] == 0) {
-                    continue;
-                }
-                const u64 start = piece * piece_bytes;
-                const u64 bytes = start + piece_bytes <= s.memory_size ? piece_bytes : s.memory_size - start;
-                if (AddrSpace::CountWrittenPages(s.memory_base + start, bytes) != 0) {
-                    ++s.frame_write_conflicts; // the copy wipes what the game wrote there since the last look
-                    static bool warned = false;
-                    if (!warned) {
-                        warned = true;
-                        LOG_WARN(kLog, "a compute program and the game both wrote the 16 KiB of memory at %#llx "
-                                       "between two looks: the game's writes there are lost (not handled yet)",
-                                 s.memory_base + start);
-                    }
-                }
-                if (!back.empty() && back.back().srcOffset + back.back().size == start) {
-                    back.back().size += bytes;
-                } else {
-                    back.push_back(VkBufferCopy{start, start, bytes});
-                }
-                s.frame_copied_back += bytes;
-            }
-        }
-        if (!back.empty()) {
-            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            Vk::vkResetCommandBuffer(s.side, 0);
-            Vk::vkBeginCommandBuffer(s.side, &begin);
-            Vk::vkCmdCopyBuffer(s.side, s.memory, s.host_memory, static_cast<u32>(back.size()), back.data());
-            for (const VkBufferCopy& range : flag_ranges) {
-                Vk::vkCmdFillBuffer(s.side, s.written_flags, range.srcOffset, range.size, 0);
-            }
-            Vk::vkEndCommandBuffer(s.side);
-            SubmitAndWait(s, s.side, nullptr);
-        }
-    }
+    FinishAll(s); // the ones sent ahead ran before this one; what all of them wrote goes back
     if (!sent) {
         LOG_ERROR(kLog, "the card gave up on %zu draws of frame %llu; their programs:", s.recorded.size(),
                   s.frame);
@@ -1426,6 +1493,7 @@ void BeginRecording(State& s) {
     s.recorded_draws = 0;
     s.quad_index_used = 0; // nothing recorded reads the quad indices any more
     s.batch_must_finish = false;
+    s.batch_writes = false;
     s.recorded.clear();
     if (Config::Get().gpu_times && s.g->timestamp_period > 0.0f) {
         if (s.time_pool == VK_NULL_HANDLE) {
@@ -3457,7 +3525,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
     MarkTime(s, true);
     ++s.pass_work[{s.pass_number, true}];
     if (program.info.writes_memory) {
-        s.batch_must_finish = true; // the game may read what it writes right after the batch
+        s.batch_writes = true; // the game may read what it writes once it is told the batch has run
     }
     if (s.memory != s.host_memory && !program.info.resources.written_unknown) {
         for (const std::array<u32, 4>& w : written_buffers) { // the buffers it writes: back to the game afterwards
@@ -3803,6 +3871,38 @@ u8* GlobalStore() {
     return s.global_store;
 }
 
+bool WritesLate() {
+    const State& s = GetState();
+    return s.enabled && !s.broken && s.late_writes;
+}
+
+void Settle(bool call_end) {
+    State& s = GetState();
+    if (!s.enabled || s.broken || !s.late_writes) {
+        return; // nothing sent writes the game's memory: nothing to wait for
+    }
+    ++s.frame_settles[call_end ? 1 : 0];
+    FinishAll(s);
+}
+
+void OnSubmitTime(bool starting) {
+    if (!Config::Get().gpu_times) {
+        return;
+    }
+    State& s = GetState();
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (starting) {
+        s.inside_start = now;
+    } else if (s.inside_start.QuadPart != 0) {
+        LARGE_INTEGER frequency;
+        QueryPerformanceFrequency(&frequency);
+        s.frame_inside_ms += static_cast<double>(now.QuadPart - s.inside_start.QuadPart) * 1000.0 /
+                             static_cast<double>(frequency.QuadPart);
+        s.inside_start.QuadPart = 0;
+    }
+}
+
 void OnSubmitEnd(bool settling) {
     State& s = GetState();
     if (!settling && !Config::Get().gpu_flush_submits) {
@@ -3844,8 +3944,11 @@ void OnFlip() {
                                              : 0.0,
                  s.frame_submits, s.frame_submit_ms, s.frame_synced_pages, 4 * s.frame_synced_pages);
         LOG_INFO(kLog, "frame %llu: %llu KiB written by compute programs copied back to the game's pages; "
-                       "%u pieces the game had written too",
-                 s.frame, s.frame_copied_back >> 10, s.frame_write_conflicts);
+                       "%u pieces the game had written too; %u batches that write memory sent without "
+                       "waiting, %u times a page the game wrote lay in a buffer of theirs; full waits "
+                       "asked for: %u by copies of the command stream, %u by the end of a call",
+                 s.frame, s.frame_copied_back >> 10, s.frame_write_conflicts, s.frame_late, s.frame_late_met,
+                 s.frame_settles[0], s.frame_settles[1]);
         if (!s.batch_notes.empty()) {
             LOG_INFO(kLog, "frame %llu's batches: %s", s.frame, s.batch_notes.c_str());
         }
@@ -3883,12 +3986,17 @@ void OnFlip() {
         QueryPerformanceFrequency(&frequency);
         const double ms = static_cast<double>(end.QuadPart - s.frame_start.QuadPart) * 1000.0 /
                           static_cast<double>(frequency.QuadPart);
+        if (s.inside_start.QuadPart != 0) { // the submission that carries the flip, up to here
+            s.frame_inside_ms += static_cast<double>(end.QuadPart - s.inside_start.QuadPart) * 1000.0 /
+                                 static_cast<double>(frequency.QuadPart);
+        }
         s.pace_ms += ms;
         s.pace_frames += 1;
         s.pace_slowest = ms > s.pace_slowest ? ms : s.pace_slowest;
         s.pace_card_ms += s.frame_card_ms;
         s.pace_wait_ms += s.frame_submit_ms;
         s.pace_sync_ms += s.frame_sync_ms;
+        s.pace_inside_ms += s.frame_inside_ms;
         if (ms > 400.0) {
             LOG_INFO(kLog, "frame %llu was slow: %.0f ms (%u batches, %.1f ms waiting for the card, %.1f ms "
                            "finding written pages, %u conflicts)",
@@ -3896,14 +4004,20 @@ void OnFlip() {
         }
         if (s.pace_frames == 50) {
             LOG_INFO(kLog, "pace: the last 50 frames took %.1f ms each on average (slowest %.0f ms): %.1f ms "
-                           "of card work, %.1f ms sending and waiting, %.1f ms finding written pages",
+                           "of card work, %.1f ms sending and waiting, %.1f ms finding written pages; the "
+                           "game's submissions spent %.1f ms in here, so %.1f ms were the game's own",
                      s.pace_ms / 50, s.pace_slowest, s.pace_card_ms / 50, s.pace_wait_ms / 50,
-                     s.pace_sync_ms / 50);
+                     s.pace_sync_ms / 50, s.pace_inside_ms / 50, (s.pace_ms - s.pace_inside_ms) / 50);
             s.pace_ms = s.pace_card_ms = s.pace_wait_ms = s.pace_sync_ms = s.pace_slowest = 0;
+            s.pace_inside_ms = 0;
             s.pace_frames = 0;
         }
     }
     QueryPerformanceCounter(&s.frame_start);
+    if (s.inside_start.QuadPart != 0) { // the submission that carries the flip goes on in the next frame
+        s.inside_start = s.frame_start;
+    }
+    s.frame_inside_ms = 0;
     s.frame_submits = 0;
     s.frame_submit_ms = 0;
     s.pass_time.clear();
@@ -3913,6 +4027,7 @@ void OnFlip() {
     s.frame_synced_pages = 0;
     s.frame_copied_back = 0;
     s.frame_write_conflicts = 0;
+    s.frame_late = s.frame_late_met = s.frame_settles[0] = s.frame_settles[1] = 0;
     s.frame_ahead = 0;
     s.batch_notes.clear();
     s.frame_sync_ms = 0;

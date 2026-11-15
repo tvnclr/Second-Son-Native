@@ -20,6 +20,10 @@ void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_w
                     u32 constant_count);
 // A stretch of a compute queue's ring.
 void SubmitCompute(u32 pipe, const u32* words, u32 count);
+// The game's call that handed over the buffers is about to return: the card is done with what
+// writes the game's memory, and the writes of the command stream that were waiting for it
+// (labels, interrupts) have happened.
+void SubmitsDone();
 
 struct Counters {
     u64 graphics_submits;

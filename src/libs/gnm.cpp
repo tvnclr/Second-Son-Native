@@ -798,6 +798,7 @@ s32 Submit(const char* function, u32 count, const u32* const* draw_buffers, cons
         const u32 constant_words = constant_sizes != nullptr ? constant_sizes[i] / 4 : 0;
         Gpu::SubmitGraphics(draw_buffers[i], draw_sizes[i] / 4, constants, constant_words);
     }
+    Gpu::SubmitsDone();
     LOG_DEBUG(kLog, "%s: %u buffer pair(s)", function, count);
     return kOk;
 }
@@ -1030,6 +1031,7 @@ PS4_ABI void sceGnmDingDong(u32 number, u32 next_offset) {
     }
     const u32 end = next_offset != 0 ? next_offset : queue.ring_words;
     Gpu::SubmitCompute(queue.pipe, queue.ring + first, end - first);
+    Gpu::SubmitsDone();
     *queue.read_pointer = next_offset; // everything up to here has been executed
 }
 

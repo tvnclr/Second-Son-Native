@@ -10,7 +10,7 @@ O código original do jogo roda direto no processador do PC. Este projeto fornec
 
 ## Estado atual (15/11/2026)
 
-**Marcos 1, 2 e 3 concluídos. Marco 4 em andamento: com um save do começo do jogo, o porte passa a abertura, carrega o mundo e mostra o jogo (o cais de Salmon Bay, com o Delsin). No cais a imagem bate com a do build antigo (cores, sombras, personagem, textos); a velocidade é de uns 18 quadros por segundo.**
+**Marcos 1, 2 e 3 concluídos. Marco 4 em andamento: com um save do começo do jogo, o porte passa a abertura, carrega o mundo e mostra o jogo (o cais de Salmon Bay, com o Delsin). No cais a imagem bate com a do build antigo (cores, sombras, personagem, textos); a velocidade é de uns 25 quadros por segundo.**
 
 Num teste de 60 segundos o jogo:
 
@@ -29,7 +29,7 @@ O trabalho está no marco 3 de 6. Com `--gpu_view=1`, a placa de vídeo repete a
 
 Os shaders de computação também rodam na placa (38 disparos por quadro): eles leem e gravam a memória do jogo e gravam texturas, como no PS4.
 
-O que já sai certo: a geometria, os personagens, a profundidade, as cores do material, as sombras, a luz, o céu, a água, o desfoque de fundo, o brilho e o ajuste final de cores. O vídeo de abertura ainda passa como 10 segundos de tela preta (o decodificador de vídeo só mantém o ritmo); depois vem o logo do jogo enquanto o mundo carrega, e então o jogo. Na cena do cais não há defeito de imagem conhecido; as outras cenas ainda não foram conferidas. No jogo um quadro tem cerca de 6.200 desenhos e 630 tarefas de computação e roda a uns 18 quadros por segundo; a otimização está em andamento.
+O que já sai certo: a geometria, os personagens, a profundidade, as cores do material, as sombras, a luz, o céu, a água, o desfoque de fundo, o brilho e o ajuste final de cores. O vídeo de abertura ainda passa como 10 segundos de tela preta (o decodificador de vídeo só mantém o ritmo); depois vem o logo do jogo enquanto o mundo carrega, e então o jogo. Na cena do cais não há defeito de imagem conhecido; as outras cenas ainda não foram conferidas. No jogo um quadro tem cerca de 6.200 desenhos e 630 tarefas de computação e roda a uns 25 quadros por segundo; a otimização está em andamento.
 
 Pra chegar ao jogo o porte precisa de um save que já passou da introdução, em `local\user\savedata\CUSA00004`. Sem save o jogo começa um jogo novo, prepara o vídeo da introdução e para ali.
 
@@ -92,9 +92,9 @@ Opções úteis:
 
 ## Próximo passo
 
-1. Velocidade: o quadro do jogo leva uns 54 ms; a placa trabalha 23 ms disso. O limite agora está fora da placa. Atacar, nesta ordem: o tempo do jogo e da preparação dos comandos (uns 20 ms: medir onde vai), o tempo gasto descobrindo páginas escritas (8 ms), as esperas obrigatórias pelos lotes que gravam na memória do jogo, e a iluminação por computação (10 ms numa tarefa só).
+1. Velocidade: o quadro leva uns 40 ms no cais. Só 2 ms são do jogo; o resto é do porte: uns 18 ms preparando os comandos, 12 ms esperando a placa e 8 ms descobrindo páginas escritas. Atacar, nesta ordem: a preparação dos comandos (medir por parte e guardar o que se repete de um quadro pro outro), o tempo gasto descobrindo páginas escritas, a iluminação por computação (9 ms numa tarefa só, e tudo que vem depois espera por ela) e as esperas que sobraram no começo do quadro.
 2. Vídeo: decodificar de verdade (H.264, com o decodificador do Windows), pra o vídeo de abertura aparecer e pra testar a troca de textura a cada quadro.
 3. Jogo novo: achar por que o vídeo da introdução não toca.
-4. Conferência: comparar também os outros dados que o shader de vértice entrega (não só a posição) e olhar as outras cenas de teste.
+4. Conferência: comparar também os outros dados que o shader de vértice entrega (não só a posição) e olhar as outras cenas de teste. Na cena 02 (perto das cenas) um programa de computação ainda tem uma instrução sem tradução (0xe0182000).
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).

@@ -3,7 +3,9 @@
 
 #include <atomic>
 #include <cstring>
+#include <functional>
 #include <mutex>
+#include <vector>
 
 #include <intrin.h>
 
@@ -48,6 +50,10 @@ struct State {
     std::mutex lock; // one command stream at a time
     std::atomic<u64> graphics_submits{0}, compute_submits{0}, draws{0}, dispatches{0},
         memory_writes{0}, interrupts{0}, flips{0}, unknown_packets{0};
+    // Writes of the command stream that tell the game "the GPU got this far", held back while
+    // the card still has to write memory the game can read (Renderer::WritesLate); in the
+    // stream's order, under the lock.
+    std::vector<std::function<void()>> late;
 };
 
 State& GetState() {
@@ -111,6 +117,15 @@ void Interrupt(u64 ident) {
     LOG_DEBUG(kLog, "interrupt %#llx delivered to %u event queue(s)", ident, queues);
 }
 
+// The held-back writes happen now, in their order. The card has to be done with everything
+// that writes the game's memory.
+void RunLate(State& state) {
+    for (const std::function<void()>& write : state.late) {
+        write();
+    }
+    state.late.clear();
+}
+
 struct Stream {
     bool compute;
     u32 pipe;
@@ -142,12 +157,31 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
         }
         const u32* body = words + i + 1;
         const u32 op = Pm4::PacketOp(header);
-        // The card has to be done with every draw before this packet when the packet changes
-        // memory the game or a later draw reads: the game takes such a write as "the GPU got this
-        // far" and reuses the buffers those draws read.
+        // A small write of the command stream (a label, an interrupt): the game takes it as "the
+        // GPU got this far" and reuses the buffers the draws before it read. Those draws are
+        // sent to the card first, with the bytes they read taken. The write then happens at
+        // once, unless the card still has to write memory the game can read: then it waits in
+        // line until that memory is back, as on the PS4, where the GPU reaches such a write only
+        // after running everything before it.
+        const auto visible = [&](std::function<void()> write) {
+            if (render || compute_render) {
+                Renderer::OnSubmitEnd(true);
+                if (Renderer::WritesLate()) {
+                    state.late.push_back(std::move(write));
+                    return;
+                }
+                RunLate(state);
+            }
+            write();
+        };
+        // A packet that reads or copies the game's memory here, or writes data a later draw may
+        // read: the card has to be done with every draw before it, and what the card wrote has
+        // to be back in the game's pages.
         const auto settle = [&] {
             if (render || compute_render) {
                 Renderer::OnSubmitEnd(true);
+                Renderer::Settle();
+                RunLate(state);
             }
         };
         if (census) {
@@ -186,9 +220,20 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 destination != Pm4::kWriteDataDstMemoryAsync) {
                 break; // registers and caches: nothing a game reads back
             }
-            settle();
             const u64 address = Address(body[1] & ~3u, body[2]);
             const bool one_address = (body[0] & Pm4::kWriteDataOneAddress) != 0;
+            if (body_words <= 5) { // one or two words: a label
+                const u32 first = body[3], second = body_words > 4 ? body[4] : 0;
+                const bool two = body_words > 4;
+                visible([=] {
+                    Write32(address, first);
+                    if (two) {
+                        Write32(one_address ? address : address + 4, second);
+                    }
+                });
+                break;
+            }
+            settle(); // more than a label: data a later draw may read
             for (u32 k = 3; k < body_words; ++k) {
                 Write32(one_address ? address : address + 4ull * (k - 3), body[k]);
             }
@@ -198,12 +243,15 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             if (body_words < 5) {
                 break;
             }
-            settle();
             const u64 address = Address(body[1] & ~3u, body[2], 0xFFFF);
-            WriteSelected((body[2] >> 29) & 7, address, body[3], body[4]);
-            if (((body[2] >> 24) & 3) != 0) {
-                Interrupt(kInterruptGraphicsEndOfPipe);
-            }
+            const u32 selector = (body[2] >> 29) & 7, low = body[3], high = body[4];
+            const bool interrupt = ((body[2] >> 24) & 3) != 0;
+            visible([=] {
+                WriteSelected(selector, address, low, high);
+                if (interrupt) {
+                    Interrupt(kInterruptGraphicsEndOfPipe);
+                }
+            });
             break;
         }
         case Pm4::kOpEventWriteEos: {
@@ -211,8 +259,9 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 break;
             }
             if (((body[2] >> 29) & 7) == 2) {
-                settle();
-                Write32(Address(body[1] & ~3u, body[2], 0xFFFF), body[3]);
+                const u64 address = Address(body[1] & ~3u, body[2], 0xFFFF);
+                const u32 value = body[3];
+                visible([=] { Write32(address, value); });
             }
             break;
         }
@@ -220,13 +269,17 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             if (body_words < 6) {
                 break;
             }
-            settle();
             const u64 address = Address(body[2] & ~3u, body[3]);
-            WriteSelected((body[1] >> 29) & 7, address, body[4], body[5]);
-            if (((body[1] >> 24) & 7) != 0) {
-                Interrupt(stream.compute ? kInterruptComputeReleaseMem0 + stream.pipe
-                                         : kInterruptGraphicsEndOfPipe);
-            }
+            const u32 selector = (body[1] >> 29) & 7, low = body[4], high = body[5];
+            const bool interrupt = ((body[1] >> 24) & 7) != 0;
+            const u64 ident = stream.compute ? kInterruptComputeReleaseMem0 + stream.pipe
+                                             : kInterruptGraphicsEndOfPipe;
+            visible([=] {
+                WriteSelected(selector, address, low, high);
+                if (interrupt) {
+                    Interrupt(ident);
+                }
+            });
             break;
         }
         case Pm4::kOpCopyData: {
@@ -245,6 +298,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 if (!Writable(from, 8)) {
                     break;
                 }
+                settle(); // the word read may be one the card writes, or a write still held back
                 std::memcpy(&value, reinterpret_cast<const void*>(from), wide ? 8 : 4);
             } else if (source == 5) {
                 value = Address(body[1], body[2]);
@@ -254,12 +308,13 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 break; // registers and counters we do not model
             }
             const u64 to = Address(body[3], body[4]);
-            settle();
-            if (wide) {
-                Write64(to, value);
-            } else {
-                Write32(to, static_cast<u32>(value));
-            }
+            visible([=] {
+                if (wide) {
+                    Write64(to, value);
+                } else {
+                    Write32(to, static_cast<u32>(value));
+                }
+            });
             break;
         }
         case Pm4::kOpDmaData: {
@@ -382,6 +437,10 @@ void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_w
     State& state = GetState();
     std::lock_guard guard(state.lock);
     state.graphics_submits.fetch_add(1, std::memory_order_relaxed);
+    const bool timed = Renderer::Enabled();
+    if (timed) {
+        Renderer::OnSubmitTime(true);
+    }
     const Stream stream{false, 0};
     // The constant buffer only carries data for the draws; it is walked for the same observable
     // packets, before the draw buffer that uses it.
@@ -391,8 +450,9 @@ void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_w
     if (draw_words != nullptr && draw_count != 0) {
         Run(stream, draw_words, draw_count, 0);
     }
-    if (Renderer::Enabled()) {
+    if (timed) {
         Renderer::OnSubmitEnd();
+        Renderer::OnSubmitTime(false);
     }
 }
 
@@ -400,12 +460,29 @@ void SubmitCompute(u32 pipe, const u32* words, u32 count) {
     State& state = GetState();
     std::lock_guard guard(state.lock);
     state.compute_submits.fetch_add(1, std::memory_order_relaxed);
+    const bool timed = Renderer::Enabled();
+    if (timed) {
+        Renderer::OnSubmitTime(true);
+    }
     if (words != nullptr && count != 0) {
         Run(Stream{true, pipe}, words, count, 0);
     }
-    if (Renderer::Enabled()) {
+    if (timed) {
         Renderer::OnSubmitEnd();
+        Renderer::OnSubmitTime(false);
     }
+}
+
+void SubmitsDone() {
+    State& state = GetState();
+    std::lock_guard guard(state.lock);
+    if (!Renderer::Enabled() || (!Renderer::WritesLate() && state.late.empty())) {
+        return;
+    }
+    Renderer::OnSubmitTime(true);
+    Renderer::Settle(true);
+    RunLate(state);
+    Renderer::OnSubmitTime(false);
 }
 
 namespace {
