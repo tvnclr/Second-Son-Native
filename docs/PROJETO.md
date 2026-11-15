@@ -202,3 +202,39 @@ Os shaders de vértice usam uns 90 tipos de instrução. 79 dos 100 chamam uma s
 | Tempo pra ler e mandar as texturas | 0,4 s no total |
 | Alvos de desenho da etapa principal | cinco: três de 8 bits por componente, um de 16 bits, um de 10+11+11 bits em ponto flutuante |
 
+## 12. Mapa do quadro (14/11/2026)
+
+O que o jogo manda a GPU fazer num quadro da cena de abertura (quadro 1200: 125 etapas, 1.996 desenhos, 38 disparos de computação), na ordem. "Etapa" é uma sequência de desenhos nos mesmos alvos. Tirado do censo (`--frame_census=N`), que agora segue cada textura lida até a etapa que a desenhou.
+
+| Etapas | O que é | Lê de etapas anteriores |
+|---|---|---|
+| (antes da 1) | 26 disparos de computação que gravam em memória (dados que os desenhos leem depois) | nada |
+| 1 a 5 | limpeza, pré-passe de profundidade (1920x1080) e um mapa de sombra de 1024x1024 | nada |
+| 6 e 7 | cores do material: 236 desenhos em 5 alvos (o 6º, na etapa 7, é a luz própria) | nada |
+| 8 a 15 | decalques: desenham nos alvos de material lendo os mesmos alvos | cores do material |
+| (antes da 16) | 10 disparos de computação: uma imagem de 512x512 e seus níveis menores | a própria imagem |
+| 16 | tela cheia nos alvos de material | profundidade, estêncil, material, sombra de 1024, a imagem de 512 |
+| 17 a 21 | oclusão de ambiente em meia resolução, aplicada no alvo 2 | profundidade, normais |
+| 23 a 30 | sombra do sol: 3 fatias de 2048x2048 numa textura em camadas, e a máscara de sombra na tela | profundidade, normais |
+| 31 a 46 | 3 luzes com sombra: mapa de 2048x2048 de cada uma e a soma na máscara das luzes | profundidade, normais |
+| (antes da 47) | 1 disparo de computação de 120x68 grupos (um por bloco de 16x16 pixels da tela): as listas de luzes | não seguido ainda |
+| 47 a 53 | imagens reduzidas do quadro anterior | quadro anterior, profundidade |
+| 54 | a luz: 41 desenhos no alvo de cor em ponto flutuante | material, profundidade, estêncil, máscaras de sombra, quadro anterior |
+| 55 a 67 | uma cena pequena (480x270) com profundidade própria e borrões | profundidade |
+| 68 e 69 | a água (mesma malha do pré-passe) | cor iluminada, profundidade, imagem de 512, cena pequena |
+| 70 a 95 | neblina, profundidade de campo e movimento, em resolução cheia e reduzida | cor iluminada, profundidade |
+| 96 a 115 | brilho: reduções sucessivas de 480x270 até 30x16 e a soma de volta | cor iluminada |
+| 116 e disparo | medição da exposição (computação) | cor iluminada |
+| 117 | cor final em 8 bits | (shader ainda não seguido) |
+| 118 a 122 | suavização de serrilhado com a imagem do quadro anterior | cor final, velocidades |
+| 123 e 124 | interface | nada |
+| 125 | cópia pra tela | (shader ainda não seguido) |
+
+O que isso pede do desenhista, além do que já existe:
+
+- alvos de qualquer tamanho, inclusive de profundidade e em camadas, reconhecidos por endereço e tamanho (o jogo reaproveita o mesmo endereço pra alvos de tamanhos diferentes);
+- alvo usado como textura na etapa seguinte, inclusive profundidade e estêncil, e o caso de ler o alvo em que se está desenhando (decalques);
+- estado de cada desenho: teste e escrita de profundidade, estêncil, mistura de cores, faces descartadas, deslocamento de profundidade (sombras), limpeza de profundidade pedida por registrador;
+- leituras de textura que faltam no tradutor: comparação (sombras), quatro vizinhos, texturas em camadas, texturas de inteiros (estêncil), gravação em textura;
+- shaders de computação, que gravam em texturas e na memória do jogo.
+

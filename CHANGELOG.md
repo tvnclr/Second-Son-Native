@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 14/11/2026 — Marco 3: mapa do quadro inteiro (quem alimenta quem)
+- `src\libs\gnm_census.cpp`: o censo de um quadro (`--frame_census=N`) agora diz, pra cada etapa, quais imagens ela lê e de onde cada uma vem: "cor 2 da etapa 14", "profundidade da etapa 5", "gravada por um shader de computação", "do quadro anterior". Também lista o estado de cada etapa (teste de profundidade, mistura de cores, faces descartadas, limpeza) e os disparos de shader de computação na ordem em que acontecem, com o que leem e gravam.
+- `src\gpu\gcn_spirv.cpp`: a análise que descobre de onde vêm as texturas de um shader passou a servir pra qualquer estágio (`AnalyzeProgram`, `ReadResources`) e diz o que o shader faz com cada textura: leitura filtrada, comparação (sombra), leitura direta, leitura dos quatro vizinhos, gravação. As instruções de memória compartilhada dos shaders de computação são reconhecidas (ainda não traduzidas).
+- Resultado, no quadro 1200 da cena de abertura (125 etapas, 1.996 desenhos, 38 disparos de computação): o caminho até a imagem final está descrito em `docs\PROJETO.md`, seção 12. Serve de roteiro pro desenhista da placa.
+
 ### 14/11/2026 — Marco 3: primeira imagem com as texturas do jogo
 - `src\gpu\gcn_spirv.cpp`: o tradutor passou a cobrir os programas de pixel. Atributos interpolados (lidos dos parâmetros que o programa de vértice escreve), leitura de textura (com e sem escolha de nível, e leitura direta de pixel), cores de saída pra vários alvos (inclusive as empacotadas em 16 bits), descarte de pixel, contas de face de cubo, empacotamento em meia precisão e em inteiros normalizados.
 - **Pistas e vizinhos.** Na GPU do PS4 um desvio vale pra onda inteira. O que importa disso num programa de pixel são os quatro pixels de um quadradinho 2x2, porque a leitura de textura tira deles a inclinação. O tradutor pergunta "algum dos quatro tem este bit?" pelas derivadas de tela, e assim os quatro seguem o mesmo caminho, como na GPU. Pixel descartado continua calculando pros vizinhos e só não escreve.

@@ -72,7 +72,7 @@ struct PixelVariant {
 
 struct PixelProgram {
     bool analysed = false;
-    Gcn::PixelInfo info;
+    Gcn::ProgramInfo info;
     std::map<u64, PixelVariant> variants; // by the GPU state the translation depends on
 };
 
@@ -1038,7 +1038,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, Gcn::ShaderC
     PixelProgram& program = s.pixel_programs[address];
     if (!program.analysed) {
         program.analysed = true;
-        program.info = Gcn::AnalyzePixelProgram(address);
+        program.info = Gcn::AnalyzeProgram(address);
         if (!program.info.ok) {
             LOG_WARN(kLog, "pixel program at %#llx is not translated: %s; the stand-in draws instead",
                      address, program.info.error.c_str());
@@ -1051,7 +1051,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, Gcn::ShaderC
     const u32* user_data = &s.sh[Pm4::kShPgmLoPs + 4];
     std::vector<Gcn::TextureWords> textures;
     std::vector<Gcn::SamplerWords> samplers;
-    if (!Gcn::ReadPixelResources(program.info.resources, user_data, &textures, &samplers)) {
+    if (!Gcn::ReadResources(program.info.resources, user_data, &textures, &samplers)) {
         return nullptr;
     }
     Gcn::PixelSetup setup{};

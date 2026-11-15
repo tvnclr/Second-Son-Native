@@ -46,6 +46,7 @@ constexpr size_t kMaxInstructions = 16384;
 
 enum class Format : u8 {
     Unknown, Sopp, Sopc, Sop1, Sopk, Sop2, Smrd, Vop3, Mubuf, Mtbuf, Exp, Mimg, Vintrp, Vop1, Vopc, Vop2,
+    Ds,
 };
 
 enum class Stage : u8 { Vertex, Pixel };
@@ -102,7 +103,9 @@ Inst Decode(u64 address) {
     } else if (top6 == 0b110010) {
         in.format = Format::Vintrp;
     } else if (top6 == 0b110110) {
-        in.format = Format::Unknown; // local data share: only compute programs use it
+        in.format = Format::Ds; // local data share: only compute programs use it
+        in.w1 = p[1];
+        in.words = 2;
     } else if ((w >> 25) == 0b0111111) {
         in.format = Format::Vop1;
         literal = (w & 0x1FF) == 255;
@@ -140,7 +143,9 @@ struct ImageSite {
 struct Program {
     Stage stage = Stage::Vertex;
     std::map<u64, ImageSite> sites; // by the texture read's address
-    PixelResources resources;
+    ProgramResources resources;
+    std::vector<ImageUse> uses;
+    bool writes_memory = false;
     u32 attributes = 0;
     std::vector<Block> blocks;
     size_t entry = 0;
@@ -217,14 +222,14 @@ void FindResources(const std::map<u64, Inst>& insts, Program* out) {
     for (u16 n = 0; n < 16; ++n) {
         origin[n] = Origin{-1, n};
     }
-    std::vector<PixelResources::Load> loads;
+    std::vector<ProgramResources::Load> loads;
     const auto forget = [&](u32 first, u32 count) {
         for (u32 i = 0; i < count; ++i) {
             origin[(first + i) & 127] = Origin{};
         }
     };
     // `count` registers from `first` on that hold consecutive words of one place.
-    const auto run = [&](u32 first, u32 count, PixelResources::Ref* ref) {
+    const auto run = [&](u32 first, u32 count, ProgramResources::Ref* ref) {
         const Origin start = origin[first & 127];
         if (start.load == -2) {
             return false;
@@ -235,10 +240,10 @@ void FindResources(const std::map<u64, Inst>& insts, Program* out) {
                 return false;
             }
         }
-        *ref = PixelResources::Ref{start.load, start.word};
+        *ref = ProgramResources::Ref{start.load, start.word};
         return true;
     };
-    const auto index_of = [](std::vector<PixelResources::Ref>& list, PixelResources::Ref ref, size_t limit) {
+    const auto index_of = [](std::vector<ProgramResources::Ref>& list, ProgramResources::Ref ref, size_t limit) {
         for (size_t i = 0; i < list.size(); ++i) {
             if (list[i].load == ref.load && list[i].word == ref.word) {
                 return static_cast<s16>(i);
@@ -264,9 +269,9 @@ void FindResources(const std::map<u64, Inst>& insts, Program* out) {
             const bool plain = op == Smrd::kSLoadDword || op == Smrd::kSLoadDwordx2 ||
                                op == Smrd::kSLoadDwordx4 || op == Smrd::kSLoadDwordx8 ||
                                op == Smrd::kSLoadDwordx16;
-            PixelResources::Ref base;
+            ProgramResources::Ref base;
             if (plain && immediate && loads.size() < 0x7FFF && run(base_reg, 2, &base)) {
-                loads.push_back(PixelResources::Load{base.load, base.word, 4 * (in.w0 & 0xFF), count});
+                loads.push_back(ProgramResources::Load{base.load, base.word, 4 * (in.w0 & 0xFF), count});
                 for (u32 i = 0; i < count; ++i) {
                     origin[(d + i) & 127] =
                         Origin{static_cast<s16>(loads.size() - 1), static_cast<u16>(i)};
@@ -309,7 +314,7 @@ void FindResources(const std::map<u64, Inst>& insts, Program* out) {
             break;
         case Format::Mimg: {
             ImageSite site;
-            PixelResources::Ref ref;
+            ProgramResources::Ref ref;
             if (run(((in.w1 >> 16) & 0x1F) * 4, 8, &ref)) {
                 site.texture = index_of(out->resources.textures, ref, kMaxProgramTextures);
             }
@@ -318,6 +323,35 @@ void FindResources(const std::map<u64, Inst>& insts, Program* out) {
                 site.sampler = index_of(out->resources.samplers, ref, kMaxProgramSamplers);
             }
             out->sites[address] = site;
+            const u32 op = (in.w0 >> 18) & 0x7F;
+            const u8 how = op <= Mimg::kImageLoadMipPckSgn                                ? kUseLoad
+                           : op >= Mimg::kImageStore && op <= Mimg::kImageStoreMipPck   ? kUseStore
+                           : op >= Mimg::kImageGather4 && op <= Mimg::kImageGather4CLzO ? kUseGather
+                           : op < Mimg::kImageSample || op == Mimg::kImageGetLod        ? kUseOther
+                           : ((op >= Mimg::kImageSampleC && op <= Mimg::kImageSampleCLz) ||
+                              (op >= Mimg::kImageSampleCO && op <= Mimg::kImageSampleCLzO) ||
+                              op == Mimg::kImageSampleCCd || op == Mimg::kImageSampleCCdCl ||
+                              op == Mimg::kImageSampleCCdO || op == Mimg::kImageSampleCCdClO)
+                               ? kUseCompare
+                               : kUseSample;
+            bool noted = false;
+            for (ImageUse& use : out->uses) {
+                if (use.texture == site.texture) {
+                    use.how |= how;
+                    noted = true;
+                }
+            }
+            if (!noted) {
+                out->uses.push_back(ImageUse{site.texture, how});
+            }
+            break;
+        }
+        case Format::Mubuf:
+        case Format::Mtbuf: {
+            const u32 op = in.format == Format::Mtbuf ? (in.w0 >> 16) & 7 : (in.w0 >> 18) & 0x7F;
+            if ((op >= 4 && op <= 7) || op >= Mubuf::kBufferStoreByte) {
+                out->writes_memory = true;
+            }
             break;
         }
         case Format::Vintrp:
@@ -331,7 +365,7 @@ void FindResources(const std::map<u64, Inst>& insts, Program* out) {
     // Only the loads that lead to a descriptor are kept. A load's parent always comes before it.
     std::vector<bool> needed(loads.size(), false);
     for (const auto* list : {&out->resources.textures, &out->resources.samplers}) {
-        for (const PixelResources::Ref& ref : *list) {
+        for (const ProgramResources::Ref& ref : *list) {
             if (ref.load >= 0) {
                 needed[ref.load] = true;
             }
@@ -345,7 +379,7 @@ void FindResources(const std::map<u64, Inst>& insts, Program* out) {
     std::vector<s16> renumbered(loads.size(), -1);
     for (size_t i = 0; i < loads.size(); ++i) {
         if (needed[i]) {
-            PixelResources::Load load = loads[i];
+            ProgramResources::Load load = loads[i];
             if (load.parent >= 0) {
                 load.parent = renumbered[load.parent];
             }
@@ -354,7 +388,7 @@ void FindResources(const std::map<u64, Inst>& insts, Program* out) {
         }
     }
     for (auto* list : {&out->resources.textures, &out->resources.samplers}) {
-        for (PixelResources::Ref& ref : *list) {
+        for (ProgramResources::Ref& ref : *list) {
             if (ref.load >= 0) {
                 ref.load = renumbered[ref.load];
             }
@@ -2236,8 +2270,8 @@ Translation TranslateVertexProgram(u64 program, const u32 user_data[16], bool ca
     return out;
 }
 
-PixelInfo AnalyzePixelProgram(u64 program) {
-    PixelInfo info;
+ProgramInfo AnalyzeProgram(u64 program) {
+    ProgramInfo info;
     Program discovered;
     discovered.stage = Stage::Pixel;
     if (!Discover(program, nullptr, &discovered)) {
@@ -2246,12 +2280,14 @@ PixelInfo AnalyzePixelProgram(u64 program) {
     }
     info.ok = true;
     info.resources = std::move(discovered.resources);
+    info.uses = std::move(discovered.uses);
+    info.writes_memory = discovered.writes_memory;
     info.attributes = discovered.attributes;
     info.instructions = discovered.instructions;
     return info;
 }
 
-bool ReadPixelResources(const PixelResources& resources, const u32 user_data[16],
+bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
                         std::vector<TextureWords>* textures, std::vector<SamplerWords>* samplers) {
     std::vector<std::vector<u32>> loaded(resources.loads.size());
     // The words a reference starts in, when `count` of them are there.
@@ -2261,7 +2297,7 @@ bool ReadPixelResources(const PixelResources& resources, const u32 user_data[16]
         return word + count <= available ? source + word : nullptr;
     };
     for (size_t i = 0; i < resources.loads.size(); ++i) {
-        const PixelResources::Load& load = resources.loads[i];
+        const ProgramResources::Load& load = resources.loads[i];
         const u32* pointer = words(load.parent, load.word, 2);
         if (pointer == nullptr) {
             return false;
@@ -2276,14 +2312,14 @@ bool ReadPixelResources(const PixelResources& resources, const u32 user_data[16]
     }
     textures->clear();
     samplers->clear();
-    for (const PixelResources::Ref& ref : resources.textures) {
+    for (const ProgramResources::Ref& ref : resources.textures) {
         const u32* source = words(ref.load, ref.word, 8);
         if (source == nullptr) {
             return false;
         }
         std::memcpy(textures->emplace_back().w, source, sizeof(TextureWords));
     }
-    for (const PixelResources::Ref& ref : resources.samplers) {
+    for (const ProgramResources::Ref& ref : resources.samplers) {
         const u32* source = words(ref.load, ref.word, 4);
         if (source == nullptr) {
             return false;

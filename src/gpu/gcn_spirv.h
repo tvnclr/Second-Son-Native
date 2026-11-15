@@ -14,7 +14,7 @@
 //
 // Textures are the exception: the card cannot use them where they lie. A program names a texture
 // by a descriptor it loads into registers; the translator works out where each descriptor comes
-// from (PixelResources), the renderer reads them before a draw, puts the textures on the card and
+// from (ProgramResources), the renderer reads them before a draw, puts the textures on the card and
 // tells the program, through ShaderConstants, in which slot of the texture array each one sits.
 //
 // The interpreter in gcn_interp.cpp runs vertex programs on the CPU and is the reference the
@@ -61,10 +61,10 @@ struct Translation {
 // which is how the result is compared with the interpreter's.
 Translation TranslateVertexProgram(u64 program, const u32 user_data[16], bool capture_position);
 
-// Where a pixel program's texture and sampler descriptors come from. A descriptor is a run of
-// words (8 for a texture, 4 for a sampler) either in the user-data registers or in memory the
-// program loads through a pointer; such a load can itself start from a loaded pointer.
-struct PixelResources {
+// Where a program's texture and sampler descriptors come from. A descriptor is a run of words
+// (8 for a texture, 4 for a sampler) either in the user-data registers or in memory the program
+// loads through a pointer; such a load can itself start from a loaded pointer.
+struct ProgramResources {
     struct Load {
         s16 parent;      // -1: the address is in user-data registers `word` and `word + 1`;
         u16 word;        //     otherwise in words `word`, `word + 1` of loads[parent]
@@ -80,15 +80,30 @@ struct PixelResources {
     std::vector<Ref> samplers;
 };
 
-struct PixelInfo {
+// What a program does with one of its textures (bits of ImageUse::how).
+inline constexpr u8 kUseSample = 1;   // filtered read
+inline constexpr u8 kUseCompare = 2;  // filtered read compared with a reference (shadow maps)
+inline constexpr u8 kUseLoad = 4;     // read of one pixel by its number
+inline constexpr u8 kUseGather = 8;   // read of the four pixels around a place
+inline constexpr u8 kUseStore = 16;   // write
+inline constexpr u8 kUseOther = 32;   // size queries, atomic operations
+
+struct ImageUse {
+    s16 texture; // index into ProgramResources::textures, -1 when the source was not found
+    u8 how;
+};
+
+struct ProgramInfo {
     bool ok = false;
     std::string error;
-    PixelResources resources;
-    u32 attributes = 0; // bit n: the program reads interpolated attribute n
+    ProgramResources resources;
+    std::vector<ImageUse> uses; // one entry per texture
+    u32 attributes = 0; // pixel programs, bit n: the program reads interpolated attribute n
     u32 instructions = 0;
+    bool writes_memory = false; // stores through buffer descriptors
 };
-// What can be known about a pixel program from its code alone.
-PixelInfo AnalyzePixelProgram(u64 program);
+// What can be known about a pixel or compute program from its code alone.
+ProgramInfo AnalyzeProgram(u64 program);
 
 struct TextureWords {
     u32 w[8];
@@ -98,7 +113,7 @@ struct SamplerWords {
 };
 // The descriptors a program would load right now, in the order of `resources`. False when a
 // pointer leads outside mapped memory.
-bool ReadPixelResources(const PixelResources& resources, const u32 user_data[16],
+bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
                         std::vector<TextureWords>* textures, std::vector<SamplerWords>* samplers);
 
 // The GPU state a pixel program's translation depends on.

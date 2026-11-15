@@ -7,11 +7,13 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "base/log.h"
 #include "core/runtime.h"
+#include "gpu/gcn_spirv.h"
 #include "kernel/memory.h"
 #include "libs/gnm_pm4.h"
 
@@ -21,7 +23,11 @@
 //   context   0x318 + 15 * n  colour target n: base address >> 8; +1 pitch (tiles of 8 pixels,
 //                             minus one, bits 0..10); +2 slice (tiles of 64 pixels, minus one,
 //                             bits 0..21); +4 info (bits 2..6 format, 8..10 number type)
-//             0x010 depth info (bits 0..1 format), 0x014 depth write base >> 8,
+//             0x010 depth info (bits 0..1 format), 0x014 depth write base >> 8, 0x015 the
+//             stencil's, 0x011 stencil info (bit 0: there is one),
+//             0x200 depth control (bit 0 stencil test, 1 depth test, 2 depth write, 4..6 compare
+//             function), 0x1E0 + n blending of colour target n (bit 30: on), 0x205 bits 0..1
+//             which faces are culled
 //             0x016 depth size (bits 0..10 pitch tiles - 1, bits 11..21 height tiles - 1)
 //             0x00D screen scissor bottom-right (x in bits 0..15, y in bits 16..31)
 //             0x08E which colour targets and channels are written
@@ -47,7 +53,18 @@ struct ShaderInfo {
     bool readable;
 };
 
+// A texture some program of a pass reads or writes.
+struct Read {
+    u32 w[8];
+    u8 how;
+    u32 count;
+};
+
 struct Pass {
+    std::map<u64, Read> reads; // by address
+    u32 unreadable_programs = 0;
+    std::set<u32> primitives, depth_controls, blends, culls, render_controls, colour_controls;
+    u64 stencil;
     u64 colour[8];
     u32 colour_info[8];
     u64 depth;
@@ -61,9 +78,22 @@ struct Pass {
     bool geometry, tessellation;
 };
 
+struct Dispatch {
+    u64 program;
+    u32 threads[3];
+    size_t after_pass; // number of passes begun before it
+    u32 after_draw;
+    std::map<u64, Read> reads;
+    bool writes_memory;
+    std::string error;
+    u32 instructions;
+};
+
 struct State {
     bool enabled = false;
     bool done = false;
+    std::map<u64, Gcn::ProgramInfo> infos; // by program address
+    std::vector<Dispatch> dispatch_list;
     u32 target_frame = 0;
     u32 frame = 1; // frames are numbered from 1; a flip ends the current one
 
@@ -197,6 +227,43 @@ void NoteShader(State& s, const char* stage, u64 address) {
     s.shaders.emplace(address, info);
 }
 
+// Notes the textures `program` uses with the user data it has now. False when the program's code
+// could not be followed.
+bool NoteReads(State& s, u64 program, const u32* user_data, std::map<u64, Read>* reads,
+               const Gcn::ProgramInfo** info_out = nullptr) {
+    if (program == 0) {
+        return true;
+    }
+    auto found = s.infos.find(program);
+    if (found == s.infos.end()) {
+        found = s.infos.emplace(program, Gcn::AnalyzeProgram(program)).first;
+    }
+    const Gcn::ProgramInfo& info = found->second;
+    if (info_out != nullptr) {
+        *info_out = &info;
+    }
+    std::vector<Gcn::TextureWords> textures;
+    std::vector<Gcn::SamplerWords> samplers;
+    if (!info.ok || !Gcn::ReadResources(info.resources, user_data, &textures, &samplers)) {
+        return false;
+    }
+    for (const Gcn::ImageUse& use : info.uses) {
+        if (use.texture < 0 || static_cast<size_t>(use.texture) >= textures.size()) {
+            Read& unknown = (*reads)[0];
+            unknown.how |= use.how;
+            unknown.count += 1;
+            continue;
+        }
+        const Gcn::TextureWords& t = textures[use.texture];
+        const u64 address = (static_cast<u64>(t.w[0]) | (static_cast<u64>(t.w[1] & 0x3F) << 32)) << 8;
+        Read& read = (*reads)[address];
+        std::memcpy(read.w, t.w, sizeof(read.w));
+        read.how |= use.how;
+        read.count += 1;
+    }
+    return true;
+}
+
 void OnDraw(State& s, u32 op, const u32* body, u32 body_words) {
     const u64 vs = ProgramAddress(s, Pm4::kShPgmLoVs);
     const u64 ps = ProgramAddress(s, Pm4::kShPgmLoPs);
@@ -222,6 +289,7 @@ void OnDraw(State& s, u32 op, const u32* body, u32 body_words) {
     }
     key.depth_info = s.ctx[0x010];
     key.depth = (key.depth_info & 3) != 0 ? static_cast<u64>(s.ctx[0x014]) << 8 : 0;
+    key.stencil = (s.ctx[0x011] & 1) != 0 ? static_cast<u64>(s.ctx[0x015]) << 8 : 0;
     const bool same = !s.passes.empty() &&
                       std::memcmp(s.passes.back().colour, key.colour, sizeof(key.colour)) == 0 &&
                       s.passes.back().depth == key.depth;
@@ -233,6 +301,15 @@ void OnDraw(State& s, u32 op, const u32* body, u32 body_words) {
     }
     Pass& pass = s.passes.back();
     pass.draws += 1;
+    pass.primitives.insert(s.uconfig[0x242]);
+    pass.depth_controls.insert(s.ctx[0x200]);
+    pass.blends.insert(s.ctx[0x1E0]);
+    pass.culls.insert(s.ctx[0x205] & 3);
+    pass.render_controls.insert(s.ctx[0x000]);
+    pass.colour_controls.insert(s.ctx[0x202]);
+    if (!NoteReads(s, ps, &s.sh[Pm4::kShPgmLoPs + 4], &pass.reads)) {
+        pass.unreadable_programs += 1;
+    }
     pass.vertex_shaders[vs] += 1;
     pass.pixel_shaders[ps] += 1;
     pass.geometry |= gs != 0 && s.ctx[0x290] != 0; // VGT_SHADER_STAGES_EN
@@ -283,9 +360,112 @@ void WriteReport(State& s) {
         std::fprintf(out, "  0x%02x %-32s %u\n", op, OpName(op), count);
     }
 
+    // Where each target address is written: for a read, the last pass before the reader, or
+    // failing that the last pass of the frame (the picture then comes from the frame before).
+    struct Writer {
+        size_t pass;
+        std::string what;
+    };
+    std::map<u64, std::vector<Writer>> writers;
+    for (size_t i = 0; i < s.passes.size(); ++i) {
+        const Pass& p = s.passes[i];
+        for (u32 n = 0; n < 8; ++n) {
+            if (p.colour[n] != 0) {
+                writers[p.colour[n]].push_back(Writer{i, "colour " + std::to_string(n)});
+            }
+        }
+        if (p.depth != 0) {
+            writers[p.depth].push_back(Writer{i, "depth"});
+        }
+        if (p.stencil != 0) {
+            writers[p.stencil].push_back(Writer{i, "stencil"});
+        }
+    }
+    std::map<u64, std::string> computed; // textures a dispatch stored into
+    const auto origin = [&](u64 address, size_t reader) -> std::string {
+        const auto found = writers.find(address);
+        if (found != writers.end()) {
+            const Writer* last = nullptr;
+            for (const Writer& w : found->second) {
+                if (w.pass < reader) {
+                    last = &w;
+                }
+            }
+            char text[96];
+            if (last != nullptr) {
+                std::snprintf(text, sizeof(text), "<- %s of pass %zu", last->what.c_str(), last->pass + 1);
+            } else {
+                std::snprintf(text, sizeof(text), "<- %s of pass %zu, frame before",
+                              found->second.back().what.c_str(), found->second.back().pass + 1);
+            }
+            return text;
+        }
+        const auto stored = computed.find(address);
+        return stored != computed.end() ? stored->second : std::string();
+    };
+    const auto print_reads = [&](const std::map<u64, Read>& reads, size_t reader, bool all) {
+        u32 others = 0;
+        for (const auto& [address, read] : reads) {
+            const std::string from = origin(address, reader);
+            if (from.empty() && !all && (read.how & Gcn::kUseStore) == 0) {
+                ++others;
+                continue;
+            }
+            const u32* w = read.w;
+            std::fprintf(out, "       %s%s%s%s%s%s 0x%llx  type %u, %ux%u, format %u/%u, arrangement %u, "
+                              "levels %u..%u  x%u  %s\n",
+                         (read.how & Gcn::kUseSample) != 0 ? "sample " : "",
+                         (read.how & Gcn::kUseCompare) != 0 ? "compare " : "",
+                         (read.how & Gcn::kUseLoad) != 0 ? "load " : "",
+                         (read.how & Gcn::kUseGather) != 0 ? "gather " : "",
+                         (read.how & Gcn::kUseStore) != 0 ? "STORE " : "",
+                         (read.how & Gcn::kUseOther) != 0 ? "other " : "", address, w[3] >> 28,
+                         (w[2] & 0x3FFF) + 1, ((w[2] >> 14) & 0x3FFF) + 1, (w[1] >> 20) & 0x3F,
+                         (w[1] >> 26) & 0xF, (w[3] >> 20) & 0x1F, (w[3] >> 12) & 0xF, (w[3] >> 16) & 0xF,
+                         read.count, from.c_str());
+        }
+        if (others != 0) {
+            std::fprintf(out, "       + %u texture(s) that no pass of this frame draws into\n", others);
+        }
+    };
+    const auto print_set = [&](const char* title, const std::set<u32>& values) {
+        std::fprintf(out, "       %s:", title);
+        u32 shown = 0;
+        for (const u32 value : values) {
+            if (++shown > 6) {
+                std::fprintf(out, " ...");
+                break;
+            }
+            std::fprintf(out, " %#x", value);
+        }
+        std::fprintf(out, "\n");
+    };
+    size_t next_dispatch = 0;
+    const auto print_dispatches = [&](size_t passes_begun) {
+        for (; next_dispatch < s.dispatch_list.size() &&
+               s.dispatch_list[next_dispatch].after_pass <= passes_begun;
+             ++next_dispatch) {
+            const Dispatch& d = s.dispatch_list[next_dispatch];
+            std::fprintf(out, "  -- dispatch (after draw #%u): program 0x%llx, %u instructions, threads "
+                              "%ux%ux%u%s%s%s\n",
+                         d.after_draw, d.program, d.instructions, d.threads[0], d.threads[1], d.threads[2],
+                         d.writes_memory ? ", writes memory through buffers" : "",
+                         d.error.empty() ? "" : ", NOT FOLLOWED: ", d.error.c_str());
+            print_reads(d.reads, passes_begun, true);
+            for (const auto& [address, read] : d.reads) {
+                if ((read.how & Gcn::kUseStore) != 0) {
+                    char text[64];
+                    std::snprintf(text, sizeof(text), "<- stored by dispatch after draw #%u", d.after_draw);
+                    computed[address] = text;
+                }
+            }
+        }
+    };
+
     std::fprintf(out, "\nPasses, in order (a pass = consecutive draws to the same targets):\n");
     for (size_t i = 0; i < s.passes.size(); ++i) {
         const Pass& p = s.passes[i];
+        print_dispatches(i);
         std::fprintf(out, "%3zu. draws %5u (from #%u), %8llu indices, screen %ux%u, %zu VS, %zu PS%s%s\n",
                      i + 1, p.draws, p.first_draw, p.indices, p.width, p.height,
                      p.vertex_shaders.size(), p.pixel_shaders.size(), p.geometry ? ", GS" : "",
@@ -302,7 +482,22 @@ void WriteReport(State& s) {
             std::fprintf(out, "       depth at 0x%llx  format %u (info 0x%08x)\n", p.depth,
                          p.depth_info & 3, p.depth_info);
         }
+        if (p.stencil != 0) {
+            std::fprintf(out, "       stencil at 0x%llx\n", p.stencil);
+        }
+        print_set("primitive types", p.primitives);
+        print_set("depth control", p.depth_controls);
+        print_set("blend of target 0", p.blends);
+        print_set("culling", p.culls);
+        print_set("depth render control", p.render_controls);
+        print_set("colour control", p.colour_controls);
+        if (p.unreadable_programs != 0) {
+            std::fprintf(out, "       %u draw(s) whose pixel program could not be followed\n",
+                         p.unreadable_programs);
+        }
+        print_reads(p.reads, i, false);
     }
+    print_dispatches(s.passes.size() + 1);
 
     std::map<std::string, u32> per_stage;
     u32 unreadable = 0;
@@ -424,6 +619,22 @@ void OnPacket(bool compute, u32 header, const u32* body, u32 body_words) {
             if (in_frame) {
                 s.dispatches += 1;
                 s.compute_shaders[cs] += 1;
+                Dispatch d{};
+                d.program = cs;
+                for (u32 k = 0; k < 3; ++k) {
+                    d.threads[k] = op == Pm4::kOpDispatchDirect && body_words > k ? body[k] : 0;
+                }
+                d.after_pass = s.passes.size();
+                d.after_draw = s.draws;
+                const Gcn::ProgramInfo* info = nullptr;
+                if (!NoteReads(s, cs, &s.sh[0x240], &d.reads, &info)) {
+                    d.error = info != nullptr && !info->ok ? info->error : "a descriptor pointer leads nowhere";
+                }
+                if (info != nullptr) {
+                    d.writes_memory = info->writes_memory;
+                    d.instructions = info->instructions;
+                }
+                s.dispatch_list.push_back(std::move(d));
             }
         }
         break;
