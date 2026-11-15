@@ -112,6 +112,7 @@
     X(vkCreateComputePipelines)                                                                    \
     X(vkCmdDispatch)                                                                               \
     X(vkCmdCopyBuffer)                                                                             \
+    X(vkCmdFillBuffer)                                                                             \
     X(vkCreateQueryPool)                                                                           \
     X(vkCmdResetQueryPool)                                                                         \
     X(vkCmdWriteTimestamp)                                                                         \

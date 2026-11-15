@@ -710,6 +710,19 @@ size_t TakeWrittenPages(u64 start, u64 size, u64* pages, size_t capacity) {
     return count;
 }
 
+size_t CountWrittenPages(u64 start, u64 size) {
+    if (!GetState().tracks_writes) {
+        return 0;
+    }
+    void* pages[64];
+    ULONG_PTR count = std::size(pages);
+    DWORD granularity = 0;
+    if (GetWriteWatch(0, reinterpret_cast<void*>(start), size, pages, &count, &granularity) != 0) {
+        return 0;
+    }
+    return count;
+}
+
 void ForgetWrittenPages(u64 start, u64 size) {
     if (GetState().tracks_writes) {
         ResetWriteWatch(reinterpret_cast<void*>(start), size);

@@ -223,6 +223,15 @@ struct State {
     std::vector<u64> sync_pages;
     std::vector<u16> chunk_heat;                // per kSyncChunk of the memory: frames it stays hot
     std::vector<std::pair<u64, u64>> hot_runs;  // the hot parts, as offsets [start, end)
+    // The buffers the batch's compute programs write, as offsets [start, end) into the memory:
+    // copied from the card's copy back to the game's pages when the batch ends.
+    std::vector<std::pair<u64, u64>> copy_back;
+    u64 frame_copied_back = 0;                  // bytes this frame
+    u32 frame_write_conflicts = 0;              // copied-back pieces the game wrote too, this frame
+    VkBuffer written_flags = VK_NULL_HANDLE;    // one word per piece of the memory programs wrote
+    VkBuffer written_flags_read = VK_NULL_HANDLE; // where the renderer reads them from
+    const u32* written_flags_data = nullptr;
+    u64 written_pieces = 0;
     std::vector<u32> asked_chunks;              // quiet parts the programs of this batch point at
     std::vector<u32> chunk_asked;               // per part: the batch it was last put on that list in
     u32 sync_batch = 1;                         // counts the looks
@@ -634,9 +643,10 @@ bool Init(State& s) {
     // textures and samplers in set 1, and the per-draw constants.
     const VkShaderStageFlags stages = kAllStages;
     const VkShaderStageFlags texture_stages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-    // The game's memory as programs read it; the global store; the game's own pages, for writes.
-    VkDescriptorSetLayoutBinding memory_bindings[3] = {};
-    for (u32 n = 0; n < 3; ++n) {
+    // The game's memory as programs read it; the global store; the game's own pages, for
+    // writes; the flags of the pieces of the memory programs wrote.
+    VkDescriptorSetLayoutBinding memory_bindings[4] = {};
+    for (u32 n = 0; n < 4; ++n) {
         memory_bindings[n].binding = n;
         memory_bindings[n].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         memory_bindings[n].descriptorCount = 1;
@@ -660,12 +670,12 @@ bool Init(State& s) {
     texture_bindings[1].descriptorCount = Gcn::kSamplerSlots;
     texture_bindings[1].stageFlags = texture_stages;
     VkDescriptorSetLayoutCreateInfo memory_layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    memory_layout.bindingCount = 3;
+    memory_layout.bindingCount = 4;
     memory_layout.pBindings = memory_bindings;
     VkDescriptorSetLayoutCreateInfo texture_layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     texture_layout.bindingCount = 4;
     texture_layout.pBindings = texture_bindings;
-    const VkDescriptorPoolSize pool_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3},
+    const VkDescriptorPoolSize pool_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4},
                                                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
                                                 Gcn::kTextureSlots + Gcn::kIntegerTextureSlots +
                                                     Gcn::kVolumeTextureSlots},
@@ -824,7 +834,7 @@ bool EnsureMemory(State& s) {
     info.pNext = &external;
     info.size = size;
     info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkResult result = Vk::vkCreateBuffer(g.device, &info, nullptr, &buffer);
@@ -875,7 +885,7 @@ bool EnsureMemory(State& s) {
         VkBufferCreateInfo copy_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         copy_info.size = size;
         copy_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                          VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+                          VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         copy_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         VkBuffer copy = VK_NULL_HANDLE;
         VkDeviceMemory copy_block = VK_NULL_HANDLE;
@@ -912,17 +922,53 @@ bool EnsureMemory(State& s) {
                      size >> 20);
         }
     }
-    const VkDescriptorBufferInfo ranges[2] = {{s.memory, 0, VK_WHOLE_SIZE}, {s.host_memory, 0, VK_WHOLE_SIZE}};
-    VkWriteDescriptorSet writes[2] = {};
-    for (u32 n = 0; n < 2; ++n) {
+    // The flags programs set where they write the copy (gcn_spirv.h), and a place the renderer
+    // can read them from.
+    s.written_pieces = (size / 4 + Gcn::kWrittenPieceWords - 1) / Gcn::kWrittenPieceWords;
+    VkBufferCreateInfo flags_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    flags_info.size = 4ull * s.written_pieces;
+    flags_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                       VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    flags_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkDeviceMemory flags_block = VK_NULL_HANDLE;
+    void* flags_data = nullptr;
+    VkMemoryAllocateInfo flags_memory{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    bool flags_made = Vk::vkCreateBuffer(g.device, &flags_info, nullptr, &s.written_flags) == VK_SUCCESS;
+    if (flags_made) {
+        Vk::vkGetBufferMemoryRequirements(g.device, s.written_flags, &needs);
+        flags_memory.allocationSize = needs.size;
+        flags_memory.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        flags_made = flags_memory.memoryTypeIndex != ~0u &&
+                     Vk::vkAllocateMemory(g.device, &flags_memory, nullptr, &flags_block) == VK_SUCCESS &&
+                     Vk::vkBindBufferMemory(g.device, s.written_flags, flags_block, 0) == VK_SUCCESS &&
+                     CreateHostBuffer(s, flags_info.size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.written_flags_read,
+                                      &flags_data);
+    }
+    if (flags_made) {
+        s.written_flags_data = static_cast<const u32*>(flags_data);
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        Vk::vkResetCommandBuffer(s.sync, 0);
+        Vk::vkBeginCommandBuffer(s.sync, &begin);
+        Vk::vkCmdFillBuffer(s.sync, s.written_flags, 0, VK_WHOLE_SIZE, 0);
+        Vk::vkEndCommandBuffer(s.sync);
+        flags_made = SubmitAndWait(s, s.sync, nullptr);
+    }
+    if (!flags_made) {
+        return fail("the flags of written memory", VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    }
+    const VkDescriptorBufferInfo ranges[3] = {
+        {s.memory, 0, VK_WHOLE_SIZE}, {s.host_memory, 0, VK_WHOLE_SIZE}, {s.written_flags, 0, VK_WHOLE_SIZE}};
+    VkWriteDescriptorSet writes[3] = {};
+    for (u32 n = 0; n < 3; ++n) {
         writes[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[n].dstSet = s.memory_set;
-        writes[n].dstBinding = n == 0 ? 0 : 2;
+        writes[n].dstBinding = n == 0 ? 0 : n + 1;
         writes[n].descriptorCount = 1;
         writes[n].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[n].pBufferInfo = &ranges[n];
     }
-    Vk::vkUpdateDescriptorSets(g.device, 2, writes, 0, nullptr);
+    Vk::vkUpdateDescriptorSets(g.device, 3, writes, 0, nullptr);
     return true;
 }
 
@@ -1120,11 +1166,71 @@ void Flush(State& s, u32 reason = 0) {
         return;
     }
     EndScope(s);
+    // What the batch's compute programs wrote into the card's copy of the game's memory has to
+    // reach the game's pages. The programs flag the pieces they write; the flags of the buffers
+    // they write through are read back with the batch, and the flagged pieces are copied after it.
+    const u64 piece_bytes = 4ull * Gcn::kWrittenPieceWords;
+    std::vector<VkBufferCopy> flag_ranges; // parts of the flags buffer, in bytes
+    if (!s.copy_back.empty()) {
+        std::sort(s.copy_back.begin(), s.copy_back.end());
+        for (const auto& [start, end] : s.copy_back) {
+            const u64 first = 4 * (start / piece_bytes), after = 4 * ((end + piece_bytes - 1) / piece_bytes);
+            if (!flag_ranges.empty() && first <= flag_ranges.back().srcOffset + flag_ranges.back().size) {
+                const u64 reach = flag_ranges.back().srcOffset + flag_ranges.back().size;
+                flag_ranges.back().size += after > reach ? after - reach : 0;
+            } else {
+                flag_ranges.push_back(VkBufferCopy{first, first, after - first});
+            }
+        }
+        Vk::vkCmdCopyBuffer(s.commands, s.written_flags, s.written_flags_read,
+                            static_cast<u32>(flag_ranges.size()), flag_ranges.data());
+        s.copy_back.clear();
+    }
     MarkTime(s, false, true);
     Vk::vkEndCommandBuffer(s.commands);
     s.recording = false;
     ++s.flush_reasons[reason & 7];
     const bool sent = SubmitAndWait(s, s.commands, nullptr, SyncMemory(s) ? s.sync : VK_NULL_HANDLE);
+    if (sent && !flag_ranges.empty()) {
+        std::vector<VkBufferCopy> back;
+        for (const VkBufferCopy& range : flag_ranges) {
+            for (u64 piece = range.srcOffset / 4; piece < (range.srcOffset + range.size) / 4; ++piece) {
+                if (s.written_flags_data[piece] == 0) {
+                    continue;
+                }
+                const u64 start = piece * piece_bytes;
+                const u64 bytes = start + piece_bytes <= s.memory_size ? piece_bytes : s.memory_size - start;
+                if (AddrSpace::CountWrittenPages(s.memory_base + start, bytes) != 0) {
+                    ++s.frame_write_conflicts; // the copy wipes what the game wrote there since the last look
+                    static bool warned = false;
+                    if (!warned) {
+                        warned = true;
+                        LOG_WARN(kLog, "a compute program and the game both wrote the 16 KiB of memory at %#llx "
+                                       "between two looks: the game's writes there are lost (not handled yet)",
+                                 s.memory_base + start);
+                    }
+                }
+                if (!back.empty() && back.back().srcOffset + back.back().size == start) {
+                    back.back().size += bytes;
+                } else {
+                    back.push_back(VkBufferCopy{start, start, bytes});
+                }
+                s.frame_copied_back += bytes;
+            }
+        }
+        if (!back.empty()) {
+            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            Vk::vkResetCommandBuffer(s.side, 0);
+            Vk::vkBeginCommandBuffer(s.side, &begin);
+            Vk::vkCmdCopyBuffer(s.side, s.memory, s.host_memory, static_cast<u32>(back.size()), back.data());
+            for (const VkBufferCopy& range : flag_ranges) {
+                Vk::vkCmdFillBuffer(s.side, s.written_flags, range.srcOffset, range.size, 0);
+            }
+            Vk::vkEndCommandBuffer(s.side);
+            SubmitAndWait(s, s.side, nullptr);
+        }
+    }
     if (sent && s.time_marks.size() >= 2) {
         std::vector<u64> ticks(s.time_marks.size());
         if (Vk::vkGetQueryPoolResults(s.g->device, s.time_pool, 0, static_cast<u32>(ticks.size()),
@@ -2944,7 +3050,8 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
     const u32* user_data = &sh[0x240];
     std::vector<Gcn::TextureWords> textures;
     std::vector<Gcn::SamplerWords> samplers;
-    if (!Gcn::ReadResources(program.info.resources, user_data, &textures, &samplers)) {
+    std::vector<std::array<u32, 4>> written_buffers;
+    if (!Gcn::ReadResources(program.info.resources, user_data, &textures, &samplers, &written_buffers)) {
         leave("a descriptor pointer leads nowhere");
         return;
     }
@@ -3049,10 +3156,12 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
             variant.stored = translation.stored;
             s.compute_translated += variant.ok ? 1 : 0;
             LOG_INFO(kLog, "compute program %#llx: %u instructions, %u block(s), %zu words of SPIR-V, "
-                           "groups of %ux%ux%u, %zu texture(s), %zu written, %s",
+                           "groups of %ux%ux%u, %zu texture(s), %zu written, %zu buffer(s) written%s, %s",
                      address, translation.instructions, translation.blocks, translation.spirv.size(),
                      setup.threads[0], setup.threads[1], setup.threads[2], textures.size(),
-                     translation.stored.size(), variant.ok ? "ready" : "refused by the card");
+                     translation.stored.size(), program.info.resources.written_buffers.size(),
+                     program.info.resources.written_unknown ? " and one whose place is not known (slow writes)" : "",
+                     variant.ok ? "ready" : "refused by the card");
         }
     }
     const ComputeVariant& variant = found->second;
@@ -3103,6 +3212,20 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
     EndScope(s);
     MarkTime(s, true);
     ++s.pass_work[{s.pass_number, true}];
+    if (s.memory != s.host_memory && !program.info.resources.written_unknown) {
+        for (const std::array<u32, 4>& w : written_buffers) { // the buffers it writes: back to the game afterwards
+            const u64 base = w[0] | (static_cast<u64>(w[1] & 0xFF) << 32);
+            const u32 stride = (w[1] >> 16) & 0x3FFF;
+            const u64 bytes = stride != 0 ? static_cast<u64>(stride) * w[2] : w[2];
+            if (base < s.memory_base || base >= s.memory_base + s.memory_size || bytes == 0) {
+                continue;
+            }
+            const u64 start = (base - s.memory_base) & ~3ull;
+            u64 end = (base - s.memory_base + bytes + 3) & ~3ull;
+            end = end > s.memory_size ? s.memory_size : end;
+            s.copy_back.push_back({start, end});
+        }
+    }
     if (s.written_stand_in.layout != VK_IMAGE_LAYOUT_GENERAL) {
         MoveTo(s.commands, s.written_stand_in, VK_IMAGE_LAYOUT_GENERAL, false);
     }
@@ -3469,6 +3592,9 @@ void OnFlip() {
                                                    static_cast<double>(frequency.QuadPart)
                                              : 0.0,
                  s.frame_submits, s.frame_submit_ms, s.frame_synced_pages, 4 * s.frame_synced_pages);
+        LOG_INFO(kLog, "frame %llu: %llu KiB written by compute programs copied back to the game's pages; "
+                       "%u pieces the game had written too",
+                 s.frame, s.frame_copied_back >> 10, s.frame_write_conflicts);
         u64 hot_bytes = 0;
         for (const auto& [start, end] : s.hot_runs) {
             hot_bytes += end - start;
@@ -3510,8 +3636,8 @@ void OnFlip() {
         s.pace_sync_ms += s.frame_sync_ms;
         if (ms > 400.0) {
             LOG_INFO(kLog, "frame %llu was slow: %.0f ms (%u batches, %.1f ms waiting for the card, %.1f ms "
-                           "finding written pages)",
-                     s.frame, ms, s.frame_submits, s.frame_submit_ms, s.frame_sync_ms);
+                           "finding written pages, %u conflicts)",
+                     s.frame, ms, s.frame_submits, s.frame_submit_ms, s.frame_sync_ms, s.frame_write_conflicts);
         }
         if (s.pace_frames == 50) {
             LOG_INFO(kLog, "pace: the last 50 frames took %.1f ms each on average (slowest %.0f ms): %.1f ms "
@@ -3529,6 +3655,8 @@ void OnFlip() {
     s.pass_work.clear();
     s.frame_card_ms = 0;
     s.frame_synced_pages = 0;
+    s.frame_copied_back = 0;
+    s.frame_write_conflicts = 0;
     s.frame_sync_ms = 0;
     std::memset(s.flush_reasons, 0, sizeof(s.flush_reasons));
     if (s.first_scene_frame == 0 && s.frame_draws + s.frame_waiting != 0) {

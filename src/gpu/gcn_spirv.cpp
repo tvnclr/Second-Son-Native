@@ -366,8 +366,13 @@ void FindResources(Program* out) {
             case Format::Mubuf:
             case Format::Mtbuf: {
                 const u32 op = in.format == Format::Mtbuf ? (in.w0 >> 16) & 7 : (in.w0 >> 18) & 0x7F;
-                if ((op >= 4 && op <= 7) || op >= Mubuf::kBufferStoreByte) {
+                if ((op >= 4 && op <= 7) || (in.format == Format::Mubuf && op >= Mubuf::kBufferStoreByte)) {
                     out->writes_memory = true;
+                    ProgramResources::Ref ref;
+                    if (!run(((in.w1 >> 16) & 0x1F) * 4, 4, &ref) ||
+                        index_of(out->resources.written_buffers, ref, 64) < 0) {
+                        out->resources.written_unknown = true;
+                    }
                 }
                 break;
             }
@@ -438,7 +443,8 @@ void FindResources(Program* out) {
     }
     // Only the loads that lead to a descriptor are kept. A load's parent always comes before it.
     std::vector<bool> needed(loads.size(), false);
-    for (const auto* list : {&out->resources.textures, &out->resources.samplers}) {
+    for (const auto* list :
+         {&out->resources.textures, &out->resources.samplers, &out->resources.written_buffers}) {
         for (const ProgramResources::Ref& ref : *list) {
             if (ref.load >= 0) {
                 needed[ref.load] = true;
@@ -461,7 +467,7 @@ void FindResources(Program* out) {
             out->resources.loads.push_back(load);
         }
     }
-    for (auto* list : {&out->resources.textures, &out->resources.samplers}) {
+    for (auto* list : {&out->resources.textures, &out->resources.samplers, &out->resources.written_buffers}) {
         for (ProgramResources::Ref& ref : *list) {
             if (ref.load >= 0) {
                 ref.load = renumbered[ref.load];
@@ -823,8 +829,25 @@ private:
         return m.Op(spv::OpAccessChain, memory_word_pointer_, {memory_, Cu(0), clamped});
     }
     Id Memory(Id index) { return m.Load(t_uint_, MemoryPointer(index)); }
-    // The same word in the game's own pages (set 0, binding 2). Programs read the card's copy of
-    // the memory (binding 0); what they write goes to both, so the game sees it too.
+    // The same word in the game's own pages (set 0, binding 2). Programs read and write the
+    // card's copy of the memory (binding 0). For the game to see what they wrote, the renderer
+    // copies the buffers a program writes back to the game's pages after it ran; only a program
+    // that writes through a descriptor whose place the analysis could not follow
+    // (ProgramResources::written_unknown) writes every word to the game's pages itself, which is
+    // slow: each such write crosses the bus.
+    // Notes that the word with this index of the card's copy of the memory was written: one flag
+    // word per kWrittenPieceWords words (set 0, binding 3). The renderer copies the flagged
+    // pieces back to the game's pages.
+    void FlagWritten(Id index) {
+        if (written_flags_ == 0) {
+            written_flags_ = m.Global(memory_type_, spv::StorageClassStorageBuffer);
+            m.Decorate(written_flags_, spv::DecorationDescriptorSet, {0});
+            m.Decorate(written_flags_, spv::DecorationBinding, {3});
+        }
+        const Id clamped = m.Ext(GLSLstd450UMin, t_uint_, {index, Constant(2)});
+        const Id piece = Shr(clamped, Cu(std::countr_zero(kWrittenPieceWords)));
+        m.Store(m.Op(spv::OpAccessChain, memory_word_pointer_, {written_flags_, Cu(0), piece}), Cu(1));
+    }
     Id HostPointer(Id index) {
         if (host_memory_ == 0) {
             host_memory_ = m.Global(memory_type_, spv::StorageClassStorageBuffer);
@@ -2604,7 +2627,15 @@ private:
             WhenActive([&] {
                 for (u32 i = 0; i < words; ++i) {
                     m.Store(MemoryPointer(Add(index, Cu(i))), values[i]);
-                    m.Store(HostPointer(Add(index, Cu(i))), values[i]);
+                    if (p_.resources.written_unknown) {
+                        m.Store(HostPointer(Add(index, Cu(i))), values[i]);
+                    }
+                }
+                if (!p_.resources.written_unknown) {
+                    FlagWritten(index);
+                    if (words > 1) {
+                        FlagWritten(Add(index, Cu(words - 1))); // the words may straddle two pieces
+                    }
                 }
             });
             return true;
@@ -2618,7 +2649,11 @@ private:
                 const Id old = m.Load(t_uint_, pointer);
                 const Id merged = Or(And(old, Not(field)), And(Shl(value, shift), field));
                 m.Store(pointer, merged);
-                m.Store(HostPointer(index), merged);
+                if (p_.resources.written_unknown) {
+                    m.Store(HostPointer(index), merged);
+                } else {
+                    FlagWritten(index);
+                }
             });
             return true;
         }
@@ -2640,7 +2675,11 @@ private:
         const Id before = m.Local(t_uint_, Cu(0));
         WhenActive([&] {
             m.Store(before, Atomic(atomic, MemoryPointer(index), value));
-            Atomic(atomic, HostPointer(index), value); // the same step on the game's own pages
+            if (p_.resources.written_unknown) {
+                Atomic(atomic, HostPointer(index), value); // the same step on the game's own pages
+            } else {
+                FlagWritten(index);
+            }
         });
         if (((in.w0 >> 14) & 1) != 0) { // the instruction asks for the value that was there
             SetV(vdata, m.Load(t_uint_, before));
@@ -3036,7 +3075,7 @@ private:
     Id input_[32] = {}, target_[8][4] = {}, discarded_ = 0, depth_ = 0;
     u32 targets_ = 0;
     Id memory_ = 0, memory_word_pointer_ = 0, constants_ = 0, constant_pointer_ = 0;
-    Id memory_type_ = 0, host_memory_ = 0;
+    Id memory_type_ = 0, host_memory_ = 0, written_flags_ = 0;
     Id global_store_ = 0;
     std::map<u32, Id> lane_slots_; // (vector register << 8 | lane) -> the variable standing for it
     Id position_out_ = 0, read_word_ = 0, load_element_ = 0, mul_extended_type_ = 0;
@@ -3089,7 +3128,8 @@ ProgramInfo AnalyzeProgram(u64 program) {
 }
 
 bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
-                        std::vector<TextureWords>* textures, std::vector<SamplerWords>* samplers) {
+                        std::vector<TextureWords>* textures, std::vector<SamplerWords>* samplers,
+                        std::vector<std::array<u32, 4>>* written) {
     std::vector<std::vector<u32>> loaded(resources.loads.size());
     // The words a reference starts in, when `count` of them are there.
     const auto words = [&](s16 load, u16 word, u32 count) -> const u32* {
@@ -3127,6 +3167,16 @@ bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
             return false;
         }
         std::memcpy(samplers->emplace_back().w, source, sizeof(SamplerWords));
+    }
+    if (written != nullptr) {
+        written->clear();
+        for (const ProgramResources::Ref& ref : resources.written_buffers) {
+            const u32* source = words(ref.load, ref.word, 4);
+            if (source == nullptr) {
+                return false;
+            }
+            std::memcpy(written->emplace_back().data(), source, 16);
+        }
     }
     return true;
 }

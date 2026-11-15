@@ -29,12 +29,17 @@ inline constexpr u32 kVolumeTextureSlots = 16;  // three-dimensional textures
 inline constexpr u32 kMaxProgramTextures = 32;
 inline constexpr u32 kMaxProgramSamplers = 16;
 inline constexpr u32 kGlobalStoreWords = 16384; // the GPU's global store, in 32-bit words
+inline constexpr u32 kWrittenPieceWords = 4096; // words of memory one "written" flag stands for (16 KiB)
 
 // What a translated program expects around it; the renderer provides it.
 //   descriptor set 0, binding 0   the memory array (a storage buffer)
 //   descriptor set 0, binding 1   the GPU's global store: uint words[kGlobalStoreWords]
-//   descriptor set 0, binding 2   the memory array again, as the game's own pages: binding 0 may
-//                                 be a copy inside the card, so a program writes every word to both
+//   descriptor set 0, binding 2   the memory array again, as the game's own pages (binding 0 may
+//                                 be a copy inside the card): written by the programs whose
+//                                 written buffers could not all be found from their code
+//   descriptor set 0, binding 3   "written" flags, one word per kWrittenPieceWords words of the
+//                                 memory: the other programs set them where they write, and the
+//                                 renderer copies those pieces back to the game's pages
 //   descriptor set 1, binding 0   texture2DArray textures[kTextureSlots]
 //   descriptor set 1, binding 1   sampler samplers[kSamplerSlots]
 //   descriptor set 1, binding 2   utexture2DArray integer_textures[kIntegerTextureSlots]
@@ -95,6 +100,10 @@ struct ProgramResources {
     std::vector<Load> loads;
     std::vector<Ref> textures;
     std::vector<Ref> samplers;
+    // The buffer descriptors (4 words each) the program writes the game's memory through, and
+    // whether it also writes through one whose place could not be followed.
+    std::vector<Ref> written_buffers;
+    bool written_unknown = false;
 };
 
 // What a program does with one of its textures (bits of ImageUse::how).
@@ -130,8 +139,10 @@ struct SamplerWords {
 };
 // The descriptors a program would load right now, in the order of `resources`. False when a
 // pointer leads outside mapped memory.
+// `written`, when given, receives the buffer descriptors of ProgramResources::written_buffers.
 bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
-                        std::vector<TextureWords>* textures, std::vector<SamplerWords>* samplers);
+                        std::vector<TextureWords>* textures, std::vector<SamplerWords>* samplers,
+                        std::vector<std::array<u32, 4>>* written = nullptr);
 
 // The GPU state a pixel program's translation depends on.
 struct PixelSetup {

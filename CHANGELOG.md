@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 4: velocidade, segunda rodada (escritas das simulações)
+- **Causa.** As simulações do começo do quadro são centenas de tarefas de computação pequenas (600 a 860 por quadro, quase todas de um grupo só). Cada palavra que elas gravavam ia também, uma a uma, pras páginas do jogo, pelo barramento. Num teste sem essas escritas o bloco caiu de 26 ms pra 1 ms.
+- **Mudança.** Os programas de computação agora gravam só na cópia da memória que fica na placa e marcam, numa tabela também na placa, cada pedaço de 16 KiB em que escreveram. No fim do lote o porte lê as marcas dos buffers que esses programas gravam (o tradutor descobre quais são seguindo de onde vêm os descritores) e copia de volta pras páginas do jogo só os pedaços marcados, de uma vez. Um programa que grava por um descritor que o tradutor não consegue seguir continua gravando palavra por palavra nos dois lugares (6 de 115 programas no cais).
+- **Limite conhecido.** Se o jogo e um programa de computação escreverem no mesmo pedaço de 16 KiB entre duas conferências, a cópia de volta apaga o que o jogo escreveu ali. O porte detecta e avisa no log; no cais não aconteceu nenhuma vez.
+- **Resultado.** O quadro no cais caiu de 84 ms pra cerca de 61 ms (de 12 pra 16 quadros por segundo). O trabalho da placa caiu de 53 ms pra 29 ms: simulações de 26 ms pra 2,3 ms; a cópia de volta ficou em uns 8 MB por quadro. Sobram a iluminação por computação (8,7 ms numa tarefa só) e os materiais (8,5 ms); fora da placa, 7,5 ms descobrindo páginas escritas e uns 20 ms do jogo e da preparação dos comandos.
+- **Conferido:** 958 de 958 shaders de vértice batem com o interpretador (5 sem comparação); 2.075 shaders traduzidos passam no verificador oficial; zero mensagens da camada de validação do Vulkan; a imagem do cais continua igual à da referência, com as gaivotas (que são simuladas) voando.
+
 ### 15/11/2026 — Marco 4: velocidade, primeira rodada (a placa lê uma cópia da memória do jogo)
 - **Medição.** `--gpu_times=1` lê o relógio da placa de vídeo no começo e no fim de cada lote de comandos e a cada troca de etapa, e registra no log quanto a placa trabalhou em cada etapa, mais uma linha de ritmo a cada 50 quadros. Resultado no cais: dos 76 ms de espera, 63 ms eram trabalho real da placa.
 - **Causa principal.** A placa lia a memória do jogo direto das páginas do PC, pelo barramento. Cada vértice e cada constante lida por um shader fazia esse caminho. Num teste, com os mesmos dados dentro da memória da própria placa, as etapas que só desenham geometria ficaram de 5 a 12 vezes mais rápidas.
