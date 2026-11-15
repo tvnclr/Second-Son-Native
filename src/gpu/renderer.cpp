@@ -266,6 +266,7 @@ struct State {
     std::array<Target*, kMaxTargets> pass_colours{};
     std::unique_ptr<Target> snapshot; // a picture as a pass left it, for showing
     u64 snapshot_frame = 0;
+    u32 next_timed_save = 0; // gpu_save_every: the second from which the next picture is saved
     // gpu_trace: what became of the pass's draws.
     std::string trace_pass;
     u32 trace_counts[8] = {};
@@ -2371,7 +2372,8 @@ void Dispatch(State& s, u32 groups_x, u32 groups_y, u32 groups_z) {
     }
 }
 
-void SavePicture(State& s, const wchar_t* suffix = L"") {
+// Writes what was read back as local\captures\gpu-<name>.png.
+void SavePicture(State& s, const std::wstring& name) {
     std::vector<u32> pixels(static_cast<size_t>(kWidth) * kHeight);
     for (size_t i = 0; i < pixels.size(); ++i) {
         const u8* p = s.readback_data + 4 * i;
@@ -2380,10 +2382,8 @@ void SavePicture(State& s, const wchar_t* suffix = L"") {
     const std::wstring folder = Config::Get().root_dir + L"\\local\\captures";
     std::error_code ignored;
     std::filesystem::create_directories(folder, ignored);
-    wchar_t name[64];
-    std::swprintf(name, std::size(name), L"\\gpu-%llu%ls.png", s.frame, suffix);
-    if (Png::Write(folder + name, pixels.data(), kWidth, kHeight)) {
-        LOG_INFO(kLog, "frame %llu saved as local\\captures\\gpu-%llu%ls.png", s.frame, s.frame, suffix);
+    if (Png::Write(folder + L"\\gpu-" + name + L".png", pixels.data(), kWidth, kHeight)) {
+        LOG_INFO(kLog, "frame %llu saved as local\\captures\\gpu-%ls.png", s.frame, name.c_str());
     } else {
         LOG_WARN(kLog, "the picture could not be saved");
     }
@@ -2404,7 +2404,14 @@ void Present(State& s) {
     if (s.broken) {
         return;
     }
-    const bool save = Config::Get().gpu_save != 0 && s.frame == Config::Get().gpu_save;
+    const bool by_number = Config::Get().gpu_save != 0 && s.frame == Config::Get().gpu_save;
+    // gpu_save_every: the first frame shown in each stretch of that many seconds.
+    const u32 seconds = static_cast<u32>(Log::Milliseconds() / 1000);
+    const bool by_time = Config::Get().gpu_save_every != 0 && seconds >= s.next_timed_save;
+    if (by_time) {
+        s.next_timed_save = seconds - seconds % Config::Get().gpu_save_every + Config::Get().gpu_save_every;
+    }
+    const bool save = by_number || by_time;
     if (save && s.readback == VK_NULL_HANDLE) {
         void* data = nullptr;
         if (CreateHostBuffer(s, 4ull * kWidth * kHeight, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.readback,
@@ -2461,10 +2468,15 @@ void Present(State& s) {
     if (show) {
         Host::Presenter::PresentTarget(window);
     }
-    if (save && s.readback != VK_NULL_HANDLE) {
-        SavePicture(s);
+    if (by_number && s.readback != VK_NULL_HANDLE) {
+        SavePicture(s, std::to_wstring(s.frame));
     }
-    if (save && s.readback != VK_NULL_HANDLE && Config::Get().gpu_save_all) {
+    if (by_time && s.readback != VK_NULL_HANDLE) {
+        wchar_t name[32];
+        std::swprintf(name, std::size(name), L"t%03u", seconds);
+        SavePicture(s, name);
+    }
+    if (by_number && s.readback != VK_NULL_HANDLE && Config::Get().gpu_save_all) {
         // Every colour picture of some size this frame drew into, as it is at the frame's end.
         for (Target& target : s.targets) {
             if (target.depth || target.width < 240 || target.written_in_frame != s.frame) {
@@ -2487,10 +2499,10 @@ void Present(State& s) {
             if (!SubmitAndWait(s, s.side, nullptr)) {
                 return;
             }
-            wchar_t suffix[64];
-            std::swprintf(suffix, std::size(suffix), L"-%llx-%ux%u-f%d", target.address, target.width,
+            wchar_t name[96];
+            std::swprintf(name, std::size(name), L"%llu-%llx-%ux%u-f%d", s.frame, target.address, target.width,
                           target.height, static_cast<int>(target.format));
-            SavePicture(s, suffix);
+            SavePicture(s, name);
         }
     }
 }

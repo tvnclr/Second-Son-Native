@@ -102,16 +102,20 @@ bool Enabled(Level level) {
     return static_cast<u8>(level) >= g_min_level.load(std::memory_order_relaxed);
 }
 
+u64 Milliseconds() {
+    State& state = GetState();
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return static_cast<u64>(now.QuadPart - state.start.QuadPart) * 1000ull /
+           static_cast<u64>(state.frequency.QuadPart);
+}
+
 void Write(Level level, const char* channel, const char* fmt, ...) {
     if (!Enabled(level)) {
         return;
     }
     State& state = GetState();
-
-    LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
-    const u64 ms = static_cast<u64>(now.QuadPart - state.start.QuadPart) * 1000ull /
-                   static_cast<u64>(state.frequency.QuadPart);
+    const u64 ms = Milliseconds();
 
     // Short lines (nearly all of them) are formatted on the stack; a long one gets a heap buffer.
     char stack_buffer[1024];
