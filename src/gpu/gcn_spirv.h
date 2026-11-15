@@ -75,7 +75,14 @@ struct Translation {
     // Compute: the textures the program writes (indices into ProgramResources::textures); the
     // n-th one is written through element n of the `written` array.
     std::vector<u8> stored;
+    // How the program's flow was laid out when it has more than one block: empty for structured
+    // (or guarded) code, else why it fell back to one switch in a loop (SetStructuredFlow).
+    std::string flow_fallback;
 };
+
+// Programs with loops: structured SPIR-V loops (true, the default) or one switch in a loop that
+// picks the next block (false: the older form, kept to compare against). For all later translations.
+void SetStructuredFlow(bool structured);
 
 // A vertex program. Outputs: the position (built-in) and one vec4 per parameter written.
 // `capture_position` also marks the position for capture into buffer 0 (16 bytes a vertex),

@@ -45,7 +45,9 @@ constexpr u32 kExec = 126;
 constexpr u32 kExportPosition0 = 12;
 constexpr u32 kExportParameter0 = 32;
 constexpr size_t kMaxInstructions = 16384;
-constexpr u32 kMostTurns = 8192; // blocks a program with a loop may run through
+constexpr u32 kMostTurns = 8192; // blocks a program with a loop may run through (EmitDispatch)
+constexpr u32 kMostLoopTurns = 65536; // turns all loops of a program may make together (EmitStructured)
+bool g_structured_flow = true;        // SetStructuredFlow
 
 enum class Format : u8 {
     Unknown, Sopp, Sopc, Sop1, Sopk, Sop2, Smrd, Vop3, Mubuf, Mtbuf, Exp, Mimg, Vintrp, Vop1, Vopc, Vop2,
@@ -714,7 +716,7 @@ public:
         }
         if (p_.blocks.size() == 1) {
             EmitBlock(p_.blocks[0]);
-        } else if (!EmitGuarded()) {
+        } else if (g_structured_flow ? !EmitStructured() : !EmitGuarded()) {
             EmitDispatch();
         }
         BeginBlockValues();
@@ -758,6 +760,7 @@ public:
         out->targets = targets_;
         out->reads_textures = reads_textures_;
         out->stored = stored_;
+        out->flow_fallback = flow_note_;
         return true;
     }
 
@@ -2799,6 +2802,389 @@ private:
         }
     }
 
+    // ---- structured flow ------------------------------------------------------------------------
+    // Every loop of the game's programs is a natural loop: one header that dominates it, one back
+    // edge. Each loop becomes one SPIR-V loop (OpLoopMerge, a one-block continue construct) that
+    // runs its body once per turn; inside a body, and at the top, the blocks and inner loops come
+    // in an order where each follows the ones that lead to it, each inside `if (reached)`, as
+    // EmitGuarded does. An edge stores "reached" for its target, or "again" for the loop when it
+    // goes back to the header; an edge out of a loop just marks its target, and the loop ends
+    // when "again" is not set. Every thread thus runs the same sequence of blocks as with
+    // EmitDispatch, but the driver sees where values are alive and where the threads meet again.
+    struct LoopShape {
+        size_t header = 0, latch = 0;
+        s32 parent = -1;
+        std::vector<bool> inside;  // per block
+        std::vector<size_t> order; // nodes of the body but the header; n >= block count: loop n - count
+    };
+    struct FlowShape {
+        std::vector<std::vector<size_t>> successors;
+        std::vector<LoopShape> loops;
+        std::vector<s32> innermost; // per block: its innermost loop, -1 at the top
+        std::vector<s32> header_of; // per block: the loop it is the header of, -1
+        std::vector<size_t> top;    // nodes of the top level
+        std::vector<bool> reachable;
+    };
+
+    bool ShapeFlow(FlowShape* shape, std::string* why) {
+        const size_t count = p_.blocks.size();
+        std::map<u64, size_t> index_of;
+        for (size_t i = 0; i < count; ++i) {
+            index_of[p_.blocks[i].address] = i;
+        }
+        shape->successors.assign(count, {});
+        for (size_t i = 0; i < count; ++i) {
+            const Block& block = p_.blocks[i];
+            const u64 targets[2] = {block.target, block.otherwise};
+            const u32 used = block.end == Block::End::Stop ? 0 : block.end == Block::End::Jump ? 1 : 2;
+            for (u32 k = 0; k < used; ++k) {
+                const auto found = index_of.find(targets[k]);
+                if (found == index_of.end()) {
+                    *why = "a branch leaves the program";
+                    return false;
+                }
+                shape->successors[i].push_back(found->second);
+            }
+        }
+        // Depth-first from the entry: postorder numbers, and the edges that go back to a block
+        // still on the way (retreating edges).
+        std::vector<u32> post(count, ~0u), state(count, 0); // state: 0 new, 1 on the way, 2 done
+        std::vector<std::pair<size_t, size_t>> retreating;
+        std::vector<size_t> postorder;
+        {
+            std::vector<std::pair<size_t, size_t>> stack = {{p_.entry, 0}};
+            state[p_.entry] = 1;
+            while (!stack.empty()) {
+                const size_t b = stack.back().first;
+                const size_t next = stack.back().second;
+                if (next < shape->successors[b].size()) {
+                    stack.back().second += 1;
+                    const size_t t = shape->successors[b][next];
+                    if (state[t] == 0) {
+                        state[t] = 1;
+                        stack.push_back({t, 0});
+                    } else if (state[t] == 1) {
+                        retreating.push_back({b, t});
+                    }
+                } else {
+                    state[b] = 2;
+                    post[b] = static_cast<u32>(postorder.size());
+                    postorder.push_back(b);
+                    stack.pop_back();
+                }
+            }
+        }
+        shape->reachable.assign(count, false);
+        for (const size_t b : postorder) {
+            shape->reachable[b] = true;
+        }
+        // Dominators (Cooper, Harvey and Kennedy's iteration in reverse postorder).
+        std::vector<std::vector<size_t>> predecessors(count);
+        for (size_t i = 0; i < count; ++i) {
+            if (shape->reachable[i]) {
+                for (const size_t t : shape->successors[i]) {
+                    predecessors[t].push_back(i);
+                }
+            }
+        }
+        std::vector<size_t> idom(count, count);
+        idom[p_.entry] = p_.entry;
+        const auto intersect = [&](size_t a, size_t b) {
+            while (a != b) {
+                while (post[a] < post[b]) {
+                    a = idom[a];
+                }
+                while (post[b] < post[a]) {
+                    b = idom[b];
+                }
+            }
+            return a;
+        };
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (size_t k = postorder.size(); k-- > 0;) {
+                const size_t b = postorder[k];
+                if (b == p_.entry) {
+                    continue;
+                }
+                size_t dom = count;
+                for (const size_t p : predecessors[b]) {
+                    if (idom[p] != count) {
+                        dom = dom == count ? p : intersect(p, dom);
+                    }
+                }
+                if (dom != idom[b]) {
+                    idom[b] = dom;
+                    changed = true;
+                }
+            }
+        }
+        const auto dominates = [&](size_t a, size_t b) {
+            for (;;) {
+                if (a == b) {
+                    return true;
+                }
+                if (b == p_.entry) {
+                    return false;
+                }
+                b = idom[b];
+            }
+        };
+        // Loops: every retreating edge has to go to a block that dominates where it comes from
+        // (a back edge), one per header, and no loop may start at the entry.
+        shape->header_of.assign(count, -1);
+        for (const auto& [latch, header] : retreating) {
+            if (!dominates(header, latch)) {
+                *why = "a loop with two ways in";
+                return false;
+            }
+            if (header == p_.entry) {
+                *why = "a loop at the program's start";
+                return false;
+            }
+            if (shape->header_of[header] >= 0) {
+                *why = "a loop with two ways back";
+                return false;
+            }
+            LoopShape loop;
+            loop.header = header;
+            loop.latch = latch;
+            loop.inside.assign(count, false);
+            loop.inside[header] = true;
+            std::vector<size_t> work = {latch};
+            while (!work.empty()) {
+                const size_t b = work.back();
+                work.pop_back();
+                if (loop.inside[b]) {
+                    continue;
+                }
+                loop.inside[b] = true;
+                for (const size_t p : predecessors[b]) {
+                    work.push_back(p);
+                }
+            }
+            shape->header_of[header] = static_cast<s32>(shape->loops.size());
+            shape->loops.push_back(std::move(loop));
+        }
+        const size_t loops = shape->loops.size();
+        std::vector<size_t> sizes(loops, 0);
+        for (size_t l = 0; l < loops; ++l) {
+            for (const bool in : shape->loops[l].inside) {
+                sizes[l] += in ? 1 : 0;
+            }
+        }
+        // Each block's innermost loop, and each loop's parent: the smallest other loop that holds
+        // its header (natural loops are nested or apart).
+        shape->innermost.assign(count, -1);
+        for (size_t b = 0; b < count; ++b) {
+            for (size_t l = 0; l < loops; ++l) {
+                const s32 now = shape->innermost[b];
+                if (shape->loops[l].inside[b] && (now < 0 || sizes[l] < sizes[static_cast<size_t>(now)])) {
+                    shape->innermost[b] = static_cast<s32>(l);
+                }
+            }
+        }
+        for (size_t l = 0; l < loops; ++l) {
+            LoopShape& loop = shape->loops[l];
+            for (size_t o = 0; o < loops; ++o) {
+                if (o != l && shape->loops[o].inside[loop.header] && sizes[o] > sizes[l] &&
+                    (loop.parent < 0 || sizes[o] < sizes[static_cast<size_t>(loop.parent)])) {
+                    loop.parent = static_cast<s32>(o);
+                }
+            }
+        }
+        // The node a block stands for at the level `region` (-1: the top): the block itself, or
+        // the loop of that level that holds it; `outside` when the level does not hold it.
+        const size_t outside = count + loops;
+        const auto node_of = [&](size_t b, s32 region) -> size_t {
+            s32 l = shape->innermost[b];
+            if (l == region) {
+                return b;
+            }
+            while (l >= 0 && shape->loops[static_cast<size_t>(l)].parent != region) {
+                l = shape->loops[static_cast<size_t>(l)].parent;
+            }
+            return l < 0 ? outside : count + static_cast<size_t>(l);
+        };
+        const auto address_of = [&](size_t node) {
+            return p_.blocks[node < count ? node : shape->loops[node - count].header].address;
+        };
+        // The nodes of one level, in an order where each comes after those that lead to it (the
+        // lowest address first when there is a choice, which keeps the program's order).
+        const auto arrange = [&](s32 region, std::vector<size_t>* out) {
+            const size_t own_header = region >= 0 ? shape->loops[static_cast<size_t>(region)].header : count;
+            std::vector<size_t> nodes;
+            for (size_t b = 0; b < count; ++b) {
+                const size_t node = shape->reachable[b] && b != own_header ? node_of(b, region) : outside;
+                if (node != outside && std::find(nodes.begin(), nodes.end(), node) == nodes.end()) {
+                    nodes.push_back(node);
+                }
+            }
+            std::map<size_t, u32> arrivals;
+            std::map<size_t, std::vector<size_t>> after;
+            for (const size_t node : nodes) {
+                arrivals[node] = 0;
+            }
+            for (size_t b = 0; b < count; ++b) {
+                if (!shape->reachable[b] || b == own_header) {
+                    continue;
+                }
+                const size_t from = node_of(b, region);
+                if (arrivals.find(from) == arrivals.end()) {
+                    continue;
+                }
+                for (const size_t t : shape->successors[b]) {
+                    const size_t to = t == own_header ? outside : node_of(t, region);
+                    if (to == from || arrivals.find(to) == arrivals.end()) {
+                        continue; // inside one inner loop, back to this level's header, or out of it
+                    }
+                    after[from].push_back(to);
+                    ++arrivals[to];
+                }
+            }
+            std::vector<bool> placed(outside + 1, false);
+            while (out->size() < nodes.size()) {
+                size_t pick = outside;
+                for (const size_t node : nodes) {
+                    if (!placed[node] && arrivals[node] == 0 &&
+                        (pick == outside || address_of(node) < address_of(pick))) {
+                        pick = node;
+                    }
+                }
+                if (pick == outside) {
+                    return false;
+                }
+                placed[pick] = true;
+                out->push_back(pick);
+                for (const size_t next : after[pick]) {
+                    --arrivals[next];
+                }
+            }
+            return true;
+        };
+        if (!arrange(-1, &shape->top)) {
+            *why = "no order for the top level";
+            return false;
+        }
+        for (size_t l = 0; l < loops; ++l) {
+            if (!arrange(static_cast<s32>(l), &shape->loops[l].order)) {
+                *why = "no order for a loop's body";
+                return false;
+            }
+        }
+        if (shape->top.empty() || shape->top[0] != p_.entry) {
+            *why = "the entry does not come first";
+            return false;
+        }
+        return true;
+    }
+
+    // Where a block goes on: "reached" for its target, or "again" when the edge is its loop's
+    // way back to the header.
+    void EmitEdges(const FlowShape& shape, size_t b, const std::vector<Id>& reached, const std::vector<Id>& again) {
+        const Block& block = p_.blocks[b];
+        if (block.end == Block::End::Stop) {
+            return;
+        }
+        Id conditions[2] = {m.ConstBool(true), 0};
+        if (block.end == Block::End::Branch) {
+            conditions[0] = BranchCondition(block.condition);
+            conditions[1] = BoolNot(conditions[0]);
+        }
+        StoreBlockValues();
+        for (size_t k = 0; k < shape.successors[b].size(); ++k) {
+            const size_t t = shape.successors[b][k];
+            const s32 loop = shape.header_of[t];
+            const bool back = loop >= 0 && shape.loops[static_cast<size_t>(loop)].inside[b];
+            const Id flag = back ? again[static_cast<size_t>(loop)] : reached[t];
+            if (block.end == Block::End::Jump) {
+                m.Store(flag, m.ConstBool(true));
+            } else {
+                m.Store(flag, BoolOr(m.Load(t_bool_, flag), conditions[k]));
+            }
+        }
+    }
+
+    void EmitNodes(const FlowShape& shape, const std::vector<size_t>& nodes, const std::vector<Id>& reached,
+                   const std::vector<Id>& again, Id turns) {
+        const size_t count = p_.blocks.size();
+        for (const size_t node : nodes) {
+            const size_t first = node < count ? node : shape.loops[node - count].header;
+            const bool guarded = first != p_.entry;
+            const Id after = m.NewId();
+            if (guarded) {
+                const Id body = m.NewId();
+                const Id condition = m.Load(t_bool_, reached[first]);
+                m.Do(spv::OpSelectionMerge, {after, 0});
+                m.Do(spv::OpBranchConditional, {condition, body, after});
+                m.Label(body);
+            }
+            if (node < count) {
+                EmitBlock(p_.blocks[node]);
+                EmitEdges(shape, node, reached, again);
+            } else {
+                EmitLoop(shape, node - count, reached, again, turns);
+            }
+            if (guarded) {
+                m.Do(spv::OpBranch, {after});
+                m.Label(after);
+            }
+        }
+    }
+
+    void EmitLoop(const FlowShape& shape, size_t l, const std::vector<Id>& reached, const std::vector<Id>& again,
+                  Id turns) {
+        const LoopShape& loop = shape.loops[l];
+        const Id head = m.NewId(), body = m.NewId(), next = m.NewId(), merge = m.NewId();
+        m.Do(spv::OpBranch, {head});
+        m.Label(head);
+        m.Do(spv::OpLoopMerge, {merge, next, 0});
+        m.Do(spv::OpBranch, {body});
+        m.Label(body);
+        // A turn starts with nothing of the body reached but the header.
+        m.Store(again[l], m.ConstBool(false));
+        for (size_t b = 0; b < loop.inside.size(); ++b) {
+            if (loop.inside[b] && b != loop.header && reached[b] != 0) {
+                m.Store(reached[b], m.ConstBool(false));
+            }
+        }
+        EmitBlock(p_.blocks[loop.header]);
+        EmitEdges(shape, loop.header, reached, again);
+        EmitNodes(shape, loop.order, reached, again, turns);
+        m.Do(spv::OpBranch, {next});
+        m.Label(next);
+        // A loop whose count comes from wrong data must not hang the card: the loops of a program
+        // give up after kMostLoopTurns turns in all.
+        const Id turn = Add(m.Load(t_uint_, turns), Cu(1));
+        m.Store(turns, turn);
+        const Id go_on = BoolAnd(m.Load(t_bool_, again[l]), Cmp(spv::OpULessThanEqual, turn, Cu(kMostLoopTurns)));
+        m.Do(spv::OpBranchConditional, {go_on, head, merge});
+        m.Label(merge);
+    }
+
+    // False, with nothing written, when the program's flow does not have that shape (EmitDispatch
+    // then; `flow_note_` says why).
+    bool EmitStructured() {
+        FlowShape shape;
+        if (!ShapeFlow(&shape, &flow_note_)) {
+            return false;
+        }
+        const size_t count = p_.blocks.size();
+        std::vector<Id> reached(count, 0), again(shape.loops.size(), 0);
+        for (size_t i = 0; i < count; ++i) {
+            if (i != p_.entry && shape.reachable[i]) {
+                reached[i] = m.Local(t_bool_, m.ConstBool(false));
+            }
+        }
+        for (Id& flag : again) {
+            flag = m.Local(t_bool_, m.ConstBool(false));
+        }
+        const Id turns = m.Local(t_uint_, Cu(0));
+        EmitNodes(shape, shape.top, reached, again, turns);
+        return true;
+    }
+
+
     // The blocks in an order where each comes after every block that leads to it, each one inside
     // `if (reached)`. False, with nothing written, when the program has a loop.
     bool EmitGuarded() {
@@ -3137,6 +3523,7 @@ private:
     Id also_needed_ = 0; // a second condition for the writes WhenActive guards (0 = none)
     bool reads_textures_ = false;
     std::string error_;
+    std::string flow_note_; // EmitStructured: why it could not lay the flow out (EmitDispatch then)
 };
 
 } // namespace
@@ -3248,6 +3635,10 @@ bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
         }
     }
     return true;
+}
+
+void SetStructuredFlow(bool structured) {
+    g_structured_flow = structured;
 }
 
 Translation TranslateComputeProgram(u64 program, const ComputeSetup& setup) {

@@ -11,6 +11,7 @@
 #include <deque>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -582,6 +583,15 @@ VkShaderModule CreateModule(State& s, const std::vector<u32>& words) {
 // says how much the surface faces the viewer, fading to a haze colour with distance. The
 // surface's direction comes from how the view-space position changes from pixel to pixel, so it
 // needs nothing from the vertex program but the position.
+// A program with loops whose flow could not be laid out as structured loops: logged once.
+void NoteFlow(u64 address, const Gcn::Translation& translation) {
+    static std::set<u64> logged;
+    if (!translation.flow_fallback.empty() && logged.insert(address).second) {
+        LOG_WARN(kLog, "program %#llx: its flow stays one switch in a loop (%s)", address,
+                 translation.flow_fallback.c_str());
+    }
+}
+
 std::vector<u32> BuildStandInProgram() {
     using Spirv::Id;
     Spirv::Module m;
@@ -2314,6 +2324,7 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, bool z_minus_w_to
     Gcn::Translation translation =
         Gcn::TranslateVertexProgram(draw.program, draw.user_data, false, formats_known ? &words : nullptr);
     s.translate_ms += MillisecondsSince(start);
+    NoteFlow(draw.program, translation);
     if (!translation.ok) {
         LOG_WARN(kLog, "vertex program at %#llx is not translated: %s; its draws are left out",
                  draw.program, translation.error.c_str());
@@ -2683,6 +2694,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
                                          std::forward_as_tuple()).first;
         PixelVariant& variant = found->second;
         variant.ok = translation.ok;
+        NoteFlow(address, translation);
         if (!translation.ok) {
             LOG_WARN(kLog, "pixel program at %#llx is not translated: %s", address,
                      translation.error.c_str());
@@ -3809,6 +3821,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
         found = program.variants.emplace(std::piecewise_construct, std::forward_as_tuple(key),
                                          std::forward_as_tuple()).first;
         ComputeVariant& variant = found->second;
+        NoteFlow(address, translation);
         if (!translation.ok) {
             LOG_WARN(kLog, "compute program at %#llx is not translated: %s", address,
                      translation.error.c_str());
@@ -4158,6 +4171,7 @@ const int g_report = (Runtime::AddShutdownReport(&LogReport), 0);
 bool Enabled() {
     static const bool configured = [] {
         State& s = GetState();
+        Gcn::SetStructuredFlow(Config::Get().gpu_structured_flow);
         s.enabled = Config::Get().gpu_view && Init(s);
         return s.enabled;
     }();
