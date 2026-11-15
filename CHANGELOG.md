@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 14/11/2026 — Marco 3: o logo da abertura (texturas em blocos espalhados)
+- `src\gpu\textures.cpp`: lê a arrumação de memória 14 ("2D thin"). A imagem é cortada nos mesmos blocos de 8x8 pontos, mas os blocos ficam espalhados pelos oito canais de memória da GPU e pelos bancos dela, pra que blocos vizinhos caiam em lugares diferentes. O lugar de um bloco sai de XORs dos bits da coluna e da linha dele. Só o primeiro nível de detalhe é lido; os menores mudam de arrumação num tamanho que o código ainda não calcula.
+- O retângulo branco que cobria a abertura era a textura do logo do jogo, que usa essa arrumação. Agora a abertura mostra o logo "inFAMOUS Second Son" sobre o fundo preto, como no PS4. A interface não estava errada: faltava só a textura.
+- Conferido: o logo sai inteiro e nítido (textura de 4 bytes por ponto); zero mensagens da camada de validação em 34 s. O tradutor de shaders não mudou neste passo.
+- Não conferido: os outros tamanhos de ponto (1, 2, 8 e 16 bytes). Os valores da tabela deles foram escritos a partir da descrição pública da GPU, sem uma imagem pra comparar. Duas tabelas de 8 bytes por ponto usam essa arrumação.
+
 ### 14/11/2026 — Marco 3: a luz chega nas superfícies
 - **Causa da cena sem luz.** Os shaders usam o registrador de máscara das comparações (VCC) também como registrador comum: guardam nele a contagem de luzes de um bloco da tela, constantes, o que precisarem. O tradutor e o interpretador guardavam só um bit dele (o da pista modelada), e o shader de iluminação lia "zero ou uma luz". Agora o VCC é guardado inteiro; só as operações de máscara que escrevem nele ficam em uma pista. O registrador de pistas ativas (EXEC) continua com um bit.
 - `src\gpu\gcn_spirv.cpp`: a análise que descobre de onde vêm os descritores de textura passou a seguir os caminhos do programa, bloco por bloco, em vez da ordem dos endereços. Onde dois caminhos chegam com origens diferentes pra um registrador, a origem fica desconhecida dali em diante. O shader de iluminação reaproveita num caminho os registradores do ponteiro da tabela, e a análise antiga estragava a leitura do outro caminho.

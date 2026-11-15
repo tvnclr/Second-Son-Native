@@ -29,7 +29,7 @@ O trabalho está no marco 3 de 6. Com `--gpu_view=1`, a placa de vídeo repete a
 
 Os shaders de computação também rodam na placa (38 disparos por quadro): eles leem e gravam a memória do jogo e gravam texturas, como no PS4.
 
-O que já sai certo: a geometria, a profundidade, as cores do material, as sombras, a luz, o céu, o desfoque de fundo, o brilho e o ajuste final de cores. O que ainda está errado: as cores saem desbotadas, há pontos brancos em superfícies brilhantes, e a interface da abertura cobre a cena (uma textura dela ainda não é lida; `--gpu_skip_pass=118` mostra a cena sem ela). A velocidade com o quadro inteiro fica entre 20 e 30 quadros por segundo; ainda não foi otimizado.
+O que já sai certo: a geometria, a profundidade, as cores do material, as sombras, a luz, o céu, o desfoque de fundo, o brilho e o ajuste final de cores. Na abertura o jogo mostra o logo dele sobre fundo preto, como no PS4 (`--gpu_skip_pass=118` mostra a cena que está por trás). O que ainda está errado: as cores saem desbotadas e há pontos brancos em superfícies brilhantes. A velocidade com o quadro inteiro fica entre 20 e 30 quadros por segundo; ainda não foi otimizado.
 
 A tradução é conferida de três jeitos: os shaders de vértice contra um interpretador que roda os mesmos shaders no processador (`--translator_check=1`, 394 de 394 batem), todos os shaders no verificador oficial (`spirv-val`, 808 módulos), e a execução com a camada de validação do Vulkan. Na primeira execução as etapas aparecem aos poucos, enquanto o driver da placa prepara os shaders em segundo plano; o jogo não espera.
 
@@ -91,7 +91,7 @@ Opções úteis:
 ## Próximo passo
 
 1. Cores: achar por que a imagem sai desbotada (comparar etapa por etapa com o build antigo).
-2. Texturas que faltam: a arrumação "2D em blocos grandes" (a interface da abertura usa) e as de uma dimensão em camadas.
+2. Texturas que faltam: as de uma dimensão em camadas e os níveis menores da arrumação em blocos espalhados.
 3. Velocidade: voltar aos 60 quadros por segundo com o quadro inteiro.
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).

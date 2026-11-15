@@ -32,6 +32,14 @@
 //   8x8 elements (pixels, or blocks for BC formats), the tiles follow one another row by row,
 //   and inside a tile the 64 elements are stored in the order x0 y0 x1 y1 x2 y2 (the bits of the
 //   element's place in the tile, interleaved, x's bit lowest).
+// * Arrangement 14 ("2D thin"): the picture is cut into the same 8x8 tiles, but the tiles are
+//   spread over the GPU's eight memory pipes and its banks so that neighbours lie in different
+//   ones. An address is: the low 8 bits of the plain offset, then 3 bits of pipe, then the bank,
+//   then the rest of the plain offset. The plain offset counts "macro tiles" row by row, and
+//   inside a macro tile only the tiles of the same pipe and bank. Pipe and bank are XORs of
+//   bits of the tile's column and row; how many banks, how many tile rows a bank has and how
+//   wide a macro tile is depend on the element size. Only the first level is read here; the
+//   smaller levels switch to arrangement 13 at a size this code does not work out.
 // * A level's elements are w x h rounded up: to whole tiles for arrangement 13 (and then the row
 //   is widened by a tile at a time until the level's size is a multiple of 256 bytes); for
 //   arrangement 8 the row is rounded to max(8, 64 / element bytes) elements and widened until the
@@ -55,6 +63,7 @@ constexpr u32 kTypeCube = 11;
 constexpr u32 kTypeLayers = 13;
 constexpr u32 kArrangeRows = 8;
 constexpr u32 kArrangeTiles = 13;
+constexpr u32 kArrangeSpread = 14;
 constexpr u64 kLargestTexture = 256ull << 20;
 
 struct Description {
@@ -141,7 +150,35 @@ struct Level {
     u64 offset = 0, size = 0;   // bytes, from the texture's address; the size is one layer's
 };
 
+// The shape of arrangement 14 for an element size (1, 2, 4, 8 or 16 bytes).
+struct Spread {
+    u32 bank_rows; // tile rows of one bank
+    u32 aspect;    // how much wider than tall the macro tile is made
+    u32 banks;
+    u32 MacroWidth() const { return 8 * 8 * aspect; }
+    u32 MacroHeight() const { return 8 * bank_rows * banks / aspect; }
+};
+Spread SpreadOf(u32 element_bytes) {
+    switch (element_bytes) {
+    case 1: return {4, 4, 16};
+    case 2: return {2, 2, 16};
+    case 4:
+    case 8: return {1, 1, 16};
+    default: return {1, 1, 8};
+    }
+}
+
 std::vector<Level> LevelsOf(const Description& d, const Layout& layout) {
+    if (d.arrangement == kArrangeSpread) { // the first level only
+        const Spread spread = SpreadOf(layout.element_bytes);
+        std::vector<Level> one(1);
+        one[0].width = one[0].columns = d.width;
+        one[0].height = one[0].rows = d.height;
+        one[0].stored_columns = d.row_length;
+        const u32 stored_rows = (d.height + spread.MacroHeight() - 1) / spread.MacroHeight() * spread.MacroHeight();
+        one[0].size = static_cast<u64>(d.row_length) * stored_rows * layout.element_bytes;
+        return one;
+    }
     std::vector<Level> levels(d.levels);
     u64 offset = 0;
     for (u32 n = 0; n < d.levels; ++n) {
@@ -206,10 +243,51 @@ u64 TileIndex(u32 x, u32 y, u32 stored_columns) {
     return static_cast<u64>(tile) * 64 + inside;
 }
 
+// Where element (x, y) of the first level of an arrangement-14 texture sits, in bytes. `row` is
+// the stored row length in elements.
+u64 SpreadOffset(u32 x, u32 y, u32 row, u32 size) {
+    const Spread spread = SpreadOf(size);
+    const u32 tile_bytes = 64 * size;
+    const u32 inside = (x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) |
+                       ((y & 4) << 3);
+    const u32 macro_width = spread.MacroWidth(), macro_height = spread.MacroHeight();
+    const u64 macro_bytes =
+        static_cast<u64>(tile_bytes) * (macro_width / 8) * (macro_height / 8) / (8 * spread.banks);
+    const u64 macro = (static_cast<u64>(y / macro_height) * (row / macro_width) + x / macro_width) * macro_bytes;
+    const u64 tile = static_cast<u64>((y / 8) % spread.bank_rows) * tile_bytes;
+    const u64 plain = macro + tile + static_cast<u64>(inside) * size;
+    const u32 tx = x / 8, ty = y / 8;
+    const u32 pipe = ((tx ^ ty ^ (tx >> 1)) & 1) | ((((tx >> 1) ^ (ty >> 1)) & 1) << 1) |
+                     ((((tx >> 2) ^ (ty >> 2)) & 1) << 2);
+    const u32 bx = tx / 8, by = ty / spread.bank_rows;
+    u32 bank, bank_bits;
+    if (spread.banks == 16) {
+        bank = ((bx ^ (by >> 3)) & 1) | ((((bx >> 1) ^ (by >> 2) ^ (by >> 3)) & 1) << 1) |
+               ((((bx >> 2) ^ (by >> 1)) & 1) << 2) | ((((bx >> 3) ^ by) & 1) << 3);
+        bank_bits = 4;
+    } else {
+        bank = ((bx ^ (by >> 2)) & 1) | ((((bx >> 1) ^ (by >> 1) ^ (by >> 2)) & 1) << 1) |
+               ((((bx >> 2) ^ by) & 1) << 2);
+        bank_bits = 3;
+    }
+    return (plain & 0xFF) | (static_cast<u64>(pipe) << 8) | (static_cast<u64>(bank) << 11) |
+           ((plain >> 8) << (11 + bank_bits));
+}
+
 // Copies a level into plain row order.
 void Straighten(const Description& d, const Layout& layout, const Level& level, u32 layer, u8* out) {
     const u8* in = reinterpret_cast<const u8*>(d.address + level.offset + level.size * layer);
     const u32 size = layout.element_bytes;
+    if (d.arrangement == kArrangeSpread) {
+        for (u32 y = 0; y < level.rows; ++y) {
+            u8* row = out + static_cast<u64>(y) * level.columns * size;
+            for (u32 x = 0; x < level.columns; ++x) {
+                std::memcpy(row + static_cast<u64>(x) * size, in + SpreadOffset(x, y, level.stored_columns, size),
+                            size);
+            }
+        }
+        return;
+    }
     if (d.arrangement != kArrangeTiles) {
         for (u32 y = 0; y < level.rows; ++y) {
             std::memcpy(out + static_cast<u64>(y) * level.columns * size,
@@ -349,8 +427,13 @@ u8 Kind(const Gcn::TextureWords& texture) {
     const Description d = Describe(texture);
     const bool known_type = d.type == kTypeTwoDimensional || d.type == kTypeOneDimensional ||
                             d.type == kTypeCube || d.type == kTypeLayers || d.type == kTypeVolume;
+    const Layout layout = LayoutOf(d.data_format, d.number_format);
+    const bool spread = d.arrangement == kArrangeSpread && d.type == kTypeTwoDimensional && !layout.blocks &&
+                        layout.element_bytes != 0 && d.row_length >= SpreadOf(layout.element_bytes).MacroWidth() &&
+                        d.row_length % SpreadOf(layout.element_bytes).MacroWidth() == 0;
     if (d.address == 0 || !known_type ||
-        (d.arrangement != kArrangeRows && d.arrangement != kArrangeTiles) || d.first_level >= d.levels ||
+        (d.arrangement != kArrangeRows && d.arrangement != kArrangeTiles && !spread) ||
+        d.first_level >= d.levels ||
         d.first_layer + d.layers > d.stored_layers ||
         LayoutOf(d.data_format, d.number_format).element_bytes == 0) {
         return Gcn::kTextureNone;
@@ -601,7 +684,8 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot) {
     VkBuffer staging = VK_NULL_HANDLE;
     VkDeviceMemory staging_memory = VK_NULL_HANDLE;
     const bool created =
-        CreateImage(g, commands_, layout.format, pixels, volume ? 1 : d.stored_layers, d.first_level,
+        CreateImage(g, commands_, layout.format, pixels, volume ? 1 : d.stored_layers,
+                    d.first_level < pixels.size() ? d.first_level : 0,
                     volume ? 0 : d.first_layer, volume ? 1 : d.layers, mapping, &view, &staging,
                     &staging_memory, volume ? d.depth : 0);
     const bool sent = Submit() && created;
