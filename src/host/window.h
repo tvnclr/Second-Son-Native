@@ -21,5 +21,7 @@ struct Info {
 bool Create(u32 display, u32 width, u32 height, Info* out, std::string* error);
 void SetTitle(const wchar_t* title);
 bool Minimized();
+// The window is the one the keyboard types into.
+bool Focused();
 
 } // namespace Host::Window

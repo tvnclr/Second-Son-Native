@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 5 começa: controle (Xbox e teclado); o jogo novo funciona
+- **O "jogo novo" não estava quebrado.** Sem save, o jogo mostra a tela de título com "✗ Continue" e espera alguém apertar X. O porte entregava um controle parado (nenhum botão, nunca), então ele esperava pra sempre.
+- **Mudança.** O controle do PS4 que o jogo enxerga agora recebe o que o jogador faz com um controle de Xbox (o padrão do Windows, XInput, que já vem no Windows) e com o teclado, enquanto a janela do jogo está em primeiro plano. Os dois valem ao mesmo tempo. Teclado: W A S D = analógico esquerdo, setas = analógico direito, Enter ou Espaço = X, Backspace = bolinha, R = quadrado, F = triângulo, Q / E = L1 / R1, Z / C = L2 / R2, Shift = L3, Ctrl = R3, I J K L = direcional, Esc = Options, Tab = touchpad. Movimento e toque continuam parados.
+- **Resultado.** Sem save, apertando X: tela de título, texto de abertura ("Seven years ago..."), e a introdução começa (o caminhão na floresta).
+- Pra testes sem mãos: `--pad_cross_every=N` aperta X por um quarto de segundo a cada N segundos.
+- **Ainda não:** controle de PlayStation (DualShock 4 / DualSense) direto, vibração, luz, movimento e toque.
+
 ### 15/11/2026 — Marco 4: os vídeos do jogo aparecem (decodificação H.264 de verdade)
 - **Antes, pra entender.** Uma leitura em três partes: o tocador de vídeo do jogo (na desmontagem), o build antigo e o decodificador de H.264 que o Windows já tem. Os vídeos do jogo são H.264 puro (`movies/<pasta>/<nome>.bsf`). O jogo entrega um pedaço por vez e lê de volta só três campos: se veio imagem, a largura e a altura. Ele monta duas texturas com cada imagem (brilho e cor), espera as imagens na ordem de exibição, sem faltar nenhuma, e no fim pede as que ficaram presas no decodificador. Ele mesmo marca o tempo (29,97 imagens por segundo). Tipos de vídeo: abertura e cenas em 1920x1080, TVs do mundo em 256x144 e 640x360, interface em 544x304.
 - **Mudança.** O porte passa cada pedaço ao decodificador de H.264 do Windows (Media Foundation, em software, sem baixar nada) e copia a imagem pronta pro formato que o jogo espera. Se o Windows não tiver o decodificador (edições "N" sem os recursos de mídia), o porte volta às imagens pretas de antes, com o vídeo mantendo a duração, e avisa uma vez no log.

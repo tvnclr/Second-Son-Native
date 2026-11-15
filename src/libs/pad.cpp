@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // libScePad: the controllers.
 //
-// This implementation describes one DualShock 4 connected by cable, belonging to the local user,
-// that nobody touches: every read returns the neutral state (no button, sticks centred, triggers
-// released, no touch) with a fresh timestamp. Light bar colour and vibration requests are accepted
-// and logged; nothing is sent to a real controller yet.
+// This implementation describes one DualShock 4 connected by cable, belonging to the local user.
+// Its buttons, sticks and triggers are what the player does with an Xbox-style controller or the
+// keyboard (host/gamepad.h); motion and touch stay neutral. Light bar colour and vibration
+// requests are accepted and logged; nothing is sent to a real controller yet.
 #include <cstring>
 
 #include "base/log.h"
 #include "base/types.h"
 #include "hle/hle.h"
+#include "host/gamepad.h"
 #include "libs/syslib_util.h"
 
 namespace {
@@ -201,8 +202,7 @@ PS4_ABI s32 scePadClose(s32 handle) {
 }
 HLE_FUNCTION("libScePad", "scePadClose", scePadClose);
 
-// scePadReadState: the controller's current state. Always the neutral state for now (no host input
-// device is read yet).
+// scePadReadState: the controller's current state.
 PS4_ABI s32 scePadReadState(s32 handle, PadData* data) {
     Port port;
     if (!g_ports.Get(handle, &port)) {
@@ -220,8 +220,17 @@ PS4_ABI s32 scePadReadState(s32 handle, PadData* data) {
     data->connected = port.has_controller;
     data->connected_count = port.has_controller ? 1 : 0;
     data->timestamp = SysLib::NowMicros();
-    SYSLIB_CALL(kChannel, "scePadReadState(handle=%d) -> neutral state, connected=%d (polled; logged once)",
-                handle, port.has_controller ? 1 : 0);
+    if (port.has_controller) {
+        Host::Gamepad::State hands;
+        Host::Gamepad::Read(&hands);
+        data->buttons = hands.buttons;
+        data->left_stick = {hands.left_x, hands.left_y};
+        data->right_stick = {hands.right_x, hands.right_y};
+        data->l2 = hands.l2;
+        data->r2 = hands.r2;
+    }
+    SYSLIB_CALL(kChannel, "scePadReadState(handle=%d) -> connected=%d (polled; logged once)", handle,
+                port.has_controller ? 1 : 0);
     return 0;
 }
 HLE_FUNCTION("libScePad", "scePadReadState", scePadReadState);

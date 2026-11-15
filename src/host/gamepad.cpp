@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "host/gamepad.h"
+
+#include <windows.h>
+
+#include <Xinput.h>
+
+#include <mutex>
+
+#include "base/log.h"
+#include "core/runtime.h"
+#include "host/window.h"
+
+namespace Host::Gamepad {
+namespace {
+
+// The PS4 controller's button bits.
+constexpr u32 kL3 = 0x2, kR3 = 0x4, kOptions = 0x8, kUp = 0x10, kRight = 0x20, kDown = 0x40, kLeft = 0x80;
+constexpr u32 kL2 = 0x100, kR2 = 0x200, kL1 = 0x400, kR1 = 0x800, kTriangle = 0x1000, kCircle = 0x2000;
+constexpr u32 kCross = 0x4000, kSquare = 0x8000, kTouchPad = 0x100000;
+constexpr u8 kTriggerPressed = 30; // of 255: below it a trigger counts as released
+
+using GetStateFunction = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
+
+struct Devices {
+    std::mutex lock;
+    GetStateFunction get_state = nullptr;
+    bool loaded = false;
+    s32 slot = -1;           // the controller in use, -1 none
+    ULONGLONG next_look = 0; // asking about empty slots is slow: not every read
+};
+
+Devices& GetDevices() {
+    static Devices devices;
+    return devices;
+}
+
+u8 StickAxis(SHORT value, bool flip) {
+    s32 v = flip ? -(static_cast<s32>(value) + 1) : value; // -32768..32767, flipped for y (PS4: down is up)
+    return static_cast<u8>((v + 32768) >> 8);
+}
+
+void ReadController(Devices& d, State* out) {
+    if (!d.loaded) {
+        d.loaded = true;
+        HMODULE module = LoadLibraryW(L"xinput1_4.dll");
+        if (module == nullptr) {
+            module = LoadLibraryW(L"xinput9_1_0.dll");
+        }
+        if (module != nullptr) {
+            d.get_state = reinterpret_cast<GetStateFunction>(GetProcAddress(module, "XInputGetState"));
+        }
+        LOG_INFO("host.gamepad", "Xbox-style controllers: %s; the keyboard works while the window has the focus",
+                 d.get_state != nullptr ? "read through XInput" : "XInput is missing");
+    }
+    if (d.get_state == nullptr) {
+        return;
+    }
+    XINPUT_STATE state{};
+    if (d.slot >= 0 && d.get_state(static_cast<DWORD>(d.slot), &state) != ERROR_SUCCESS) {
+        LOG_INFO("host.gamepad", "the controller in slot %d went away", d.slot);
+        d.slot = -1;
+    }
+    if (d.slot < 0) {
+        const ULONGLONG now = GetTickCount64();
+        if (now < d.next_look) {
+            return;
+        }
+        d.next_look = now + 2000;
+        for (DWORD n = 0; n < XUSER_MAX_COUNT; ++n) {
+            if (d.get_state(n, &state) == ERROR_SUCCESS) {
+                d.slot = static_cast<s32>(n);
+                LOG_INFO("host.gamepad", "a controller in slot %lu is used as the PS4 controller", n);
+                break;
+            }
+        }
+        if (d.slot < 0) {
+            return;
+        }
+    }
+    const XINPUT_GAMEPAD& g = state.Gamepad;
+    const struct {
+        WORD xbox;
+        u32 ps4;
+    } kButtons[] = {{XINPUT_GAMEPAD_A, kCross},          {XINPUT_GAMEPAD_B, kCircle},
+                    {XINPUT_GAMEPAD_X, kSquare},         {XINPUT_GAMEPAD_Y, kTriangle},
+                    {XINPUT_GAMEPAD_LEFT_SHOULDER, kL1}, {XINPUT_GAMEPAD_RIGHT_SHOULDER, kR1},
+                    {XINPUT_GAMEPAD_LEFT_THUMB, kL3},    {XINPUT_GAMEPAD_RIGHT_THUMB, kR3},
+                    {XINPUT_GAMEPAD_START, kOptions},    {XINPUT_GAMEPAD_BACK, kTouchPad},
+                    {XINPUT_GAMEPAD_DPAD_UP, kUp},       {XINPUT_GAMEPAD_DPAD_RIGHT, kRight},
+                    {XINPUT_GAMEPAD_DPAD_DOWN, kDown},   {XINPUT_GAMEPAD_DPAD_LEFT, kLeft}};
+    for (const auto& b : kButtons) {
+        if ((g.wButtons & b.xbox) != 0) {
+            out->buttons |= b.ps4;
+        }
+    }
+    out->left_x = StickAxis(g.sThumbLX, false);
+    out->left_y = StickAxis(g.sThumbLY, true);
+    out->right_x = StickAxis(g.sThumbRX, false);
+    out->right_y = StickAxis(g.sThumbRY, true);
+    out->l2 = g.bLeftTrigger;
+    out->r2 = g.bRightTrigger;
+}
+
+bool Down(int key) {
+    return (GetAsyncKeyState(key) & 0x8000) != 0;
+}
+
+void ReadKeyboard(State* out) {
+    if (!Window::Focused()) {
+        return;
+    }
+    const struct {
+        int key;
+        u32 ps4;
+    } kKeys[] = {{VK_RETURN, kCross},  {VK_SPACE, kCross},  {VK_BACK, kCircle},  {'R', kSquare},
+                 {'F', kTriangle},     {'Q', kL1},          {'E', kR1},          {VK_SHIFT, kL3},
+                 {VK_CONTROL, kR3},    {'I', kUp},          {'L', kRight},       {'K', kDown},
+                 {'J', kLeft},         {VK_ESCAPE, kOptions}, {VK_TAB, kTouchPad}};
+    for (const auto& k : kKeys) {
+        if (Down(k.key)) {
+            out->buttons |= k.ps4;
+        }
+    }
+    if (Down('Z')) {
+        out->l2 = 0xFF;
+    }
+    if (Down('C')) {
+        out->r2 = 0xFF;
+    }
+    const auto axis = [](bool low, bool high, u8 now) -> u8 {
+        return low && !high ? 0x00 : high && !low ? 0xFF : now;
+    };
+    out->left_x = axis(Down('A'), Down('D'), out->left_x);
+    out->left_y = axis(Down('W'), Down('S'), out->left_y);
+    out->right_x = axis(Down(VK_LEFT), Down(VK_RIGHT), out->right_x);
+    out->right_y = axis(Down(VK_UP), Down(VK_DOWN), out->right_y);
+}
+
+} // namespace
+
+void Read(State* out) {
+    *out = State{};
+    Devices& d = GetDevices();
+    std::lock_guard guard(d.lock);
+    ReadController(d, out);
+    ReadKeyboard(out);
+    const u32 every = Config::Get().pad_cross_every; // test runs without hands
+    if (every != 0) {
+        const u64 ms = Log::Milliseconds();
+        if (ms >= 1000ull * every && ms % (1000ull * every) < 250) {
+            out->buttons |= kCross;
+        }
+    }
+    if (out->l2 >= kTriggerPressed) {
+        out->buttons |= kL2;
+    }
+    if (out->r2 >= kTriggerPressed) {
+        out->buttons |= kR2;
+    }
+}
+
+} // namespace Host::Gamepad

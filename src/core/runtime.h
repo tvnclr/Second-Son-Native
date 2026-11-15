@@ -68,6 +68,8 @@ struct Settings {
     bool gpu_structured_flow = true; // programs with loops become structured SPIR-V loops (off: one
                                      // switch in a loop that picks the next block, the older form)
     u64 gpu_trace_dispatch = 0;     // with gpu_trace: list the textures this compute program reads
+    u32 pad_cross_every = 0;        // test runs: from this second on, cross is pressed for a quarter of a
+                                    // second every that many seconds (0 = never)
     bool gpu_flush_submits = false; // send the recorded commands to the card at the end of every
                                     // submission of the game, not only where the game can see it
     bool gpu_times = false;      // measure the card's time per pass and log the costliest ones

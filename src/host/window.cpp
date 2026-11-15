@@ -169,4 +169,8 @@ bool Minimized() {
     return g_hwnd != nullptr && IsIconic(g_hwnd) != 0;
 }
 
+bool Focused() {
+    return g_hwnd != nullptr && GetForegroundWindow() == g_hwnd;
+}
+
 } // namespace Host::Window
