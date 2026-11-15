@@ -270,11 +270,13 @@ struct State {
     double frame_inside_ms = 0, pace_inside_ms = 0; // time the game's submissions spent in here
     u32 flush_reasons[8] = {};  // batches sent this frame, by what made them go (FlushFor)
     // Calls of the game's that handed over command buffers (OnGameCall), and the one during which
-    // the hot parts of the memory were last looked at: a batch cut off in the middle of a call
-    // (reason 7, gpu_piece_draws) does not look again, since the data a call's draws read was
-    // written before the game made it. A write of the command stream itself starts over
-    // (OnSubmitEnd with `settling`).
+    // the hot parts of the memory were last looked at: the later batches of a call do not look
+    // again, since the data a call's draws read was written before the game made it; what the
+    // command stream writes during the call is noted instead (NoteWrite).
     u64 submission = 0, hot_looked = ~0ull;
+    // Pages the command stream itself wrote (labels, data, copies: NoteWrite), as offsets into the
+    // memory: they reach the card's copy with the next batch, whatever the looks find.
+    std::vector<std::pair<u64, u64>> noted;
     bool memory_failed = false;
 
     // What is being recorded into `commands`.
@@ -1230,7 +1232,8 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     // A piece of a submission whose pages were already looked at: only the parts its programs
     // point at that nothing earlier in the submission did are asked about, and the memo of what
     // was asked (chunk_asked, touched) carries on.
-    const bool same = piece && !s.sync_whole_due && s.hot_looked == s.submission;
+    (void)piece;
+    const bool same = !s.sync_whole_due && s.hot_looked == s.submission;
     if (s.sync_whole_due) {
         s.sync_whole_due = false;
         s.hot_looked = s.submission;
@@ -1276,6 +1279,28 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     s.asked_chunks.clear();
     if (!same) {
         ++s.sync_batch;
+    }
+    if (!s.noted.empty()) { // the command stream's own writes, with what the looks found, each page once
+        for (const auto& [start, end] : s.noted) {
+            regions.push_back(VkBufferCopy{start, start, end - start});
+        }
+        s.noted.clear();
+        std::sort(regions.begin(), regions.end(),
+                  [](const VkBufferCopy& a, const VkBufferCopy& b) { return a.dstOffset < b.dstOffset; });
+        size_t last = 0;
+        for (size_t i = 1; i < regions.size(); ++i) {
+            VkBufferCopy& kept = regions[last];
+            if (regions[i].dstOffset <= kept.dstOffset + kept.size) {
+                const u64 end = regions[i].dstOffset + regions[i].size;
+                kept.size = end > kept.dstOffset + kept.size ? end - kept.dstOffset : kept.size;
+            } else {
+                regions[++last] = regions[i];
+            }
+        }
+        regions.resize(last + 1);
+        for (VkBufferCopy& region : regions) {
+            region.srcOffset = region.dstOffset;
+        }
     }
     if (regions.empty()) {
         return 0;
@@ -4085,8 +4110,21 @@ void OnSubmitEnd(bool settling) {
     if (!s.broken && s.recording && s.recorded_draws != 0) {
         Flush(s, settling ? 4 : 1);
     }
-    if (settling) {
-        s.hot_looked = ~0ull; // the command stream writes memory now: the next batch looks again
+}
+
+void NoteWrite(u64 address, u64 bytes) {
+    State& s = GetState();
+    if (!s.enabled || s.broken || s.memory == s.host_memory || s.memory == VK_NULL_HANDLE || bytes == 0 ||
+        address < s.memory_base || address >= s.memory_base + s.memory_size) {
+        return;
+    }
+    const u64 start = (address - s.memory_base) & ~0xFFFull;
+    u64 end = (address - s.memory_base + bytes + 0xFFF) & ~0xFFFull;
+    end = end < s.memory_size ? end : s.memory_size;
+    if (!s.noted.empty() && s.noted.back().first <= start && start <= s.noted.back().second) {
+        s.noted.back().second = end > s.noted.back().second ? end : s.noted.back().second;
+    } else {
+        s.noted.push_back({start, end});
     }
 }
 

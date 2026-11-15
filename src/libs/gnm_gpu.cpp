@@ -78,6 +78,9 @@ void Write32(u64 address, u32 value) {
     }
     std::memcpy(reinterpret_cast<void*>(address), &value, sizeof(value));
     GetState().memory_writes.fetch_add(1, std::memory_order_relaxed);
+    if (Renderer::Enabled()) {
+        Renderer::NoteWrite(address, sizeof(value));
+    }
 }
 
 void Write64(u64 address, u64 value) {
@@ -87,6 +90,9 @@ void Write64(u64 address, u64 value) {
     }
     std::memcpy(reinterpret_cast<void*>(address), &value, sizeof(value));
     GetState().memory_writes.fetch_add(1, std::memory_order_relaxed);
+    if (Renderer::Enabled()) {
+        Renderer::NoteWrite(address, sizeof(value));
+    }
 }
 
 // What EOP and RELEASE_MEM write, chosen by their 3-bit selector.
@@ -368,6 +374,9 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 }
                 settle();
                 std::memmove(to, from, bytes);
+            }
+            if (destination == 0 && Renderer::Enabled()) {
+                Renderer::NoteWrite(reinterpret_cast<u64>(to), bytes);
             }
             state.memory_writes.fetch_add(1, std::memory_order_relaxed);
             break;

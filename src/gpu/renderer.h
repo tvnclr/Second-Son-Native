@@ -41,6 +41,9 @@ bool WritesLate();
 // the walker itself, after OnSubmitEnd(true), and for the end of the game's call that handed
 // over the command buffers (`call_end`, only for the counts in the log).
 void Settle(bool call_end = false);
+// The command stream wrote these bytes of the game's memory (a label, data, a copy): they reach
+// the card's copy of the memory before the next batch runs.
+void NoteWrite(u64 address, u64 bytes);
 // The game makes a call that hands over command buffers (a submit, a compute queue's doorbell):
 // what the buffers' draws read was written before it.
 void OnGameCall();
