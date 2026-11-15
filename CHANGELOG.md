@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 4: textos da interface
+- O jogo manda os textos e outros elementos da interface como listas de quadriláteros, um tipo de desenho que a placa de vídeo do PC não tem. O porte agora transforma cada quadrilátero em dois triângulos, com uma lista de índices própria (vale com ou sem lista de índices do jogo).
+- Resultado: o texto de orientação do jogo aparece na tela ("Move along the beach to the Longhouse") e não sobra nenhum desenho de fora do quadro.
+- Conferido: zero mensagens da camada de validação do Vulkan; nenhuma mudança no tradutor.
+
 ### 15/11/2026 — Marco 4: ferramentas de sonda e a causa das sombras próximas
 - **Ferramentas novas.** `--gpu_probe_x=X --gpu_probe_y=Y` (junto com `--gpu_trace`) registra no log o valor que cada etapa deixou naquele ponto de cada imagem em que desenhou, inclusive a de profundidade. `--gpu_show_pass=N` numa etapa que só desenha profundidade grava a imagem de profundidade dela (`gpu-depth-N.png`, branco = maior valor). A lista de etapas mostra também o programa de vértice do último desenho de cada etapa.
 - **Sombras do sol perto da câmera.** Com as ferramentas deu pra seguir o problema até a origem. As contas do programa que aplica a sombra estão certas (trocando a leitura do mapa por valores fixos, o resultado sai certo). O que está errado é o conteúdo do mapa de sombras das duas faixas próximas: uma malha de 190 triângulos, que vem do mesmo pacote das simulações da fila de computação, sai com a geometria estragada e cobre quase o mapa inteiro com o valor "mais perto da luz possível". Tudo embaixo dela fica marcado como sombra. A faixa distante não é atingida.

@@ -61,6 +61,7 @@ using Host::Presenter::Graphics;
 
 constexpr const char* kLog = "gpu.render";
 constexpr u32 kSpaceSize = 0x400;
+constexpr u32 kQuadIndexWords = 1u << 20; // room for the triangle indices of the quads of one flush
 constexpr u32 kWidth = 1920; // the game's own picture size
 constexpr u32 kHeight = 1080;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
@@ -187,6 +188,9 @@ struct State {
     std::map<u32, std::unique_ptr<u32[]>> queue_sh; // the shader registers of each compute queue
     u32 index_type = 0;
     u32 instances = 1;
+    VkBuffer quad_indices = VK_NULL_HANDLE; // quad lists as triangle lists: indices made per draw
+    u32* quad_index_data = nullptr;
+    u32 quad_index_used = 0;
     u64 frame = 1;
 
     VkCommandPool pool = VK_NULL_HANDLE;
@@ -850,6 +854,7 @@ void BeginRecording(State& s) {
     s.recording = true;
     s.in_scope = false;
     s.recorded_draws = 0;
+    s.quad_index_used = 0; // nothing recorded reads the quad indices any more
     s.recorded.clear();
 }
 
@@ -2035,22 +2040,41 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         ++s.frame_nothing;
         return;
     }
+    bool quads = false;
     switch (s.uconfig[0x242]) {
     case 4: key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; break;
     case 5: key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN; break;
     case 6: key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; break;
-    case 0x13: // quads: one quad without an index buffer is a fan
-        if (index_count != 4 || index_address != 0) {
+    case 0x13: // quads: one quad without an index buffer is a fan; a list becomes two triangles each
+        if (index_count == 4 && index_address == 0) {
+            key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+        } else if (index_count >= 4 && index_count % 4 == 0 && index_count / 4 * 6 <= kQuadIndexWords) {
+            quads = true;
+            key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        } else {
             ++s.frame_other;
             return;
         }
-        key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
         break;
     default:
         ++s.frame_other;
         return;
     }
 
+    if (quads) {
+        if (s.quad_indices == VK_NULL_HANDLE) {
+            void* data = nullptr;
+            if (!CreateHostBuffer(s, 4ull * kQuadIndexWords, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, &s.quad_indices,
+                                  &data)) {
+                ++s.frame_other;
+                return;
+            }
+            s.quad_index_data = static_cast<u32*>(data);
+        }
+        if (s.quad_index_used + index_count / 4 * 6 > kQuadIndexWords) {
+            Flush(s); // the draws recorded so far still read their indices from the buffer
+        }
+    }
     DrawCall draw;
     draw.program = (static_cast<u64>(s.sh[Pm4::kShPgmLoVs]) << 8) |
                    (static_cast<u64>(s.sh[Pm4::kShPgmLoVs + 1] & 0xFF) << 40);
@@ -2206,7 +2230,32 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     Vk::vkCmdPushConstants(s.commands, s.layout, kAllStages, 0, sizeof(constants), &constants);
     Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     const u32 instances = s.instances == 0 ? 1 : s.instances;
-    if (index_address != 0) {
+    if (quads) {
+        // The card has no quads: every four indices (the game's, or 0, 1, 2... without an index
+        // buffer) become the two triangles 0 1 2 and 0 2 3, in an index buffer of our own.
+        const u32 count = index_count / 4 * 6;
+        u32* out = s.quad_index_data + s.quad_index_used;
+        for (u32 q = 0; q < index_count / 4; ++q) {
+            u32 corner[4];
+            for (u32 k = 0; k < 4; ++k) {
+                const u32 i = 4 * q + k;
+                if (index_address == 0) {
+                    corner[k] = i;
+                } else if (draw.index_bytes == 4) {
+                    std::memcpy(&corner[k], reinterpret_cast<const void*>(index_address + 4ull * i), 4);
+                } else {
+                    u16 small;
+                    std::memcpy(&small, reinterpret_cast<const void*>(index_address + 2ull * i), 2);
+                    corner[k] = small;
+                }
+            }
+            const u32 list[6] = {corner[0], corner[1], corner[2], corner[0], corner[2], corner[3]};
+            std::memcpy(out + 6ull * q, list, sizeof(list));
+        }
+        Vk::vkCmdBindIndexBuffer(s.commands, s.quad_indices, 4ull * s.quad_index_used, VK_INDEX_TYPE_UINT32);
+        Vk::vkCmdDrawIndexed(s.commands, count, instances, 0, draw.index_offset, 0);
+        s.quad_index_used += count;
+    } else if (index_address != 0) {
         Vk::vkCmdBindIndexBuffer(s.commands, s.memory, index_address - s.memory_base,
                                  draw.index_bytes == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
         Vk::vkCmdDrawIndexed(s.commands, index_count, instances, 0, draw.index_offset, 0);

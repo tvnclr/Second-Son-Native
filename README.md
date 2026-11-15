@@ -10,7 +10,7 @@ O código original do jogo roda direto no processador do PC. Este projeto fornec
 
 ## Estado atual (15/11/2026)
 
-**Marcos 1, 2 e 3 concluídos. Marco 4 em andamento: com um save do começo do jogo, o porte passa a abertura, carrega o mundo e mostra o jogo (o cais de Salmon Bay, com o Delsin). A imagem sai nítida, mas escura demais, porque falta a luz direta do sol perto da câmera; os textos da interface não aparecem e a velocidade é de uns 8 quadros por segundo.**
+**Marcos 1, 2 e 3 concluídos. Marco 4 em andamento: com um save do começo do jogo, o porte passa a abertura, carrega o mundo e mostra o jogo (o cais de Salmon Bay, com o Delsin). A imagem sai nítida, com os textos da interface, mas escura demais, porque falta a luz direta do sol perto da câmera; a velocidade é de uns 8 quadros por segundo.**
 
 Num teste de 60 segundos o jogo:
 
@@ -29,7 +29,7 @@ O trabalho está no marco 3 de 6. Com `--gpu_view=1`, a placa de vídeo repete a
 
 Os shaders de computação também rodam na placa (38 disparos por quadro): eles leem e gravam a memória do jogo e gravam texturas, como no PS4.
 
-O que já sai certo: a geometria, os personagens, a profundidade, as cores do material, as sombras, a luz, o céu, a água, o desfoque de fundo, o brilho e o ajuste final de cores. O vídeo de abertura ainda passa como 10 segundos de tela preta (o decodificador de vídeo só mantém o ritmo); depois vem o logo do jogo enquanto o mundo carrega, e então o jogo. O que ainda está errado: a cena sai escura demais (as sombras do sol perto da câmera cobrem quase tudo) e os textos da interface não aparecem. No jogo um quadro tem cerca de 6.200 desenhos e 630 tarefas de computação e roda a uns 8 quadros por segundo; ainda não foi otimizado.
+O que já sai certo: a geometria, os personagens, a profundidade, as cores do material, as sombras, a luz, o céu, a água, o desfoque de fundo, o brilho e o ajuste final de cores. O vídeo de abertura ainda passa como 10 segundos de tela preta (o decodificador de vídeo só mantém o ritmo); depois vem o logo do jogo enquanto o mundo carrega, e então o jogo. O que ainda está errado: a cena sai escura demais (as sombras do sol perto da câmera cobrem quase tudo). No jogo um quadro tem cerca de 6.200 desenhos e 630 tarefas de computação e roda a uns 8 quadros por segundo; ainda não foi otimizado.
 
 Pra chegar ao jogo o porte precisa de um save que já passou da introdução, em `local\user\savedata\CUSA00004`. Sem save o jogo começa um jogo novo, prepara o vídeo da introdução e para ali.
 
@@ -93,9 +93,8 @@ Opções úteis:
 ## Próximo passo
 
 1. Sombras do sol: uma malha simulada (190 triângulos) sai com a geometria estragada e cobre o mapa de sombras das duas faixas próximas da câmera. Achar qual simulação da fila de computação a alimenta e corrigir; conferir as instruções novas do tradutor que essas simulações usam.
-2. Interface: desenhar os textos (o jogo os manda como quadriláteros, um tipo de desenho que ainda falta).
-3. Texturas: detectar quando o jogo muda uma textura que já foi enviada à placa (o vídeo troca a imagem a cada quadro) e ler as de uma dimensão em camadas.
-4. Vídeo: decodificar de verdade (H.264, com o decodificador do Windows), pra o vídeo de abertura aparecer; achar por que o jogo novo não toca o vídeo da introdução.
-5. Velocidade: sair dos 8 quadros por segundo no jogo.
+2. Texturas: detectar quando o jogo muda uma textura que já foi enviada à placa (o vídeo troca a imagem a cada quadro) e ler as de uma dimensão em camadas.
+3. Vídeo: decodificar de verdade (H.264, com o decodificador do Windows), pra o vídeo de abertura aparecer; achar por que o jogo novo não toca o vídeo da introdução.
+4. Velocidade: sair dos 8 quadros por segundo no jogo.
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).
