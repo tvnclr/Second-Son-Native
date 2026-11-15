@@ -28,9 +28,11 @@ inline constexpr u32 kStorageSlots = 4;         // textures one program can writ
 inline constexpr u32 kVolumeTextureSlots = 16;  // three-dimensional textures
 inline constexpr u32 kMaxProgramTextures = 32;
 inline constexpr u32 kMaxProgramSamplers = 16;
+inline constexpr u32 kGlobalStoreWords = 16384; // the GPU's global store, in 32-bit words
 
 // What a translated program expects around it; the renderer provides it.
 //   descriptor set 0, binding 0   the memory array (a storage buffer)
+//   descriptor set 0, binding 1   the GPU's global store: uint words[kGlobalStoreWords]
 //   descriptor set 1, binding 0   texture2DArray textures[kTextureSlots]
 //   descriptor set 1, binding 1   sampler samplers[kSamplerSlots]
 //   descriptor set 1, binding 2   utexture2DArray integer_textures[kIntegerTextureSlots]

@@ -798,6 +798,11 @@ bool RunBufferLoad(Machine& m, u32 w0, u32 w1, bool typed) {
     const u32 vector_offset = offset_enable ? m.v[(vaddr + (index_enable ? 1 : 0)) & 255] : 0;
     const u64 address = desc.base + m.Scalar(w1 >> 24) + (w0 & 0xFFF) + vector_offset +
                         static_cast<u64>(desc.stride) * index;
+    // The GPU checks every access against the descriptor's third word: the number of elements
+    // when the buffer has elements (a stride), else its size in bytes. Beyond it a read gives zero.
+    const u32 count = m.s[(desc_reg + 2) & 127];
+    const u32 inside = m.Scalar(w1 >> 24) + (w0 & 0xFFF) + vector_offset;
+    const bool in_range = desc.stride == 0 ? inside < count : index < count;
 
     u32 formatted = 0; // components of a formatted load, 0 = a raw one
     u32 raw_words = 0;
@@ -819,6 +824,10 @@ bool RunBufferLoad(Machine& m, u32 w0, u32 w1, bool typed) {
     } else if (op == Mubuf::kBufferLoadUbyte || op == Mubuf::kBufferLoadSbyte ||
                op == Mubuf::kBufferLoadUshort || op == Mubuf::kBufferLoadSshort) {
         const u32 bytes = (op == Mubuf::kBufferLoadUbyte || op == Mubuf::kBufferLoadSbyte) ? 1 : 2;
+        if (!in_range) {
+            m.SetV(vdata, 0);
+            return true;
+        }
         if (!Readable(address, bytes)) {
             m.fault = RunStatus::BadMemory;
             return true;
@@ -836,6 +845,12 @@ bool RunBufferLoad(Machine& m, u32 w0, u32 w1, bool typed) {
         return false;
     }
 
+    if (!in_range) {
+        for (u32 i = 0; i < (raw_words != 0 ? raw_words : formatted); ++i) {
+            m.SetV(vdata + i, 0);
+        }
+        return true;
+    }
     if (raw_words != 0) {
         if (!Readable(address, 4ull * raw_words)) {
             m.fault = RunStatus::BadMemory;

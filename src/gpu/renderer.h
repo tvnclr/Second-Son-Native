@@ -13,8 +13,8 @@
 // processors share it. Textures come from gpu/textures.h; a picture one pass drew is the texture
 // of a later pass.
 //
-// Compute programs run too, where the command stream dispatches them: they read and write the
-// game's memory through the same buffer, and write textures.
+// Compute programs run too, where the graphics stream or one of the compute queues dispatches
+// them: they read and write the game's memory through the same buffer, and write textures.
 //
 // What it does not do yet: geometry and tessellation stages, the rarer primitive kinds, pixel
 // programs that write textures, and writing the pictures back to the game's memory.
@@ -23,9 +23,14 @@ namespace Gpu::Renderer {
 bool Enabled();
 // One packet of the graphics command stream, in submission order.
 void OnPacket(u32 header, const u32* body, u32 body_words);
+// One packet of a compute queue's stream (queues are numbered as the game's submits name them).
+void OnComputePacket(u32 queue, u32 header, const u32* body, u32 body_words);
 // The end of one submission: what was recorded is sent to the card and waited for, so the card
 // has read the game's memory before the game goes on and may change it.
 void OnSubmitEnd();
+// The GPU's global store as the card holds it (Gcn::kGlobalStoreWords words), for the packets
+// that fill it or copy from it; null when the card is not drawing. Call OnSubmitEnd first.
+u8* GlobalStore();
 // A frame ends: the picture goes to the window.
 void OnFlip();
 

@@ -8,9 +8,9 @@ O código original do jogo roda direto no processador do PC. Este projeto fornec
 - **Branches:** `dev` (trabalho em andamento).
 - **Licença:** GPL-3.0 (arquivo `LICENSE`).
 
-## Estado atual (14/11/2026)
+## Estado atual (15/11/2026)
 
-**Marcos 1 e 2 concluídos: o jogo roda inteiro por dentro, quadro após quadro, a 60 por segundo. Marco 3 em andamento: a placa de vídeo já repete o quadro inteiro do jogo (desenhos e shaders de computação) e mostra a imagem final com luz e sombra; as cores ainda saem desbotadas. Não há som.**
+**Marcos 1, 2 e 3 concluídos. Marco 4 em andamento: com um save do começo do jogo, o porte passa a abertura, carrega o mundo e mostra o jogo (o cais de Salmon Bay, com o Delsin). A imagem ainda sai clara demais e com contornos brancos, os textos da interface não aparecem e a velocidade é de uns 8 quadros por segundo.**
 
 Num teste de 60 segundos o jogo:
 
@@ -23,13 +23,15 @@ Num teste de 60 segundos o jogo:
 
 Quem recebe esses quadros é uma placa de vídeo "de mentira": ela executa só o que o jogo consegue observar (escritas em memória, interrupções, troca de tela) e conta os desenhos sem desenhar. O controle está "parado" e o som é descartado.
 
-Das 417 funções do sistema que o jogo pede, 316 existem; as outras respondem zero e ficam registradas no log (`python tools\coverage.py` lista as que faltam).
+Das 417 funções do sistema que o jogo pede, 322 existem; as outras respondem zero e ficam registradas no log (`python tools\coverage.py` lista as que faltam).
 
 O trabalho está no marco 3 de 6. Com `--gpu_view=1`, a placa de vídeo repete a cada quadro todos os desenhos que o jogo manda (cerca de 1.960 na cena de abertura, em 119 etapas): pré-passe de profundidade, cores do material, decalques, oclusão, sombras, luz, água, neblina, brilho e interface. Usa os shaders de vértice e de pixel do próprio jogo, traduzidos pro formato do Vulkan, as texturas do jogo, e imagens próprias no lugar dos alvos de desenho do jogo. A placa lê a memória do jogo direto, sem cópia.
 
 Os shaders de computação também rodam na placa (38 disparos por quadro): eles leem e gravam a memória do jogo e gravam texturas, como no PS4.
 
-O que já sai certo: a geometria, a profundidade, as cores do material, as sombras, a luz, o céu, o desfoque de fundo, o brilho e o ajuste final de cores. Na abertura o jogo mostra o logo dele sobre fundo preto, como no PS4 (`--gpu_skip_pass=118` mostra a cena que está por trás). A cena por trás do logo sai desbotada de propósito: é o visual que o jogo pede durante a espera (65% menos cor e uma tabela de cores própria). O porte ainda não sai sozinho dessa tela, porque falta o decodificador de vídeo: o jogo espera o vídeo de abertura terminar. Em teste, com um decodificador provisório e um save do começo do jogo, o porte chega ao jogo e mostra o cais de Salmon Bay com as cores certas; os defeitos vistos ali estão em "Próximo passo". A velocidade com o quadro inteiro fica entre 20 e 30 quadros por segundo; ainda não foi otimizado.
+O que já sai certo: a geometria, os personagens, a profundidade, as cores do material, as sombras, a luz, o céu, a água, o desfoque de fundo, o brilho e o ajuste final de cores. O vídeo de abertura ainda passa como 10 segundos de tela preta (o decodificador de vídeo só mantém o ritmo); depois vem o logo do jogo enquanto o mundo carrega, e então o jogo. O que ainda está errado: a imagem sai clara demais e com contornos brancos nas bordas dos objetos, e os textos da interface não aparecem. No jogo um quadro tem cerca de 6.200 desenhos e 630 tarefas de computação e roda a uns 8 quadros por segundo; ainda não foi otimizado.
+
+Pra chegar ao jogo o porte precisa de um save que já passou da introdução, em `local\user\savedata\CUSA00004`. Sem save o jogo começa um jogo novo, prepara o vídeo da introdução e para ali.
 
 A tradução é conferida de três jeitos: os shaders de vértice contra um interpretador que roda os mesmos shaders no processador (`--translator_check=1`, 394 de 394 batem), todos os shaders no verificador oficial (`spirv-val`, 808 módulos), e a execução com a camada de validação do Vulkan. Na primeira execução as etapas aparecem aos poucos, enquanto o driver da placa prepara os shaders em segundo plano; o jogo não espera.
 
@@ -81,7 +83,7 @@ Opções úteis:
 - `--window=1` abre uma janela. Por enquanto ela mostra uma tela de teste: uma cor que gira no ritmo dos quadros do jogo.
 - `--display=2` escolhe a segunda tela a partir da esquerda (0 = a principal).
 - `--frame_census=1200` grava o raio-x do quadro 1.200 em `local\captures\`.
-- `--gpu_view=1` desenha o quadro do jogo na placa de vídeo (precisa de `--window=1`); a janela mostra a última imagem que o quadro desenhou. `--gpu_save=600` grava o quadro 600 em `local\captures\`; com `--gpu_save_all=1` grava também todas as imagens intermediárias. `--gpu_save_every=5` grava uma imagem a cada 5 segundos, com o segundo no nome.
+- `--gpu_view=1` desenha o quadro do jogo na placa de vídeo (precisa de `--window=1`); a janela mostra a última imagem que o quadro desenhou. `--gpu_save=600` grava o quadro 600 em `local\captures\`; com `--gpu_save_all=1` grava também todas as imagens intermediárias. `--gpu_save_every=5` grava uma imagem a cada 5 segundos, com o segundo no nome. `--gpu_frame_at=30` faz `--gpu_save=1` e `--gpu_trace=1` olharem o primeiro quadro depois do segundo 30.
 - Pra olhar dentro do quadro: `--gpu_trace=600` lista no log as etapas do quadro 600; `--gpu_show_pass=52` mostra a imagem da etapa 52 como ela ficou; `--gpu_target=0` mostra um alvo das etapas de material (0 = cor); `--gpu_show=10fcdf0000` mostra o alvo desenhado nesse endereço.
 - `--gpu_stand_in=1` troca os shaders de pixel das etapas de material por um cinza que mostra o relevo; `--gpu_compute=0` desliga os shaders de computação.
 - `--translator_check=1` compara cada shader traduzido com o interpretador; `--shader_dump=1` grava os shaders traduzidos em `local\captures\spirv\`.
@@ -90,10 +92,10 @@ Opções úteis:
 
 ## Próximo passo
 
-1. Vídeo: fazer o decodificador de vídeo do PS4 (os vídeos do jogo são H.264 puro). Primeiro uma versão que só mantém o ritmo e devolve quadros pretos, pra o jogo sair da tela do logo; depois a que mostra o vídeo, usando o decodificador do Windows.
-2. Personagem: achar por que o corpo do Delsin sai preto e vira triângulos enormes.
+1. Imagem: achar por que tudo sai claro demais e com contornos brancos nas bordas.
+2. Interface: desenhar os textos (o jogo os manda como quadriláteros, um tipo de desenho que ainda falta).
 3. Texturas: detectar quando o jogo muda uma textura que já foi enviada à placa (o vídeo troca a imagem a cada quadro) e ler as de uma dimensão em camadas.
-4. Imagem: contornos brancos nas bordas, céu que demora a aparecer, textos da interface.
-5. Velocidade: voltar aos 60 quadros por segundo com o quadro inteiro.
+4. Vídeo: decodificar de verdade (H.264, com o decodificador do Windows), pra o vídeo de abertura aparecer; achar por que o jogo novo não toca o vídeo da introdução.
+5. Velocidade: sair dos 8 quadros por segundo no jogo.
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).

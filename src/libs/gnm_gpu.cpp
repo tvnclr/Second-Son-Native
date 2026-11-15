@@ -9,6 +9,7 @@
 
 #include "base/log.h"
 #include "core/runtime.h"
+#include "gpu/gcn_spirv.h"
 #include "gpu/geometry_view.h"
 #include "gpu/renderer.h"
 #include "kernel/equeue.h"
@@ -120,6 +121,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
     const bool census = Census::Enabled();
     const bool geometry = !stream.compute && GeometryView::Enabled();
     const bool render = !stream.compute && Renderer::Enabled();
+    const bool compute_render = stream.compute && Renderer::Enabled();
     u32 i = 0;
     while (i < count) {
         const u32 header = words[i];
@@ -140,6 +142,14 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
         }
         const u32* body = words + i + 1;
         const u32 op = Pm4::PacketOp(header);
+        // The card has to be done with every draw before this packet when the packet changes
+        // memory the game or a later draw reads: the game takes such a write as "the GPU got this
+        // far" and reuses the buffers those draws read.
+        const auto settle = [&] {
+            if (render || compute_render) {
+                Renderer::OnSubmitEnd();
+            }
+        };
         if (census) {
             Census::OnPacket(stream.compute, header, body, body_words);
         }
@@ -148,6 +158,8 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
         }
         if (render) {
             Renderer::OnPacket(header, body, body_words);
+        } else if (compute_render) {
+            Renderer::OnComputePacket(stream.pipe, header, body, body_words);
         }
         switch (op) {
         case Pm4::kOpNop:
@@ -174,6 +186,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 destination != Pm4::kWriteDataDstMemoryAsync) {
                 break; // registers and caches: nothing a game reads back
             }
+            settle();
             const u64 address = Address(body[1] & ~3u, body[2]);
             const bool one_address = (body[0] & Pm4::kWriteDataOneAddress) != 0;
             for (u32 k = 3; k < body_words; ++k) {
@@ -185,6 +198,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             if (body_words < 5) {
                 break;
             }
+            settle();
             const u64 address = Address(body[1] & ~3u, body[2], 0xFFFF);
             WriteSelected((body[2] >> 29) & 7, address, body[3], body[4]);
             if (((body[2] >> 24) & 3) != 0) {
@@ -197,6 +211,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 break;
             }
             if (((body[2] >> 29) & 7) == 2) {
+                settle();
                 Write32(Address(body[1] & ~3u, body[2], 0xFFFF), body[3]);
             }
             break;
@@ -205,6 +220,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             if (body_words < 6) {
                 break;
             }
+            settle();
             const u64 address = Address(body[2] & ~3u, body[3]);
             WriteSelected((body[1] >> 29) & 7, address, body[4], body[5]);
             if (((body[1] >> 24) & 7) != 0) {
@@ -238,6 +254,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 break; // registers and counters we do not model
             }
             const u64 to = Address(body[3], body[4]);
+            settle();
             if (wide) {
                 Write64(to, value);
             } else {
@@ -246,31 +263,58 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             break;
         }
         case Pm4::kOpDmaData: {
+            // A copy or a fill done by the GPU. Each end is the game's memory (0) or the GPU's
+            // global store (1); the source can also be a value in the packet (2).
             if (body_words < 6) {
                 break;
             }
             const u32 destination = (body[0] >> 20) & 3;
             const u32 source = (body[0] >> 29) & 3;
-            const u64 to = Address(body[3], body[4]);
             const u32 bytes = body[5] & 0x1FFFFF;
-            if (destination != 0 || bytes == 0 || !Writable(to, bytes)) {
+            if (destination > 1 || source > 2 || bytes == 0) {
+                break; // the remaining forms only warm the GPU's caches
+            }
+            const u64 store_bytes = 4ull * Gcn::kGlobalStoreWords;
+            u8* store = nullptr;
+            if (destination == 1 || source == 1) {
+                if (!render && !compute_render) {
+                    break;
+                }
+                settle();
+                store = Renderer::GlobalStore();
+                if (store == nullptr) {
+                    break;
+                }
+            }
+            u8* to = nullptr;
+            if (destination == 1) {
+                const u64 at = Address(body[3], body[4]);
+                to = at + bytes <= store_bytes ? store + at : nullptr;
+            } else {
+                const u64 at = Address(body[3], body[4]);
+                to = Writable(at, bytes) ? reinterpret_cast<u8*>(at) : nullptr;
+            }
+            if (to == nullptr) {
                 break;
             }
-            if (source == 0) {
-                const u64 from = Address(body[1], body[2]);
-                if (Writable(from, bytes)) {
-                    std::memmove(reinterpret_cast<void*>(to), reinterpret_cast<const void*>(from),
-                                 bytes);
-                    state.memory_writes.fetch_add(1, std::memory_order_relaxed);
-                }
-            } else if (source == 2) {
+            if (source == 2) {
+                settle();
                 const u32 value = body[1];
-                u8* out = reinterpret_cast<u8*>(to);
                 for (u32 k = 0; k < bytes; ++k) {
-                    out[k] = static_cast<u8>(value >> (8 * (k & 3)));
+                    to[k] = static_cast<u8>(value >> (8 * (k & 3)));
                 }
-                state.memory_writes.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                const u64 at = Address(body[1], body[2]);
+                const u8* from = source == 1 ? (at + bytes <= store_bytes ? store + at : nullptr)
+                                 : Writable(at, bytes) ? reinterpret_cast<const u8*>(at)
+                                                       : nullptr;
+                if (from == nullptr) {
+                    break;
+                }
+                settle();
+                std::memmove(to, from, bytes);
             }
+            state.memory_writes.fetch_add(1, std::memory_order_relaxed);
             break;
         }
         case Pm4::kOpIndirectBuffer: {
@@ -358,6 +402,9 @@ void SubmitCompute(u32 pipe, const u32* words, u32 count) {
     state.compute_submits.fetch_add(1, std::memory_order_relaxed);
     if (words != nullptr && count != 0) {
         Run(Stream{true, pipe}, words, count, 0);
+    }
+    if (Renderer::Enabled()) {
+        Renderer::OnSubmitEnd();
     }
 }
 

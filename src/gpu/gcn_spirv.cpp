@@ -39,6 +39,7 @@ namespace {
 
 using Spirv::Id;
 
+constexpr u32 kM0 = 124;
 constexpr u32 kVcc = 106;
 constexpr u32 kExec = 126;
 constexpr u32 kExportPosition0 = 12;
@@ -1230,6 +1231,9 @@ private:
         case kVAshrrevI32: SetV(d, Sar(b, And(a, Cu(31)))); return true;
         case kVLshlB32: SetV(d, Shl(a, And(b, Cu(31)))); return true;
         case kVLshlrevB32: SetV(d, Shl(b, And(a, Cu(31)))); return true;
+        // Adds the number of active lanes below this one: the one lane modelled has none below.
+        case kVMbcntLoU32B32:
+        case kVMbcntHiU32B32: SetV(d, b); return true;
         case kVAndB32: SetV(d, And(a, b)); return true;
         case kVOrB32: SetV(d, Or(a, b)); return true;
         case kVXorB32: SetV(d, Xor(a, b)); return true;
@@ -1379,6 +1383,36 @@ private:
             return true;
         }
         if (op >= 384 && EmitWideVop1(op - 384, d, w1 & 0x1FF, in)) {
+            return true;
+        }
+        if (op == kVMadU64U32) {
+            // Two 32-bit numbers multiplied, plus a 64-bit one; the result takes two registers and
+            // the carry out of it goes to the scalar register bits 8..14 name.
+            const u32 third = (w1 >> 18) & 0x1FF;
+            Id add_low, add_high;
+            if (third >= 256) {
+                add_low = V(third - 256);
+                add_high = V(third - 255);
+            } else if (third <= 127) {
+                add_low = S(third);
+                add_high = S(third + 1);
+            } else {
+                add_low = Operand(third, in);
+                add_high = third >= 193 && third <= 208 ? Cu(0xFFFFFFFFu) : Cu(0);
+            }
+            const Id product = m.Op(spv::OpUMulExtended, MulExtendedType(),
+                                    {Operand(w1 & 0x1FF, in), Operand((w1 >> 9) & 0x1FF, in)});
+            const Id low = m.Op(spv::OpCompositeExtract, t_uint_, {product, 0});
+            const Id high = m.Op(spv::OpCompositeExtract, t_uint_, {product, 1});
+            const Id sum_low = Add(low, add_low);
+            const Id carry_low = Sel(Cmp(spv::OpULessThan, sum_low, low), Cu(1), Cu(0));
+            const Id partial = Add(high, add_high);
+            const Id sum_high = Add(partial, carry_low);
+            const Id carry = m.Op(spv::OpLogicalOr, t_bool_,
+                                  {Cmp(spv::OpULessThan, partial, high), Cmp(spv::OpULessThan, sum_high, partial)});
+            SetV(d, sum_low);
+            SetV(d + 1, sum_high);
+            SetS((w0 >> 8) & 0x7F, MaskWord(carry));
             return true;
         }
         const Id a_raw = Operand(w1 & 0x1FF, in);
@@ -1803,23 +1837,39 @@ private:
         const bool index_enable = ((w0 >> 13) & 1) != 0, offset_enable = ((w0 >> 12) & 1) != 0;
         const Id d1 = S(desc_reg + 1), d3 = S(desc_reg + 3);
         Id address = Add(S(desc_reg), Cu(w0 & 0xFFF));
+        Id inside = Cu(w0 & 0xFFF); // bytes from the element's (or the buffer's) start
         const u32 scalar_offset = w1 >> 24;
         if (scalar_offset != 128) { // 128 is the constant zero
             address = Add(address, Operand(scalar_offset, in));
+            inside = Add(inside, Operand(scalar_offset, in));
         }
         if (offset_enable) {
             address = Add(address, V(vaddr + (index_enable ? 1 : 0)));
+            inside = Add(inside, V(vaddr + (index_enable ? 1 : 0)));
         }
+        const Id stride = And(Shr(d1, Cu(16)), Cu(0x3FFF));
         if (index_enable) {
-            address = Add(address, Mul(And(Shr(d1, Cu(16)), Cu(0x3FFF)), V(vaddr)));
+            address = Add(address, Mul(stride, V(vaddr)));
         }
+        // The GPU checks every access against the descriptor's third word: the number of
+        // elements when the buffer has elements (a stride), else its size in bytes. Beyond it a
+        // read gives zero and a write does nothing. Programs count on it: a blend with weight
+        // zero may name an element that is not there.
+        const Id count = S(desc_reg + 2);
+        const Id in_range = m.Op(spv::OpSelect, t_bool_,
+                                 {Cmp(spv::OpIEqual, stride, Cu(0)), Cmp(spv::OpULessThan, inside, count),
+                                  Cmp(spv::OpULessThan, index_enable ? V(vaddr) : Cu(0), count)});
         const Id offset = Relative(address);
         if (!typed && ((op >= Mubuf::kBufferStoreFormatX && op <= Mubuf::kBufferStoreFormatXyzw) ||
                        op >= Mubuf::kBufferStoreByte)) {
-            return EmitBufferStore(in, op, offset);
+            also_needed_ = in_range;
+            const bool known = EmitBufferStore(in, op, offset);
+            also_needed_ = 0;
+            return known;
         }
         const auto word_at = [&](u32 n) {
-            return m.Op(spv::OpFunctionCall, t_uint_, {read_word_, Add(offset, Cu(4 * n))});
+            return Sel(in_range, m.Op(spv::OpFunctionCall, t_uint_, {read_word_, Add(offset, Cu(4 * n))}),
+                       Cu(0));
         };
 
         u32 formatted = 0, raw_words = 0;
@@ -1875,8 +1925,10 @@ private:
             const Id select = And(Shr(d3, Cu(3 * i)), Cu(7));
             const Id component = m.Op(spv::OpVectorExtractDynamic, t_uint_,
                                       {element, And(Sub(select, Cu(4)), Cu(3))});
-            values[i] = Sel(Cmp(spv::OpUGreaterThanEqual, select, Cu(4)), component,
-                            Sel(Cmp(spv::OpIEqual, select, Cu(1)), one, Cu(0)));
+            values[i] = Sel(in_range,
+                            Sel(Cmp(spv::OpUGreaterThanEqual, select, Cu(4)), component,
+                                Sel(Cmp(spv::OpIEqual, select, Cu(1)), one, Cu(0))),
+                            Cu(0));
         }
         for (u32 i = 0; i < formatted; ++i) {
             SetV(vdata + i, values[i]);
@@ -2206,12 +2258,14 @@ private:
     // call, and what it computes cannot be used after it (it sits in a branch of its own).
     template <typename Body>
     void WhenActive(Body body) {
-        if (!exec_dynamic_) {
+        if (!exec_dynamic_ && also_needed_ == 0) {
             body();
             return;
         }
         const Id then = m.NewId(), after = m.NewId();
-        const Id active = Active();
+        const Id active = !exec_dynamic_      ? also_needed_
+                          : also_needed_ != 0 ? BoolAnd(Active(), also_needed_)
+                                              : Active();
         const std::map<Id, Id> views = float_view_;
         m.Do(spv::OpSelectionMerge, {after, 0});
         m.Do(spv::OpBranchConditional, {active, then, after});
@@ -2268,6 +2322,33 @@ private:
         return true;
     }
 
+    // Reading and writing one lane of a vector register by its number. Programs use it to park
+    // scalar registers in the lanes of a vector register they keep for that; with one lane
+    // modelled, each (register, lane) pair is a variable of its own. Only lanes given as
+    // constants are known.
+    bool EmitLane(bool write, u32 d, u32 source, u32 lane_code, const Inst& in) {
+        if (lane_code < 128 || lane_code > 191) {
+            return false;
+        }
+        const u32 lane = lane_code - 128;
+        const auto slot = [&](u32 vector_register) {
+            Id& variable = lane_slots_[(vector_register << 8) | lane];
+            if (variable == 0) {
+                variable = m.Local(t_uint_, Cu(0));
+            }
+            return variable;
+        };
+        if (write) {
+            m.Store(slot(d), Operand(source, in));
+            return true;
+        }
+        if (source < 256) {
+            return false;
+        }
+        SetS(d, m.Load(t_uint_, slot(source - 256)));
+        return true;
+    }
+
     // The memory the threads of a group share: words addressed by byte offsets.
     Id SharedPointer(Id byte_offset, u32 extra_words) {
         if (shared_ == 0) {
@@ -2277,6 +2358,23 @@ private:
         const Id index = m.Ext(GLSLstd450UMin, t_uint_,
                                {Add(Shr(byte_offset, Cu(2)), Cu(extra_words)), Cu(shared_words_ - 1)});
         return m.Op(spv::OpAccessChain, m.Pointer(spv::StorageClassWorkgroup, t_uint_), {shared_, index});
+    }
+
+    // The GPU's global store: a small memory every program sees, where the game keeps the
+    // counters of the buffers programs append to (descriptor set 0, binding 1).
+    Id GlobalStorePointer(Id byte_offset) {
+        if (global_store_ == 0) {
+            const Id words = m.Array(t_uint_, kGlobalStoreWords);
+            m.Decorate(words, spv::DecorationArrayStride, {4});
+            const Id type = m.Struct({words});
+            m.Decorate(type, spv::DecorationBlock);
+            m.MemberDecorate(type, 0, spv::DecorationOffset, {0});
+            global_store_ = m.Global(type, spv::StorageClassStorageBuffer);
+            m.Decorate(global_store_, spv::DecorationDescriptorSet, {0});
+            m.Decorate(global_store_, spv::DecorationBinding, {1});
+        }
+        const Id index = m.Ext(GLSLstd450UMin, t_uint_, {Shr(byte_offset, Cu(2)), Cu(kGlobalStoreWords - 1)});
+        return m.Op(spv::OpAccessChain, memory_word_pointer_, {global_store_, Cu(0), index});
     }
 
     // The atomic operation both kinds of memory know by these names, on `pointer`.
@@ -2294,6 +2392,22 @@ private:
         const u32 op = (in.w0 >> 18) & 0xFF, offset0 = in.w0 & 0xFF, offset1 = (in.w0 >> 8) & 0xFF;
         const u32 addr = in.w1 & 0xFF, data0 = (in.w1 >> 8) & 0xFF, data1 = (in.w1 >> 16) & 0xFF;
         const u32 dst = in.w1 >> 24;
+        if (((in.w0 >> 17) & 1) != 0) {
+            // The global store. Append and consume count the lanes that are active (here: one) in
+            // or out of a counter and hand back what it held before; the upper half of M0 says
+            // where the counters start and the instruction which one it is.
+            if (op != kDsAppend && op != kDsConsume) {
+                return false;
+            }
+            const Id where = Add(Shr(S(kM0), Cu(16)), Cu(in.w0 & 0xFFFF));
+            const Id before = m.Local(t_uint_, Cu(0));
+            WhenActive([&] {
+                m.Store(before, Atomic(op == kDsAppend ? spv::OpAtomicIAdd : spv::OpAtomicISub,
+                                       GlobalStorePointer(where), Cu(1)));
+            });
+            SetV(dst, m.Load(t_uint_, before));
+            return true;
+        }
         const Id base = V(addr);
         const Id at = Add(base, Cu(in.w0 & 0xFFFF));
         switch (op) {
@@ -2524,6 +2638,11 @@ private:
             known = EmitCompare((w >> 17) & 0xFF, Operand(w & 0x1FF, in), V((w >> 9) & 0xFF), kVcc);
             break;
         case Format::Vop2:
+            if (((w >> 25) & 0x3F) == Vop2::kVReadlaneB32 || ((w >> 25) & 0x3F) == Vop2::kVWritelaneB32) {
+                known = EmitLane(((w >> 25) & 0x3F) == Vop2::kVWritelaneB32, (w >> 17) & 0xFF, w & 0x1FF,
+                                 (w >> 9) & 0xFF, in);
+                break;
+            }
             known = EmitVop2((w >> 25) & 0x3F, (w >> 17) & 0xFF, Operand(w & 0x1FF, in),
                              V((w >> 9) & 0xFF), in);
             break;
@@ -2875,6 +2994,8 @@ private:
     Id input_[32] = {}, target_[8][4] = {}, discarded_ = 0, depth_ = 0;
     u32 targets_ = 0;
     Id memory_ = 0, memory_word_pointer_ = 0, constants_ = 0, constant_pointer_ = 0;
+    Id global_store_ = 0;
+    std::map<u32, Id> lane_slots_; // (vector register << 8 | lane) -> the variable standing for it
     Id position_out_ = 0, read_word_ = 0, load_element_ = 0, mul_extended_type_ = 0;
     Id scalar_[128] = {}, vector_[256] = {}, scc_ = 0;
     // Of the block being written: the registers' current values, and which ones changed.
@@ -2884,6 +3005,7 @@ private:
     Id position_[4] = {}, parameter_[32][4] = {};
     u32 parameters_ = 0;
     bool exec_dynamic_ = false;
+    Id also_needed_ = 0; // a second condition for the writes WhenActive guards (0 = none)
     bool reads_textures_ = false;
     std::string error_;
 };

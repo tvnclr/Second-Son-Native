@@ -183,6 +183,7 @@ struct State {
     u32 sh[kSpaceSize] = {};
     u32 ctx[kSpaceSize] = {};
     u32 uconfig[kSpaceSize] = {};
+    std::map<u32, std::unique_ptr<u32[]>> queue_sh; // the shader registers of each compute queue
     u32 index_type = 0;
     u32 instances = 1;
     u64 frame = 1;
@@ -192,6 +193,7 @@ struct State {
     VkCommandBuffer side = VK_NULL_HANDLE;     // presenting and checks
     VkFence fence = VK_NULL_HANDLE;
     VkDescriptorSet memory_set = VK_NULL_HANDLE;
+    u8* global_store = nullptr; // the GPU's global store, as the processor sees it
     VkDescriptorSet texture_set = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkShaderModule stand_in = VK_NULL_HANDLE;
@@ -267,6 +269,7 @@ struct State {
     std::unique_ptr<Target> snapshot; // a picture as a pass left it, for showing
     u64 snapshot_frame = 0;
     u32 next_timed_save = 0; // gpu_save_every: the second from which the next picture is saved
+    u64 timed_frame = 0;     // gpu_frame_at: the frame that second fell on (0 = not reached yet)
     // gpu_trace: what became of the pass's draws.
     std::string trace_pass;
     u32 trace_counts[8] = {};
@@ -549,10 +552,13 @@ bool Init(State& s) {
     // textures and samplers in set 1, and the per-draw constants.
     const VkShaderStageFlags stages = kAllStages;
     const VkShaderStageFlags texture_stages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-    VkDescriptorSetLayoutBinding memory_binding{};
-    memory_binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    memory_binding.descriptorCount = 1;
-    memory_binding.stageFlags = stages;
+    VkDescriptorSetLayoutBinding memory_bindings[2] = {}; // the game's memory; the global store
+    for (u32 n = 0; n < 2; ++n) {
+        memory_bindings[n].binding = n;
+        memory_bindings[n].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        memory_bindings[n].descriptorCount = 1;
+        memory_bindings[n].stageFlags = stages;
+    }
     VkDescriptorSetLayoutBinding texture_bindings[4] = {};
     texture_bindings[3].binding = 3;
     texture_bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
@@ -571,12 +577,12 @@ bool Init(State& s) {
     texture_bindings[1].descriptorCount = Gcn::kSamplerSlots;
     texture_bindings[1].stageFlags = texture_stages;
     VkDescriptorSetLayoutCreateInfo memory_layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    memory_layout.bindingCount = 1;
-    memory_layout.pBindings = &memory_binding;
+    memory_layout.bindingCount = 2;
+    memory_layout.pBindings = memory_bindings;
     VkDescriptorSetLayoutCreateInfo texture_layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     texture_layout.bindingCount = 4;
     texture_layout.pBindings = texture_bindings;
-    const VkDescriptorPoolSize pool_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
+    const VkDescriptorPoolSize pool_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2},
                                                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
                                                 Gcn::kTextureSlots + Gcn::kIntegerTextureSlots +
                                                     Gcn::kVolumeTextureSlots},
@@ -632,6 +638,24 @@ bool Init(State& s) {
     }
     s.memory_set = sets[0];
     s.texture_set = sets[1];
+    // The GPU's global store: a small memory of the card's own that every program sees and the
+    // command stream fills and copies from (the counters of the buffers programs append to).
+    void* store = nullptr;
+    VkBuffer store_buffer = VK_NULL_HANDLE;
+    if (!CreateHostBuffer(s, 4ull * Gcn::kGlobalStoreWords, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &store_buffer,
+                          &store)) {
+        return false;
+    }
+    s.global_store = static_cast<u8*>(store);
+    std::memset(s.global_store, 0, 4ull * Gcn::kGlobalStoreWords);
+    const VkDescriptorBufferInfo store_range{store_buffer, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet store_write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    store_write.dstSet = s.memory_set;
+    store_write.dstBinding = 1;
+    store_write.descriptorCount = 1;
+    store_write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    store_write.pBufferInfo = &store_range;
+    Vk::vkUpdateDescriptorSets(g.device, 1, &store_write, 0, nullptr);
 
     s.stand_in = CreateModule(s, BuildStandInProgram());
     if (s.stand_in == VK_NULL_HANDLE) {
@@ -1736,6 +1760,12 @@ void CopyForReading(State& s, Target& from, Target& to) {
 
 void DrawOne(State& s, u64 index_address, u32 index_count);
 
+// The frame a per-frame tool looks at: the one its setting names, or, with gpu_frame_at, the first
+// whole frame after that second of the run (the setting then only switches the tool on).
+u64 Chosen(const State& s, u32 named) {
+    return named == 0 ? 0 : Config::Get().gpu_frame_at != 0 ? s.timed_frame : named;
+}
+
 // A pass is over. Keeps a copy of one of its pictures when a setting asks to see it as it is now
 // (later passes of the frame may draw over it), and writes the trace line.
 void EndPass(State& s) {
@@ -1778,7 +1808,7 @@ void EndPass(State& s) {
                            s.snapshot->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         s.snapshot_frame = s.frame;
     }
-    if (s.frame == Config::Get().gpu_trace) {
+    if (s.frame == Chosen(s, Config::Get().gpu_trace)) {
         LOG_INFO(kLog, "trace %3u: %s: %u drawn, %u clears, %u draw nothing, %u wait, %u no vertex "
                        "program, %u no pixel program, %u other; last pixel program %#llx",
                  s.pass_number, s.trace_pass.c_str(), s.trace_counts[0], s.trace_counts[1],
@@ -1802,7 +1832,7 @@ void Draw(State& s, u64 index_address, u32 index_count) {
         s.pass_number += 1;
         s.pass_is_scene = IsScenePass(s);
         s.pass_colours = {};
-        if (s.frame == Config::Get().gpu_trace) {
+        if (s.frame == Chosen(s, Config::Get().gpu_trace)) {
             char text[256];
             int length = std::snprintf(text, sizeof(text), "%ux%u", s.ctx[0x00D] & 0x7FFF,
                                        (s.ctx[0x00D] >> 16) & 0x7FFF);
@@ -2159,14 +2189,15 @@ VkDescriptorSet WrittenSet(State& s, const std::array<VkImageView, Gcn::kStorage
     return set;
 }
 
-// A dispatch: the compute program the registers name runs over the given number of groups.
-void Dispatch(State& s, u32 groups_x, u32 groups_y, u32 groups_z) {
+// A dispatch: the compute program the shader registers `sh` name runs over the given number of
+// groups. The graphics stream and each compute queue have registers of their own.
+void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z) {
     if (s.broken || !Config::Get().gpu_compute) {
         return;
     }
-    const u64 address = (static_cast<u64>(s.sh[Pm4::kShComputePgmLo]) << 8) |
-                        (static_cast<u64>(s.sh[Pm4::kShComputePgmLo + 1] & 0xFF) << 40);
-    const bool tracing = s.frame == Config::Get().gpu_trace;
+    const u64 address = (static_cast<u64>(sh[Pm4::kShComputePgmLo]) << 8) |
+                        (static_cast<u64>(sh[Pm4::kShComputePgmLo + 1] & 0xFF) << 40);
+    const bool tracing = s.frame == Chosen(s, Config::Get().gpu_trace);
     const auto leave = [&](const char* why) {
         ++s.frame_dispatches_left;
         if (tracing) {
@@ -2192,7 +2223,7 @@ void Dispatch(State& s, u32 groups_x, u32 groups_y, u32 groups_z) {
         leave("not translated");
         return;
     }
-    const u32* user_data = &s.sh[0x240];
+    const u32* user_data = &sh[0x240];
     std::vector<Gcn::TextureWords> textures;
     std::vector<Gcn::SamplerWords> samplers;
     if (!Gcn::ReadResources(program.info.resources, user_data, &textures, &samplers)) {
@@ -2202,12 +2233,12 @@ void Dispatch(State& s, u32 groups_x, u32 groups_y, u32 groups_z) {
     Gcn::ComputeSetup setup{};
     u64 key = 0xCBF29CE484222325ull;
     for (u32 k = 0; k < 3; ++k) {
-        setup.threads[k] = (s.sh[Pm4::kShComputeNumThreadX + k] & 0xFFFF) != 0
-                               ? s.sh[Pm4::kShComputeNumThreadX + k] & 0xFFFF
+        setup.threads[k] = (sh[Pm4::kShComputeNumThreadX + k] & 0xFFFF) != 0
+                               ? sh[Pm4::kShComputeNumThreadX + k] & 0xFFFF
                                : 1;
         key = Mix(key, setup.threads[k]);
     }
-    const u32 resources = s.sh[Pm4::kShComputeRsrc1 + 1];
+    const u32 resources = sh[Pm4::kShComputeRsrc1 + 1];
     setup.group_number_axes = (resources >> 7) & 7;
     setup.first_system_register = (resources >> 1) & 0x1F;
     setup.shared_words = ((resources >> 15) & 0x1FF) * 128;
@@ -2404,7 +2435,7 @@ void Present(State& s) {
     if (s.broken) {
         return;
     }
-    const bool by_number = Config::Get().gpu_save != 0 && s.frame == Config::Get().gpu_save;
+    const bool by_number = s.frame == Chosen(s, Config::Get().gpu_save);
     // gpu_save_every: the first frame shown in each stretch of that many seconds.
     const u32 seconds = static_cast<u32>(Log::Milliseconds() / 1000);
     const bool by_time = Config::Get().gpu_save_every != 0 && seconds >= s.next_timed_save;
@@ -2591,12 +2622,35 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
         break;
     case Pm4::kOpDispatchDirect:
         if (body_words >= 3) {
-            Dispatch(s, body[0], body[1], body[2]);
+            Dispatch(s, s.sh, body[0], body[1], body[2]);
         }
         break;
     default:
         break;
     }
+}
+
+void OnComputePacket(u32 queue, u32 header, const u32* body, u32 body_words) {
+    State& s = GetState();
+    auto& sh = s.queue_sh[queue];
+    if (sh == nullptr) {
+        sh = std::make_unique<u32[]>(kSpaceSize);
+        std::memset(sh.get(), 0, sizeof(u32) * kSpaceSize);
+    }
+    const u32 op = Pm4::PacketOp(header);
+    if (op == Pm4::kOpSetShReg && body_words >= 2) {
+        const u32 first = body[0] & 0xFFFF;
+        for (u32 k = 1; k < body_words && first + k - 1 < kSpaceSize; ++k) {
+            sh[first + k - 1] = body[k];
+        }
+    } else if (op == Pm4::kOpDispatchDirect && body_words >= 3) {
+        Dispatch(s, sh.get(), body[0], body[1], body[2]);
+    }
+}
+
+u8* GlobalStore() {
+    State& s = GetState();
+    return s.enabled && !s.broken ? s.global_store : nullptr;
 }
 
 void OnSubmitEnd() {
@@ -2635,6 +2689,12 @@ void OnFlip() {
         LOG_INFO(kLog, "frame %llu is the first with every pipeline ready (%u draws, %u left out); "
                        "the first draw came in frame %llu",
                  s.frame, s.frame_draws, left_out, s.first_scene_frame);
+    }
+    if (Config::Get().gpu_frame_at != 0 && s.timed_frame == 0 &&
+        Log::Milliseconds() / 1000 >= Config::Get().gpu_frame_at) {
+        s.timed_frame = s.frame + 1;
+        LOG_INFO(kLog, "gpu_frame_at: second %u falls on frame %llu", Config::Get().gpu_frame_at,
+                 s.timed_frame);
     }
     s.frame += 1;
     s.shown = nullptr;

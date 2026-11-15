@@ -219,6 +219,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_trace) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_save_all") {
         return ParseBool(value, &s.gpu_save_all) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_frame_at") {
+        return ParseU32(value, &s.gpu_frame_at) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_save_every") {
         return ParseU32(value, &s.gpu_save_every) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_show") {

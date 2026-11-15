@@ -38,6 +38,8 @@ struct Settings {
     bool gpu_save_all = false;   // with gpu_save: also save every picture that frame drew into
     u32 gpu_save_every = 0;      // save the GPU view's picture every that many seconds of the run,
                                  // named by the second (0 = off): runs are compared by time
+    u32 gpu_frame_at = 0;        // gpu_save and gpu_trace look at the first whole frame after this
+                                 // second of the run instead of a frame number (give them any value)
     u32 gpu_skip_pass = 0;       // leave out the draws of this pass (numbered as gpu_trace lists them)
     u32 gpu_trace = 0;           // log what the GPU view does with each pass of this frame
     bool gpu_stand_in = false;   // draw with the stand-in pixel program instead of the game's
