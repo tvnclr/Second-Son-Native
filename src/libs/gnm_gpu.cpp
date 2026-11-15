@@ -473,6 +473,15 @@ void SubmitCompute(u32 pipe, const u32* words, u32 count) {
     }
 }
 
+void CallStarts() {
+    if (!Renderer::Enabled()) {
+        return;
+    }
+    State& state = GetState();
+    std::lock_guard guard(state.lock);
+    Renderer::OnGameCall();
+}
+
 void SubmitsDone() {
     State& state = GetState();
     std::lock_guard guard(state.lock);

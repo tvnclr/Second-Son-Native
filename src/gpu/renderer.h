@@ -41,6 +41,9 @@ bool WritesLate();
 // the walker itself, after OnSubmitEnd(true), and for the end of the game's call that handed
 // over the command buffers (`call_end`, only for the counts in the log).
 void Settle(bool call_end = false);
+// The game makes a call that hands over command buffers (a submit, a compute queue's doorbell):
+// what the buffers' draws read was written before it.
+void OnGameCall();
 // A submission of the game's starts or ends being walked: the time between the two is spent in
 // here, the rest of a frame is the game's own (the pace report of the setting gpu_times).
 void OnSubmitTime(bool starting);

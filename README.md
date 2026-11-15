@@ -10,7 +10,7 @@ O código original do jogo roda direto no processador do PC. Este projeto fornec
 
 ## Estado atual (15/11/2026)
 
-**Marcos 1, 2 e 3 concluídos. Marco 4 em andamento: com um save do começo do jogo, o porte passa a abertura, carrega o mundo e mostra o jogo (o cais de Salmon Bay, com o Delsin). No cais a imagem bate com a do build antigo (cores, sombras, personagem, textos); a velocidade é de uns 25 quadros por segundo.**
+**Marcos 1, 2 e 3 concluídos. Marco 4 em andamento: com um save do começo do jogo, o porte passa a abertura, carrega o mundo e mostra o jogo (o cais de Salmon Bay, com o Delsin). No cais a imagem bate com a do build antigo (cores, sombras, personagem, textos); a velocidade é de uns 26 quadros por segundo.**
 
 Num teste de 60 segundos o jogo:
 
@@ -29,7 +29,7 @@ O trabalho está no marco 3 de 6. Com `--gpu_view=1`, a placa de vídeo repete a
 
 Os shaders de computação também rodam na placa (38 disparos por quadro): eles leem e gravam a memória do jogo e gravam texturas, como no PS4.
 
-O que já sai certo: a geometria, os personagens, a profundidade, as cores do material, as sombras, a luz, o céu, a água, o desfoque de fundo, o brilho e o ajuste final de cores. O vídeo de abertura ainda passa como 10 segundos de tela preta (o decodificador de vídeo só mantém o ritmo); depois vem o logo do jogo enquanto o mundo carrega, e então o jogo. Na cena do cais não há defeito de imagem conhecido; as outras cenas ainda não foram conferidas. No jogo um quadro tem cerca de 6.200 desenhos e 630 tarefas de computação e roda a uns 25 quadros por segundo; a otimização está em andamento.
+O que já sai certo: a geometria, os personagens, a profundidade, as cores do material, as sombras, a luz, o céu, a água, o desfoque de fundo, o brilho e o ajuste final de cores. O vídeo de abertura ainda passa como 10 segundos de tela preta (o decodificador de vídeo só mantém o ritmo); depois vem o logo do jogo enquanto o mundo carrega, e então o jogo. Na cena do cais não há defeito de imagem conhecido; as outras cenas ainda não foram conferidas. No jogo um quadro tem cerca de 6.200 desenhos e 630 tarefas de computação e roda a uns 26 quadros por segundo; a otimização está em andamento.
 
 Pra chegar ao jogo o porte precisa de um save que já passou da introdução, em `local\user\savedata\CUSA00004`. Sem save o jogo começa um jogo novo, prepara o vídeo da introdução e para ali.
 
@@ -92,9 +92,9 @@ Opções úteis:
 
 ## Próximo passo
 
-1. Velocidade: o quadro leva uns 39 ms no cais. Só 2 ms são do jogo. O porte gasta uns 12 ms nos desenhos (6,5 ms escolhendo o programa de pixel e as texturas de cada desenho, 2 ms gravando, 1,3 ms pedindo memória atualizada) e 7 ms descobrindo páginas escritas (2 ms numa olhada geral por quadro, 4,5 ms em perguntas a cada lote); o resto é espera pela placa, que trabalha 22 ms. Hoje quem segura o quadro é a placa: a iluminação por computação (9 ms numa tarefa só) só começa quando o porte chega nela, e tudo depois espera. Atacar, nesta ordem: (a) deixar a placa terminar um quadro enquanto o porte já prepara o seguinte, como os projetos de referência fazem (hoje o porte espera a placa acabar no fim de cada quadro; sem essa espera o quadro tende a uns 26 ms); (b) a iluminação por computação; (c) perguntar pelas páginas escritas uma vez por entrega de comandos, não por lote; (d) a escolha do programa de pixel por desenho (guardar o que se repete).
+1. Velocidade: o quadro leva uns 38 ms no cais (26 quadros por segundo) e 33-34 ms nas cenas 01 e 02. Só 2 ms são do jogo. A placa agora recebe os desenhos em pedaços e trabalha quase o quadro inteiro; quem segura o fim do quadro é a iluminação por computação (9,3 ms numa tarefa só), que a placa recebe aos 21 ms. Atacar, nesta ordem: (a) a iluminação por computação (entender o programa e ver o que o Dee0n fez); (b) a escolha do programa de pixel por desenho (6,5 ms do porte); (c) as esperas do começo do quadro (2 ms no fim das chamadas de computação, 1 ms copiando de volta).
 2. Vídeo: decodificar de verdade (H.264, com o decodificador do Windows), pra o vídeo de abertura aparecer e pra testar a troca de textura a cada quadro.
 3. Jogo novo: achar por que o vídeo da introdução não toca.
-4. Conferência: comparar também os outros dados que o shader de vértice entrega (não só a posição) e olhar as outras cenas de teste. Na cena 02 (perto das cenas) um programa de computação ainda tem uma instrução sem tradução (0xe0182000).
+4. Conferência: comparar também os outros dados que o shader de vértice entrega (não só a posição) e olhar as outras cenas de teste (nas cenas 01 e 02 aparece um noticiário de TV com a imagem branca, provavelmente um vídeo ainda sem decodificação). Na cena 02 (perto das cenas) um programa de computação ainda tem uma instrução sem tradução (0xe0182000).
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).

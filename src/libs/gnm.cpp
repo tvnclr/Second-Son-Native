@@ -793,6 +793,7 @@ s32 Submit(const char* function, u32 count, const u32* const* draw_buffers, cons
         }
     }
     NoteFirstSubmit(function, count, draw_buffers, draw_sizes);
+    Gpu::CallStarts();
     for (u32 i = 0; i < count; ++i) {
         const u32* constants = constant_buffers != nullptr ? constant_buffers[i] : nullptr;
         const u32 constant_words = constant_sizes != nullptr ? constant_sizes[i] / 4 : 0;
@@ -1024,6 +1025,7 @@ PS4_ABI void sceGnmDingDong(u32 number, u32 next_offset) {
         LOG_INFO(kLog, "first compute submission: queue %u, words %u..%u", number, first,
                  next_offset);
     }
+    Gpu::CallStarts();
     if (next_offset < first && next_offset != 0) {
         // Wrapped: the tail of the ring first, then from its start.
         Gpu::SubmitCompute(queue.pipe, queue.ring + first, queue.ring_words - first);

@@ -57,6 +57,8 @@ struct Settings {
                                     // one, where nothing has to be read back right after it
     bool gpu_late_writes = true;    // batches that write the game's memory go ahead too; the
                                     // command stream's writes then wait until that memory is back
+    u32 gpu_piece_draws = 256;      // a batch that reaches this many draws and dispatches goes to the
+                                    // card at once, so the card starts on long passes early (0 = off)
     bool gpu_flush_submits = false; // send the recorded commands to the card at the end of every
                                     // submission of the game, not only where the game can see it
     bool gpu_times = false;      // measure the card's time per pass and log the costliest ones

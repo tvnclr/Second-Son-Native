@@ -67,7 +67,7 @@ constexpr u32 kSpaceSize = 0x400;
 constexpr u32 kQuadIndexWords = 1u << 20; // room for the triangle indices of the quads of one flush
 constexpr u32 kMostProbes = 16384;        // gpu_probe: pixels looked at in one frame
 constexpr u32 kTimeMarks = 512;           // gpu_times: readings of the card's clock in one batch
-constexpr u32 kBatches = 48;              // batches of commands: one recorded, the others may be ahead
+constexpr u32 kBatches = 128;             // batches of commands: one recorded, the others may be ahead
                                           // (the game has runs of a dozen one-dispatch batches)
 constexpr u64 kStageBytes = 64ull << 20;  // room for the written pages on their way into the card
 constexpr u64 kSyncChunk = 256ull << 10;  // the grain of the "hot" parts of the game's memory
@@ -265,6 +265,12 @@ struct State {
     LARGE_INTEGER inside_start{};                    // a submission of the game's is being walked since then
     double frame_inside_ms = 0, pace_inside_ms = 0; // time the game's submissions spent in here
     u32 flush_reasons[8] = {};  // batches sent this frame, by what made them go (FlushFor)
+    // Calls of the game's that handed over command buffers (OnGameCall), and the one during which
+    // the hot parts of the memory were last looked at: a batch cut off in the middle of a call
+    // (reason 7, gpu_piece_draws) does not look again, since the data a call's draws read was
+    // written before the game made it. A write of the command stream itself starts over
+    // (OnSubmitEnd with `settling`).
+    u64 submission = 0, hot_looked = ~0ull;
     bool memory_failed = false;
 
     // What is being recorded into `commands`.
@@ -317,6 +323,11 @@ struct State {
     u32 frame_nothing = 0, frame_other = 0, frame_stand_in = 0;
     u32 frame_submits = 0;      // batches of commands sent to the card and waited for
     double frame_submit_ms = 0; // time spent sending them and waiting
+    // gpu_times: where that time was spent, by the reason for waiting (State::wait_site, set by
+    // WaitSite around the code that may wait): see kWaitSiteNames.
+    u32 wait_site = 0;
+    double frame_wait_ms[10] = {}, pace_wait_site_ms[10] = {};
+    u32 frame_wait_count[10] = {};
     // gpu_times: the card's clock is read at the start and the end of every batch and wherever
     // the pass or the kind of work (draws / compute) changes; the time between two readings of a
     // batch goes to the pass the first one names.
@@ -410,6 +421,29 @@ struct State {
     u64 trace_pixel = 0;
     u64 trace_vertex = 0;
 };
+
+// gpu_times: the reasons the walker waits for the card, for the pace report.
+constexpr const char* kWaitSiteNames[10] = {"other", "frame end", "picture to the window", "a batch that could not go ahead",
+                                            "end of a call", "a copy in the command stream", "copying back",
+                                            "textures and views", "room for batches or bytes", "global store"};
+
+// Marks the waits of the code in its scope as being for the given reason (the outermost one wins).
+struct WaitSite {
+    State& s;
+    u32 before;
+    WaitSite(State& state, u32 site) : s(state), before(state.wait_site) {
+        if (s.wait_site == 0) {
+            s.wait_site = site;
+        }
+    }
+    ~WaitSite() { s.wait_site = before; }
+};
+
+void AddWait(State& s, double ms) {
+    s.frame_submit_ms += ms;
+    s.frame_wait_ms[s.wait_site] += ms;
+    ++s.frame_wait_count[s.wait_site];
+}
 
 State& GetState() {
     static State* state = new State;
@@ -651,8 +685,7 @@ bool SubmitAndWait(State& s, VkCommandBuffer commands, const Host::Presenter::Ta
     QueryPerformanceCounter(&end);
     QueryPerformanceFrequency(&frequency);
     s.frame_submits += 1;
-    s.frame_submit_ms += static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
-                         static_cast<double>(frequency.QuadPart);
+    AddWait(s, static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart));
     return done;
 }
 
@@ -1134,7 +1167,7 @@ void FinishAll(State& s);
 // so the game may write them again at once and nothing has to be waited for.
 // Returns 0: nothing to copy; 1: copies from the staging buffer; 2: too much for the staging
 // buffer, the copies read the game's own pages: they have to have run before the game goes on.
-u32 SyncMemory(State& s, VkCommandBuffer into) {
+u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     if (s.memory == s.host_memory || s.memory == VK_NULL_HANDLE) {
         return 0;
     }
@@ -1190,8 +1223,13 @@ u32 SyncMemory(State& s, VkCommandBuffer into) {
                                   static_cast<double>(per_second.QuadPart);
         lap_from = now;
     };
+    // A piece of a submission whose pages were already looked at: only the parts its programs
+    // point at that nothing earlier in the submission did are asked about, and the memo of what
+    // was asked (chunk_asked, touched) carries on.
+    const bool same = piece && !s.sync_whole_due && s.hot_looked == s.submission;
     if (s.sync_whole_due) {
         s.sync_whole_due = false;
+        s.hot_looked = s.submission;
         look(s.memory_base, s.memory_size);
         lap(0);
         s.hot_runs.clear();
@@ -1210,8 +1248,11 @@ u32 SyncMemory(State& s, VkCommandBuffer into) {
             }
         }
     } else {
-        for (const auto& [start, end] : s.hot_runs) {
-            look(s.memory_base + start, end - start);
+        if (!same) {
+            for (const auto& [start, end] : s.hot_runs) {
+                look(s.memory_base + start, end - start);
+            }
+            s.hot_looked = s.submission;
         }
         lap(1);
         // The quiet parts the programs of this batch point at, neighbours in one question.
@@ -1229,7 +1270,9 @@ u32 SyncMemory(State& s, VkCommandBuffer into) {
         lap(2);
     }
     s.asked_chunks.clear();
-    ++s.sync_batch;
+    if (!same) {
+        ++s.sync_batch;
+    }
     if (regions.empty()) {
         return 0;
     }
@@ -1251,6 +1294,7 @@ u32 SyncMemory(State& s, VkCommandBuffer into) {
         }
         if (meets) {
             ++s.frame_late_met;
+            WaitSite site(s, 8);
             FinishAll(s);
         }
     }
@@ -1261,6 +1305,7 @@ u32 SyncMemory(State& s, VkCommandBuffer into) {
     const bool staged = s.stage != VK_NULL_HANDLE && total <= kStageBytes;
     if (staged) {
         if (s.stage_used + total > kStageBytes) {
+            WaitSite site(s, 8);
             FinishAll(s); // the card has to be done with what is staged before it is written over
         }
         for (VkBufferCopy& region : regions) {
@@ -1380,7 +1425,10 @@ void CopyBack(State& s) {
             Vk::vkCmdFillBuffer(s.side, s.written_flags, range.srcOffset, range.size, 0);
         }
         Vk::vkEndCommandBuffer(s.side);
+        const u32 outer = s.wait_site; // counted apart, whoever asked for the wait
+        s.wait_site = 6;
         SubmitAndWait(s, s.side, nullptr);
+        s.wait_site = outer;
     }
     ranges.clear();
 }
@@ -1395,8 +1443,7 @@ void FinishAll(State& s) {
               "vkWaitForFences"); // the last one sent: the queue runs them in order
         QueryPerformanceCounter(&end);
         QueryPerformanceFrequency(&frequency);
-        s.frame_submit_ms += static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
-                             static_cast<double>(frequency.QuadPart);
+        AddWait(s, static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart));
         for (u32 n : s.flying) {
             TakeTimes(s, s.batches[n].time_pool, s.batches[n].marks);
             s.batches[n].marks.clear();
@@ -1419,6 +1466,7 @@ void FinishAll(State& s) {
 // until then the command stream's writes wait as well (WritesLate), so the game is told "the
 // GPU got this far" only once the memory is as the GPU left it, as on the PS4.
 void Flush(State& s, u32 reason = 0) {
+    WaitSite site(s, reason == 4 || reason == 7 ? 3 : reason == 2 || reason == 3 ? 7 : reason == 5 ? 9 : reason == 6 ? 1 : 0);
     if (!s.recording) {
         FinishAll(s);
         return;
@@ -1450,18 +1498,30 @@ void Flush(State& s, u32 reason = 0) {
     ++s.flush_reasons[reason & 7];
     State::Batch& batch = s.batches[s.batch];
     const bool writes = !flag_ranges.empty() || s.batch_writes;
-    const bool may_go_ahead = reason == 4 && Config::Get().gpu_async && !s.batch_must_finish &&
+    const bool may_go_ahead = (reason == 4 || reason == 7) && Config::Get().gpu_async && !s.batch_must_finish &&
                               s.memory != s.host_memory && (!writes || Config::Get().gpu_late_writes);
-    if (Config::Get().gpu_times && s.batch_notes.size() < 4000) { // one frame's batches, for the log
-        char note[96];
-        std::snprintf(note, sizeof(note), "[pass %u: %u draws, reason %u%s%s] ", s.pass_number, s.recorded_draws,
-                      reason, writes ? ", writes memory" : "", may_go_ahead ? "" : ", waited for");
+    if (Config::Get().gpu_times && s.batch_notes.size() < 6000) { // one frame's batches, for the log
+        LARGE_INTEGER now, frequency;
+        QueryPerformanceCounter(&now);
+        QueryPerformanceFrequency(&frequency);
+        const double at = s.frame_start.QuadPart != 0 ? static_cast<double>(now.QuadPart - s.frame_start.QuadPart) *
+                                                            1000.0 / static_cast<double>(frequency.QuadPart)
+                                                      : 0.0;
+        const char* why = may_go_ahead           ? ""
+                          : reason != 4 && reason != 7 ? ", waited for (not a settle point)"
+                          : s.batch_must_finish  ? ", waited for (quads or must finish)"
+                          : writes               ? ", waited for (writes memory)"
+                                                 : ", waited for";
+        char note[128];
+        std::snprintf(note, sizeof(note), "[pass %u: %u draws at %.1f ms, reason %u%s%s] ", s.pass_number,
+                      s.recorded_draws, at, reason, writes ? ", writes memory" : "", why);
         s.batch_notes += note;
     }
     if (may_go_ahead && s.flying.size() + 1 >= kBatches) {
+        WaitSite full(s, 8);
         FinishAll(s); // no free batch to record the next one into
     }
-    const u32 synced = SyncMemory(s, batch.sync);
+    const u32 synced = SyncMemory(s, batch.sync, reason == 7);
     if (may_go_ahead && synced != 2) {
         const VkCommandBuffer both[2] = {batch.sync, batch.commands};
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -3772,7 +3832,12 @@ void Present(State& s) {
                                    s.readback, 1, &region);
     }
     Vk::vkEndCommandBuffer(s.side);
-    if (!SubmitAndWait(s, s.side, show ? &window : nullptr)) {
+    bool presented = false;
+    {
+        WaitSite site(s, 2);
+        presented = SubmitAndWait(s, s.side, show ? &window : nullptr);
+    }
+    if (!presented) {
         return;
     }
     if (show) {
@@ -3854,6 +3919,17 @@ bool Enabled() {
     return configured;
 }
 
+// gpu_piece_draws: a batch that has grown that long is sent to the card at once, so that the
+// card starts on a long pass while the rest of it is still being recorded (instead of waiting
+// for the next point where the game could see a write). Not for a batch that has to be waited
+// for anyway (quads).
+void SendPiece(State& s) {
+    const u32 piece = Config::Get().gpu_piece_draws;
+    if (piece != 0 && s.recording && !s.broken && !s.batch_must_finish && s.recorded_draws >= piece) {
+        Flush(s, 7);
+    }
+}
+
 void OnPacket(u32 header, const u32* body, u32 body_words) {
     State& s = GetState();
     const u32 op = Pm4::PacketOp(header);
@@ -3894,6 +3970,7 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
             const u64 from = __rdtsc();
             Draw(s, body[1] | (static_cast<u64>(body[2]) << 32), body[3]);
             s.part_ticks[7] += __rdtsc() - from;
+            SendPiece(s);
         }
         break;
     case Pm4::kOpDrawIndexAuto:
@@ -3901,6 +3978,7 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
             const u64 from = __rdtsc();
             Draw(s, 0, body[0]);
             s.part_ticks[7] += __rdtsc() - from;
+            SendPiece(s);
         }
         break;
     case Pm4::kOpDispatchDirect:
@@ -3908,6 +3986,7 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
             const u64 from = __rdtsc();
             Dispatch(s, s.sh, body[0], body[1], body[2]);
             s.part_ticks[6] += __rdtsc() - from;
+            SendPiece(s);
         }
         break;
     default:
@@ -3932,6 +4011,7 @@ void OnComputePacket(u32 queue, u32 header, const u32* body, u32 body_words) {
         const u64 from = __rdtsc();
         Dispatch(s, sh.get(), body[0], body[1], body[2]);
         s.part_ticks[6] += __rdtsc() - from;
+        SendPiece(s);
     }
 }
 
@@ -3955,14 +4035,19 @@ void Settle(bool call_end) {
         return; // nothing sent writes the game's memory: nothing to wait for
     }
     ++s.frame_settles[call_end ? 1 : 0];
+    WaitSite site(s, call_end ? 4 : 5);
     FinishAll(s);
 }
 
+void OnGameCall() {
+    ++GetState().submission;
+}
+
 void OnSubmitTime(bool starting) {
+    State& s = GetState();
     if (!Config::Get().gpu_times) {
         return;
     }
-    State& s = GetState();
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     if (starting) {
@@ -3983,6 +4068,9 @@ void OnSubmitEnd(bool settling) {
     }
     if (!s.broken && s.recording && s.recorded_draws != 0) {
         Flush(s, settling ? 4 : 1);
+    }
+    if (settling) {
+        s.hot_looked = ~0ull; // the command stream writes memory now: the next batch looks again
     }
 }
 
@@ -4033,10 +4121,11 @@ void OnFlip() {
                  hot_bytes >> 20);
         LOG_INFO(kLog, "frame %llu: %.1f ms finding the written pages; batches sent because: a submission "
                        "ended %u, the game was about to see a write %u (%u of them without waiting), a texture "
-                       "had to be sent %u, a new view of a picture %u, the frame ended %u, other %u",
+                       "had to be sent %u, a new view of a picture %u, the frame ended %u, a long batch "
+                       "cut in pieces %u, other %u",
                  s.frame, s.frame_sync_ms, s.flush_reasons[1], s.flush_reasons[4], s.frame_ahead,
-                 s.flush_reasons[2], s.flush_reasons[3], s.flush_reasons[6],
-                 s.flush_reasons[0] + s.flush_reasons[5] + s.flush_reasons[7]);
+                 s.flush_reasons[2], s.flush_reasons[3], s.flush_reasons[6], s.flush_reasons[7],
+                 s.flush_reasons[0] + s.flush_reasons[5]);
         if (!s.pass_time.empty()) { // gpu_times: where the card's time of this frame went
             std::vector<std::pair<double, std::pair<u32, bool>>> order;
             for (const auto& [what, ms] : s.pass_time) {
@@ -4070,6 +4159,9 @@ void OnFlip() {
         s.pace_wait_ms += s.frame_submit_ms;
         s.pace_sync_ms += s.frame_sync_ms;
         s.pace_inside_ms += s.frame_inside_ms;
+        for (u32 n = 0; n < 10; ++n) {
+            s.pace_wait_site_ms[n] += s.frame_wait_ms[n];
+        }
         const u64 ticks = __rdtsc() - s.frame_ticks_start; // the frame in the processor's ticks: their length
         for (u32 n = 0; n < 8 && ticks != 0; ++n) {
             s.pace_part_ms[n] += static_cast<double>(s.part_ticks[n]) * ms / static_cast<double>(ticks);
@@ -4095,6 +4187,17 @@ void OnFlip() {
                            "parts asked for %.1f ms, taking the bytes and the rest %.1f ms",
                      s.pace_sync_part_ms[0] / 50, s.pace_sync_part_ms[1] / 50, s.pace_sync_part_ms[2] / 50,
                      (s.pace_sync_ms - s.pace_sync_part_ms[0] - s.pace_sync_part_ms[1] - s.pace_sync_part_ms[2]) / 50);
+            std::string sites;
+            for (u32 n = 0; n < 10; ++n) {
+                if (s.pace_wait_site_ms[n] >= 0.05 * 50) {
+                    char part[96];
+                    std::snprintf(part, sizeof(part), "%s%s %.1f", sites.empty() ? "" : ", ", kWaitSiteNames[n],
+                                  s.pace_wait_site_ms[n] / 50);
+                    sites += part;
+                }
+            }
+            LOG_INFO(kLog, "pace, waiting for the card by reason (ms a frame): %s", sites.c_str());
+            std::memset(s.pace_wait_site_ms, 0, sizeof(s.pace_wait_site_ms));
             std::memset(s.pace_part_ms, 0, sizeof(s.pace_part_ms));
             std::memset(s.pace_sync_part_ms, 0, sizeof(s.pace_sync_part_ms));
             s.pace_ms = s.pace_card_ms = s.pace_wait_ms = s.pace_sync_ms = s.pace_slowest = 0;
@@ -4111,6 +4214,8 @@ void OnFlip() {
     std::memset(s.part_ticks, 0, sizeof(s.part_ticks));
     s.frame_submits = 0;
     s.frame_submit_ms = 0;
+    std::memset(s.frame_wait_ms, 0, sizeof(s.frame_wait_ms));
+    std::memset(s.frame_wait_count, 0, sizeof(s.frame_wait_count));
     s.pass_time.clear();
     s.pass_work.clear();
     s.pass_scopes.clear();

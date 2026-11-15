@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 4: velocidade, sétima rodada (desenhos mandados pra placa em pedaços)
+- **Antes, pra entender.** Uma leitura em quatro partes (o código do porte, a desmontagem do jogo e o código do build antigo, com uma revisão cruzada) mostrou como o jogo fecha um quadro. Ele mantém um quadro na placa de cada vez: antes de entregar o quadro seguinte, espera um marcador que o fim do quadro anterior escreve. Ele não espera o sinal vertical da tela, e lê de volta no mesmo quadro só os dados das partículas (com espera) e a exposição da câmera (sem espera). Como o porte prepara os comandos dentro da própria entrega, a placa só pode adiantar trabalho dentro do mesmo quadro.
+- **O que a medição mostrou.** Com um cronômetro novo por motivo de espera: dos 16 ms de espera por quadro, 13 ms ficavam no último lote do quadro. A placa recebia a maior etapa (2.076 desenhos) só aos 21 ms do quadro, e a etapa da iluminação aos 25 ms: até lá ela ficava parada enquanto o porte gravava.
+- **Mudança, como o FixBuild faz (envio dos desenhos em pedaços).** Um lote que chega a 256 desenhos ou tarefas de computação vai pra placa na hora, sem esperar o próximo marcador. Dentro de uma mesma chamada do jogo, esses pedaços não perguntam de novo ao Windows pelas páginas que o jogo escreve todo quadro (os dados que a chamada usa foram escritos antes dela); qualquer escrita do próprio fluxo de comandos faz o próximo lote perguntar de novo.
+- **Resultado.** Cais: de 40,5 pra 38 ms por quadro. Cena 02: de 34,7 pra 33,2 ms. Cena 01: de 35,3 pra 34,1 ms. A espera no fim do quadro caiu de 13 pra 9 ms. Agora a placa recebe a iluminação aos 21,5 ms e ela sozinha leva 9,3 ms: é o próximo alvo.
+- `--gpu_piece_draws=N` muda o tamanho do pedaço (0 desliga; 128 e 1024 foram piores). Com `--gpu_times=1` o log mostra a espera por motivo e, em cada lote, o momento em que ele saiu.
+- **Conferido:** imagem do cais igual à anterior; zero mensagens da camada de validação do Vulkan; nenhum aviso novo. **Achado nas cenas 01 e 02:** aos 75 s as duas mostram um noticiário de TV com a imagem toda branca e só a legenda, com e sem a mudança; deve ser um vídeo que o porte ainda não decodifica (fica pro passo do vídeo).
+
 ### 15/11/2026 — Marco 4: velocidade, sexta rodada (o porte não repete estado igual a cada desenho)
 - **O que foi medido.** Cronômetros por parte do trabalho de cada desenho. Dos 15 ms que o porte gastava nos desenhos de um quadro: 6,8 ms escolhendo o programa de pixel e as texturas, 5 ms gravando os comandos, 1,3 ms pedindo memória atualizada e o resto em partes pequenas.
 - **Mudança.** Cada desenho mandava pra placa umas 25 configurações (testes de profundidade e de estêncil, recorte, área de desenho, pipeline), mesmo quando eram iguais às do desenho anterior. Agora o porte guarda o que já mandou no lote e só manda o que mudou.
