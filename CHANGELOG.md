@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 4: cor da luz corrigida (as sombras do sol estavam certas)
+- **Correção de rumo.** A entrada anterior dizia que faltava a luz direta do sol perto da câmera por causa de uma malha simulada estragada. Estava errado. Comparando ponto a ponto com a imagem do build antigo, o cais fica mesmo na sombra (o sol é baixo). Os 96 triângulos desenhados antes dos objetos em cada faixa de sombra são 7 volumes fechados que o próprio jogo manda (caixas, algumas cortadas), e tapam a luz de propósito.
+- **O defeito real.** As superfícies pintadas (tanques, guindaste) saíam roxas em vez de laranja e amarelas. A imagem da cena iluminada é gravada por um programa de computação. No PS4 essa gravação respeita a ordem das cores do descritor da textura: o que se grava volta igual quando é lido pelo mesmo descritor. O porte gravava numa ordem e lia em outra, então o vermelho e o azul chegavam trocados em toda leitura dessa imagem (os reflexos e a composição final da cena).
+- **Correção.** A imagem criada por um programa de computação passa a guardar a ordem de cores do descritor por onde foi gravada. Se um programa gravar por uma ordem diferente da que a imagem já tem, o log avisa (esse caso ainda não é tratado).
+- **Ferramentas novas.** `--gpu_trace_pass=N` (junto com `--gpu_trace`) lista cada desenho da etapa N: os registradores que decidem o que ele faz, pra onde vão os vértices e, nos desenhos de tela cheia, os dados entregues ao programa de pixel. Com `--gpu_probe_x` e `--gpu_probe_y`, registra o ponto depois de cada desenho que o mudou e também nas imagens que o desenho lê. `--gpu_trace_pass_to=M` e `--gpu_skip_pass_to=M` estendem as duas opções pra uma faixa de etapas.
+- **Resultado.** As cores do cais batem com a imagem de referência. Diferenças que sobram: o céu sai com degraus de cor e o Delsin sai com o rosto e o gorro escuros.
+- **Conferido:** zero mensagens da camada de validação do Vulkan, com as ferramentas novas ligadas; nenhuma mudança no tradutor.
+
 ### 15/11/2026 — Marco 4: primeira medição de velocidade no jogo
 - O log passou a dizer, a cada 10 segundos, quanto tempo o quadro levou, quantos lotes de comandos foram enviados à placa de vídeo e quanto tempo se gastou enviando e esperando por ela.
 - Medido no cais (6.200 desenhos por quadro): o quadro leva cerca de 95 ms (10 quadros por segundo). Desses, 76 ms são a placa trabalhando, em 110 lotes; os outros 19 ms são o jogo e a preparação dos comandos. Desligando os programas de computação o tempo da placa cai só 3 ms, então o peso está nos desenhos.

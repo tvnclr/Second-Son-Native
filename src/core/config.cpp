@@ -215,8 +215,14 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_show_pass) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_skip_pass") {
         return ParseU32(value, &s.gpu_skip_pass) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_skip_pass_to") {
+        return ParseU32(value, &s.gpu_skip_pass_to) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_trace") {
         return ParseU32(value, &s.gpu_trace) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_trace_pass") {
+        return ParseU32(value, &s.gpu_trace_pass) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_trace_pass_to") {
+        return ParseU32(value, &s.gpu_trace_pass_to) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_save_all") {
         return ParseBool(value, &s.gpu_save_all) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_probe_x") {

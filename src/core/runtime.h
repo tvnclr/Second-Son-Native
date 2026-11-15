@@ -43,7 +43,11 @@ struct Settings {
     u32 gpu_probe_x = ~0u;       // with gpu_trace: log what every pass left at this pixel of the
     u32 gpu_probe_y = ~0u;       // pictures it drew into (given for a 1920x1080 picture; scaled)
     u32 gpu_skip_pass = 0;       // leave out the draws of this pass (numbered as gpu_trace lists them)
+    u32 gpu_skip_pass_to = 0;    // with gpu_skip_pass: leave out every pass from that one to this one
     u32 gpu_trace = 0;           // log what the GPU view does with each pass of this frame
+    u32 gpu_trace_pass = 0;      // with gpu_trace: also log every draw of this pass (the registers
+                                 // that decide what it does, and where its vertices end up)
+    u32 gpu_trace_pass_to = 0;   // with gpu_trace_pass: every pass from that one to this one
     bool gpu_stand_in = false;   // draw with the stand-in pixel program instead of the game's
     bool gpu_compute = true;     // run the game's compute programs on the card
     bool translator_check = false; // compare each translated vertex program with the interpreter

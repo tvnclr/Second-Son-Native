@@ -62,6 +62,7 @@ using Host::Presenter::Graphics;
 constexpr const char* kLog = "gpu.render";
 constexpr u32 kSpaceSize = 0x400;
 constexpr u32 kQuadIndexWords = 1u << 20; // room for the triangle indices of the quads of one flush
+constexpr u32 kMostProbes = 16384;        // gpu_probe: pixels looked at in one frame
 constexpr u32 kWidth = 1920; // the game's own picture size
 constexpr u32 kHeight = 1080;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
@@ -153,6 +154,7 @@ struct Target {
     bool depth = false;
     bool general = false;    // a compute program writes it: it stays in the layout for everything
     u32 swap = 0;            // colour: the order of the components in the game's memory
+    bool order_warned = false; // a compute program wrote it through another order: said once
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImage image = VK_NULL_HANDLE;
     std::vector<VkImageView> layer_views; // for drawing into one layer
@@ -278,11 +280,14 @@ struct State {
     // gpu_probe: one pixel of each picture a pass drew into, copied here when the pass ends.
     struct Probe {
         u32 pass;
+        u32 draw; // 0: when the pass ended; else after this draw of the pass (gpu_trace_pass)
         u64 address;
         VkFormat format;
         u32 x, y;
+        u32 swap; // the picture's component order in the game's memory (0 = as written)
     };
     std::vector<Probe> probes;
+    std::vector<Target*> pass_reads; // the game's pictures the last draw read as textures
     VkBuffer probe_buffer = VK_NULL_HANDLE;
     const u8* probe_data = nullptr;
     // gpu_show_pass on a pass that only draws depth: the depth picture is copied here and saved.
@@ -1485,16 +1490,38 @@ Target* FindTarget(State& s, const Textures::Shape& shape, u32* aspect) {
     return best;
 }
 
+// A texture descriptor counts components as they lie in the game's memory; a picture on the card
+// holds them in the order the program that made it wrote them. Per component order of a picture
+// (Target::swap), the channel of the card's picture that holds each component of the memory.
+constexpr VkComponentSwizzle kInMemory[4][4] = {
+    {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_A},
+    {VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_A},
+    {VK_COMPONENT_SWIZZLE_A, VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R},
+    {VK_COMPONENT_SWIZZLE_A, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_B}};
+
+// The component order of a picture a compute program writes through a texture descriptor. The
+// GPU stores what the program writes so that reading through the same descriptor gives it back:
+// component c of the write lands in the memory component the descriptor reads c from. 0 when the
+// descriptor is not one of the four orders (it then counts as written in memory order).
+u32 OrderWrittenThrough(const Textures::Shape& shape) {
+    static constexpr VkComponentSwizzle kChannel[4] = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G,
+                                                       VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_A};
+    for (u32 order = 0; order < 4; ++order) {
+        bool same = true;
+        for (u32 c = 0; c < 4; ++c) {
+            same = same && shape.select[c] >= 4 && shape.select[c] <= 7 &&
+                   kInMemory[order][shape.select[c] - 4] == kChannel[c];
+        }
+        if (same) {
+            return order;
+        }
+    }
+    return 0;
+}
+
 // The slot of the view of `target` a texture descriptor asks for; 0 (the stand-in) when no slot
 // is left.
 u32 TargetSlot(State& s, Target& target, const Textures::Shape& shape, u32 aspect) {
-    // The descriptor counts components as they lie in the game's memory; the picture on the
-    // card holds them in the order the pixel program wrote them.
-    static constexpr VkComponentSwizzle kInMemory[4][4] = {
-        {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_A},
-        {VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_A},
-        {VK_COMPONENT_SWIZZLE_A, VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R},
-        {VK_COMPONENT_SWIZZLE_A, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_B}};
     const bool four = target.format != VK_FORMAT_R8_UNORM && target.format != VK_FORMAT_R16_UNORM &&
                       target.format != VK_FORMAT_R16_SFLOAT && target.format != VK_FORMAT_R32_SFLOAT &&
                       target.format != VK_FORMAT_R8G8_UNORM && target.format != VK_FORMAT_R16G16_UNORM &&
@@ -1803,6 +1830,61 @@ u64 Chosen(const State& s, u32 named) {
     return named == 0 ? 0 : Config::Get().gpu_frame_at != 0 ? s.timed_frame : named;
 }
 
+// gpu_probe: copies one pixel of every picture the pass draws into to the probe buffer, to be
+// logged when the frame is shown. `draw` is 0 when the pass ends, or the number of the draw just
+// recorded (gpu_trace_pass looks after every draw of its pass).
+void ProbePass(State& s, u32 draw) {
+    if (s.frame != Chosen(s, Config::Get().gpu_trace) || Config::Get().gpu_probe_x == ~0u || s.broken ||
+        s.probes.size() + kMaxTargets + 1 > kMostProbes) {
+        return;
+    }
+    if (s.probe_buffer == VK_NULL_HANDLE) {
+        void* data = nullptr;
+        if (CreateHostBuffer(s, 16 * kMostProbes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.probe_buffer, &data)) {
+            s.probe_data = static_cast<const u8*>(data);
+        }
+    }
+    std::vector<Target*> pictures;
+    for (Target* colour : s.pass_colours) {
+        if (colour != nullptr && std::find(pictures.begin(), pictures.end(), colour) == pictures.end()) {
+            pictures.push_back(colour);
+        }
+    }
+    if (s.pass_depth != nullptr) {
+        pictures.push_back(s.pass_depth);
+    }
+    if (draw != 0) { // after a draw: also the pictures that draw read as textures
+        for (Target* read : s.pass_reads) {
+            if (!read->depth && std::find(pictures.begin(), pictures.end(), read) == pictures.end()) {
+                pictures.push_back(read);
+            }
+        }
+    }
+    for (Target* picture : pictures) {
+        if (s.probe_buffer == VK_NULL_HANDLE || picture->image == VK_NULL_HANDLE) {
+            break;
+        }
+        if (!s.recording) {
+            BeginRecording(s);
+        }
+        EndScope(s);
+        ClearFresh(s.commands, *picture);
+        MoveTo(s.commands, *picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        const u32 x = static_cast<u32>(static_cast<u64>(Config::Get().gpu_probe_x) * picture->width / kWidth);
+        const u32 y = static_cast<u32>(static_cast<u64>(Config::Get().gpu_probe_y) * picture->height / kHeight);
+        VkBufferImageCopy region{};
+        region.bufferOffset = 16 * s.probes.size();
+        region.imageSubresource = VkImageSubresourceLayers{
+            static_cast<VkImageAspectFlags>(picture->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, 0, 1};
+        region.imageOffset = VkOffset3D{static_cast<s32>(x < picture->width ? x : picture->width - 1),
+                                        static_cast<s32>(y < picture->height ? y : picture->height - 1), 0};
+        region.imageExtent = VkExtent3D{1, 1, 1};
+        Vk::vkCmdCopyImageToBuffer(s.commands, picture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                   s.probe_buffer, 1, &region);
+        s.probes.push_back({s.pass_number, draw, picture->address, picture->format, x, y, picture->swap});
+    }
+}
+
 // A pass is over. Keeps a copy of one of its pictures when a setting asks to see it as it is now
 // (later passes of the frame may draw over it), and writes the trace line.
 void EndPass(State& s) {
@@ -1873,47 +1955,7 @@ void EndPass(State& s) {
                            s.snapshot->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         s.snapshot_frame = s.frame;
     }
-    if (s.frame == Chosen(s, Config::Get().gpu_trace) && Config::Get().gpu_probe_x != ~0u && !s.broken &&
-        s.probes.size() < 1000) {
-        if (s.probe_buffer == VK_NULL_HANDLE) {
-            void* data = nullptr;
-            if (CreateHostBuffer(s, 16 * 1024, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.probe_buffer, &data)) {
-                s.probe_data = static_cast<const u8*>(data);
-            }
-        }
-        std::vector<Target*> pictures;
-        for (Target* colour : s.pass_colours) {
-            if (colour != nullptr && std::find(pictures.begin(), pictures.end(), colour) == pictures.end()) {
-                pictures.push_back(colour);
-            }
-        }
-        if (s.pass_depth != nullptr) {
-            pictures.push_back(s.pass_depth);
-        }
-        for (Target* picture : pictures) {
-            if (s.probe_buffer == VK_NULL_HANDLE || picture->image == VK_NULL_HANDLE) {
-                break;
-            }
-            if (!s.recording) {
-                BeginRecording(s);
-            }
-            EndScope(s);
-            ClearFresh(s.commands, *picture);
-            MoveTo(s.commands, *picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-            const u32 x = static_cast<u32>(static_cast<u64>(Config::Get().gpu_probe_x) * picture->width / kWidth);
-            const u32 y = static_cast<u32>(static_cast<u64>(Config::Get().gpu_probe_y) * picture->height / kHeight);
-            VkBufferImageCopy region{};
-            region.bufferOffset = 16 * s.probes.size();
-            region.imageSubresource = VkImageSubresourceLayers{
-                static_cast<VkImageAspectFlags>(picture->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, 0, 1};
-            region.imageOffset = VkOffset3D{static_cast<s32>(x < picture->width ? x : picture->width - 1),
-                                            static_cast<s32>(y < picture->height ? y : picture->height - 1), 0};
-            region.imageExtent = VkExtent3D{1, 1, 1};
-            Vk::vkCmdCopyImageToBuffer(s.commands, picture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                       s.probe_buffer, 1, &region);
-            s.probes.push_back({s.pass_number, picture->address, picture->format, x, y});
-        }
-    }
+    ProbePass(s, 0);
     if (s.frame == Chosen(s, Config::Get().gpu_trace)) {
         LOG_INFO(kLog, "trace %3u: %s: %u drawn, %u clears, %u draw nothing, %u wait, %u no vertex "
                        "program, %u no pixel program, %u other; last vertex program %#llx, last pixel program %#llx",
@@ -1923,6 +1965,94 @@ void EndPass(State& s) {
                  s.trace_vertex, s.trace_pixel);
     }
     std::memset(s.trace_counts, 0, sizeof(s.trace_counts));
+}
+
+// gpu_trace_pass: one draw of the pass being listed, with the registers that decide what it does
+// and, from the interpreter, where its vertices end up (instance 0 only).
+void TraceDraw(State& s, u64 index_address, u32 index_count, u32 number) {
+    const u64 vertex = (static_cast<u64>(s.sh[0x048]) << 8) | (static_cast<u64>(s.sh[0x049] & 0xFF) << 40);
+    const u64 pixel = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+                      (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
+    LOG_INFO(kLog, "trace draw %u: %u indices at %#llx, %u instances, primitive %#x, vs %#llx, ps %#llx, "
+                   "render control %#x, override %#x %#x, depth control %#x, shader control %#x, colour control "
+                   "%#x, masks %#x, clip %#x, polygon %#x, stencil %#x %#x %#x",
+             number, index_count, index_address, s.instances, s.uconfig[0x242], vertex, pixel, s.ctx[0x000],
+             s.ctx[0x003], s.ctx[0x004], s.ctx[0x200], s.ctx[0x203], s.ctx[0x202], s.ctx[0x08E], s.ctx[0x204],
+             s.ctx[0x205], s.ctx[0x10B], s.ctx[0x10C], s.ctx[0x10D]);
+    LOG_INFO(kLog, "    viewport x %g %g, y %g %g, z %g %g, z range %g..%g, depth offset %g %g %g, scissor %#x %#x, "
+                   "depth info %#x, stencil info %#x",
+             F(s.ctx[0x10F]), F(s.ctx[0x110]), F(s.ctx[0x111]), F(s.ctx[0x112]), F(s.ctx[0x113]), F(s.ctx[0x114]),
+             F(s.ctx[0x0B4]), F(s.ctx[0x0B5]), F(s.ctx[0x2DF]), F(s.ctx[0x2E0]), F(s.ctx[0x2E1]), s.ctx[0x090],
+             s.ctx[0x091], s.ctx[0x010], s.ctx[0x011]);
+    if (vertex == 0 || index_count == 0 || !EnsureMemory(s)) {
+        return;
+    }
+    if (index_count <= 6) { // a screen-filling draw: what its pixel program is handed
+        const u32* data = &s.sh[0x00C];
+        LOG_INFO(kLog, "    pixel user data: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x "
+                       "%08x %08x",
+                 data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7], data[8], data[9],
+                 data[10], data[11], data[12], data[13], data[14], data[15]);
+        for (u32 i = 0; i + 1 < 16; ++i) { // a register pair that holds an address in the game's memory
+            const u64 address = data[i] | (static_cast<u64>(data[i + 1] & 0xFFFF) << 32);
+            if ((address & 3) != 0 || address < s.memory_base || address + 4 * 64 > s.memory_base + s.memory_size) {
+                continue;
+            }
+            const u32* w = reinterpret_cast<const u32*>(address);
+            for (u32 row = 0; row < 8; ++row) {
+                LOG_INFO(kLog, "    s%u points at %#llx, words %#x: %08x %08x %08x %08x %08x %08x %08x %08x", i,
+                         address, 8 * row, w[8 * row], w[8 * row + 1], w[8 * row + 2], w[8 * row + 3],
+                         w[8 * row + 4], w[8 * row + 5], w[8 * row + 6], w[8 * row + 7]);
+            }
+        }
+    }
+    const u32 index_bytes = s.index_type == 1 ? 4 : 2;
+    if (index_address != 0 && (index_address < s.memory_base ||
+                               index_address + static_cast<u64>(index_count) * index_bytes >
+                                   s.memory_base + s.memory_size)) {
+        return;
+    }
+    const u32 count = index_count < 6000 ? index_count : 6000;
+    float low[3] = {1.0e30f, 1.0e30f, 1.0e30f}, high[3] = {-1.0e30f, -1.0e30f, -1.0e30f};
+    u32 behind = 0, strange = 0;
+    for (u32 i = 0; i < count; ++i) {
+        u32 index = i;
+        if (index_address != 0) {
+            if (index_bytes == 2) {
+                u16 value;
+                std::memcpy(&value, reinterpret_cast<const void*>(index_address + 2ull * i), 2);
+                index = value;
+            } else {
+                std::memcpy(&index, reinterpret_cast<const void*>(index_address + 4ull * i), 4);
+            }
+        }
+        float position[4];
+        const Gcn::RunReport report =
+            Gcn::RunVertexProgram(vertex, &s.sh[0x04C], index + s.ctx[0x102], 0, position);
+        if (report.status != Gcn::RunStatus::Ok) {
+            LOG_INFO(kLog, "    the interpreter cannot run the vertex program (%s)", Gcn::StatusName(report.status));
+            return;
+        }
+        if (i < 6 || count <= 300) {
+            LOG_INFO(kLog, "    vertex %u (index %u): %g %g %g %g", i, index, position[0], position[1],
+                     position[2], position[3]);
+        }
+        if (!(position[3] > 0.0f)) {
+            ++behind;
+            continue;
+        }
+        for (u32 k = 0; k < 3; ++k) {
+            const float value = position[k] / position[3];
+            if (std::isnan(value) || std::isinf(value)) {
+                ++strange;
+                break;
+            }
+            low[k] = value < low[k] ? value : low[k];
+            high[k] = value > high[k] ? value : high[k];
+        }
+    }
+    LOG_INFO(kLog, "    %u vertices looked at: x/w %g..%g, y/w %g..%g, z/w %g..%g; %u with w <= 0, %u not numbers",
+             count, low[0], high[0], low[1], high[1], low[2], high[2], behind, strange);
 }
 
 // Follows the passes (one log line each in the frame gpu_trace names) and draws.
@@ -1965,7 +2095,20 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     }
     const u32 before[7] = {s.frame_draws, s.frame_clears, s.frame_nothing, s.frame_waiting,
                            s.frame_no_vertex, s.frame_no_pixel, s.frame_other};
-    if (s.pass_number == Config::Get().gpu_skip_pass) {
+    const u32 trace_from = Config::Get().gpu_trace_pass;
+    const u32 trace_to = Config::Get().gpu_trace_pass_to > trace_from ? Config::Get().gpu_trace_pass_to : trace_from;
+    const bool traced = s.frame == Chosen(s, Config::Get().gpu_trace) && trace_from != 0 &&
+                        s.pass_number >= trace_from && s.pass_number <= trace_to;
+    u32 number = 1; // of this draw in its pass
+    for (u32 count : s.trace_counts) {
+        number += count;
+    }
+    if (traced) {
+        TraceDraw(s, index_address, index_count, number);
+    }
+    const u32 skip_from = Config::Get().gpu_skip_pass;
+    const u32 skip_to = Config::Get().gpu_skip_pass_to > skip_from ? Config::Get().gpu_skip_pass_to : skip_from;
+    if (skip_from != 0 && s.pass_number >= skip_from && s.pass_number <= skip_to) {
         ++s.frame_other;
         return;
     }
@@ -1974,6 +2117,9 @@ void Draw(State& s, u64 index_address, u32 index_count) {
                           s.frame_no_vertex, s.frame_no_pixel, s.frame_other};
     for (u32 i = 0; i < 7; ++i) {
         s.trace_counts[i] += after[i] - before[i];
+    }
+    if (traced) {
+        ProbePass(s, number);
     }
     s.trace_pixel = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
                     (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
@@ -2181,8 +2327,12 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     }
     // The pictures the draw reads as textures have to be in the layout for reading; one that is
     // also drawn into is read from a copy made when the pass starts using it that way.
+    s.pass_reads.clear();
     for (const TextureUse& use : uses) {
         Target& target = *use.target;
+        if (!use.while_drawn && use.target != scope.depth) {
+            s.pass_reads.push_back(use.target); // for gpu_probe after a draw
+        }
         if (use.while_drawn) {
             if (target.copied_in_pass != s.pass) {
                 CopyForReading(s, target, *target.copy);
@@ -2298,12 +2448,15 @@ Target* NewWritten(State& s, const Textures::Shape& shape) {
     target.levels = shape.levels;
     target.format = shape.format;
     target.general = true;
+    target.swap = OrderWrittenThrough(shape);
     if (!CreateTargetImage(s, &target)) {
         return nullptr;
     }
     s.by_address.emplace(shape.address, &target);
-    LOG_INFO(kLog, "a compute program writes the texture at %#llx: %ux%u, %u level(s), Vulkan format %d",
-             shape.address, shape.width, shape.height, shape.levels, static_cast<int>(shape.format));
+    LOG_INFO(kLog, "a compute program writes the texture at %#llx: %ux%u, %u level(s), Vulkan format %d, "
+                   "component order %u",
+             shape.address, shape.width, shape.height, shape.levels, static_cast<int>(shape.format),
+             target.swap);
     return &target;
 }
 
@@ -2435,6 +2588,14 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
                     s.textures.ReplaceView(view.slot, view.view, VK_IMAGE_LAYOUT_GENERAL, false);
                 }
             }
+        }
+        if (f.written && f.target != nullptr && !f.target->order_warned && f.shape.select[1] >= 4 &&
+            OrderWrittenThrough(f.shape) != f.target->swap) {
+            // Not provided: the write would have to reorder its components in the program.
+            f.target->order_warned = true;
+            LOG_WARN(kLog, "the compute program at %#llx writes the picture at %#llx through component order "
+                           "%u, and the picture has order %u: its colours come out exchanged",
+                     address, f.shape.address, OrderWrittenThrough(f.shape), f.target->swap);
         }
         setup.texture_kind[i] = f.target == nullptr            ? (f.written ? Gcn::kTextureNone : Textures::Kind(textures[i]))
                                 : f.aspect == kAspectStencil ? Gcn::kTextureUint
@@ -2596,17 +2757,30 @@ void Present(State& s) {
     if (s.broken) {
         return;
     }
+    std::map<u64, u64> seen; // per picture, the value its last per-draw probe had
     for (size_t i = 0; i < s.probes.size(); ++i) { // gpu_probe: what the passes left at the pixel
         const State::Probe& probe = s.probes[i];
         const u8* b = s.probe_data + 16 * i;
-        u32 words[2];
+        u64 value;
         float number;
-        std::memcpy(words, b, 8);
+        std::memcpy(&value, b, 8);
         std::memcpy(&number, b, 4);
-        LOG_INFO(kLog, "probe %3u: %#llx (format %d) at %u,%u: bytes %02x %02x %02x %02x %02x %02x %02x %02x, "
-                       "as a float %g",
-                 probe.pass, probe.address, static_cast<int>(probe.format), probe.x, probe.y, b[0], b[1], b[2],
-                 b[3], b[4], b[5], b[6], b[7], number);
+        if (probe.draw != 0) { // after a draw: only the draws that changed the pixel are worth a line
+            const auto last = seen.find(probe.address);
+            const bool same = last != seen.end() && last->second == value;
+            seen[probe.address] = value;
+            if (same) {
+                continue;
+            }
+        }
+        char draw[32] = "";
+        if (probe.draw != 0) {
+            std::snprintf(draw, sizeof(draw), " after draw %u", probe.draw);
+        }
+        LOG_INFO(kLog, "probe %3u%s: %#llx (format %d, order %u) at %u,%u: bytes %02x %02x %02x %02x %02x %02x "
+                       "%02x %02x, as a float %g",
+                 probe.pass, draw, probe.address, static_cast<int>(probe.format), probe.swap, probe.x, probe.y,
+                 b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], number);
     }
     s.probes.clear();
     if (s.depth_copy_pass != 0) { // the depth picture of a pass, as grey: black is 0, white the largest value
