@@ -83,7 +83,7 @@ Opções úteis:
 - `--window=1` abre uma janela. Por enquanto ela mostra uma tela de teste: uma cor que gira no ritmo dos quadros do jogo.
 - `--display=2` escolhe a segunda tela a partir da esquerda (0 = a principal).
 - `--frame_census=1200` grava o raio-x do quadro 1.200 em `local\captures\`.
-- `--gpu_view=1` desenha o quadro do jogo na placa de vídeo (precisa de `--window=1`); a janela mostra a última imagem que o quadro desenhou. `--gpu_save=600` grava o quadro 600 em `local\captures\`; com `--gpu_save_all=1` grava também todas as imagens intermediárias. `--gpu_save_every=5` grava uma imagem a cada 5 segundos, com o segundo no nome. `--gpu_frame_at=30` faz `--gpu_save=1` e `--gpu_trace=1` olharem o primeiro quadro depois do segundo 30.
+- `--gpu_view=1` desenha o quadro do jogo na placa de vídeo (precisa de `--window=1`); a janela mostra a última imagem que o quadro desenhou. `--gpu_save=600` grava o quadro 600 em `local\captures\`; com `--gpu_save_all=1` grava também todas as imagens intermediárias. `--gpu_save_every=5` grava uma imagem a cada 5 segundos, com o segundo no nome. `--gpu_frame_at=30` faz `--gpu_save=1` e `--gpu_trace=1` olharem o primeiro quadro depois do segundo 30. `--gpu_probe_x=600 --gpu_probe_y=950` (com `--gpu_trace`) registra o valor que cada etapa deixou naquele ponto; `--gpu_show_pass` numa etapa só de profundidade grava a imagem de profundidade.
 - Pra olhar dentro do quadro: `--gpu_trace=600` lista no log as etapas do quadro 600; `--gpu_show_pass=52` mostra a imagem da etapa 52 como ela ficou; `--gpu_target=0` mostra um alvo das etapas de material (0 = cor); `--gpu_show=10fcdf0000` mostra o alvo desenhado nesse endereço.
 - `--gpu_stand_in=1` troca os shaders de pixel das etapas de material por um cinza que mostra o relevo; `--gpu_compute=0` desliga os shaders de computação.
 - `--translator_check=1` compara cada shader traduzido com o interpretador; `--shader_dump=1` grava os shaders traduzidos em `local\captures\spirv\`.
@@ -92,7 +92,7 @@ Opções úteis:
 
 ## Próximo passo
 
-1. Sombras do sol: achar por que as duas faixas mais próximas da câmera marcam quase tudo como sombra (a faixa distante funciona; os números que o jogo entrega às três estão coerentes).
+1. Sombras do sol: uma malha simulada (190 triângulos) sai com a geometria estragada e cobre o mapa de sombras das duas faixas próximas da câmera. Achar qual simulação da fila de computação a alimenta e corrigir; conferir as instruções novas do tradutor que essas simulações usam.
 2. Interface: desenhar os textos (o jogo os manda como quadriláteros, um tipo de desenho que ainda falta).
 3. Texturas: detectar quando o jogo muda uma textura que já foi enviada à placa (o vídeo troca a imagem a cada quadro) e ler as de uma dimensão em camadas.
 4. Vídeo: decodificar de verdade (H.264, com o decodificador do Windows), pra o vídeo de abertura aparecer; achar por que o jogo novo não toca o vídeo da introdução.

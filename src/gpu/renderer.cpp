@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gpu/renderer.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -266,6 +267,22 @@ struct State {
     u32 pass_number = 0;
     bool pass_is_scene = false;
     std::array<Target*, kMaxTargets> pass_colours{};
+    Target* pass_depth = nullptr;
+    // gpu_probe: one pixel of each picture a pass drew into, copied here when the pass ends.
+    struct Probe {
+        u32 pass;
+        u64 address;
+        VkFormat format;
+        u32 x, y;
+    };
+    std::vector<Probe> probes;
+    VkBuffer probe_buffer = VK_NULL_HANDLE;
+    const u8* probe_data = nullptr;
+    // gpu_show_pass on a pass that only draws depth: the depth picture is copied here and saved.
+    VkBuffer depth_copy = VK_NULL_HANDLE;
+    const float* depth_copy_data = nullptr;
+    u32 depth_copy_width = 0, depth_copy_height = 0, depth_copy_pass = 0;
+    u64 depth_copy_size = 0;
     std::unique_ptr<Target> snapshot; // a picture as a pass left it, for showing
     u64 snapshot_frame = 0;
     u32 next_timed_save = 0; // gpu_save_every: the second from which the next picture is saved
@@ -274,6 +291,7 @@ struct State {
     std::string trace_pass;
     u32 trace_counts[8] = {};
     u64 trace_pixel = 0;
+    u64 trace_vertex = 0;
 };
 
 State& GetState() {
@@ -1783,6 +1801,34 @@ void EndPass(State& s) {
     } else if (Config::Get().gpu_target < kMaxTargets && s.pass_is_scene) {
         wanted = s.pass_colours[Config::Get().gpu_target];
     }
+    if (wanted == nullptr && Config::Get().gpu_show_pass == s.pass_number && s.pass_depth != nullptr &&
+        s.frame == Chosen(s, Config::Get().gpu_save) && !s.broken) {
+        Target& depth = *s.pass_depth;
+        const u64 size = 4ull * depth.width * depth.height;
+        if (s.depth_copy == VK_NULL_HANDLE || s.depth_copy_size < size) {
+            void* data = nullptr;
+            if (CreateHostBuffer(s, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.depth_copy, &data)) {
+                s.depth_copy_data = static_cast<const float*>(data);
+                s.depth_copy_size = size;
+            }
+        }
+        if (s.depth_copy != VK_NULL_HANDLE && s.depth_copy_size >= size) {
+            if (!s.recording) {
+                BeginRecording(s);
+            }
+            EndScope(s);
+            ClearFresh(s.commands, depth);
+            MoveTo(s.commands, depth, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            VkBufferImageCopy region{};
+            region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+            region.imageExtent = VkExtent3D{depth.width, depth.height, 1};
+            Vk::vkCmdCopyImageToBuffer(s.commands, depth.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.depth_copy,
+                                       1, &region);
+            s.depth_copy_width = depth.width;
+            s.depth_copy_height = depth.height;
+            s.depth_copy_pass = s.pass_number;
+        }
+    }
     if (wanted != nullptr && !s.broken) {
         if (s.snapshot == nullptr || s.snapshot->format != wanted->format ||
             s.snapshot->width != wanted->width || s.snapshot->height != wanted->height) {
@@ -1811,12 +1857,54 @@ void EndPass(State& s) {
                            s.snapshot->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         s.snapshot_frame = s.frame;
     }
+    if (s.frame == Chosen(s, Config::Get().gpu_trace) && Config::Get().gpu_probe_x != ~0u && !s.broken &&
+        s.probes.size() < 1000) {
+        if (s.probe_buffer == VK_NULL_HANDLE) {
+            void* data = nullptr;
+            if (CreateHostBuffer(s, 16 * 1024, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.probe_buffer, &data)) {
+                s.probe_data = static_cast<const u8*>(data);
+            }
+        }
+        std::vector<Target*> pictures;
+        for (Target* colour : s.pass_colours) {
+            if (colour != nullptr && std::find(pictures.begin(), pictures.end(), colour) == pictures.end()) {
+                pictures.push_back(colour);
+            }
+        }
+        if (s.pass_depth != nullptr) {
+            pictures.push_back(s.pass_depth);
+        }
+        for (Target* picture : pictures) {
+            if (s.probe_buffer == VK_NULL_HANDLE || picture->image == VK_NULL_HANDLE) {
+                break;
+            }
+            if (!s.recording) {
+                BeginRecording(s);
+            }
+            EndScope(s);
+            ClearFresh(s.commands, *picture);
+            MoveTo(s.commands, *picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            const u32 x = static_cast<u32>(static_cast<u64>(Config::Get().gpu_probe_x) * picture->width / kWidth);
+            const u32 y = static_cast<u32>(static_cast<u64>(Config::Get().gpu_probe_y) * picture->height / kHeight);
+            VkBufferImageCopy region{};
+            region.bufferOffset = 16 * s.probes.size();
+            region.imageSubresource = VkImageSubresourceLayers{
+                static_cast<VkImageAspectFlags>(picture->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, 0, 1};
+            region.imageOffset = VkOffset3D{static_cast<s32>(x < picture->width ? x : picture->width - 1),
+                                            static_cast<s32>(y < picture->height ? y : picture->height - 1), 0};
+            region.imageExtent = VkExtent3D{1, 1, 1};
+            Vk::vkCmdCopyImageToBuffer(s.commands, picture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                       s.probe_buffer, 1, &region);
+            s.probes.push_back({s.pass_number, picture->address, picture->format, x, y});
+        }
+    }
     if (s.frame == Chosen(s, Config::Get().gpu_trace)) {
         LOG_INFO(kLog, "trace %3u: %s: %u drawn, %u clears, %u draw nothing, %u wait, %u no vertex "
-                       "program, %u no pixel program, %u other; last pixel program %#llx",
+                       "program, %u no pixel program, %u other; last vertex program %#llx, last pixel program %#llx",
                  s.pass_number, s.trace_pass.c_str(), s.trace_counts[0], s.trace_counts[1],
                  s.trace_counts[2], s.trace_counts[3], s.trace_counts[4], s.trace_counts[5],
-                 s.trace_counts[6], s.trace_pixel);
+                 s.trace_counts[6],
+                 s.trace_vertex, s.trace_pixel);
     }
     std::memset(s.trace_counts, 0, sizeof(s.trace_counts));
 }
@@ -1835,6 +1923,7 @@ void Draw(State& s, u64 index_address, u32 index_count) {
         s.pass_number += 1;
         s.pass_is_scene = IsScenePass(s);
         s.pass_colours = {};
+        s.pass_depth = nullptr;
         if (s.frame == Chosen(s, Config::Get().gpu_trace)) {
             char text[256];
             int length = std::snprintf(text, sizeof(text), "%ux%u", s.ctx[0x00D] & 0x7FFF,
@@ -1872,6 +1961,7 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     }
     s.trace_pixel = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
                     (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
+    s.trace_vertex = (static_cast<u64>(s.sh[0x048]) << 8) | (static_cast<u64>(s.sh[0x049] & 0xFF) << 40);
 }
 
 void DrawOne(State& s, u64 index_address, u32 index_count) {
@@ -1934,6 +2024,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
             Vk::vkCmdClearAttachments(s.commands, 1, &clear, 1, &area);
         }
         scope.depth->written = ++s.draw_counter;
+        s.pass_depth = scope.depth;
         ++s.recorded_draws;
         ++s.frame_clears;
         return;
@@ -2081,6 +2172,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         BeginScope(s, scope);
     }
     s.pass_colours = scope.colours;
+    s.pass_depth = scope.depth;
     for (u32 n = 0; n < kMaxTargets; ++n) {
         if (scope.colours[n] != nullptr) {
             scope.colours[n]->written = s.draw_counter + 1;
@@ -2443,6 +2535,38 @@ void Present(State& s) {
     Flush(s);
     if (s.broken) {
         return;
+    }
+    for (size_t i = 0; i < s.probes.size(); ++i) { // gpu_probe: what the passes left at the pixel
+        const State::Probe& probe = s.probes[i];
+        const u8* b = s.probe_data + 16 * i;
+        u32 words[2];
+        float number;
+        std::memcpy(words, b, 8);
+        std::memcpy(&number, b, 4);
+        LOG_INFO(kLog, "probe %3u: %#llx (format %d) at %u,%u: bytes %02x %02x %02x %02x %02x %02x %02x %02x, "
+                       "as a float %g",
+                 probe.pass, probe.address, static_cast<int>(probe.format), probe.x, probe.y, b[0], b[1], b[2],
+                 b[3], b[4], b[5], b[6], b[7], number);
+    }
+    s.probes.clear();
+    if (s.depth_copy_pass != 0) { // the depth picture of a pass, as grey: black is 0, white the largest value
+        const size_t count = static_cast<size_t>(s.depth_copy_width) * s.depth_copy_height;
+        float largest = 0.0f;
+        for (size_t i = 0; i < count; ++i) {
+            largest = s.depth_copy_data[i] > largest ? s.depth_copy_data[i] : largest;
+        }
+        std::vector<u32> pixels(count);
+        for (size_t i = 0; i < count; ++i) {
+            const u32 grey = largest > 0.0f ? static_cast<u32>(s.depth_copy_data[i] / largest * 255.0f) : 0;
+            pixels[i] = 0xFF000000u | (grey << 16) | (grey << 8) | grey;
+        }
+        wchar_t name[64];
+        std::swprintf(name, std::size(name), L"\\local\\captures\\gpu-depth-%u.png", s.depth_copy_pass);
+        if (Png::Write(Config::Get().root_dir + name, pixels.data(), s.depth_copy_width, s.depth_copy_height)) {
+            LOG_INFO(kLog, "depth picture of pass %u saved as local\\captures\\gpu-depth-%u.png (%ux%u, white = %g)",
+                     s.depth_copy_pass, s.depth_copy_pass, s.depth_copy_width, s.depth_copy_height, largest);
+        }
+        s.depth_copy_pass = 0;
     }
     const bool by_number = s.frame == Chosen(s, Config::Get().gpu_save);
     // gpu_save_every: the first frame shown in each stretch of that many seconds.

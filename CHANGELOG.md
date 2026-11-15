@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 4: ferramentas de sonda e a causa das sombras próximas
+- **Ferramentas novas.** `--gpu_probe_x=X --gpu_probe_y=Y` (junto com `--gpu_trace`) registra no log o valor que cada etapa deixou naquele ponto de cada imagem em que desenhou, inclusive a de profundidade. `--gpu_show_pass=N` numa etapa que só desenha profundidade grava a imagem de profundidade dela (`gpu-depth-N.png`, branco = maior valor). A lista de etapas mostra também o programa de vértice do último desenho de cada etapa.
+- **Sombras do sol perto da câmera.** Com as ferramentas deu pra seguir o problema até a origem. As contas do programa que aplica a sombra estão certas (trocando a leitura do mapa por valores fixos, o resultado sai certo). O que está errado é o conteúdo do mapa de sombras das duas faixas próximas: uma malha de 190 triângulos, que vem do mesmo pacote das simulações da fila de computação, sai com a geometria estragada e cobre quase o mapa inteiro com o valor "mais perto da luz possível". Tudo embaixo dela fica marcado como sombra. A faixa distante não é atingida.
+- **Ainda não corrigido.** Falta achar qual simulação alimenta essa malha e o que nela sai errado. As suspeitas são as instruções acrescentadas hoje no tradutor (os contadores globais da placa e a multiplicação de 64 bits), que não têm conferência automática, porque o interpretador só roda programas de vértice.
+- Conferido: as ferramentas rodam com zero mensagens da camada de validação do Vulkan; nenhuma mudança no tradutor nesta entrada.
+
 ### 15/11/2026 — Marco 4: contornos brancos e imagem clara demais resolvidos
 - **Causa.** No PS4, o filtro de uma textura pode pedir que a placa converta a cor de sRGB pra luz linear na hora da leitura. O jogo usa isso em dois lugares do fim do quadro: o suavizador de bordas lê a imagem assim e converte de volta por conta própria, e a cópia final pra tela faz o mesmo. O porte ignorava o pedido, então a conversão de volta era aplicada sobre uma cor que nunca tinha sido convertida: nas bordas saíam contornos brancos, e na cópia final a imagem inteira clareava.
 - **Correção.** O tradutor agora atende esse pedido nos shaders de pixel (a conversão é feita sobre a cor já filtrada). As texturas de material que usam o mesmo pedido também passam a ser lidas do jeito certo.
