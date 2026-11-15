@@ -30,4 +30,6 @@ target_compile_options(ssn PRIVATE /W3 /EHsc /Zi /utf-8)
 # /HIGHENTROPYVA:NO keeps Windows' own heaps and stacks in the low 4 GB, so the fixed guest ranges
 # (32 GB and up, see src/core/addrspace.h) are free when the process starts.
 target_link_options(ssn PRIVATE /DEBUG /HIGHENTROPYVA:NO)
-target_link_libraries(ssn PRIVATE bcrypt synchronization user32 gdi32)
+# ole32: COM, to make the Windows H.264 decoder; mfuuid and wmcodecdspuuid hold only the GUIDs of
+# Media Foundation and of that decoder (mfplat.dll itself is loaded at run time: src/host/h264_decoder.cpp).
+target_link_libraries(ssn PRIVATE bcrypt synchronization user32 gdi32 ole32 mfuuid wmcodecdspuuid)

@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 4: os vídeos do jogo aparecem (decodificação H.264 de verdade)
+- **Antes, pra entender.** Uma leitura em três partes: o tocador de vídeo do jogo (na desmontagem), o build antigo e o decodificador de H.264 que o Windows já tem. Os vídeos do jogo são H.264 puro (`movies/<pasta>/<nome>.bsf`). O jogo entrega um pedaço por vez e lê de volta só três campos: se veio imagem, a largura e a altura. Ele monta duas texturas com cada imagem (brilho e cor), espera as imagens na ordem de exibição, sem faltar nenhuma, e no fim pede as que ficaram presas no decodificador. Ele mesmo marca o tempo (29,97 imagens por segundo). Tipos de vídeo: abertura e cenas em 1920x1080, TVs do mundo em 256x144 e 640x360, interface em 544x304.
+- **Mudança.** O porte passa cada pedaço ao decodificador de H.264 do Windows (Media Foundation, em software, sem baixar nada) e copia a imagem pronta pro formato que o jogo espera. Se o Windows não tiver o decodificador (edições "N" sem os recursos de mídia), o porte volta às imagens pretas de antes, com o vídeo mantendo a duração, e avisa uma vez no log.
+- **Um detalhe que custou um teste:** o decodificador do Windows recusa uma amostra de saída que já usou uma vez; cada imagem ganha uma nova.
+- **Resultado.** O vídeo de abertura aparece (as 308 imagens decodificadas, nenhuma preta): "Sony Computer Entertainment presents", o logo da Sucker Punch. A TV da enfermaria mostra o noticiário. O tempo do quadro não muda (o vídeo é decodificado na thread de vídeo do próprio jogo).
+- Teste fora do jogo: `src\tests\h264_selftest.cpp` lê um vídeo do jogo e conta as imagens (a abertura: 309 imagens).
+
 ### 15/11/2026 — Marco 4: a cena da enfermaria (e outras internas) não sai mais branca
 - **Sintoma.** Nas cenas de teste 01 e 02 (a enfermaria de Akomish, à noite) a imagem saía toda branca, só com o logo e as legendas. Antes isso parecia um vídeo de noticiário; não era.
 - **Como foi achado.** A cena 3D era desenhada por inteiro (o porte mostrava a imagem certa sem a etapa final). Quem deixava tudo branco era a etapa que ajusta o brilho e as cores no fim do quadro. Comparando as constantes dessa etapa no cais e na enfermaria, a diferença era uma segunda tabela de cor (uma textura 3D de 32x32x32) que o jogo só usa em cenas internas. O porte tinha só 16 lugares pra texturas 3D, o jogo usa 22, e a que sobrava era trocada pela textura reserva, que é branca. A tabela de cor branca deixava a imagem inteira branca.
