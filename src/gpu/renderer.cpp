@@ -1820,6 +1820,10 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     }
     const u32 before[7] = {s.frame_draws, s.frame_clears, s.frame_nothing, s.frame_waiting,
                            s.frame_no_vertex, s.frame_no_pixel, s.frame_other};
+    if (s.pass_number == Config::Get().gpu_skip_pass) {
+        ++s.frame_other;
+        return;
+    }
     DrawOne(s, index_address, index_count);
     const u32 after[7] = {s.frame_draws, s.frame_clears, s.frame_nothing, s.frame_waiting,
                           s.frame_no_vertex, s.frame_no_pixel, s.frame_other};

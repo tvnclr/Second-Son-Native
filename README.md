@@ -10,7 +10,7 @@ O código original do jogo roda direto no processador do PC. Este projeto fornec
 
 ## Estado atual (14/11/2026)
 
-**Marcos 1 e 2 concluídos: o jogo roda inteiro por dentro, quadro após quadro, a 60 por segundo. Marco 3 em andamento: a placa de vídeo já repete o quadro inteiro do jogo (desenhos e shaders de computação) e mostra a imagem final, mas a luz ainda não chega nas superfícies. Não há som.**
+**Marcos 1 e 2 concluídos: o jogo roda inteiro por dentro, quadro após quadro, a 60 por segundo. Marco 3 em andamento: a placa de vídeo já repete o quadro inteiro do jogo (desenhos e shaders de computação) e mostra a imagem final com luz e sombra; as cores ainda saem desbotadas. Não há som.**
 
 Num teste de 60 segundos o jogo:
 
@@ -29,7 +29,7 @@ O trabalho está no marco 3 de 6. Com `--gpu_view=1`, a placa de vídeo repete a
 
 Os shaders de computação também rodam na placa (38 disparos por quadro): eles leem e gravam a memória do jogo e gravam texturas, como no PS4.
 
-O que já sai certo: a geometria, a profundidade, as cores do material, os mapas de sombra, o céu, o brilho e o ajuste final de cores. A janela mostra a imagem final do jogo. O que ainda está errado: as superfícies saem de um cinza arroxeado uniforme, sem luz; a exposição estoura o céu por causa disso. Com o quadro inteiro a velocidade está em cerca de 20 quadros por segundo; ainda não foi otimizado.
+O que já sai certo: a geometria, a profundidade, as cores do material, as sombras, a luz, o céu, o desfoque de fundo, o brilho e o ajuste final de cores. O que ainda está errado: as cores saem desbotadas, há pontos brancos em superfícies brilhantes, e a interface da abertura cobre a cena (uma textura dela ainda não é lida; `--gpu_skip_pass=118` mostra a cena sem ela). A velocidade com o quadro inteiro fica entre 20 e 30 quadros por segundo; ainda não foi otimizado.
 
 A tradução é conferida de três jeitos: os shaders de vértice contra um interpretador que roda os mesmos shaders no processador (`--translator_check=1`, 394 de 394 batem), todos os shaders no verificador oficial (`spirv-val`, 808 módulos), e a execução com a camada de validação do Vulkan. Na primeira execução as etapas aparecem aos poucos, enquanto o driver da placa prepara os shaders em segundo plano; o jogo não espera.
 
@@ -90,8 +90,8 @@ Opções úteis:
 
 ## Próximo passo
 
-1. Achar por que a luz não chega nas superfícies: seguir o shader de iluminação (computação) e a etapa que usa o resultado dele, com as ferramentas de olhar dentro do quadro.
-2. Conferir a imagem final contra o build antigo, etapa por etapa.
+1. Cores: achar por que a imagem sai desbotada (comparar etapa por etapa com o build antigo).
+2. Texturas que faltam: a arrumação "2D em blocos grandes" (a interface da abertura usa) e as de uma dimensão em camadas.
 3. Velocidade: voltar aos 60 quadros por segundo com o quadro inteiro.
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).

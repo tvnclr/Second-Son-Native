@@ -206,13 +206,15 @@ struct Machine {
 
     bool Active() const { return (s[kExec] & 1) != 0; }
     u64 Pair(u32 n) const { return s[n] | (static_cast<u64>(s[(n + 1) & 127]) << 32); }
-    // Every write to a scalar register goes through here. The lane masks (EXEC, VCC) have one
-    // bit per lane, and this machine has one lane: only bit 0 exists.
+    // Every write to a scalar register goes through here. EXEC has one bit per lane, and this
+    // machine has one lane: only bit 0 exists. VCC is a lane mask too, but programs also keep
+    // plain numbers in it, so it is stored whole; the mask operations that write it keep it to
+    // one lane (SetMask).
     void SetS(u32 n, u32 value) {
         n &= 127;
-        if (n == kExec || n == kVcc) {
+        if (n == kExec) {
             value &= 1;
-        } else if (n == kExec + 1 || n == kVcc + 1) {
+        } else if (n == kExec + 1) {
             value = 0;
         }
         s[n] = value;
@@ -220,6 +222,13 @@ struct Machine {
     void SetPair(u32 n, u64 value) {
         SetS(n, static_cast<u32>(value));
         SetS(n + 1, static_cast<u32>(value >> 32));
+    }
+    // The result of an operation on lane masks.
+    void SetMask(u32 n, u64 value) {
+        if ((n & 0x7E) == kVcc) {
+            value &= 1;
+        }
+        SetPair(n, value);
     }
 
     u32 Scalar(u32 n) {
@@ -569,7 +578,7 @@ bool RunSop2(Machine& m, u32 op, u32 d, u32 a_n, u32 b_n) {
                       : op == kSNandB64  ? ~(a & b)
                       : op == kSNorB64   ? ~(a | b)
                                          : ~(a ^ b);
-        m.SetPair(d, r);
+        m.SetMask(d, r);
         m.scc = m.Pair(d) != 0;
         return true;
     }
@@ -635,7 +644,7 @@ bool RunSop1(Machine& m, u32 op, u32 d, u32 a_n) {
     case kSNotB32: m.SetS(d, ~m.Scalar(a_n)); m.scc = m.s[d] != 0; return true;
     case kSNotB64: {
         const u64 r = ~m.Scalar64(a_n);
-        m.SetPair(d, r);
+        m.SetMask(d, r);
         m.scc = m.Pair(d) != 0;
         return true;
     }

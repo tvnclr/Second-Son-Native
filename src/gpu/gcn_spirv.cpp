@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gpu/gcn_spirv.h"
 
+#include <array>
 #include <bit>
 #include <cstdio>
 #include <cstring>
@@ -210,39 +211,30 @@ bool WritesExec(const Inst& in) {
     }
 }
 
-// Follows, in address order, where the words in the scalar registers come from, to learn which
-// memory holds the texture and sampler descriptors of every texture read. Programs load their
-// descriptors once, near the start and outside any condition, so the order of the addresses is
-// the order of execution for this purpose.
-void FindResources(const std::map<u64, Inst>& insts, Program* out) {
+// Follows where the words in the scalar registers come from, to learn which memory holds the
+// texture and sampler descriptors of every texture read. The registers' origins are carried
+// along the program's paths, block by block; where two paths meet with different origins for a
+// register, its origin is unknown from there on.
+void FindResources(Program* out) {
     struct Origin {
         s16 load = -2; // -2: not known; -1: user-data register `word`; else word of that load
         u16 word = 0;
+        bool operator==(const Origin&) const = default;
     };
-    Origin origin[128];
-    for (u16 n = 0; n < 16; ++n) {
-        origin[n] = Origin{-1, n};
-    }
+    using Origins = std::array<Origin, 128>;
     std::vector<ProgramResources::Load> loads;
-    const auto forget = [&](u32 first, u32 count) {
-        for (u32 i = 0; i < count; ++i) {
-            origin[(first + i) & 127] = Origin{};
-        }
-    };
-    // `count` registers from `first` on that hold consecutive words of one place.
-    const auto run = [&](u32 first, u32 count, ProgramResources::Ref* ref) {
-        const Origin start = origin[first & 127];
-        if (start.load == -2) {
-            return false;
-        }
-        for (u32 i = 1; i < count; ++i) {
-            const Origin o = origin[(first + i) & 127];
-            if (o.load != start.load || o.word != start.word + i) {
-                return false;
+    const auto load_index = [&](const ProgramResources::Load& load) {
+        for (size_t i = 0; i < loads.size(); ++i) {
+            if (loads[i].parent == load.parent && loads[i].word == load.word &&
+                loads[i].offset == load.offset && loads[i].words == load.words) {
+                return static_cast<s16>(i);
             }
         }
-        *ref = ProgramResources::Ref{start.load, start.word, 0};
-        return true;
+        if (loads.size() >= 0x7FFF) {
+            return static_cast<s16>(-2);
+        }
+        loads.push_back(load);
+        return static_cast<s16>(loads.size() - 1);
     };
     const auto index_of = [](std::vector<ProgramResources::Ref>& list, ProgramResources::Ref ref, size_t limit) {
         for (size_t i = 0; i < list.size(); ++i) {
@@ -256,112 +248,191 @@ void FindResources(const std::map<u64, Inst>& insts, Program* out) {
         list.push_back(ref);
         return static_cast<s16>(list.size() - 1);
     };
-    for (const auto& [address, in] : insts) {
-        switch (in.format) {
-        case Format::Smrd: {
-            const u32 op = (in.w0 >> 22) & 0x1F, d = (in.w0 >> 15) & 0x7F;
-            const u32 base_reg = ((in.w0 >> 9) & 0x3F) * 2;
-            const bool immediate = ((in.w0 >> 8) & 1) != 0;
-            const u32 count = op == Smrd::kSLoadDword || op == Smrd::kSBufferLoadDword       ? 1
-                              : op == Smrd::kSLoadDwordx2 || op == Smrd::kSBufferLoadDwordx2 ? 2
-                              : op == Smrd::kSLoadDwordx4 || op == Smrd::kSBufferLoadDwordx4 ? 4
-                              : op == Smrd::kSLoadDwordx8 || op == Smrd::kSBufferLoadDwordx8 ? 8
-                                                                                             : 16;
-            const bool plain = op == Smrd::kSLoadDword || op == Smrd::kSLoadDwordx2 ||
-                               op == Smrd::kSLoadDwordx4 || op == Smrd::kSLoadDwordx8 ||
-                               op == Smrd::kSLoadDwordx16;
-            ProgramResources::Ref base;
-            if (plain && immediate && loads.size() < 0x7FFF && run(base_reg, 2, &base)) {
-                loads.push_back(ProgramResources::Load{base.load, base.word, 4 * (in.w0 & 0xFF), count});
-                for (u32 i = 0; i < count; ++i) {
-                    origin[(d + i) & 127] =
-                        Origin{static_cast<s16>(loads.size() - 1), static_cast<u16>(i)};
-                }
-            } else {
-                forget(d, count);
+    std::map<u64, u8> how_used; // by the texture instruction's address
+
+    // What a block does to the origins.
+    const auto run_block = [&](const Block& block, Origins& origin) {
+        const auto forget = [&](u32 first, u32 count) {
+            for (u32 i = 0; i < count; ++i) {
+                origin[(first + i) & 127] = Origin{};
             }
-            break;
-        }
-        case Format::Sop1: {
-            const u32 op = (in.w0 >> 8) & 0xFF, d = (in.w0 >> 16) & 0x7F, a = in.w0 & 0xFF;
-            if (op == Sop1::kSMovB32 && a <= 127) {
-                origin[d] = origin[a];
-            } else if (op == Sop1::kSMovB64 && a <= 126) {
-                const Origin low = origin[a], high = origin[a + 1];
-                origin[d] = low;
-                origin[(d + 1) & 127] = high;
-            } else {
-                forget(d, 2);
+        };
+        // `count` registers from `first` on that hold consecutive words of one place.
+        const auto run = [&](u32 first, u32 count, ProgramResources::Ref* ref) {
+            const Origin start = origin[first & 127];
+            if (start.load == -2) {
+                return false;
             }
-            break;
-        }
-        case Format::Sop2: {
-            const u32 op = (in.w0 >> 23) & 0x7F;
-            const bool one_word = op == Sop2::kSAddU32 || op == Sop2::kSSubU32 || op == Sop2::kSAddI32 ||
-                                  op == Sop2::kSSubI32 || op == Sop2::kSMinI32 || op == Sop2::kSMinU32 ||
-                                  op == Sop2::kSMaxI32 || op == Sop2::kSMaxU32 || op == Sop2::kSCselectB32 ||
-                                  op == Sop2::kSAndB32 || op == Sop2::kSOrB32 || op == Sop2::kSXorB32 ||
-                                  op == Sop2::kSAndn2B32 || op == Sop2::kSOrn2B32 || op == Sop2::kSLshlB32 ||
-                                  op == Sop2::kSLshrB32 || op == Sop2::kSAshrI32 || op == Sop2::kSBfmB32 ||
-                                  op == Sop2::kSMulI32 || op == Sop2::kSBfeU32;
-            forget((in.w0 >> 16) & 0x7F, one_word ? 1 : 2);
-            break;
-        }
-        case Format::Sopk: forget((in.w0 >> 16) & 0x7F, 1); break;
-        case Format::Vop3:
-            if (((in.w0 >> 17) & 0x1FF) < 256) {
-                forget(in.w0 & 0x7F, 2);
-            }
-            break;
-        case Format::Mimg: {
-            ImageSite site;
-            ProgramResources::Ref ref;
-            if (run(((in.w1 >> 16) & 0x1F) * 4, 8, &ref)) {
-                site.texture = index_of(out->resources.textures, ref, kMaxProgramTextures);
-            }
-            const u32 op = (in.w0 >> 18) & 0x7F;
-            if (op >= Mimg::kImageSample && run(((in.w1 >> 21) & 0x1F) * 4, 4, &ref)) {
-                // Operations 32..95 come in groups of sixteen whose upper half compares.
-                ref.compare = op < Mimg::kImageGetLod && ((op - Mimg::kImageSample) & 8) != 0 ? 1 : 0;
-                site.sampler = index_of(out->resources.samplers, ref, kMaxProgramSamplers);
-            }
-            out->sites[address] = site;
-            const u8 how = op <= Mimg::kImageLoadMipPckSgn                                ? kUseLoad
-                           : op >= Mimg::kImageStore && op <= Mimg::kImageStoreMipPck   ? kUseStore
-                           : op >= Mimg::kImageGather4 && op <= Mimg::kImageGather4CLzO ? kUseGather
-                           : op < Mimg::kImageSample || op == Mimg::kImageGetLod        ? kUseOther
-                           : ((op >= Mimg::kImageSampleC && op <= Mimg::kImageSampleCLz) ||
-                              (op >= Mimg::kImageSampleCO && op <= Mimg::kImageSampleCLzO) ||
-                              op == Mimg::kImageSampleCCd || op == Mimg::kImageSampleCCdCl ||
-                              op == Mimg::kImageSampleCCdO || op == Mimg::kImageSampleCCdClO)
-                               ? kUseCompare
-                               : kUseSample;
-            bool noted = false;
-            for (ImageUse& use : out->uses) {
-                if (use.texture == site.texture) {
-                    use.how |= how;
-                    noted = true;
+            for (u32 i = 1; i < count; ++i) {
+                const Origin o = origin[(first + i) & 127];
+                if (o.load != start.load || o.word != start.word + i) {
+                    return false;
                 }
             }
-            if (!noted) {
-                out->uses.push_back(ImageUse{site.texture, how});
+            *ref = ProgramResources::Ref{start.load, start.word, 0};
+            return true;
+        };
+        for (const Inst& in : block.insts) {
+            switch (in.format) {
+            case Format::Smrd: {
+                const u32 op = (in.w0 >> 22) & 0x1F, d = (in.w0 >> 15) & 0x7F;
+                const u32 base_reg = ((in.w0 >> 9) & 0x3F) * 2;
+                const bool immediate = ((in.w0 >> 8) & 1) != 0;
+                const u32 count = op == Smrd::kSLoadDword || op == Smrd::kSBufferLoadDword       ? 1
+                                  : op == Smrd::kSLoadDwordx2 || op == Smrd::kSBufferLoadDwordx2 ? 2
+                                  : op == Smrd::kSLoadDwordx4 || op == Smrd::kSBufferLoadDwordx4 ? 4
+                                  : op == Smrd::kSLoadDwordx8 || op == Smrd::kSBufferLoadDwordx8 ? 8
+                                                                                                 : 16;
+                const bool plain = op == Smrd::kSLoadDword || op == Smrd::kSLoadDwordx2 ||
+                                   op == Smrd::kSLoadDwordx4 || op == Smrd::kSLoadDwordx8 ||
+                                   op == Smrd::kSLoadDwordx16;
+                ProgramResources::Ref base;
+                s16 index = -2;
+                if (plain && immediate && run(base_reg, 2, &base)) {
+                    index = load_index(ProgramResources::Load{base.load, base.word, 4 * (in.w0 & 0xFF), count});
+                }
+                if (index >= 0) {
+                    for (u32 i = 0; i < count; ++i) {
+                        origin[(d + i) & 127] = Origin{index, static_cast<u16>(i)};
+                    }
+                } else {
+                    forget(d, count);
+                }
+                break;
             }
-            break;
+            case Format::Sop1: {
+                const u32 op = (in.w0 >> 8) & 0xFF, d = (in.w0 >> 16) & 0x7F, a = in.w0 & 0xFF;
+                if (op == Sop1::kSMovB32 && a <= 127) {
+                    origin[d] = origin[a];
+                } else if (op == Sop1::kSMovB64 && a <= 126) {
+                    const Origin low = origin[a], high = origin[a + 1];
+                    origin[d] = low;
+                    origin[(d + 1) & 127] = high;
+                } else {
+                    forget(d, 2);
+                }
+                break;
+            }
+            case Format::Sop2: {
+                const u32 op = (in.w0 >> 23) & 0x7F;
+                const bool one_word = op == Sop2::kSAddU32 || op == Sop2::kSSubU32 || op == Sop2::kSAddI32 ||
+                                      op == Sop2::kSSubI32 || op == Sop2::kSMinI32 || op == Sop2::kSMinU32 ||
+                                      op == Sop2::kSMaxI32 || op == Sop2::kSMaxU32 || op == Sop2::kSCselectB32 ||
+                                      op == Sop2::kSAndB32 || op == Sop2::kSOrB32 || op == Sop2::kSXorB32 ||
+                                      op == Sop2::kSAndn2B32 || op == Sop2::kSOrn2B32 || op == Sop2::kSLshlB32 ||
+                                      op == Sop2::kSLshrB32 || op == Sop2::kSAshrI32 || op == Sop2::kSBfmB32 ||
+                                      op == Sop2::kSMulI32 || op == Sop2::kSBfeU32;
+                forget((in.w0 >> 16) & 0x7F, one_word ? 1 : 2);
+                break;
+            }
+            case Format::Sopk: forget((in.w0 >> 16) & 0x7F, 1); break;
+            case Format::Vop1:
+                if (((in.w0 >> 9) & 0xFF) == Vop1::kVReadfirstlaneB32) {
+                    forget((in.w0 >> 17) & 0x7F, 1);
+                }
+                break;
+            case Format::Vop3:
+                if (((in.w0 >> 17) & 0x1FF) < 256) {
+                    forget(in.w0 & 0x7F, 2);
+                }
+                break;
+            case Format::Mimg: {
+                ImageSite site;
+                ProgramResources::Ref ref;
+                if (run(((in.w1 >> 16) & 0x1F) * 4, 8, &ref)) {
+                    site.texture = index_of(out->resources.textures, ref, kMaxProgramTextures);
+                }
+                const u32 op = (in.w0 >> 18) & 0x7F;
+                if (op >= Mimg::kImageSample && run(((in.w1 >> 21) & 0x1F) * 4, 4, &ref)) {
+                    // Operations 32..95 come in groups of sixteen whose upper half compares.
+                    ref.compare = op < Mimg::kImageGetLod && ((op - Mimg::kImageSample) & 8) != 0 ? 1 : 0;
+                    site.sampler = index_of(out->resources.samplers, ref, kMaxProgramSamplers);
+                }
+                out->sites[in.address] = site;
+                how_used[in.address] =
+                    op <= Mimg::kImageLoadMipPckSgn                                ? kUseLoad
+                    : op >= Mimg::kImageStore && op <= Mimg::kImageStoreMipPck   ? kUseStore
+                    : op >= Mimg::kImageGather4 && op <= Mimg::kImageGather4CLzO ? kUseGather
+                    : op < Mimg::kImageSample || op == Mimg::kImageGetLod        ? kUseOther
+                    : ((op >= Mimg::kImageSampleC && op <= Mimg::kImageSampleCLz) ||
+                       (op >= Mimg::kImageSampleCO && op <= Mimg::kImageSampleCLzO) ||
+                       op == Mimg::kImageSampleCCd || op == Mimg::kImageSampleCCdCl ||
+                       op == Mimg::kImageSampleCCdO || op == Mimg::kImageSampleCCdClO)
+                        ? kUseCompare
+                        : kUseSample;
+                break;
+            }
+            case Format::Mubuf:
+            case Format::Mtbuf: {
+                const u32 op = in.format == Format::Mtbuf ? (in.w0 >> 16) & 7 : (in.w0 >> 18) & 0x7F;
+                if ((op >= 4 && op <= 7) || op >= Mubuf::kBufferStoreByte) {
+                    out->writes_memory = true;
+                }
+                break;
+            }
+            case Format::Vintrp:
+                if (((in.w0 >> 10) & 0x3F) < 32) {
+                    out->attributes |= 1u << ((in.w0 >> 10) & 0x3F);
+                }
+                break;
+            default: break;
+            }
         }
-        case Format::Mubuf:
-        case Format::Mtbuf: {
-            const u32 op = in.format == Format::Mtbuf ? (in.w0 >> 16) & 7 : (in.w0 >> 18) & 0x7F;
-            if ((op >= 4 && op <= 7) || op >= Mubuf::kBufferStoreByte) {
-                out->writes_memory = true;
+    };
+
+    std::map<u64, size_t> block_at;
+    for (size_t i = 0; i < out->blocks.size(); ++i) {
+        block_at[out->blocks[i].address] = i;
+    }
+    std::vector<Origins> arriving(out->blocks.size());
+    std::vector<bool> reached(out->blocks.size(), false);
+    for (u16 n = 0; n < 16; ++n) {
+        arriving[out->entry][n] = Origin{-1, n};
+    }
+    reached[out->entry] = true;
+    std::vector<size_t> work{out->entry};
+    while (!work.empty()) {
+        const size_t at = work.back();
+        work.pop_back();
+        const Block& block = out->blocks[at];
+        Origins origin = arriving[at];
+        run_block(block, origin);
+        const u64 next[2] = {block.target, block.otherwise};
+        const u32 ways = block.end == Block::End::Stop ? 0 : block.end == Block::End::Jump ? 1 : 2;
+        for (u32 k = 0; k < ways; ++k) {
+            const auto found = block_at.find(next[k]);
+            if (found == block_at.end()) {
+                continue;
             }
-            break;
+            const size_t to = found->second;
+            if (!reached[to]) {
+                reached[to] = true;
+                arriving[to] = origin;
+                work.push_back(to);
+                continue;
+            }
+            bool changed = false;
+            for (u32 n = 0; n < 128; ++n) {
+                if (arriving[to][n].load != -2 && !(arriving[to][n] == origin[n])) {
+                    arriving[to][n] = Origin{};
+                    changed = true;
+                }
+            }
+            if (changed) {
+                work.push_back(to);
+            }
         }
-        case Format::Vintrp:
-            if (((in.w0 >> 10) & 0x3F) < 32) {
-                out->attributes |= 1u << ((in.w0 >> 10) & 0x3F);
+    }
+    for (const auto& [address, site] : out->sites) {
+        bool noted = false;
+        for (ImageUse& use : out->uses) {
+            if (use.texture == site.texture) {
+                use.how |= how_used[address];
+                noted = true;
             }
-            break;
-        default: break;
+        }
+        if (!noted) {
+            out->uses.push_back(ImageUse{site.texture, how_used[address]});
         }
     }
     // Only the loads that lead to a descriptor are kept. A load's parent always comes before it.
@@ -501,10 +572,6 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out) {
         first_run = false;
     }
 
-    if (out->stage != Stage::Vertex) {
-        FindResources(insts, out);
-    }
-
     // Cut into blocks, in address order.
     std::map<u64, size_t> index_of;
     const Inst* previous = nullptr;
@@ -576,6 +643,9 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out) {
         if (out->blocks[i].address == entry) {
             out->entry = i;
         }
+    }
+    if (out->stage != Stage::Vertex) {
+        FindResources(out);
     }
     return true;
 }
@@ -901,9 +971,12 @@ private:
     }
     void SetS(u32 n, Id value) {
         n &= 127;
-        if (n == kExec || n == kVcc) { // one lane: only bit 0 exists
+        // EXEC has one bit per lane and one lane is modelled: only bit 0 exists. VCC is a lane
+        // mask too, but programs also keep plain numbers in it: it is stored whole, and the
+        // mask operations that write it keep it to one lane.
+        if (n == kExec) {
             value = And(value, Cu(1));
-        } else if (n == kExec + 1 || n == kVcc + 1) {
+        } else if (n == kExec + 1) {
             value = Cu(0);
         }
         ScalarVariable(n);
@@ -1588,6 +1661,9 @@ private:
             Pair a = Operand64(a_n, in);
             if (op == kSNotB64) {
                 a = {Not(a.low), Not(a.high)};
+                if ((d & 0x7E) == kVcc) {
+                    a = {And(a.low, Cu(1)), Cu(0)};
+                }
             } else if (stage_ == Stage::Pixel) {
                 // Whole quad mode: a lane runs when any lane of its quad is wanted.
                 a = {Bit(AnyLane(a.low)), Cu(0)};
