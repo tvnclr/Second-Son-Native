@@ -249,6 +249,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_wave_votes) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_feedback_loop") {
         return ParseBool(value, &s.gpu_feedback_loop) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_copy_back_on_card") {
+        return ParseBool(value, &s.gpu_copy_back_on_card) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_piece_draws") {
         return ParseU32(value, &s.gpu_piece_draws) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_save_every") {

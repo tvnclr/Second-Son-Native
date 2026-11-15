@@ -63,6 +63,8 @@ struct Settings {
                                     // per wave (off: every thread alone)
     bool gpu_feedback_loop = true;  // a draw that reads a picture it draws into reads it in place
                                     // (off: from a copy made when its pass starts)
+    bool gpu_copy_back_on_card = true; // what compute programs write goes back to the game's pages by
+                                       // a program of the batch itself (off: a copy after it)
     bool gpu_flush_submits = false; // send the recorded commands to the card at the end of every
                                     // submission of the game, not only where the game can see it
     bool gpu_times = false;      // measure the card's time per pass and log the costliest ones

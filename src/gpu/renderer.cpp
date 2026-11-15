@@ -217,6 +217,7 @@ struct State {
     VkDescriptorSet texture_set = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkShaderModule stand_in = VK_NULL_HANDLE;
+    VkPipeline copy_back_pipeline = VK_NULL_HANDLE; // BuildCopyBackProgram
     Target blank;           // shown when a frame has no draws
     Target capture_picture; // gpu_save: the shown picture as 8-bit colours
     Textures::Cache textures;
@@ -623,6 +624,74 @@ std::vector<u32> BuildStandInProgram() {
     m.EndFunction();
     m.EntryPoint(spv::ExecutionModelFragment, main, "main");
     m.ExecutionMode(main, spv::ExecutionModeOriginUpperLeft);
+    return m.Assemble();
+}
+
+// The card's own copy back (gpu_copy_back_on_card): one group of 256 threads per 16 KiB piece of
+// the game's memory, from `first` on (push constants: first piece, pieces). A piece whose flag a
+// compute program set is copied from the card's copy (set 0, binding 0) to the game's pages
+// (binding 2); the flags (binding 3) are cleared afterwards by the batch itself.
+std::vector<u32> BuildCopyBackProgram() {
+    using Spirv::Id;
+    Spirv::Module m;
+    const Id t_void = m.Void(), t_uint = m.Uint(), t_bool = m.Bool();
+    const Id t_uvec3 = m.Vector(t_uint, 3);
+    const Id words = m.RuntimeArray(t_uint);
+    m.Decorate(words, spv::DecorationArrayStride, {4});
+    const Id block = m.Struct({words});
+    m.Decorate(block, spv::DecorationBlock);
+    m.MemberDecorate(block, 0, spv::DecorationOffset, {0});
+    const auto buffer = [&](u32 binding) {
+        const Id id = m.Global(block, spv::StorageClassStorageBuffer);
+        m.Decorate(id, spv::DecorationDescriptorSet, {0});
+        m.Decorate(id, spv::DecorationBinding, {binding});
+        return id;
+    };
+    const Id card = buffer(0), game = buffer(2), flags = buffer(3);
+    const Id constants_type = m.Struct({t_uint, t_uint});
+    m.Decorate(constants_type, spv::DecorationBlock);
+    m.MemberDecorate(constants_type, 0, spv::DecorationOffset, {0});
+    m.MemberDecorate(constants_type, 1, spv::DecorationOffset, {4});
+    const Id constants = m.Global(constants_type, spv::StorageClassPushConstant);
+    const Id group_in = m.Global(t_uvec3, spv::StorageClassInput);
+    m.Decorate(group_in, spv::DecorationBuiltIn, {spv::BuiltInWorkgroupId});
+    const Id thread_in = m.Global(t_uvec3, spv::StorageClassInput);
+    m.Decorate(thread_in, spv::DecorationBuiltIn, {spv::BuiltInLocalInvocationId});
+    const Id word_pointer = m.Pointer(spv::StorageClassStorageBuffer, t_uint);
+    const Id constant_pointer = m.Pointer(spv::StorageClassPushConstant, t_uint);
+
+    const Id main = m.BeginFunction(t_void);
+    const Id first = m.Load(t_uint, m.Op(spv::OpAccessChain, constant_pointer, {constants, m.ConstU(0)}));
+    const Id count = m.Load(t_uint, m.Op(spv::OpAccessChain, constant_pointer, {constants, m.ConstU(1)}));
+    const Id group = m.Op(spv::OpCompositeExtract, t_uint, {m.Load(t_uvec3, group_in), 0});
+    const Id thread = m.Op(spv::OpCompositeExtract, t_uint, {m.Load(t_uvec3, thread_in), 0});
+    const Id piece = m.Op(spv::OpIAdd, t_uint, {first, group});
+    const Id in_range = m.Op(spv::OpULessThan, t_bool, {group, count});
+    const Id check = m.NewId(), copy = m.NewId(), done = m.NewId();
+    m.Do(spv::OpSelectionMerge, {done, 0});
+    m.Do(spv::OpBranchConditional, {in_range, check, done});
+    m.Label(check);
+    const Id flag = m.Load(t_uint, m.Op(spv::OpAccessChain, word_pointer, {flags, m.ConstU(0), piece}));
+    const Id inner_done = m.NewId();
+    const Id flagged = m.Op(spv::OpINotEqual, t_bool, {flag, m.ConstU(0)});
+    m.Do(spv::OpSelectionMerge, {inner_done, 0});
+    m.Do(spv::OpBranchConditional, {flagged, copy, inner_done});
+    m.Label(copy);
+    const Id base = m.Op(spv::OpIAdd, t_uint,
+                         {m.Op(spv::OpIMul, t_uint, {piece, m.ConstU(Gcn::kWrittenPieceWords)}), thread});
+    for (u32 k = 0; k < Gcn::kWrittenPieceWords / 256; ++k) {
+        const Id index = m.Op(spv::OpIAdd, t_uint, {base, m.ConstU(256 * k)});
+        const Id word = m.Load(t_uint, m.Op(spv::OpAccessChain, word_pointer, {card, m.ConstU(0), index}));
+        m.Store(m.Op(spv::OpAccessChain, word_pointer, {game, m.ConstU(0), index}), word);
+    }
+    m.Do(spv::OpBranch, {inner_done});
+    m.Label(inner_done);
+    m.Do(spv::OpBranch, {done});
+    m.Label(done);
+    m.Do(spv::OpReturn, {});
+    m.EndFunction();
+    m.EntryPoint(spv::ExecutionModelGLCompute, main, "main");
+    m.ExecutionMode(main, spv::ExecutionModeLocalSize, {256, 1, 1});
     return m.Assemble();
 }
 
@@ -1114,6 +1183,24 @@ bool EnsureMemory(State& s) {
         writes[n].pBufferInfo = &ranges[n];
     }
     Vk::vkUpdateDescriptorSets(g.device, 3, writes, 0, nullptr);
+    if (s.memory != s.host_memory && Config::Get().gpu_copy_back_on_card) {
+        const VkShaderModule module = CreateModule(s, BuildCopyBackProgram());
+        if (module != VK_NULL_HANDLE) {
+            VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            info.stage.module = module;
+            info.stage.pName = "main";
+            info.layout = s.layout;
+            if (Vk::vkCreateComputePipelines(g.device, VK_NULL_HANDLE, 1, &info, nullptr, &s.copy_back_pipeline) !=
+                VK_SUCCESS) {
+                s.copy_back_pipeline = VK_NULL_HANDLE;
+            }
+            Vk::vkDestroyShaderModule(g.device, module, nullptr);
+        }
+        LOG_INFO(kLog, "what compute programs write is copied back to the game's pages %s",
+                 s.copy_back_pipeline != VK_NULL_HANDLE ? "by the card, inside each batch" : "after each batch");
+    }
     return true;
 }
 
@@ -1441,6 +1528,10 @@ void CopyBack(State& s) {
     if (s.late_flags.empty()) {
         return;
     }
+    if (s.copy_back_pipeline != VK_NULL_HANDLE) {
+        s.late_flags.clear(); // the batches copied their pieces back themselves
+        return;
+    }
     const u64 piece_bytes = 4ull * Gcn::kWrittenPieceWords;
     std::vector<VkBufferCopy>& ranges = s.late_flags;
     std::sort(ranges.begin(), ranges.end(),
@@ -1555,8 +1646,38 @@ void Flush(State& s, u32 reason = 0) {
                 flag_ranges.push_back(VkBufferCopy{first, first, after - first});
             }
         }
-        Vk::vkCmdCopyBuffer(s.commands, s.written_flags, s.written_flags_read,
-                            static_cast<u32>(flag_ranges.size()), flag_ranges.data());
+        if (s.copy_back_pipeline != VK_NULL_HANDLE) {
+            // The card copies the flagged pieces back itself, at the end of the batch, and clears
+            // their flags: no second trip to the card after this batch.
+            const auto barrier = [&](VkPipelineStageFlags from, VkAccessFlags written, VkPipelineStageFlags to,
+                                     VkAccessFlags used) {
+                VkMemoryBarrier memory_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                memory_barrier.srcAccessMask = written;
+                memory_barrier.dstAccessMask = used;
+                Vk::vkCmdPipelineBarrier(s.commands, from, to, 0, 1, &memory_barrier, 0, nullptr, 0, nullptr);
+            };
+            barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+            Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, s.copy_back_pipeline);
+            Vk::vkCmdBindDescriptorSets(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.memory_set, 0,
+                                        nullptr);
+            for (const VkBufferCopy& range : flag_ranges) {
+                const u32 pieces[2] = {static_cast<u32>(range.srcOffset / 4), static_cast<u32>(range.size / 4)};
+                Vk::vkCmdPushConstants(s.commands, s.layout, kAllStages, 0, sizeof(pieces), pieces);
+                Vk::vkCmdDispatch(s.commands, pieces[1], 1, 1);
+            }
+            barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                    VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT);
+            for (const VkBufferCopy& range : flag_ranges) {
+                Vk::vkCmdFillBuffer(s.commands, s.written_flags, range.srcOffset, range.size, 0);
+            }
+            barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        } else {
+            Vk::vkCmdCopyBuffer(s.commands, s.written_flags, s.written_flags_read,
+                                static_cast<u32>(flag_ranges.size()), flag_ranges.data());
+        }
         s.must_look.insert(s.must_look.end(), s.copy_back.begin(), s.copy_back.end());
         s.copy_back.clear();
     }

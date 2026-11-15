@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 4: velocidade, 12ª rodada (a placa devolve sozinha o que a computação escreve)
+- **Medido.** No começo de cada quadro o jogo faz 8 ou 9 chamadas seguidas de computação (as partículas), e cada uma espera a resposta antes da próxima: o jogo lê o resultado logo depois. Em cada chamada o porte ia duas vezes à placa: uma pro lote e outra pra copiar de volta pra memória do jogo os pedaços que os programas escreveram (1,1 ms por quadro só nessas segundas idas).
+- **Mudança.** Um programa pequeno do próprio porte, no fim do mesmo lote, copia de volta os pedaços marcados e limpa as marcas. Sobra uma ida à placa por chamada. `--gpu_copy_back_on_card=0` volta ao jeito anterior.
+- **Resultado.** O quadro no cais caiu de 27 pra 25,3 ms (39,5 quadros por segundo).
+- **Conferido:** imagem do cais igual; zero mensagens da camada de validação do Vulkan no cais e na cena 02. O aviso de "jogo e computação escreveram o mesmo pedaço" deixa de ser contado nesse modo (a cópia acontece na placa); o caso continua tratado como antes (o porte olha esses pedaços antes de cada lote).
+- **Testado e descartado:** perguntar ao Windows pelas páginas escritas em 4 partes ao mesmo tempo (o Windows responde uma de cada vez: nenhum ganho) e ler o primeiro pixel ativo do grupo na iluminação (nenhum ganho).
+
 ### 15/11/2026 — Marco 4: velocidade, 11ª rodada (decalques leem o quadro sem cópia)
 - **Medido.** Por quadro, 44 cópias inteiras de imagens de 1920x1080 e 344 trocas de modo de imagem na placa. As etapas de decalques (17 etapas pequenas, de 1 a 11 desenhos cada) leem as imagens de material em que elas mesmas desenham (cor e normal); o porte copiava essas imagens no começo de cada etapa, o que custava uns 0,2 ms por etapa mesmo com um desenho só.
 - **Como o build antigo faz.** O shadPS4 usa o modo da placa feito pra isso (VK_EXT_attachment_feedback_loop_layout, com o estado dinâmico): a imagem fica no lugar e é lida e escrita ao mesmo tempo. A RTX 4060 tem os dois.
