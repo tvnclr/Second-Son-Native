@@ -9,7 +9,8 @@
 //
 // Keyboard: W A S D = left stick, arrow keys = right stick, Enter or Space = cross, Backspace =
 // circle, R = square, F = triangle, Q / E = L1 / R1, Z / C = L2 / R2, Shift = L3, Ctrl = R3,
-// I J K L = d-pad, Esc = options, Tab = touch pad click.
+// I J K L = d-pad, Esc = options, Tab = touch pad click. Mouse (a click in the window takes it,
+// Alt gives it back): movement = right stick, left button = R2, right button = L2.
 namespace Host::Gamepad {
 
 struct State {

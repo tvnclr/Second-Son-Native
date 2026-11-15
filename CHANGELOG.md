@@ -4,6 +4,10 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 5: mouse pra olhar ao redor
+- Um clique dentro da janela do jogo prende o mouse (ele some e fica dentro da janela); o Alt, ou trocar de janela, solta. Com o mouse preso, mexer o mouse inclina o analógico direito (a câmera gira), o botão esquerdo é R2 (atirar) e o direito é L2 (mirar). O movimento é lido direto do mouse (entrada "raw" do Windows), sem a aceleração do cursor.
+- **Ainda não testado com as mãos** (as rodadas de teste não mexem no mouse); a sensibilidade é um valor fixo por enquanto.
+
 ### 15/11/2026 — Marco 5: o som do jogo sai nas caixas do PC
 - **Antes.** O porte mantinha o ritmo do som do jogo (o que faz o jogo andar na velocidade certa), mas jogava fora as amostras.
 - **Mudança.** O jogo mistura tudo num canal principal de 8 canais a 48 kHz. O porte junta os 8 canais em estéreo (frente, centro e os surround somados com peso; o grave separado fica de fora), aplica o volume que o jogo pediu e manda pro dispositivo de som padrão do Windows (WASAPI, que já vem no Windows; o Windows converte pro formato do dispositivo). O ritmo continua sendo o do relógio do porte; o que não couber no buffer do dispositivo é descartado em vez de segurar o jogo. O alto-falante do controle (um segundo canal, mono) ainda não toca.

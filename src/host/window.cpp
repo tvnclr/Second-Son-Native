@@ -2,6 +2,7 @@
 #include "host/window.h"
 
 #include <algorithm>
+#include <atomic>
 #include <vector>
 
 #include <windows.h>
@@ -58,8 +59,68 @@ RECT DisplayArea(u32 display) {
     return RECT{0, 0, 1920, 1080};
 }
 
+// The mouse, for looking around: a click in the window takes it (hidden, kept inside the
+// window, its movement read raw); Alt, or the window losing the focus, gives it back.
+std::atomic<s32> g_mouse_dx{0}, g_mouse_dy{0};
+std::atomic<u32> g_mouse_buttons{0}; // bit 0 left, bit 1 right
+std::atomic<bool> g_mouse_held{false};
+
+void HoldMouse(HWND hwnd, bool hold) {
+    if (hold == g_mouse_held.load()) {
+        return;
+    }
+    g_mouse_held = hold;
+    if (hold) {
+        RECT area;
+        GetClientRect(hwnd, &area);
+        MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&area), 2);
+        ClipCursor(&area);
+        while (ShowCursor(FALSE) >= 0) {
+        }
+    } else {
+        ClipCursor(nullptr);
+        while (ShowCursor(TRUE) < 0) {
+        }
+        g_mouse_buttons = 0;
+    }
+}
+
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
+    case WM_LBUTTONDOWN:
+        if (!g_mouse_held) {
+            HoldMouse(hwnd, true);
+            return 0; // the click that takes the mouse is not a shot
+        }
+        break;
+    case WM_SYSKEYDOWN:
+        if (wparam == VK_MENU) {
+            HoldMouse(hwnd, false);
+        }
+        break;
+    case WM_KILLFOCUS:
+        HoldMouse(hwnd, false);
+        break;
+    case WM_INPUT: {
+        RAWINPUT input;
+        UINT size = sizeof(input);
+        if (g_mouse_held && GetRawInputData(reinterpret_cast<HRAWINPUT>(lparam), RID_INPUT, &input, &size,
+                                            sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1) &&
+            input.header.dwType == RIM_TYPEMOUSE) {
+            const RAWMOUSE& mouse = input.data.mouse;
+            if ((mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) {
+                g_mouse_dx += mouse.lLastX;
+                g_mouse_dy += mouse.lLastY;
+            }
+            u32 buttons = g_mouse_buttons;
+            buttons |= (mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_DOWN) ? 1u : 0u;
+            buttons &= (mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_UP) ? ~1u : ~0u;
+            buttons |= (mouse.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_DOWN) ? 2u : 0u;
+            buttons &= (mouse.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_UP) ? ~2u : ~0u;
+            g_mouse_buttons = buttons;
+        }
+        return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
     case WM_CLOSE:
         Runtime::Shutdown(0, "the window was closed");
     case WM_ERASEBKGND:
@@ -105,6 +166,9 @@ DWORD WINAPI WindowThread(void* parameter) {
     request->error = hwnd == nullptr ? GetLastError() : 0;
     if (hwnd != nullptr) {
         g_hwnd = hwnd;
+        // The mouse's raw movement, while the window is in front (for looking around).
+        RAWINPUTDEVICE mouse{0x01, 0x02, 0, hwnd};
+        RegisterRawInputDevices(&mouse, 1, sizeof(mouse));
         // Shown without activating: whoever is typing in another window keeps the keyboard.
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
@@ -171,6 +235,12 @@ bool Minimized() {
 
 bool Focused() {
     return g_hwnd != nullptr && GetForegroundWindow() == g_hwnd;
+}
+
+void TakeMouse(s32* dx, s32* dy, u32* buttons) {
+    *dx = g_mouse_dx.exchange(0);
+    *dy = g_mouse_dy.exchange(0);
+    *buttons = g_mouse_held ? g_mouse_buttons.load() : 0;
 }
 
 } // namespace Host::Window

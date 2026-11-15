@@ -137,6 +137,29 @@ void ReadKeyboard(State* out) {
     out->right_y = axis(Down(VK_UP), Down(VK_DOWN), out->right_y);
 }
 
+// The mouse held by the window: its movement since the last read tilts the right stick (the game
+// turns the camera at a speed set by the tilt), its left button is R2 (fire), its right one L2 (aim).
+void ReadMouse(State* out) {
+    s32 dx = 0, dy = 0;
+    u32 buttons = 0;
+    Window::TakeMouse(&dx, &dy, &buttons);
+    const auto tilt = [](s32 counts, u8 now) -> u8 {
+        if (counts == 0) {
+            return now;
+        }
+        const s32 value = 0x80 + counts * 6; // mouse counts per read -> stick units
+        return static_cast<u8>(value < 0 ? 0 : value > 0xFF ? 0xFF : value);
+    };
+    out->right_x = tilt(dx, out->right_x);
+    out->right_y = tilt(dy, out->right_y);
+    if ((buttons & 1) != 0) {
+        out->r2 = 0xFF;
+    }
+    if ((buttons & 2) != 0) {
+        out->l2 = 0xFF;
+    }
+}
+
 } // namespace
 
 void Read(State* out) {
@@ -145,6 +168,7 @@ void Read(State* out) {
     std::lock_guard guard(d.lock);
     ReadController(d, out);
     ReadKeyboard(out);
+    ReadMouse(out);
     const u32 every = Config::Get().pad_cross_every; // test runs without hands
     if (every != 0) {
         const u64 ms = Log::Milliseconds();
