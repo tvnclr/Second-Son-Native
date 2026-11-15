@@ -8,7 +8,8 @@ Um passo por entrada, com data.
 - **O que foi medido.** Cronômetros por parte do trabalho de cada desenho. Dos 15 ms que o porte gastava nos desenhos de um quadro: 6,8 ms escolhendo o programa de pixel e as texturas, 5 ms gravando os comandos, 1,3 ms pedindo memória atualizada e o resto em partes pequenas.
 - **Mudança.** Cada desenho mandava pra placa umas 25 configurações (testes de profundidade e de estêncil, recorte, área de desenho, pipeline), mesmo quando eram iguais às do desenho anterior. Agora o porte guarda o que já mandou no lote e só manda o que mudou.
 - **Resultado.** A gravação caiu de 5 ms pra 2 ms por quadro. O quadro inteiro caiu pouco (de 40 ms pra 39 ms), porque agora quem segura o quadro é a placa: ela trabalha 22 ms, e a iluminação por computação (9 ms) só começa quando o porte chega nela. O tempo que o porte economiza antes vira espera depois.
-- Com `--gpu_times=1` o log mostra o tempo do porte por parte do desenho.
+- **Também medido: descobrir as páginas escritas (8 ms por quadro).** Uma pergunta ao Windows sobre a memória inteira leva 2,2 ms. As perguntas feitas a cada lote somam mais: 2,9 ms sobre as partes que o jogo escreve todo quadro e 2,7 ms sobre as partes que os programas do lote apontam. Juntando numa pergunta só as partes separadas por até 4 MiB, o total caiu de 8,1 ms pra 7,0 ms. Ainda é caro: o próximo passo aqui é perguntar menos vezes (uma vez por entrega de comandos do jogo, não por lote).
+- Com `--gpu_times=1` o log mostra o tempo do porte por parte do desenho e por parte da busca de páginas escritas.
 - **Conferido:** imagem do cais igual à anterior; zero mensagens da camada de validação do Vulkan (ela acusaria um estado que faltasse); nenhum aviso novo no log.
 
 ### 15/11/2026 — Marco 4: velocidade, quinta rodada (lotes que escrevem na memória do jogo também vão sem espera)

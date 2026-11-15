@@ -72,6 +72,8 @@ constexpr u32 kBatches = 48;              // batches of commands: one recorded, 
 constexpr u64 kStageBytes = 64ull << 20;  // room for the written pages on their way into the card
 constexpr u64 kSyncChunk = 256ull << 10;  // the grain of the "hot" parts of the game's memory
 constexpr u16 kSyncHeat = 60;             // frames a part stays hot after a write
+constexpr u64 kSyncGap = 16;              // quiet chunks one question about written pages may span between
+                                          // two parts: a question costs microseconds, a page nanoseconds
 constexpr u32 kWidth = 1920; // the game's own picture size
 constexpr u32 kHeight = 1080;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
@@ -259,6 +261,7 @@ struct State {
     u64 part_ticks[8] = {};
     u64 frame_ticks_start = 0;
     double pace_part_ms[8] = {};
+    double pace_sync_part_ms[3] = {}; // of finding written pages: the whole look, hot parts, parts asked for
     LARGE_INTEGER inside_start{};                    // a submission of the game's is being walked since then
     double frame_inside_ms = 0, pace_inside_ms = 0; // time the game's submissions spent in here
     u32 flush_reasons[8] = {};  // batches sent this frame, by what made them go (FlushFor)
@@ -1178,9 +1181,19 @@ u32 SyncMemory(State& s, VkCommandBuffer into) {
             }
         }
     };
+    LARGE_INTEGER lap_from = asked;
+    const auto lap = [&](u32 n) { // gpu_times: the time since the last call goes to part n
+        LARGE_INTEGER now, per_second;
+        QueryPerformanceCounter(&now);
+        QueryPerformanceFrequency(&per_second);
+        s.pace_sync_part_ms[n] += static_cast<double>(now.QuadPart - lap_from.QuadPart) * 1000.0 /
+                                  static_cast<double>(per_second.QuadPart);
+        lap_from = now;
+    };
     if (s.sync_whole_due) {
         s.sync_whole_due = false;
         look(s.memory_base, s.memory_size);
+        lap(0);
         s.hot_runs.clear();
         const u64 chunks = s.chunk_heat.size();
         for (u64 n = 0; n < chunks; ++n) {
@@ -1190,8 +1203,8 @@ u32 SyncMemory(State& s, VkCommandBuffer into) {
             --s.chunk_heat[n];
             const u64 start = n * kSyncChunk;
             const u64 end = start + kSyncChunk < s.memory_size ? start + kSyncChunk : s.memory_size;
-            if (!s.hot_runs.empty() && start - s.hot_runs.back().second <= 2 * kSyncChunk) {
-                s.hot_runs.back().second = end; // a small quiet gap: one question for both parts
+            if (!s.hot_runs.empty() && start - s.hot_runs.back().second <= kSyncGap * kSyncChunk) {
+                s.hot_runs.back().second = end; // a quiet gap: one question for both parts (see kSyncGap)
             } else {
                 s.hot_runs.push_back({start, end});
             }
@@ -1200,11 +1213,12 @@ u32 SyncMemory(State& s, VkCommandBuffer into) {
         for (const auto& [start, end] : s.hot_runs) {
             look(s.memory_base + start, end - start);
         }
+        lap(1);
         // The quiet parts the programs of this batch point at, neighbours in one question.
         std::sort(s.asked_chunks.begin(), s.asked_chunks.end());
         for (size_t i = 0; i < s.asked_chunks.size();) {
             size_t j = i + 1;
-            while (j < s.asked_chunks.size() && s.asked_chunks[j] == s.asked_chunks[j - 1] + 1) {
+            while (j < s.asked_chunks.size() && s.asked_chunks[j] <= s.asked_chunks[j - 1] + 1 + kSyncGap) {
                 ++j;
             }
             const u64 start = s.asked_chunks[i] * kSyncChunk;
@@ -1212,6 +1226,7 @@ u32 SyncMemory(State& s, VkCommandBuffer into) {
             look(s.memory_base + start, (end < s.memory_size ? end : s.memory_size) - start);
             i = j;
         }
+        lap(2);
     }
     s.asked_chunks.clear();
     ++s.sync_batch;
@@ -4076,7 +4091,12 @@ void OnFlip() {
                      s.pace_part_ms[7] / 50, s.pace_part_ms[0] / 50, s.pace_part_ms[1] / 50,
                      s.pace_part_ms[2] / 50, s.pace_part_ms[3] / 50, s.pace_part_ms[4] / 50,
                      s.pace_part_ms[5] / 50, s.pace_part_ms[6] / 50);
+            LOG_INFO(kLog, "pace, finding written pages: the whole look %.1f ms, the hot parts %.1f ms, the "
+                           "parts asked for %.1f ms, taking the bytes and the rest %.1f ms",
+                     s.pace_sync_part_ms[0] / 50, s.pace_sync_part_ms[1] / 50, s.pace_sync_part_ms[2] / 50,
+                     (s.pace_sync_ms - s.pace_sync_part_ms[0] - s.pace_sync_part_ms[1] - s.pace_sync_part_ms[2]) / 50);
             std::memset(s.pace_part_ms, 0, sizeof(s.pace_part_ms));
+            std::memset(s.pace_sync_part_ms, 0, sizeof(s.pace_sync_part_ms));
             s.pace_ms = s.pace_card_ms = s.pace_wait_ms = s.pace_sync_ms = s.pace_slowest = 0;
             s.pace_inside_ms = 0;
             s.pace_frames = 0;
