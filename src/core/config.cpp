@@ -143,6 +143,31 @@ bool ParseBool(const std::wstring& value, bool* out) {
     return false;
 }
 
+// A number in decimal, or in hexadecimal after "0x" (addresses).
+bool ParseU64(const std::wstring& value, u64* out) {
+    const bool hex = value.size() > 2 && value[0] == L'0' && (value[1] == L'x' || value[1] == L'X');
+    if (value.empty() || value.size() == (hex ? 2u : 0u)) {
+        return false;
+    }
+    u64 number = 0;
+    for (size_t i = hex ? 2 : 0; i < value.size(); ++i) {
+        const wchar_t c = value[i];
+        u32 digit = 0;
+        if (c >= L'0' && c <= L'9') {
+            digit = static_cast<u32>(c - L'0');
+        } else if (hex && c >= L'a' && c <= L'f') {
+            digit = static_cast<u32>(c - L'a' + 10);
+        } else if (hex && c >= L'A' && c <= L'F') {
+            digit = static_cast<u32>(c - L'A' + 10);
+        } else {
+            return false;
+        }
+        number = number * (hex ? 16 : 10) + digit;
+    }
+    *out = number;
+    return true;
+}
+
 bool ParseU32(const std::wstring& value, u32* out) {
     if (value.empty()) {
         return false;
@@ -253,6 +278,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_copy_back_on_card) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_structured_flow") {
         return ParseBool(value, &s.gpu_structured_flow) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_trace_dispatch") {
+        return ParseU64(value, &s.gpu_trace_dispatch) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_piece_draws") {
         return ParseU32(value, &s.gpu_piece_draws) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_save_every") {

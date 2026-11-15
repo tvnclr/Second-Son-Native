@@ -655,6 +655,12 @@ u32 Cache::Slot(const Gcn::TextureWords& texture) {
                          static_cast<double>(frequency.QuadPart);
     } else {
         ++refused_;
+        static bool warned = false; // the slots of that kind are all taken: the stand-in (white) is read
+        if (!warned && Kind(texture) != Gcn::kTextureNone) {
+            warned = true;
+            LOG_WARN(kLog, "no texture slot left for the texture at %#llx (%s): it reads as the stand-in", d.address,
+                     volume ? "three-dimensional" : "flat");
+        }
     }
     slots_[key] = entry;
     return entry.slot;

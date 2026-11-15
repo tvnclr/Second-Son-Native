@@ -95,6 +95,6 @@ Opções úteis:
 1. Velocidade: o quadro leva uns 22 ms no cais (45 quadros por segundo). A placa trabalha 12 ms; o porte gasta uns 8 ms nos desenhos e 5 ms descobrindo páginas escritas, e só 2 ms são do jogo. Agora quem segura o quadro é o porte. Atacar, nesta ordem: (a) o trabalho do porte antes da iluminação: as 8 ou 9 chamadas de computação do começo do quadro (cada uma espera a placa) e os desenhos; (b) as 177 trocas de modo de imagem que sobraram; (c) as leituras de textura da iluminação que voltam zero (correção, não velocidade).
 2. Vídeo: decodificar de verdade (H.264, com o decodificador do Windows), pra o vídeo de abertura aparecer e pra testar a troca de textura a cada quadro.
 3. Jogo novo: achar por que o vídeo da introdução não toca.
-4. Conferência: comparar também os outros dados que o shader de vértice entrega (não só a posição) e olhar as outras cenas de teste (nas cenas 01 e 02 aparece um noticiário de TV com a imagem branca, provavelmente um vídeo ainda sem decodificação). Na cena 02 (perto das cenas) um programa de computação ainda tem uma instrução sem tradução (0xe0182000).
+4. Conferência: comparar também os outros dados que o shader de vértice entrega (não só a posição) e olhar as outras cenas de teste. Na cena 02 (perto das cenas) um programa de computação ainda tem uma instrução sem tradução (0xe0182000).
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).

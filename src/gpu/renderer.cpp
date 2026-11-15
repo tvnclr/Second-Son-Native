@@ -286,6 +286,7 @@ struct State {
     std::vector<std::pair<u64, u64>> must_look;
     // gpu_times: the game's calls of a frame (when each started and ended), for the log.
     std::string call_notes;
+    u64 traced_written = 0; // gpu_trace_dispatch: the first buffer the traced program writes
     double call_at = -1;
     bool call_compute = false;
     u32 call_batches = 0;
@@ -3083,6 +3084,13 @@ void TraceDraw(State& s, u64 index_address, u32 index_count, u32 number) {
                          target != nullptr                                   ? "a picture the game draws"
                          : Textures::Kind(textures[i]) == Gcn::kTextureNone ? "NOT USABLE (reads as the stand-in)"
                                                                              : "a texture");
+                if (target == nullptr && shape.address >= s.memory_base && shape.address + 32 <= s.memory_base + s.memory_size) {
+                    const u8* b = reinterpret_cast<const u8*>(shape.address);
+                    LOG_INFO(kLog, "        first bytes in the game's memory: %02x %02x %02x %02x %02x %02x %02x %02x "
+                                   "%02x %02x %02x %02x %02x %02x %02x %02x",
+                             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13],
+                             b[14], b[15]);
+                }
                 const u32* w = textures[i].w;
                 LOG_INFO(kLog, "        words %08x %08x %08x %08x %08x %08x %08x %08x", w[0], w[1], w[2], w[3], w[4],
                          w[5], w[6], w[7]);
@@ -3158,6 +3166,18 @@ void TraceDraw(State& s, u64 index_address, u32 index_count, u32 number) {
                 LOG_INFO(kLog, "    s%u points at %#llx, words %#x: %08x %08x %08x %08x %08x %08x %08x %08x", i,
                          address, 8 * row, w[8 * row], w[8 * row + 1], w[8 * row + 2], w[8 * row + 3],
                          w[8 * row + 4], w[8 * row + 5], w[8 * row + 6], w[8 * row + 7]);
+            }
+            for (u32 n = 0; n + 3 < 64; n += 4) { // buffer descriptors in that table: their first floats
+                const u64 base = w[n] | (static_cast<u64>(w[n + 1] & 0xFF) << 32);
+                const u32 stride = (w[n + 1] >> 16) & 0x3FFF;
+                if (stride == 0 || stride > 256 || w[n + 2] == 0 || w[n + 2] > 64 || (w[n + 3] & 0xFFF) != 0xFAC ||
+                    base < s.memory_base || base + 80 > s.memory_base + s.memory_size) {
+                    continue;
+                }
+                const float* f = reinterpret_cast<const float*>(base);
+                LOG_INFO(kLog, "    s%u table word %#x, buffer at %#llx: %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g "
+                               "%g | %g %g %g %g", i, n, base, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8],
+                         f[9], f[10], f[11], f[12], f[13], f[14], f[15], f[16], f[17], f[18], f[19]);
             }
         }
     }
@@ -3808,6 +3828,13 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
                                 : f.shape.type == 13          ? Gcn::kTextureArray
                                                               : Gcn::kTexture2D;
         key = Mix(key, setup.texture_kind[i]);
+        if (s.frame == Chosen(s, Config::Get().gpu_trace) && Config::Get().gpu_trace_dispatch == address) {
+            LOG_INFO(kLog, "trace dispatch %#llx: texture %zu at %#llx, %ux%u, type %u, format %u/%u, %s, kind %u",
+                     address, i, f.shape.address, f.shape.width, f.shape.height, f.shape.type,
+                     (textures[i].w[1] >> 20) & 0x3F, (textures[i].w[1] >> 26) & 0xF,
+                     f.target != nullptr ? "a picture drawn on the card" : "a texture from memory",
+                     setup.texture_kind[i]);
+        }
     }
     if (s.broken) {
         return;
@@ -3911,6 +3938,11 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
         s.batch_writes = true; // the game may read what it writes once it is told the batch has run
     }
     if (s.memory != s.host_memory && !program.info.resources.written_unknown) {
+        if (s.frame == Chosen(s, Config::Get().gpu_trace) && Config::Get().gpu_trace_dispatch == address &&
+            !written_buffers.empty()) {
+            const std::array<u32, 4>& w = written_buffers[0];
+            s.traced_written = w[0] | (static_cast<u64>(w[1] & 0xFF) << 32);
+        }
         for (const std::array<u32, 4>& w : written_buffers) { // the buffers it writes: back to the game afterwards
             const u64 base = w[0] | (static_cast<u64>(w[1] & 0xFF) << 32);
             const u32 stride = (w[1] >> 16) & 0x3FFF;
@@ -3982,6 +4014,17 @@ void Blit(VkCommandBuffer commands, VkImage from, VkExtent2D from_size, VkImage 
 
 void Present(State& s) {
     Flush(s, 6);
+    if (s.traced_written != 0) { // gpu_trace_dispatch: what the program wrote, once it is back in the game's pages
+        const float* values = reinterpret_cast<const float*>(s.traced_written);
+        std::string text;
+        for (u32 i = 0; i < 32; ++i) {
+            char part[24];
+            std::snprintf(part, sizeof(part), " %g", values[i]);
+            text += part;
+        }
+        LOG_INFO(kLog, "trace dispatch: the first words it wrote at %#llx:%s", s.traced_written, text.c_str());
+        s.traced_written = 0;
+    }
     s.textures.NewFrame();
     s.sync_whole_due = true;
     if (s.broken) {
