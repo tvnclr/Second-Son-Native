@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 5: o som do jogo sai nas caixas do PC
+- **Antes.** O porte mantinha o ritmo do som do jogo (o que faz o jogo andar na velocidade certa), mas jogava fora as amostras.
+- **Mudança.** O jogo mistura tudo num canal principal de 8 canais a 48 kHz. O porte junta os 8 canais em estéreo (frente, centro e os surround somados com peso; o grave separado fica de fora), aplica o volume que o jogo pediu e manda pro dispositivo de som padrão do Windows (WASAPI, que já vem no Windows; o Windows converte pro formato do dispositivo). O ritmo continua sendo o do relógio do porte; o que não couber no buffer do dispositivo é descartado em vez de segurar o jogo. O alto-falante do controle (um segundo canal, mono) ainda não toca.
+- **Resultado.** A música da abertura toca: 481.280 amostras em 10 s (48 kHz), nenhuma descartada.
+- `--sound=0` deixa o porte mudo (pra rodadas de teste); o log diz a cada 10 s quanto tocou e o volume mais alto.
+
 ### 15/11/2026 — Marco 5 começa: controle (Xbox e teclado); o jogo novo funciona
 - **O "jogo novo" não estava quebrado.** Sem save, o jogo mostra a tela de título com "✗ Continue" e espera alguém apertar X. O porte entregava um controle parado (nenhum botão, nunca), então ele esperava pra sempre.
 - **Mudança.** O controle do PS4 que o jogo enxerga agora recebe o que o jogador faz com um controle de Xbox (o padrão do Windows, XInput, que já vem no Windows) e com o teclado, enquanto a janela do jogo está em primeiro plano. Os dois valem ao mesmo tempo. Teclado: W A S D = analógico esquerdo, setas = analógico direito, Enter ou Espaço = X, Backspace = bolinha, R = quadrado, F = triângulo, Q / E = L1 / R1, Z / C = L2 / R2, Shift = L3, Ctrl = R3, I J K L = direcional, Esc = Options, Tab = touchpad. Movimento e toque continuam parados.

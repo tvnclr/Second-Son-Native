@@ -282,6 +282,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU64(value, &s.gpu_trace_dispatch) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_cross_every") {
         return ParseU32(value, &s.pad_cross_every) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"sound") {
+        return ParseBool(value, &s.sound) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_piece_draws") {
         return ParseU32(value, &s.gpu_piece_draws) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_save_every") {

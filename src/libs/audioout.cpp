@@ -3,16 +3,19 @@
 // per buffer) and feeds it one buffer per call from a dedicated thread; the call blocks while the
 // port is still busy with the previous buffer, which is what paces the game's audio thread.
 //
-// This implementation keeps the ports and their timing and throws the samples away: nothing is
-// played yet. A port consumes exactly one buffer every length / sample-rate seconds, measured on an
-// absolute clock, so the game's audio thread runs at the speed it would on the console.
+// This implementation keeps the ports and their timing, and sends the samples of the main port
+// to the PC's speakers in stereo (host/sound.h). A port consumes exactly one buffer every length /
+// sample-rate seconds, measured on an absolute clock, so the game's audio thread runs at the speed
+// it would on the console.
 #include <windows.h>
 
 #include <atomic>
+#include <vector>
 
 #include "base/log.h"
 #include "base/types.h"
 #include "hle/hle.h"
+#include "host/sound.h"
 #include "libs/syslib_util.h"
 
 namespace {
@@ -119,6 +122,49 @@ s32 SlotOfHandle(s32 handle) {
         return kErrInvalidPortType;
     }
     return slot;
+}
+
+// The port whose sound goes to the PC's speakers: the first one that plays something (the game
+// mixes everything into one main port). Others are counted and logged once.
+std::atomic<s32> g_speaker_slot{-1};
+
+// One buffer of a port, as 48 kHz stereo float with the port's volumes, to the speakers. The eight
+// channels come as left, right, centre, low frequencies, then two pairs of surround channels (the
+// "std" formats swap the two pairs, which does not matter for stereo).
+void ToSpeakers(s32 slot, const Port& port, const void* data) {
+    s32 speaker = g_speaker_slot.load(std::memory_order_relaxed);
+    if (speaker < 0 && g_speaker_slot.compare_exchange_strong(speaker, slot)) {
+        speaker = slot;
+    }
+    if (speaker != slot || data == nullptr || port.frames == 0) {
+        return;
+    }
+    const Format& format = kFormats[port.format];
+    thread_local std::vector<float> stereo;
+    stereo.resize(2ull * port.frames);
+    const auto sample = [&](u32 frame, u32 channel) -> float {
+        const u64 index = static_cast<u64>(frame) * format.channels + channel;
+        const float value = format.bytes_per_sample == 4
+                                ? static_cast<const float*>(data)[index]
+                                : static_cast<float>(static_cast<const s16*>(data)[index]) / 32768.0f;
+        return value * static_cast<float>(port.volume[channel]) / static_cast<float>(kVolume0Db);
+    };
+    for (u32 f = 0; f < port.frames; ++f) {
+        float left = 0, right = 0;
+        if (format.channels == 1) {
+            left = right = sample(f, 0);
+        } else if (format.channels == 2) {
+            left = sample(f, 0);
+            right = sample(f, 1);
+        } else {
+            const float centre = 0.7071f * sample(f, 2);
+            left = sample(f, 0) + centre + 0.5f * (sample(f, 4) + sample(f, 6));
+            right = sample(f, 1) + centre + 0.5f * (sample(f, 5) + sample(f, 7));
+        }
+        stereo[2ull * f] = left < -1.0f ? -1.0f : left > 1.0f ? 1.0f : left;
+        stereo[2ull * f + 1] = right < -1.0f ? -1.0f : right > 1.0f ? 1.0f : right;
+    }
+    Host::Sound::Play(stereo.data(), port.frames);
 }
 
 // Blocks the calling thread until SysLib::NowMicros() reaches `deadline_us`. Uses a high-resolution
@@ -254,7 +300,7 @@ PS4_ABI s32 sceAudioOutOpen(s32 user_id, s32 port_type, s32 index, u32 length, u
     const s32 handle = kHandleTag | (port_type << 16) | slot;
     LOG_INFO(kChannel,
              "sceAudioOutOpen(user=0x%x, type=%d, index=%d, length=%u, rate=%u, param=0x%x: %s%s) "
-             "-> handle 0x%x; samples are discarded, timing is kept",
+             "-> handle 0x%x",
              user_id, port_type, index, length, sample_rate, param, kFormats[format].name,
              (param & kParamAttrRestricted) ? ", restricted" : "", handle);
     return handle;
@@ -302,11 +348,12 @@ PS4_ABI s32 sceAudioOutOutput(s32 handle, const void* data) {
     if (!g_ports.With(slot, [&](Port& p) {
             wait_until = BookBuffer(p, data != nullptr);
             frames = p.frames;
+            ToSpeakers(slot, p, data);
         })) {
         SYSLIB_WARN_ONCE(kChannel, "sceAudioOutOutput: port 0x%x is not open", handle);
         return kErrNotOpened;
     }
-    SYSLIB_CALL(kChannel, "sceAudioOutOutput(handle=0x%x, data=%p): %u frames, discarded "
+    SYSLIB_CALL(kChannel, "sceAudioOutOutput(handle=0x%x, data=%p): %u frames "
                           "(logged once)",
                 handle, data, frames);
     SleepUntil(wait_until);
@@ -364,10 +411,11 @@ PS4_ABI s32 sceAudioOutOutputs(const OutputParam* params, u32 count) {
         g_ports.With(slots[i], [&](Port& p) {
             const u64 t = BookBuffer(p, params[i].data != nullptr);
             wait_until = t > wait_until ? t : wait_until;
+            ToSpeakers(slots[i], p, params[i].data);
         });
     }
-    SYSLIB_CALL(kChannel, "sceAudioOutOutputs(%u ports, first handle 0x%x): %u frames each, "
-                          "discarded (logged once)",
+    SYSLIB_CALL(kChannel, "sceAudioOutOutputs(%u ports, first handle 0x%x): %u frames each "
+                          "(logged once)",
                 count, params[0].handle, frames);
     SleepUntil(wait_until);
     return static_cast<s32>(frames);
