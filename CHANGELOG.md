@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Correções do primeiro teste à mão (Alt fechava o jogo, mouse lento)
+- **Teste do Gabriel:** analógicos e mouse funcionam. O Alt fechava o jogo (três vezes), o mouse estava pouco sensível e às vezes o jogo não abria pelo comando.
+- **Alt.** A rotina que atende a janela, ao tratar o Alt (e o clique e a perda de foco), terminava sem devolver resposta ao Windows e caía num ponto de parada: o porte fechava. Agora toda mensagem não tratada vai pro tratamento padrão do Windows, e o Alt sozinho não abre o menu da janela.
+- **Mouse.** Quase 3 vezes mais sensível, e ajustável: `--mouse_sensitivity=N` (padrão 16).
+- **"Não abre às vezes".** Causa ainda não achada; o registro de cada execução era apagado pela seguinte. Agora o porte guarda os registros das 5 últimas (`local\logs\ssn.log`, `ssn.1.log` ... `ssn.5.log`), pra achar a causa na próxima vez.
+
 ### 15/11/2026 — Marco 5: DualSense lido direto
 - O porte procura um DualSense (ou DualSense Edge) ligado por cabo ou Bluetooth e lê os botões, analógicos e gatilhos direto do controle (como dispositivo HID do Windows, sem programa intermediário). Ele é procurado a cada poucos segundos, então pode ser ligado com o jogo aberto. Os botões de um controle de Xbox, do teclado e do mouse continuam valendo junto.
 - O formato dos dados do DualSense é público (o mesmo que o Linux usa); por Bluetooth, o porte pede uma vez o relatório de calibração, que faz o controle mandar os dados completos.

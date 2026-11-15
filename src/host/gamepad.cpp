@@ -148,7 +148,7 @@ void ReadMouse(State* out) {
         if (counts == 0) {
             return now;
         }
-        const s32 value = 0x80 + counts * 6; // mouse counts per read -> stick units
+        const s32 value = 0x80 + static_cast<s32>(static_cast<float>(counts) * Config::Get().mouse_sensitivity);
         return static_cast<u8>(value < 0 ? 0 : value > 0xFF ? 0xFF : value);
     };
     out->right_x = tilt(dx, out->right_x);

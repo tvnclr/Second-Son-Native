@@ -86,6 +86,19 @@ int wmain(int argc, wchar_t** argv) {
     const Config::Settings& config = Config::Get();
     MakeFolder(std::filesystem::path(config.log_file).parent_path().wstring());
     MakeFolder(config.user_dir);
+    if (!config.log_file.empty()) { // the last runs' logs are kept: ssn.1.log is the one before this
+        const std::filesystem::path log = config.log_file;
+        std::error_code ignored;
+        for (int n = 4; n >= 1; --n) {
+            std::filesystem::path older = log, newer = log;
+            older.replace_extension(L"." + std::to_wstring(n + 1) + L".log");
+            newer.replace_extension(L"." + std::to_wstring(n) + L".log");
+            std::filesystem::rename(newer, older, ignored);
+        }
+        std::filesystem::path previous = log;
+        previous.replace_extension(L".1.log");
+        std::filesystem::rename(log, previous, ignored);
+    }
     Log::Init(config.log_file.empty() ? nullptr : config.log_file.c_str(),
               ParseLevel(config.log_level));
 

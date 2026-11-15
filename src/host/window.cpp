@@ -94,8 +94,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         }
         break;
     case WM_SYSKEYDOWN:
+    case WM_SYSKEYUP:
         if (wparam == VK_MENU) {
-            HoldMouse(hwnd, false);
+            if (message == WM_SYSKEYDOWN) {
+                HoldMouse(hwnd, false);
+            }
+            return 0; // Alt alone would open the window menu and stop the game's keys
         }
         break;
     case WM_KILLFOCUS:
@@ -134,8 +138,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         return 0;
     }
     default:
-        return DefWindowProcW(hwnd, message, wparam, lparam);
+        break;
     }
+    return DefWindowProcW(hwnd, message, wparam, lparam); // the cases above that only look go on here
 }
 
 DWORD WINAPI WindowThread(void* parameter) {
