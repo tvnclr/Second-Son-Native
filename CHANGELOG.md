@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 5: DualSense lido direto
+- O porte procura um DualSense (ou DualSense Edge) ligado por cabo ou Bluetooth e lê os botões, analógicos e gatilhos direto do controle (como dispositivo HID do Windows, sem programa intermediário). Ele é procurado a cada poucos segundos, então pode ser ligado com o jogo aberto. Os botões de um controle de Xbox, do teclado e do mouse continuam valendo junto.
+- O formato dos dados do DualSense é público (o mesmo que o Linux usa); por Bluetooth, o porte pede uma vez o relatório de calibração, que faz o controle mandar os dados completos.
+- **Ainda não testado com o controle ligado** (nas rodadas de hoje o DualSense estava desligado). Vibração, luz, giroscópio e touchpad (só o clique) ainda não.
+
 ### 15/11/2026 — Marco 5: mouse pra olhar ao redor
 - Um clique dentro da janela do jogo prende o mouse (ele some e fica dentro da janela); o Alt, ou trocar de janela, solta. Com o mouse preso, mexer o mouse inclina o analógico direito (a câmera gira), o botão esquerdo é R2 (atirar) e o direito é L2 (mirar). O movimento é lido direto do mouse (entrada "raw" do Windows), sem a aceleração do cursor.
 - **Ainda não testado com as mãos** (as rodadas de teste não mexem no mouse); a sensibilidade é um valor fixo por enquanto.

@@ -31,7 +31,7 @@ Os shaders de computação também rodam na placa (38 disparos por quadro): eles
 
 O que já sai certo: a geometria, os personagens, a profundidade, as cores do material, as sombras, a luz, o céu, a água, o desfoque de fundo, o brilho e o ajuste final de cores. O vídeo de abertura aparece (decodificado pelo H.264 do Windows); depois vem o logo do jogo enquanto o mundo carrega, e então o jogo. As TVs do mundo mostram os seus vídeos. Nas cenas do cais e da enfermaria não há defeito de imagem conhecido. No jogo um quadro tem cerca de 6.200 desenhos e 630 tarefas de computação e roda a uns 45 quadros por segundo; a otimização está em andamento.
 
-Sem save o jogo começa um jogo novo: tela de título (aperte X), texto de abertura e a introdução. Com um save em `local\user\savedata\CUSA00004` ele continua de onde parou. Controle: um controle de Xbox, ou o teclado com a janela em primeiro plano (W A S D anda, setas ou mouse olham (clique na janela pra prender o mouse, Alt solta), botão esquerdo atira, direito mira, Enter = X, Backspace = bolinha, Esc = Options; a lista completa está no CHANGELOG).
+Sem save o jogo começa um jogo novo: tela de título (aperte X), texto de abertura e a introdução. Com um save em `local\user\savedata\CUSA00004` ele continua de onde parou. Controle: DualSense (cabo ou Bluetooth), controle de Xbox, ou o teclado com a janela em primeiro plano (W A S D anda, setas ou mouse olham (clique na janela pra prender o mouse, Alt solta), botão esquerdo atira, direito mira, Enter = X, Backspace = bolinha, Esc = Options; a lista completa está no CHANGELOG).
 
 A tradução é conferida de três jeitos: os shaders de vértice contra um interpretador que roda os mesmos shaders no processador (`--translator_check=1`, 394 de 394 batem), todos os shaders no verificador oficial (`spirv-val`, 808 módulos), e a execução com a camada de validação do Vulkan. Na primeira execução as etapas aparecem aos poucos, enquanto o driver da placa prepara os shaders em segundo plano; o jogo não espera.
 
@@ -93,7 +93,7 @@ Opções úteis:
 ## Próximo passo
 
 1. Velocidade: o quadro leva uns 22 ms no cais (45 quadros por segundo). A placa trabalha 12 ms; o porte gasta uns 8 ms nos desenhos e 5 ms descobrindo páginas escritas, e só 2 ms são do jogo. Agora quem segura o quadro é o porte. Atacar, nesta ordem: (a) o trabalho do porte antes da iluminação: as 8 ou 9 chamadas de computação do começo do quadro (cada uma espera a placa) e os desenhos; (b) as 177 trocas de modo de imagem que sobraram; (c) as leituras de textura da iluminação que voltam zero (correção, não velocidade).
-2. Controle: DualShock 4 / DualSense direto (hoje só Xbox e teclado), vibração; sensibilidade do mouse ajustável. Som: som surround de verdade (hoje estéreo) e o alto-falante do controle.
+2. Controle: testar o DualSense ligado; DualShock 4; vibração e luz; sensibilidade do mouse ajustável. Som: som surround de verdade (hoje estéreo) e o alto-falante do controle.
 3. Vídeos das cenas: conferir uma cena de corte em vídeo (1920x1080) do começo ao fim.
 4. Conferência: comparar também os outros dados que o shader de vértice entrega (não só a posição) e olhar as outras cenas de teste. Na cena 02 (perto das cenas) um programa de computação ainda tem uma instrução sem tradução (0xe0182000).
 

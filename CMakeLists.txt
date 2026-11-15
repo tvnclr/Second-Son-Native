@@ -32,4 +32,5 @@ target_compile_options(ssn PRIVATE /W3 /EHsc /Zi /utf-8)
 target_link_options(ssn PRIVATE /DEBUG /HIGHENTROPYVA:NO)
 # ole32: COM, to make the Windows H.264 decoder; mfuuid and wmcodecdspuuid hold only the GUIDs of
 # Media Foundation and of that decoder (mfplat.dll itself is loaded at run time: src/host/h264_decoder.cpp).
-target_link_libraries(ssn PRIVATE bcrypt synchronization user32 gdi32 ole32 mfuuid wmcodecdspuuid)
+# hid and setupapi: a DualSense read directly (src/host/dualsense.cpp).
+target_link_libraries(ssn PRIVATE bcrypt synchronization user32 gdi32 ole32 mfuuid wmcodecdspuuid hid setupapi)

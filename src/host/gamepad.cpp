@@ -9,6 +9,7 @@
 
 #include "base/log.h"
 #include "core/runtime.h"
+#include "host/dualsense.h"
 #include "host/window.h"
 
 namespace Host::Gamepad {
@@ -166,7 +167,21 @@ void Read(State* out) {
     *out = State{};
     Devices& d = GetDevices();
     std::lock_guard guard(d.lock);
-    ReadController(d, out);
+    DualSense::Reading pad;
+    if (DualSense::Read(&pad)) { // a DualSense first; an Xbox-style controller adds its buttons
+        out->buttons = pad.buttons;
+        out->left_x = pad.left_x;
+        out->left_y = pad.left_y;
+        out->right_x = pad.right_x;
+        out->right_y = pad.right_y;
+        out->l2 = pad.l2;
+        out->r2 = pad.r2;
+        const u32 buttons = out->buttons;
+        ReadController(d, out);
+        out->buttons |= buttons;
+    } else {
+        ReadController(d, out);
+    }
     ReadKeyboard(out);
     ReadMouse(out);
     const u32 every = Config::Get().pad_cross_every; // test runs without hands

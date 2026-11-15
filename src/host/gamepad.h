@@ -3,9 +3,9 @@
 
 #include "base/types.h"
 
-// What the player does with their hands, in the PS4 controller's terms: the first Xbox-style
-// controller Windows knows (XInput), and the keyboard while the program's window has the focus.
-// Both count at once.
+// What the player does with their hands, in the PS4 controller's terms: a DualSense (read
+// directly, host/dualsense.h), the first Xbox-style controller Windows knows (XInput), and the
+// keyboard and mouse while the program's window has the focus. All count at once.
 //
 // Keyboard: W A S D = left stick, arrow keys = right stick, Enter or Space = cross, Backspace =
 // circle, R = square, F = triangle, Q / E = L1 / R1, Z / C = L2 / R2, Shift = L3, Ctrl = R3,
