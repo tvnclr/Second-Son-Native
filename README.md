@@ -92,7 +92,7 @@ Opções úteis:
 
 ## Próximo passo
 
-1. Velocidade: o quadro do jogo leva 55 ms, e 29 ms disso são a placa trabalhando. Atacar, nesta ordem: a iluminação por computação (8,7 ms numa tarefa só), a etapa de materiais (8,5 ms), o tempo gasto descobrindo páginas escritas (7,8 ms) e os uns 20 ms do jogo e da preparação dos comandos.
+1. Velocidade: o quadro do jogo leva 55 ms, e 29 ms disso são a placa trabalhando. A etapa de materiais (9 ms) custa por desenho, não por pixel: confirmar se o peso está nos programas de vértice (conversão genérica de formato a cada vértice) e, se estiver, traduzi-los já sabendo o formato de cada atributo. Depois: a iluminação por computação (9 ms numa tarefa só), o tempo gasto descobrindo páginas escritas (8 ms) e os uns 20 ms do jogo e da preparação dos comandos.
 2. Vídeo: decodificar de verdade (H.264, com o decodificador do Windows), pra o vídeo de abertura aparecer e pra testar a troca de textura a cada quadro.
 3. Jogo novo: achar por que o vídeo da introdução não toca.
 4. Conferência: comparar também os outros dados que o shader de vértice entrega (não só a posição) e olhar as outras cenas de teste.

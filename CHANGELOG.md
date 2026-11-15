@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 4: velocidade, investigação da etapa de materiais (sem ganho ainda)
+- **O que foi medido.** A etapa de materiais gasta cerca de 9 ms na placa. Testes, um de cada vez: com um programa de pixel trivial ela cai pra 1 ms; lendo zeros no lugar das constantes, não muda; com texturas três níveis mais grossas, não muda; com os desenhos limitados a 1 pixel, não muda. Conclusão: o custo não é por pixel. É por desenho, uns 7 microssegundos, e só aparece com os programas de pixel de verdade.
+- **Hipótese que sobra.** Com o programa de pixel trivial, o driver descarta do programa de vértice tudo que não é posição; com o de verdade, o programa de vértice roda inteiro. O custo estaria então nos programas de vértice: a conversão de formato de cada atributo é feita de forma genérica a cada vértice. Ainda não foi confirmado.
+- **Duas mudanças que ficam (corretas, sem efeito medido na velocidade).** Quando o jogo declara que o programa de pixel de um desenho não descarta pixels nem altera profundidade, o teste de profundidade passa a ser feito antes do programa, como no PS4. E as tabelas de texturas passam a ser ligadas como posições consultadas na hora em que o programa roda.
+- Com `--gpu_times=1` o log mostra também quantas vezes cada etapa recomeçou o desenho nos seus alvos.
+- **Conferido:** 958 de 958 shaders de vértice batem com o interpretador (5 sem comparação); 2.081 shaders traduzidos passam no verificador oficial; zero mensagens da camada de validação do Vulkan.
+
 ### 15/11/2026 — Marco 4: velocidade, terceira rodada (a placa trabalha enquanto o jogo prepara o lote seguinte)
 - **Mudança.** Quando o jogo chega num ponto em que enxergaria o resultado (uma escrita de marcador), e o lote gravado não deixa nada pra o jogo nem pra o porte ler de volta, o lote vai pra placa sem espera, e o porte continua gravando o seguinte. Até 47 lotes podem ficar adiantados; qualquer leitura de volta espera todos.
 - **Por que é seguro.** Os shaders leem a cópia da memória que fica na placa. As páginas que o jogo escreveu são fotografadas na hora, num buffer intermediário, e a placa copia desse buffer na ordem dos lotes. O que o jogo escrever depois só chega à cópia depois do lote que já foi.

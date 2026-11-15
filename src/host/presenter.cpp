@@ -253,7 +253,26 @@ bool CreateDevice(Context& c, std::string* error) {
 
     VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     VkPhysicalDeviceFeatures2 offered{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    VkPhysicalDeviceVulkan12Features offered12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    offered.pNext = &offered12;
     Vk::vkGetPhysicalDeviceFeatures2(c.physical, &offered);
+    // The big array of the game's textures as slots the card looks up by number when a program
+    // runs, instead of a table the driver prepares whenever a program that names the array is
+    // bound (which costs several microseconds a draw).
+    VkPhysicalDeviceVulkan12Features features12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    g.slot_arrays = offered12.descriptorIndexing == VK_TRUE &&
+                    offered12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE &&
+                    offered12.descriptorBindingPartiallyBound == VK_TRUE &&
+                    offered12.descriptorBindingUpdateUnusedWhilePending == VK_TRUE &&
+                    offered12.runtimeDescriptorArray == VK_TRUE;
+    if (g.slot_arrays) {
+        features12.descriptorIndexing = VK_TRUE;
+        features12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+        features12.descriptorBindingPartiallyBound = VK_TRUE;
+        features12.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
+        features12.runtimeDescriptorArray = VK_TRUE;
+        features12.shaderSampledImageArrayNonUniformIndexing = offered12.shaderSampledImageArrayNonUniformIndexing;
+    }
     // For the game's textures: block-compressed formats, anisotropic filtering, and arrays of
     // textures indexed by a number that is only known when a draw runs.
     features.features.textureCompressionBC = offered.features.textureCompressionBC;
@@ -284,7 +303,8 @@ bool CreateDevice(Context& c, std::string* error) {
     VkPhysicalDeviceDepthClipControlFeaturesEXT clip_control{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT};
     clip_control.depthClipControl = VK_TRUE;
-    void** chain = &features13.pNext;
+    features13.pNext = &features12;
+    void** chain = &features12.pNext;
     if (host_memory) {
         extensions.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     }

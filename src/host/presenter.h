@@ -40,6 +40,8 @@ struct Graphics {
     bool depth_clamp = false;        // depth can be clamped instead of clipped
     u32 push_constant_bytes = 0;     // room for per-draw constants
     float timestamp_period = 0;      // nanoseconds a tick of the card's clock lasts (0: no clock)
+    bool slot_arrays = false;        // arrays of textures can be bound as slots looked up when a
+                                     // program runs ("descriptor indexing", update after bind)
 };
 const Graphics* GetGraphics();
 

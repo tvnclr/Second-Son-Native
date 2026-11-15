@@ -719,6 +719,10 @@ public:
             m.ExecutionMode(main, spv::ExecutionModeOriginUpperLeft);
             if (depth_ != 0) {
                 m.ExecutionMode(main, spv::ExecutionModeDepthReplacing);
+            } else if (setup_ != nullptr && setup_->early_tests != 0) {
+                // A lane that is off at the export still drops its colours (WritePixelOutputs);
+                // depth and stencil are settled before the program, as on the PS4 for such a draw.
+                m.ExecutionMode(main, spv::ExecutionModeEarlyFragmentTests);
             }
             m.Capability(spv::CapabilityDerivativeControl);
         }

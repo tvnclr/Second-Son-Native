@@ -332,6 +332,7 @@ struct State {
     u64 stage_used = 0;
     std::map<std::pair<u32, bool>, double> pass_time; // milliseconds this frame, by pass and kind
     std::map<std::pair<u32, bool>, u32> pass_work;    // draws or dispatches this frame
+    std::map<u32, u32> pass_scopes;                   // times drawing into a set of pictures was started
     double frame_card_ms = 0;                         // the sum
     LARGE_INTEGER frame_start{};
     u64 total_draws = 0, total_frames = 0;
@@ -708,12 +709,33 @@ bool Init(State& s) {
     VkDescriptorSetLayoutCreateInfo texture_layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     texture_layout.bindingCount = 4;
     texture_layout.pBindings = texture_bindings;
+    // The arrays as slots the card looks up when a program runs: without this the driver sets
+    // up a table for the whole array whenever a program that names it is bound, several
+    // microseconds a draw. Slots no pending command uses may then be changed at any time.
+    const VkDescriptorBindingFlags slot_flags[4] = {
+        VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
+            VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT,
+        VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
+            VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT,
+        VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
+            VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT,
+        VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
+            VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT};
+    VkDescriptorSetLayoutBindingFlagsCreateInfo slot_info{
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
+    slot_info.bindingCount = 4;
+    slot_info.pBindingFlags = slot_flags;
+    if (g.slot_arrays) {
+        texture_layout.pNext = &slot_info;
+        texture_layout.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
+    }
     const VkDescriptorPoolSize pool_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4},
                                                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
                                                 Gcn::kTextureSlots + Gcn::kIntegerTextureSlots +
                                                     Gcn::kVolumeTextureSlots},
                                                {VK_DESCRIPTOR_TYPE_SAMPLER, Gcn::kSamplerSlots}};
     VkDescriptorPoolCreateInfo descriptor_pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    descriptor_pool.flags = g.slot_arrays ? VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT : 0;
     descriptor_pool.maxSets = 2;
     descriptor_pool.poolSizeCount = static_cast<u32>(std::size(pool_sizes));
     descriptor_pool.pPoolSizes = pool_sizes;
@@ -1464,6 +1486,7 @@ void BeginScope(State& s, const Scope& scope) {
     Vk::vkCmdBeginRendering(s.commands, &rendering);
     s.in_scope = true;
     s.scope = scope;
+    ++s.pass_scopes[s.pass_number];
 }
 
 VkBlendFactor BlendFactor(u32 factor) {
@@ -2161,7 +2184,12 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     for (size_t i = 0; i < samplers.size() && i < 32; ++i) {
         setup.sampler_degamma |= ((samplers[i].w[0] >> 20) & 1) << i; // the sampler's "force degamma" bit
     }
+    // Depth control of the shader stage (0x203): bits 0..2 the program exports depth or stencil
+    // values, 6 it may kill pixels, 7..8 it changes the coverage. With none of them (and no alpha
+    // to coverage, 0x2DC bit 0) nothing the program does can change the depth and stencil tests.
+    setup.early_tests = (s.ctx[0x203] & 0x1C7) == 0 && (s.ctx[0x2DC] & 1) == 0 ? 1 : 0;
     key = Mix(Mix(Mix(Mix(key, setup.input_layout), setup.export_formats), setup.targets), setup.sampler_degamma);
+    key = Mix(key, setup.early_tests);
     struct Found {
         Target* target;
         u32 aspect;
@@ -3762,8 +3790,9 @@ void OnFlip() {
                      s.frame_card_ms);
             for (size_t i = 0; i < order.size() && i < 16; ++i) {
                 const auto& [ms, what] = order[i];
-                LOG_INFO(kLog, "    pass %3u, %s: %6.2f ms for %u %s", what.first, what.second ? "compute" : "draws  ",
-                         ms, s.pass_work[what], what.second ? "dispatches" : "draws");
+                LOG_INFO(kLog, "    pass %3u, %s: %6.2f ms for %u %s, %u starts of drawing", what.first,
+                         what.second ? "compute" : "draws  ", ms, s.pass_work[what],
+                         what.second ? "dispatches" : "draws", what.second ? 0 : s.pass_scopes[what.first]);
             }
         }
     }
@@ -3798,6 +3827,7 @@ void OnFlip() {
     s.frame_submit_ms = 0;
     s.pass_time.clear();
     s.pass_work.clear();
+    s.pass_scopes.clear();
     s.frame_card_ms = 0;
     s.frame_synced_pages = 0;
     s.frame_copied_back = 0;
