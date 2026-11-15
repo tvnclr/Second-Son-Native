@@ -46,7 +46,9 @@ void Settle(bool call_end = false);
 void NoteWrite(u64 address, u64 bytes);
 // The game makes a call that hands over command buffers (a submit, a compute queue's doorbell):
 // what the buffers' draws read was written before it.
-void OnGameCall();
+void OnGameCall(bool compute);
+// The game's call is about to return (gpu_times: the call's times go to the log).
+void OnCallEnd();
 // A submission of the game's starts or ends being walked: the time between the two is spent in
 // here, the rest of a frame is the game's own (the pace report of the setting gpu_times).
 void OnSubmitTime(bool starting);

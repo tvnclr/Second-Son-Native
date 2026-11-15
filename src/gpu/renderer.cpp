@@ -282,6 +282,11 @@ struct State {
     // meanwhile reaches the card's copy first and is not wiped when the batch's results are
     // copied back piece by piece.
     std::vector<std::pair<u64, u64>> must_look;
+    // gpu_times: the game's calls of a frame (when each started and ended), for the log.
+    std::string call_notes;
+    double call_at = -1;
+    bool call_compute = false;
+    u32 call_batches = 0;
     bool memory_failed = false;
 
     // What is being recorded into `commands`.
@@ -1249,7 +1254,7 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     if (s.sync_whole_due) {
         s.sync_whole_due = false;
         s.hot_looked = s.submission;
-        look(s.memory_base, s.memory_size);
+        look(s.memory_base, s.memory_size); // one question: Windows answers them one at a time anyway
         lap(0);
         s.hot_runs.clear();
         const u64 chunks = s.chunk_heat.size();
@@ -4158,8 +4163,34 @@ void Settle(bool call_end) {
     FinishAll(s);
 }
 
-void OnGameCall() {
-    ++GetState().submission;
+void OnGameCall(bool compute) {
+    State& s = GetState();
+    ++s.submission;
+    if (Config::Get().gpu_times && s.call_notes.size() < 6000 && s.frame_start.QuadPart != 0) {
+        LARGE_INTEGER now, frequency;
+        QueryPerformanceCounter(&now);
+        QueryPerformanceFrequency(&frequency);
+        s.call_at = static_cast<double>(now.QuadPart - s.frame_start.QuadPart) * 1000.0 /
+                    static_cast<double>(frequency.QuadPart);
+        s.call_compute = compute;
+        s.call_batches = s.frame_submits;
+    }
+}
+
+void OnCallEnd() {
+    State& s = GetState();
+    if (Config::Get().gpu_times && s.call_notes.size() < 6000 && s.frame_start.QuadPart != 0 && s.call_at >= 0) {
+        LARGE_INTEGER now, frequency;
+        QueryPerformanceCounter(&now);
+        QueryPerformanceFrequency(&frequency);
+        const double at = static_cast<double>(now.QuadPart - s.frame_start.QuadPart) * 1000.0 /
+                          static_cast<double>(frequency.QuadPart);
+        char note[80];
+        std::snprintf(note, sizeof(note), "[%s %.1f-%.1f ms, %u batches] ", s.call_compute ? "compute" : "graphics",
+                      s.call_at, at, s.frame_submits - s.call_batches);
+        s.call_notes += note;
+        s.call_at = -1;
+    }
 }
 
 void OnSubmitTime(bool starting) {
@@ -4244,6 +4275,9 @@ void OnFlip() {
                  s.frame_settles[0], s.frame_settles[1]);
         if (!s.batch_notes.empty()) {
             LOG_INFO(kLog, "frame %llu's batches: %s", s.frame, s.batch_notes.c_str());
+        }
+        if (!s.call_notes.empty()) {
+            LOG_INFO(kLog, "frame %llu's calls: %s", s.frame, s.call_notes.c_str());
         }
         u64 hot_bytes = 0;
         for (const auto& [start, end] : s.hot_runs) {
@@ -4369,6 +4403,7 @@ void OnFlip() {
     s.frame_late = s.frame_late_met = s.frame_settles[0] = s.frame_settles[1] = 0;
     s.frame_ahead = 0;
     s.batch_notes.clear();
+    s.call_notes.clear();
     s.frame_sync_ms = 0;
     std::memset(s.flush_reasons, 0, sizeof(s.flush_reasons));
     if (s.first_scene_frame == 0 && s.frame_draws + s.frame_waiting != 0) {

@@ -25,7 +25,7 @@ void SubmitCompute(u32 pipe, const u32* words, u32 count);
 // (labels, interrupts) have happened.
 void SubmitsDone();
 // The game's call that hands over buffers starts (before its first SubmitGraphics/SubmitCompute).
-void CallStarts();
+void CallStarts(bool compute);
 
 struct Counters {
     u64 graphics_submits;

@@ -482,25 +482,28 @@ void SubmitCompute(u32 pipe, const u32* words, u32 count) {
     }
 }
 
-void CallStarts() {
+void CallStarts(bool compute) {
     if (!Renderer::Enabled()) {
         return;
     }
     State& state = GetState();
     std::lock_guard guard(state.lock);
-    Renderer::OnGameCall();
+    Renderer::OnGameCall(compute);
 }
 
 void SubmitsDone() {
     State& state = GetState();
     std::lock_guard guard(state.lock);
-    if (!Renderer::Enabled() || (!Renderer::WritesLate() && state.late.empty())) {
+    if (!Renderer::Enabled()) {
         return;
     }
-    Renderer::OnSubmitTime(true);
-    Renderer::Settle(true);
-    RunLate(state);
-    Renderer::OnSubmitTime(false);
+    if (Renderer::WritesLate() || !state.late.empty()) {
+        Renderer::OnSubmitTime(true);
+        Renderer::Settle(true);
+        RunLate(state);
+        Renderer::OnSubmitTime(false);
+    }
+    Renderer::OnCallEnd();
 }
 
 namespace {
