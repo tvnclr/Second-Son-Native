@@ -7,7 +7,7 @@ Um passo por entrada, com data.
 ### 15/11/2026 — Conferência: a cena de introdução em vídeo toca inteira
 - Jogo novo sem save, apertando X sozinho a cada 10 s (`--pad_cross_every=10`): a introdução em vídeo (1920x1080) toca do começo ao fim, com 1.690 imagens decodificadas e nenhuma preta: floresta, "A Sucker Punch Production", paisagens, o caminhão do exército. Depois o jogo começa no cartaz com o Delsin.
 - **Achado:** logo em seguida o jogo pede "Hold Wireless Controller Sideways", o tutorial do grafite, que usa o sensor de movimento do controle. O porte manda o controle sempre parado, então um jogo novo para ali. Fica anotado com o controle (parado por enquanto).
-- **Achado:** a cada uns 30 s um quadro demora uns 0,6 s (aparece como "slowest 616 ms" no log). Causa ainda não vista.
+- **Falso alarme, corrigido depois:** os quadros de 0,6 s a cada 15 s eram da própria ferramenta de teste (`--gpu_save_every=15` grava uma foto PNG da tela, o que leva 0,6 s). Sem ela não há esses engasgos.
 
 ### 15/11/2026 — Marco 5: vibração no DualSense
 - Quando o jogo pede vibração, o porte liga os dois motores do DualSense (o forte, à esquerda, e o leve, à direita), por cabo ou Bluetooth, no formato público do controle (por Bluetooth com a soma de conferência que o controle exige).

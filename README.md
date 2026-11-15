@@ -93,7 +93,7 @@ Opções úteis:
 ## Próximo passo
 
 1. Velocidade: o quadro leva uns 22 ms no cais (45 quadros por segundo). A placa trabalha 12 ms; o porte gasta uns 8 ms nos desenhos e 5 ms descobrindo páginas escritas, e só 2 ms são do jogo. Agora quem segura o quadro é o porte. Atacar, nesta ordem: (a) o trabalho do porte antes da iluminação: as 8 ou 9 chamadas de computação do começo do quadro (cada uma espera a placa) e os desenhos; (b) as 177 trocas de modo de imagem que sobraram; (c) as leituras de textura da iluminação que voltam zero (correção, não velocidade).
-2. Engasgos: a cada uns 30 s um quadro demora uns 0,6 s; achar a causa.
+2. Conferência das outras cenas: andar pelo mundo com um save e comparar com o build antigo.
 3. Controle (parado por enquanto, a pedido do dono): o sensor de movimento (um jogo novo para no tutorial do grafite, que pede o controle de lado); testar o DualSense ligado; DualShock 4; luz. Som: surround de verdade e o alto-falante do controle.
 4. Conferência: comparar também os outros dados que o shader de vértice entrega (não só a posição) e olhar as outras cenas de teste. Na cena 02 (perto das cenas) um programa de computação ainda tem uma instrução sem tradução (0xe0182000).
 
