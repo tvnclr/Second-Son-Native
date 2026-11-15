@@ -21,9 +21,13 @@
 // six for a cube map. The pictures the game draws into are textures too, but those live in the
 // renderer; it hands their views to AddView and gets a slot back.
 //
-// Not covered yet: textures the game changes after their first use (they keep the first
-// contents), and the kinds Kind() turns down (volumes, integer formats and the "2D tiled"
-// arrangement), which read as zero.
+// The game may change a texture's pixels later (a movie frame, a texture loaded after its first
+// use, memory handed to another texture of the same shape). The first time a texture is asked for
+// in a frame, samples of its bytes are compared with what was sent, and it is sent again when
+// they differ.
+//
+// Not covered yet: a change that misses the samples, and the kinds Kind() turns down (integer
+// formats and the "2D tiled" arrangement), which read as zero.
 namespace Gpu::Textures {
 
 struct Setup {
@@ -52,10 +56,16 @@ Shape ShapeOf(const Gcn::TextureWords& texture);
 
 class Cache {
 public:
+    static constexpr u32 kMarkPhases = 4;
     // Fills every slot with a stand-in (a white pixel, a plain sampler). Uses the queue.
     bool Start(const Setup& setup);
-    // Whether Slot() would have to send the texture to the card (which uses the queue).
-    bool Known(const Gcn::TextureWords& texture) const;
+    // A new frame of the game begins: each texture is compared with the game's memory again
+    // the next time it is asked for.
+    void NewFrame() { ++frame_; }
+    // Whether Slot() can answer without sending the texture to the card (which uses the queue,
+    // and replaces pixels that recorded commands may still read): false for a texture not seen
+    // yet and for one whose bytes in the game's memory have changed.
+    bool Known(const Gcn::TextureWords& texture);
     // The texture's slot; 0, the stand-in, when it cannot be read.
     u32 Slot(const Gcn::TextureWords& texture);
     // Whether SamplerSlot would have to change the descriptor set.
@@ -72,14 +82,26 @@ public:
 
 private:
     using Key = std::array<u32, 6>;
+    struct Entry {
+        u32 slot = 0;                   // 0: the stand-in
+        VkImage image = VK_NULL_HANDLE; // the texture on the card
+        u64 address = 0, bytes = 0;     // its pixels in the game's memory
+        u64 marks[kMarkPhases] = {};    // what those bytes looked like when they were sent
+        u64 checked = 0;                // the frame they were last compared in
+    };
     static Key KeyOf(const Gcn::TextureWords& texture);
-    bool Upload(const Gcn::TextureWords& texture, u32 slot);
+    // Sends the texture's pixels: to a new image shown in `slot`, or, when the entry has an
+    // image, to that one.
+    bool Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry);
+    bool Changed(Entry& entry);
     bool Submit();
 
     Setup setup_;
     VkCommandBuffer commands_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
-    std::map<Key, u32> slots_;
+    std::map<Key, Entry> slots_;
+    u64 frame_ = 1;
+    u32 refreshed_ = 0;
     std::map<std::array<u32, 5>, u32> sampler_slots_;
     u32 next_slot_ = 1;
     u32 next_sampler_slot_ = 1;

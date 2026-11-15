@@ -52,10 +52,12 @@ constexpr u32 kTypeOneDimensional = 8;
 constexpr u32 kTypeTwoDimensional = 9;
 constexpr u32 kTypeVolume = 10;
 constexpr u32 kTypeCube = 11;
+constexpr u32 kTypeLineLayers = 12; // layers of one-dimensional pictures
 constexpr u32 kTypeLayers = 13;
 constexpr u32 kArrangeRows = 8;
 constexpr u32 kArrangeTiles = 13;
 constexpr u64 kLargestTexture = 256ull << 20;
+constexpr u32 kMarkPhases = Cache::kMarkPhases;
 
 struct Description {
     u64 address = 0;
@@ -90,7 +92,7 @@ Description Describe(const Gcn::TextureWords& t) {
         d.depth = (t.w[4] & 0x1FFF) + 1;
     } else if (d.type == kTypeCube) {
         d.layers = d.stored_layers = 6;
-    } else if (d.type == kTypeLayers) {
+    } else if (d.type == kTypeLayers || d.type == kTypeLineLayers) {
         const u32 first = t.w[5] & 0x1FFF, last = (t.w[5] >> 13) & 0x1FFF;
         d.first_layer = first;
         d.layers = last >= first ? last - first + 1 : 1;
@@ -198,6 +200,35 @@ bool Readable(u64 address, u64 size) {
            address + size <= mapping.address + mapping.size;
 }
 
+// A number that changes when a texture's bytes in the game's memory change. Reading them all
+// every frame would cost too much: it is made from 64 eight-byte samples spread evenly over the
+// bytes, at places that depend on `phase` (the cache keeps one number per phase and looks at
+// another phase each frame, so more places get looked at over a few frames). A change that
+// misses every sample of every phase goes unnoticed.
+u64 Fingerprint(u64 address, u64 bytes, u32 phase) {
+    u64 mark = 0x9E3779B97F4A7C15ull ^ bytes;
+    const auto mix = [&mark](u64 word) {
+        mark = (mark ^ word) * 0x100000001B3ull;
+        mark ^= mark >> 29;
+    };
+    if (bytes < 8 * 64 * kMarkPhases) { // small: every byte, whatever the phase
+        u64 word = 0;
+        for (u64 at = 0; at < bytes; at += 8) {
+            std::memcpy(&word, reinterpret_cast<const void*>(address + at), bytes - at < 8 ? bytes - at : 8);
+            mix(word);
+        }
+        return mark;
+    }
+    const u64 step = bytes / 64;
+    const u64 start = (step * phase / kMarkPhases) & ~7ull;
+    for (u64 i = 0; i < 64; ++i) {
+        u64 word;
+        std::memcpy(&word, reinterpret_cast<const void*>(address + start + step * i), 8);
+        mix(word);
+    }
+    return mark;
+}
+
 // Where element (x, y) of a tile-arranged level sits, in elements from the level's start.
 u64 TileIndex(u32 x, u32 y, u32 stored_columns) {
     const u32 tile = (y / 8) * (stored_columns / 8) + x / 8;
@@ -251,13 +282,12 @@ struct LevelPixels {
     std::vector<u8> bytes; // the layers one after the other
 };
 
-// A texture on the card from pixels in plain row order. Records into `commands`; the staging
-// buffer it returns has to live until those commands have run.
-// `depth` other than 0 makes a volume of that many slices (each level has half the one before).
-bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, VkFormat format,
-                 const std::vector<LevelPixels>& levels, u32 layers, u32 first_level, u32 first_layer,
-                 u32 shown_layers, VkComponentMapping mapping, VkImageView* view, VkBuffer* staging,
-                 VkDeviceMemory* staging_memory, u32 depth = 0) {
+// Puts the pixels of a texture's levels (plain row order) into `image`, through a staging buffer
+// that has to live until `commands` have run. `shown` says the image is in use as a texture (its
+// old pixels are replaced); otherwise it is new. `depth` as for CreateImage.
+bool SendPixels(const Host::Presenter::Graphics& g, VkCommandBuffer commands, VkImage image,
+                const std::vector<LevelPixels>& levels, u32 layers, u32 depth, bool shown, VkBuffer* staging,
+                VkDeviceMemory* staging_memory) {
     u64 total = 0;
     for (const LevelPixels& level : levels) {
         total += (level.bytes.size() + 15) & ~15ull;
@@ -282,6 +312,50 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
         Vk::vkMapMemory(g.device, *staging_memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) {
         return false;
     }
+    const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, static_cast<u32>(levels.size()), 0, layers};
+    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    barrier.srcAccessMask = shown ? VK_ACCESS_SHADER_READ_BIT : 0;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; // the old pixels are not kept
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image;
+    barrier.subresourceRange = whole;
+    Vk::vkCmdPipelineBarrier(commands,
+                             shown ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+    std::vector<VkBufferImageCopy> regions(levels.size());
+    u64 offset = 0;
+    for (size_t n = 0; n < levels.size(); ++n) {
+        std::memcpy(static_cast<u8*>(mapped) + offset, levels[n].bytes.data(), levels[n].bytes.size());
+        regions[n].bufferOffset = offset;
+        regions[n].imageSubresource =
+            VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, static_cast<u32>(n), 0, layers};
+        const u32 slices = depth >> n != 0 ? depth >> n : 1;
+        regions[n].imageExtent = VkExtent3D{levels[n].width, levels[n].height, depth != 0 ? slices : 1};
+        offset += (levels[n].bytes.size() + 15) & ~15ull;
+    }
+    Vk::vkCmdCopyBufferToImage(commands, *staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               static_cast<u32>(regions.size()), regions.data());
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    Vk::vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0,
+                             nullptr, 0, nullptr, 1, &barrier);
+    return true;
+}
+
+// A texture on the card from pixels in plain row order. Records into `commands`; the staging
+// buffer it returns has to live until those commands have run.
+// `depth` other than 0 makes a volume of that many slices (each level has half the one before).
+bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, VkFormat format,
+                 const std::vector<LevelPixels>& levels, u32 layers, u32 first_level, u32 first_layer,
+                 u32 shown_layers, VkComponentMapping mapping, VkImageView* view, VkBuffer* staging,
+                 VkDeviceMemory* staging_memory, u32 depth = 0, VkImage* made = nullptr) {
+    VkMemoryRequirements needs{};
+    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.imageType = depth != 0 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
     info.format = format;
@@ -303,36 +377,12 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
         Vk::vkBindImageMemory(g.device, image, memory, 0) != VK_SUCCESS) {
         return false;
     }
-    const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, info.mipLevels, 0, layers};
-    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = image;
-    barrier.subresourceRange = whole;
-    Vk::vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
-                             0, nullptr, 0, nullptr, 1, &barrier);
-    std::vector<VkBufferImageCopy> regions(levels.size());
-    u64 offset = 0;
-    for (size_t n = 0; n < levels.size(); ++n) {
-        std::memcpy(static_cast<u8*>(mapped) + offset, levels[n].bytes.data(), levels[n].bytes.size());
-        regions[n].bufferOffset = offset;
-        regions[n].imageSubresource =
-            VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, static_cast<u32>(n), 0, layers};
-        const u32 slices = depth >> n != 0 ? depth >> n : 1;
-        regions[n].imageExtent = VkExtent3D{levels[n].width, levels[n].height, depth != 0 ? slices : 1};
-        offset += (levels[n].bytes.size() + 15) & ~15ull;
+    if (made != nullptr) {
+        *made = image;
     }
-    Vk::vkCmdCopyBufferToImage(commands, *staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                               static_cast<u32>(regions.size()), regions.data());
-    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    Vk::vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+    if (!SendPixels(g, commands, image, levels, layers, depth, false, staging, staging_memory)) {
+        return false;
+    }
     VkImageViewCreateInfo view_info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     view_info.image = image;
     view_info.viewType = depth != 0 ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D_ARRAY;
@@ -348,7 +398,8 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
 u8 Kind(const Gcn::TextureWords& texture) {
     const Description d = Describe(texture);
     const bool known_type = d.type == kTypeTwoDimensional || d.type == kTypeOneDimensional ||
-                            d.type == kTypeCube || d.type == kTypeLayers || d.type == kTypeVolume;
+                            d.type == kTypeCube || d.type == kTypeLayers || d.type == kTypeVolume ||
+                            d.type == kTypeLineLayers;
     if (d.address == 0 || !known_type ||
         (d.arrangement != kArrangeRows && d.arrangement != kArrangeTiles) || d.first_level >= d.levels ||
         d.first_layer + d.layers > d.stored_layers ||
@@ -356,6 +407,7 @@ u8 Kind(const Gcn::TextureWords& texture) {
         return Gcn::kTextureNone;
     }
     return d.type == kTypeOneDimensional ? Gcn::kTexture1D
+           : d.type == kTypeLineLayers   ? Gcn::kTexture1DArray
            : d.type == kTypeVolume       ? Gcn::kTexture3D
            : d.type == kTypeCube         ? Gcn::kTextureCube
            : d.type == kTypeLayers       ? Gcn::kTextureArray
@@ -525,29 +577,59 @@ u32 Cache::AddView(VkImageView view, VkImageLayout layout, bool integer) {
     return next++;
 }
 
-bool Cache::Known(const Gcn::TextureWords& texture) const {
-    return slots_.count(KeyOf(texture)) != 0;
+// Whether the texture's bytes in the game's memory are no longer what was sent to the card.
+// Looked at once per frame; the answer stays "changed" until the texture is sent again.
+bool Cache::Changed(Entry& entry) {
+    if (entry.image == VK_NULL_HANDLE || entry.checked == frame_) {
+        return false;
+    }
+    const u32 phase = static_cast<u32>(frame_ % kMarkPhases);
+    if (!Readable(entry.address, entry.bytes) ||
+        Fingerprint(entry.address, entry.bytes, phase) == entry.marks[phase]) {
+        entry.checked = frame_;
+        return false;
+    }
+    return true;
+}
+
+bool Cache::Known(const Gcn::TextureWords& texture) {
+    const auto found = slots_.find(KeyOf(texture));
+    return found != slots_.end() && !Changed(found->second);
 }
 
 u32 Cache::Slot(const Gcn::TextureWords& texture) {
     const Key key = KeyOf(texture);
     const auto found = slots_.find(key);
+    LARGE_INTEGER frequency, start, end;
+    QueryPerformanceFrequency(&frequency);
     if (found != slots_.end()) {
-        return found->second;
+        Entry& entry = found->second;
+        if (Changed(entry)) {
+            QueryPerformanceCounter(&start);
+            if (!Upload(texture, entry.slot, &entry)) {
+                entry.image = VK_NULL_HANDLE; // it keeps its last pixels and is not looked at again
+            }
+            entry.checked = frame_;
+            ++refreshed_;
+            QueryPerformanceCounter(&end);
+            milliseconds_ += static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
+                             static_cast<double>(frequency.QuadPart);
+        }
+        return entry.slot;
     }
     const Description d = Describe(texture);
     ++kinds_[{d.data_format, d.number_format, d.arrangement, d.type}];
-    u32 slot = 0;
+    Entry entry;
     const bool volume = Kind(texture) == Gcn::kTexture3D;
     u32& next = volume ? next_volume_slot_ : next_slot_;
     if (Kind(texture) != Gcn::kTextureNone && next < (volume ? Gcn::kVolumeTextureSlots : Gcn::kTextureSlots)) {
-        LARGE_INTEGER frequency, start, end;
-        QueryPerformanceFrequency(&frequency);
         QueryPerformanceCounter(&start);
-        if (Upload(texture, next)) {
-            slot = next++;
+        if (Upload(texture, next, &entry)) {
+            entry.slot = next++;
+            entry.checked = frame_;
             ++uploaded_;
         } else {
+            entry = Entry{};
             ++refused_;
         }
         QueryPerformanceCounter(&end);
@@ -556,11 +638,11 @@ u32 Cache::Slot(const Gcn::TextureWords& texture) {
     } else {
         ++refused_;
     }
-    slots_[key] = slot;
-    return slot;
+    slots_[key] = entry;
+    return entry.slot;
 }
 
-bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot) {
+bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
     const Host::Presenter::Graphics& g = *setup_.graphics;
     const Description d = Describe(texture);
     const Layout layout = LayoutOf(d.data_format, d.number_format);
@@ -600,10 +682,13 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot) {
     VkImageView view = VK_NULL_HANDLE;
     VkBuffer staging = VK_NULL_HANDLE;
     VkDeviceMemory staging_memory = VK_NULL_HANDLE;
+    const bool again = entry->image != VK_NULL_HANDLE;
     const bool created =
-        CreateImage(g, commands_, layout.format, pixels, volume ? 1 : d.stored_layers, d.first_level,
-                    volume ? 0 : d.first_layer, volume ? 1 : d.layers, mapping, &view, &staging,
-                    &staging_memory, volume ? d.depth : 0);
+        again ? SendPixels(g, commands_, entry->image, pixels, volume ? 1 : d.stored_layers,
+                           volume ? d.depth : 0, true, &staging, &staging_memory)
+              : CreateImage(g, commands_, layout.format, pixels, volume ? 1 : d.stored_layers, d.first_level,
+                            volume ? 0 : d.first_layer, volume ? 1 : d.layers, mapping, &view, &staging,
+                            &staging_memory, volume ? d.depth : 0, &entry->image);
     const bool sent = Submit() && created;
     if (staging != VK_NULL_HANDLE) {
         Vk::vkDestroyBuffer(g.device, staging, nullptr);
@@ -615,6 +700,16 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot) {
         LOG_WARN(kLog, "texture at %#llx (%ux%u, format %u): the card did not take it", d.address,
                  d.width, d.height, d.data_format);
         return false;
+    }
+    entry->address = d.address;
+    entry->bytes = total;
+    for (u32 phase = 0; phase < kMarkPhases; ++phase) {
+        entry->marks[phase] = Fingerprint(d.address, total, phase);
+    }
+    if (again) {
+        LOG_DEBUG(kLog, "texture %u: %#llx, %ux%u, sent again: the game changed it", slot, d.address, d.width,
+                  d.height);
+        return true;
     }
     VkDescriptorImageInfo image{};
     image.imageView = view;
@@ -691,9 +786,10 @@ u32 Cache::SamplerSlot(const Gcn::SamplerWords& words, bool compare) {
 }
 
 void Cache::LogReport() const {
-    LOG_INFO(kLog, "textures: %zu seen, %u sent to the card (%llu MiB, %.0f ms), %u not usable; %zu "
-                   "samplers",
-             slots_.size(), uploaded_, bytes_ >> 20, milliseconds_, refused_, sampler_slots_.size());
+    LOG_INFO(kLog, "textures: %zu seen, %u sent to the card and %u sent again after the game changed them "
+                   "(%llu MiB, %.0f ms), %u not usable; %zu samplers",
+             slots_.size(), uploaded_, refreshed_, bytes_ >> 20, milliseconds_, refused_,
+             sampler_slots_.size());
     for (const auto& [kind, count] : kinds_) {
         LOG_INFO(kLog, "  %u texture(s) of data format %u, number format %u, arrangement %u, type %u",
                  count, kind[0], kind[1], kind[2], kind[3]);

@@ -1987,6 +1987,82 @@ void TraceDraw(State& s, u64 index_address, u32 index_count, u32 number) {
     if (vertex == 0 || index_count == 0 || !EnsureMemory(s)) {
         return;
     }
+    const auto program = s.pixel_programs.find(pixel);
+    if (program != s.pixel_programs.end() && program->second.info.ok) { // the textures it reads
+        std::vector<Gcn::TextureWords> textures;
+        std::vector<Gcn::SamplerWords> samplers;
+        if (Gcn::ReadResources(program->second.info.resources, &s.sh[Pm4::kShPgmLoPs + 4], &textures, &samplers)) {
+            for (size_t i = 0; i < textures.size(); ++i) {
+                const Textures::Shape shape = Textures::ShapeOf(textures[i]);
+                u32 aspect = 0;
+                const Target* target = FindTarget(s, shape, &aspect);
+                LOG_INFO(kLog, "    texture %zu: %#llx, %ux%u, type %u, data format %u, number format %u, levels "
+                               "%u..%u, layers %u+%u, reads %u%u%u%u, %s",
+                         i, shape.address, shape.width, shape.height, shape.type, shape.data_format,
+                         shape.number_format, shape.first_level, shape.levels, shape.first_layer, shape.layers,
+                         shape.select[0], shape.select[1], shape.select[2], shape.select[3],
+                         target != nullptr                                   ? "a picture the game draws"
+                         : Textures::Kind(textures[i]) == Gcn::kTextureNone ? "NOT USABLE (reads as the stand-in)"
+                                                                             : "a texture");
+                const u32* w = textures[i].w;
+                LOG_INFO(kLog, "        words %08x %08x %08x %08x %08x %08x %08x %08x", w[0], w[1], w[2], w[3], w[4],
+                         w[5], w[6], w[7]);
+                if (target == nullptr && shape.width * shape.height <= 64 && shape.address >= s.memory_base &&
+                    shape.address + 512 <= s.memory_base + s.memory_size) { // a small table: its first bytes
+                    const u32* data = reinterpret_cast<const u32*>(shape.address);
+                    for (u32 row = 0; row < 8; ++row) {
+                        LOG_INFO(kLog, "        bytes %#x: %08x %08x %08x %08x %08x %08x %08x %08x", 32 * row,
+                                 data[8 * row], data[8 * row + 1], data[8 * row + 2], data[8 * row + 3],
+                                 data[8 * row + 4], data[8 * row + 5], data[8 * row + 6], data[8 * row + 7]);
+                    }
+                }
+            }
+            for (size_t i = 0; i < samplers.size(); ++i) {
+                LOG_INFO(kLog, "    sampler %zu: %08x %08x %08x %08x", i, samplers[i].w[0], samplers[i].w[1],
+                         samplers[i].w[2], samplers[i].w[3]);
+            }
+        }
+    }
+    if (Config::Get().gpu_trace_buffers) { // the buffers the vertex program is handed, with their first words
+        const u32* data = &s.sh[0x04C];
+        LOG_INFO(kLog, "    vertex user data: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x "
+                       "%08x %08x",
+                 data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7], data[8], data[9],
+                 data[10], data[11], data[12], data[13], data[14], data[15]);
+        const auto inside = [&s](u64 address, u64 bytes) {
+            return (address & 3) == 0 && address >= s.memory_base && address + bytes <= s.memory_base + s.memory_size;
+        };
+        const auto buffer = [&](const char* where, u32 n, const u32* w) { // a buffer descriptor, if it is one
+            const u64 base = w[0] | (static_cast<u64>(w[1] & 0xFF) << 32);
+            const u32 stride = (w[1] >> 16) & 0x3FFF;
+            if (!inside(base, 4 * 28) || w[2] == 0 || (w[1] & 0xFF00) != 0) {
+                return;
+            }
+            const u32* d = reinterpret_cast<const u32*>(base);
+            LOG_INFO(kLog, "    %s %u: buffer at %#llx, stride %u, %u records, format word %08x", where, n, base,
+                     stride, w[2], w[3]);
+            for (u32 row = 0; row < 4; ++row) {
+                LOG_INFO(kLog, "        words %#x: %08x %08x %08x %08x %08x %08x %08x", 7 * row, d[7 * row],
+                         d[7 * row + 1], d[7 * row + 2], d[7 * row + 3], d[7 * row + 4], d[7 * row + 5],
+                         d[7 * row + 6]);
+            }
+        };
+        for (u32 i = 0; i + 3 < 16; i += 4) {
+            buffer("register", i, data + i);
+        }
+        for (u32 i = 0; i + 1 < 16; ++i) { // a table of descriptors
+            const u64 address = data[i] | (static_cast<u64>(data[i + 1] & 0xFFFF) << 32);
+            if (!inside(address, 4 * 64)) {
+                continue;
+            }
+            const u32* w = reinterpret_cast<const u32*>(address);
+            for (u32 n = 0; n + 3 < 64; n += 4) {
+                char where[32];
+                std::snprintf(where, sizeof(where), "s%u table, word", i);
+                buffer(where, n, w + n);
+            }
+        }
+    }
     if (index_count <= 6) { // a screen-filling draw: what its pixel program is handed
         const u32* data = &s.sh[0x00C];
         LOG_INFO(kLog, "    pixel user data: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x "
@@ -2027,8 +2103,10 @@ void TraceDraw(State& s, u64 index_address, u32 index_count, u32 number) {
             }
         }
         float position[4];
-        const Gcn::RunReport report =
-            Gcn::RunVertexProgram(vertex, &s.sh[0x04C], index + s.ctx[0x102], 0, position);
+        float parameters[32][4];
+        u32 exported = 0;
+        const Gcn::RunReport report = Gcn::RunVertexProgram(vertex, &s.sh[0x04C], index + s.ctx[0x102], 0,
+                                                            position, parameters, &exported);
         if (report.status != Gcn::RunStatus::Ok) {
             LOG_INFO(kLog, "    the interpreter cannot run the vertex program (%s)", Gcn::StatusName(report.status));
             return;
@@ -2036,6 +2114,14 @@ void TraceDraw(State& s, u64 index_address, u32 index_count, u32 number) {
         if (i < 6 || count <= 300) {
             LOG_INFO(kLog, "    vertex %u (index %u): %g %g %g %g", i, index, position[0], position[1],
                      position[2], position[3]);
+        }
+        if (i < 3 && Config::Get().gpu_trace_buffers) { // what it hands the pixel program
+            for (u32 n = 0; n < 32; ++n) {
+                if (((exported >> n) & 1) != 0) {
+                    LOG_INFO(kLog, "        parameter %u: %g %g %g %g", n, parameters[n][0], parameters[n][1],
+                             parameters[n][2], parameters[n][3]);
+                }
+            }
         }
         if (!(position[3] > 0.0f)) {
             ++behind;
@@ -2754,6 +2840,7 @@ void Blit(VkCommandBuffer commands, VkImage from, VkExtent2D from_size, VkImage 
 
 void Present(State& s) {
     Flush(s);
+    s.textures.NewFrame();
     if (s.broken) {
         return;
     }

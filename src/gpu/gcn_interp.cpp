@@ -32,6 +32,7 @@ constexpr u32 kStepLimit = 20000;
 constexpr u32 kVcc = 106;
 constexpr u32 kExec = 126;
 constexpr u32 kExportPosition0 = 12;
+constexpr u32 kExportParameter0 = 32; // up to 63
 
 float F(u32 bits) { return std::bit_cast<float>(bits); }
 u32 U(float value) { return std::bit_cast<u32>(value); }
@@ -113,11 +114,12 @@ bool ReadElement(u64 address, u32 data_format, u32 number_format, u32 out[4]) {
     out[3] = (number_format == 4 || number_format == 5) ? 1 : U(1.0f);
     const u8* p = reinterpret_cast<const u8*>(address);
     if (data_format == 8 || data_format == 9) {
-        // 10_10_10_2 (x in the low bits) and 2_10_10_10 (w in the low bits).
+        // The names run from the high bits down: 2_10_10_10 (9) has x in the low ten bits and w
+        // in the top two; 10_10_10_2 (8) has w in the low two bits and x in the top ten.
         u32 packed;
         std::memcpy(&packed, p, 4);
         u32 raw[4];
-        if (data_format == 8) {
+        if (data_format == 9) {
             raw[0] = packed & 0x3FF, raw[1] = (packed >> 10) & 0x3FF, raw[2] = (packed >> 20) & 0x3FF;
             raw[3] = packed >> 30;
         } else {
@@ -191,6 +193,8 @@ struct Machine {
     const u32* start = nullptr;
     float position[4] = {0, 0, 0, 1};
     bool have_position = false;
+    float parameters[32][4] = {};
+    u32 parameter_mask = 0; // bit n: parameter n was exported
     RunStatus fault = RunStatus::Ok;
 
     // The constant that follows the instruction, fetched once however many operands name it.
@@ -937,13 +941,20 @@ RunReport Run(Machine& m) {
             known = RunBufferLoad(m, w, w1, top6 == 0b111010);
         } else if (top6 == 0b111110) { // EXP
             const u32 w1 = *m.pc++;
-            if (m.Active() && ((w >> 4) & 0x3F) == kExportPosition0) {
+            const u32 target = (w >> 4) & 0x3F;
+            if (m.Active() && target == kExportPosition0) {
                 for (u32 i = 0; i < 4; ++i) {
                     if ((w >> i) & 1) {
                         m.position[i] = F(m.v[(w1 >> (8 * i)) & 0xFF]);
                     }
                 }
                 m.have_position = true;
+            } else if (m.Active() && target >= kExportParameter0) { // what the pixel program is handed
+                for (u32 i = 0; i < 4; ++i) {
+                    m.parameters[target - kExportParameter0][i] =
+                        (w >> i) & 1 ? F(m.v[(w1 >> (8 * i)) & 0xFF]) : 0.0f;
+                }
+                m.parameter_mask |= 1u << (target - kExportParameter0);
             }
         } else if (top6 == 0b111100) { // MIMG: a texture read; no textures here yet
             const u32 w1 = *m.pc++;
@@ -981,7 +992,7 @@ RunReport Run(Machine& m) {
 } // namespace
 
 RunReport RunVertexProgram(u64 program, const u32 user_data[16], u32 vertex_id, u32 instance_id,
-                           float position[4]) {
+                           float position[4], float (*parameters)[4], u32* parameter_mask) {
     RunReport report;
     if (!Readable(program, 8)) {
         report.status = RunStatus::BadMemory;
@@ -997,6 +1008,10 @@ RunReport RunVertexProgram(u64 program, const u32 user_data[16], u32 vertex_id, 
     m.pc = m.start = reinterpret_cast<const u32*>(program);
     report = Run(m);
     std::memcpy(position, m.position, sizeof(m.position));
+    if (parameters != nullptr && parameter_mask != nullptr) {
+        std::memcpy(parameters, m.parameters, sizeof(m.parameters));
+        *parameter_mask = m.parameter_mask;
+    }
     return report;
 }
 

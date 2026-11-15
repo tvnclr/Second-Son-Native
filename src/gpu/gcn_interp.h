@@ -30,9 +30,11 @@ struct RunReport {
 // Runs a vertex program for one vertex. `user_data` are the 16 user-data registers the game set
 // for the vertex stage (they arrive in s0..s15); the program finds everything else through them:
 // the subroutine that fetches the vertex's attributes, constant buffers, per-instance data.
-// `position` receives the exported clip-space position (x, y, z, w).
+// `position` receives the exported clip-space position (x, y, z, w). `parameters`, when given,
+// receives the 32 parameters the program hands the pixel program (four numbers each), and
+// `parameter_mask` which of them it exported.
 RunReport RunVertexProgram(u64 program, const u32 user_data[16], u32 vertex_id, u32 instance_id,
-                           float position[4]);
+                           float position[4], float (*parameters)[4] = nullptr, u32* parameter_mask = nullptr);
 
 const char* StatusName(RunStatus status);
 

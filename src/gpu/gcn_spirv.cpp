@@ -859,7 +859,9 @@ private:
         const Id is8 = Cmp(spv::OpIEqual, width, Cu(1));
         const Id is16 = Cmp(spv::OpIEqual, width, Cu(2));
         const Id is32 = Cmp(spv::OpIEqual, width, Cu(3));
-        const Id x_in_low_bits = Cmp(spv::OpIEqual, data_format, Cu(8));
+        // The two packed formats are named from the high bits down: 9, "2-10-10-10", has x in
+        // the low ten bits and w in the top two; 8, "10-10-10-2", is the other way round.
+        const Id x_in_low_bits = Cmp(spv::OpIEqual, data_format, Cu(9));
         const auto format_is = [&](u32 n) { return Cmp(spv::OpIEqual, number_format, Cu(n)); };
         const Id integer = m.Op(spv::OpLogicalOr, t_bool_, {format_is(4), format_is(5)});
         const Id one = Sel(integer, Cu(1), Cu(std::bit_cast<u32>(1.0f)));
@@ -2135,9 +2137,10 @@ private:
                            {integer ? integer_textures_ : volume ? volume_textures_ : textures_, slot}));
             const Id t_vec3 = m.Vector(t_float_, 3), t_ivec3 = m.Vector(t_int_, 3);
             // Registers a place takes, and how many of them a slope has.
+            const bool line_layers = kind == kTexture1DArray; // registers: x, layer
             const u32 given =
                 kind == kTexture1D ? 1 : kind == kTextureArray || kind == kTextureCube || volume ? 3 : 2;
-            const u32 sloped = kind == kTexture1D ? 1 : 2;
+            const u32 sloped = kind == kTexture1D || line_layers ? 1 : 2;
             u32 next = vaddr;
             const Id offsets = offset ? V(next++) : 0;
             const Id bias = filtered && (variant == 5 || variant == 6) ? AsF(V(next++)) : 0;
@@ -2151,9 +2154,10 @@ private:
                 }
             }
             if (read == Read::Load) {
-                const Id layer = given == 3 ? AsI(V(next + 2)) : m.ConstI(0);
+                const Id layer = given == 3 ? AsI(V(next + 2)) : line_layers ? AsI(V(next + 1)) : m.ConstI(0);
                 const Id where = m.Op(spv::OpCompositeConstruct, t_ivec3,
-                                      {AsI(V(next)), given >= 2 ? AsI(V(next + 1)) : m.ConstI(0), layer});
+                                      {AsI(V(next)), given >= 2 && !line_layers ? AsI(V(next + 1)) : m.ConstI(0),
+                                       layer});
                 const Id level = op == Mimg::kImageLoadMip ? AsI(V(next + given)) : m.ConstI(0);
                 const Id texel = m.Op(spv::OpImageFetch, integer ? t_uvec4_ : t_vec4_,
                                       {image, where, spv::ImageOperandsLodMask, level});
@@ -2177,8 +2181,8 @@ private:
                 const Id sampled = m.Op(spv::OpSampledImage,
                                         volume ? volume_sampled_type_ : sampled_image_type_, {image, object});
                 Id x = AsF(V(next));
-                Id y = given >= 2 ? AsF(V(next + 1)) : Cf(0.0f);
-                Id layer = given == 3 ? AsF(V(next + 2)) : Cf(0.0f);
+                Id y = given >= 2 && !line_layers ? AsF(V(next + 1)) : Cf(0.0f);
+                Id layer = given == 3 ? AsF(V(next + 2)) : line_layers ? AsF(V(next + 1)) : Cf(0.0f);
                 if (kind == kTextureCube) {
                     x = FBin(spv::OpFSub, x, Cf(1.0f));
                     y = FBin(spv::OpFSub, y, Cf(1.0f));

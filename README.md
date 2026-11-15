@@ -10,7 +10,7 @@ O código original do jogo roda direto no processador do PC. Este projeto fornec
 
 ## Estado atual (15/11/2026)
 
-**Marcos 1, 2 e 3 concluídos. Marco 4 em andamento: com um save do começo do jogo, o porte passa a abertura, carrega o mundo e mostra o jogo (o cais de Salmon Bay, com o Delsin). A imagem sai nítida, com os textos da interface e com as cores certas; faltam detalhes (degraus de cor no céu, o rosto do Delsin escuro) e a velocidade é de uns 10 quadros por segundo.**
+**Marcos 1, 2 e 3 concluídos. Marco 4 em andamento: com um save do começo do jogo, o porte passa a abertura, carrega o mundo e mostra o jogo (o cais de Salmon Bay, com o Delsin). No cais a imagem bate com a do build antigo (cores, sombras, personagem, textos); a velocidade é de uns 10 quadros por segundo.**
 
 Num teste de 60 segundos o jogo:
 
@@ -29,7 +29,7 @@ O trabalho está no marco 3 de 6. Com `--gpu_view=1`, a placa de vídeo repete a
 
 Os shaders de computação também rodam na placa (38 disparos por quadro): eles leem e gravam a memória do jogo e gravam texturas, como no PS4.
 
-O que já sai certo: a geometria, os personagens, a profundidade, as cores do material, as sombras, a luz, o céu, a água, o desfoque de fundo, o brilho e o ajuste final de cores. O vídeo de abertura ainda passa como 10 segundos de tela preta (o decodificador de vídeo só mantém o ritmo); depois vem o logo do jogo enquanto o mundo carrega, e então o jogo. O que ainda está errado: o céu sai com degraus de cor e o Delsin sai com o rosto e o gorro escuros. No jogo um quadro tem cerca de 6.200 desenhos e 630 tarefas de computação e roda a uns 10 quadros por segundo; ainda não foi otimizado.
+O que já sai certo: a geometria, os personagens, a profundidade, as cores do material, as sombras, a luz, o céu, a água, o desfoque de fundo, o brilho e o ajuste final de cores. O vídeo de abertura ainda passa como 10 segundos de tela preta (o decodificador de vídeo só mantém o ritmo); depois vem o logo do jogo enquanto o mundo carrega, e então o jogo. Na cena do cais não há defeito de imagem conhecido; as outras cenas ainda não foram conferidas. No jogo um quadro tem cerca de 6.200 desenhos e 630 tarefas de computação e roda a uns 10 quadros por segundo; ainda não foi otimizado.
 
 Pra chegar ao jogo o porte precisa de um save que já passou da introdução, em `local\user\savedata\CUSA00004`. Sem save o jogo começa um jogo novo, prepara o vídeo da introdução e para ali.
 
@@ -84,7 +84,7 @@ Opções úteis:
 - `--display=2` escolhe a segunda tela a partir da esquerda (0 = a principal).
 - `--frame_census=1200` grava o raio-x do quadro 1.200 em `local\captures\`.
 - `--gpu_view=1` desenha o quadro do jogo na placa de vídeo (precisa de `--window=1`); a janela mostra a última imagem que o quadro desenhou. `--gpu_save=600` grava o quadro 600 em `local\captures\`; com `--gpu_save_all=1` grava também todas as imagens intermediárias. `--gpu_save_every=5` grava uma imagem a cada 5 segundos, com o segundo no nome. `--gpu_frame_at=30` faz `--gpu_save=1` e `--gpu_trace=1` olharem o primeiro quadro depois do segundo 30. `--gpu_probe_x=600 --gpu_probe_y=950` (com `--gpu_trace`) registra o valor que cada etapa deixou naquele ponto; `--gpu_show_pass` numa etapa só de profundidade grava a imagem de profundidade.
-- Pra olhar dentro do quadro: `--gpu_trace=600` lista no log as etapas do quadro 600; `--gpu_show_pass=52` mostra a imagem da etapa 52 como ela ficou; `--gpu_target=0` mostra um alvo das etapas de material (0 = cor); `--gpu_show=10fcdf0000` mostra o alvo desenhado nesse endereço. `--gpu_trace_pass=59` (com `--gpu_trace`) lista cada desenho da etapa 59 com os registradores e a posição dos vértices; junto com `--gpu_probe_x` e `--gpu_probe_y`, mostra quais desenhos mudaram aquele ponto. `--gpu_skip_pass=35` deixa de fora os desenhos da etapa 35.
+- Pra olhar dentro do quadro: `--gpu_trace=600` lista no log as etapas do quadro 600; `--gpu_show_pass=52` mostra a imagem da etapa 52 como ela ficou; `--gpu_target=0` mostra um alvo das etapas de material (0 = cor); `--gpu_show=10fcdf0000` mostra o alvo desenhado nesse endereço. `--gpu_trace_pass=59` (com `--gpu_trace`) lista cada desenho da etapa 59 com os registradores e a posição dos vértices; junto com `--gpu_probe_x` e `--gpu_probe_y`, mostra quais desenhos mudaram aquele ponto. `--gpu_skip_pass=35` deixa de fora os desenhos da etapa 35. `--gpu_trace_buffers=1` acrescenta os buffers, as texturas e os dados que cada shader de vértice entrega.
 - `--gpu_stand_in=1` troca os shaders de pixel das etapas de material por um cinza que mostra o relevo; `--gpu_compute=0` desliga os shaders de computação.
 - `--translator_check=1` compara cada shader traduzido com o interpretador; `--shader_dump=1` grava os shaders traduzidos em `local\captures\spirv\`.
 - `--vk_validation=1` liga a camada de validação do Vulkan; precisa do kit do Vulkan instalado e de `vulkan_sdk_dir` no `ssn.cfg`.
@@ -92,9 +92,9 @@ Opções úteis:
 
 ## Próximo passo
 
-1. Imagem: tirar os degraus de cor do céu e achar por que o rosto e o gorro do Delsin saem escuros.
-2. Velocidade: o quadro do jogo leva 95 ms, e 76 ms disso são a placa de vídeo desenhando. Medir o tempo de cada etapa dentro da placa e atacar as mais caras.
-3. Texturas: detectar quando o jogo muda uma textura que já foi enviada à placa (o vídeo troca a imagem a cada quadro) e ler as de uma dimensão em camadas.
-4. Vídeo: decodificar de verdade (H.264, com o decodificador do Windows), pra o vídeo de abertura aparecer; achar por que o jogo novo não toca o vídeo da introdução.
+1. Velocidade: o quadro do jogo leva 95 ms, e 76 ms disso são a placa de vídeo desenhando. Medir o tempo de cada etapa dentro da placa e atacar as mais caras.
+2. Vídeo: decodificar de verdade (H.264, com o decodificador do Windows), pra o vídeo de abertura aparecer e pra testar a troca de textura a cada quadro.
+3. Jogo novo: achar por que o vídeo da introdução não toca.
+4. Conferência: comparar também os outros dados que o shader de vértice entrega (não só a posição) e olhar as outras cenas de teste.
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).

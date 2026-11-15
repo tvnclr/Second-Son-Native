@@ -48,6 +48,8 @@ struct Settings {
     u32 gpu_trace_pass = 0;      // with gpu_trace: also log every draw of this pass (the registers
                                  // that decide what it does, and where its vertices end up)
     u32 gpu_trace_pass_to = 0;   // with gpu_trace_pass: every pass from that one to this one
+    bool gpu_trace_buffers = false; // with gpu_trace_pass: also the buffers each vertex program is
+                                    // handed, with their first words
     bool gpu_stand_in = false;   // draw with the stand-in pixel program instead of the game's
     bool gpu_compute = true;     // run the game's compute programs on the card
     bool translator_check = false; // compare each translated vertex program with the interpreter

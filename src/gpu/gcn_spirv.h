@@ -149,6 +149,8 @@ inline constexpr u8 kTextureCube = 4;  // six faces: the program gives the place
                                        // coordinate plus one) and the face's number
 inline constexpr u8 kTextureUint = 5;  // two-dimensional, whole numbers: lives in the integer array
 inline constexpr u8 kTexture3D = 6;    // a volume: lives in the volume array
+inline constexpr u8 kTexture1DArray = 7; // layers of one-dimensional ones: the program gives one
+                                         // coordinate and then the layer
 
 // A pixel program. Inputs: one vec4 per vertex parameter it reads; outputs: one vec4 per colour
 // target it writes.
