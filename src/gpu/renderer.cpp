@@ -259,6 +259,9 @@ struct State {
     // Of the frame being drawn: draws done, and draws left out by reason.
     u32 frame_draws = 0, frame_clears = 0, frame_waiting = 0, frame_no_vertex = 0, frame_no_pixel = 0;
     u32 frame_nothing = 0, frame_other = 0, frame_stand_in = 0;
+    u32 frame_submits = 0;      // batches of commands sent to the card and waited for
+    double frame_submit_ms = 0; // time spent sending them and waiting
+    LARGE_INTEGER frame_start{};
     u64 total_draws = 0, total_frames = 0;
     u32 vertex_translated = 0, vertex_failed = 0, pixel_translated = 0, pixel_failed = 0;
     double translate_ms = 0;
@@ -527,8 +530,16 @@ bool SubmitAndWait(State& s, VkCommandBuffer commands, const Host::Presenter::Ta
         submit.pSignalSemaphores = &target->rendered;
     }
     Vk::vkResetFences(g.device, 1, &s.fence);
-    return Check(s, Vk::vkQueueSubmit(g.queue, 1, &submit, s.fence), "vkQueueSubmit") &&
-           Check(s, Vk::vkWaitForFences(g.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    LARGE_INTEGER start, end, frequency;
+    QueryPerformanceCounter(&start);
+    const bool done = Check(s, Vk::vkQueueSubmit(g.queue, 1, &submit, s.fence), "vkQueueSubmit") &&
+                      Check(s, Vk::vkWaitForFences(g.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    QueryPerformanceCounter(&end);
+    QueryPerformanceFrequency(&frequency);
+    s.frame_submits += 1;
+    s.frame_submit_ms += static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
+                         static_cast<double>(frequency.QuadPart);
+    return done;
 }
 
 bool Init(State& s) {
@@ -2862,7 +2873,20 @@ void OnFlip() {
                  s.frame, s.frame_draws, s.frame_clears, s.frame_dispatches, s.frame_nothing,
                  s.frame_waiting, s.frame_no_vertex, s.frame_no_pixel, s.frame_other,
                  s.frame_dispatches_left);
+        LARGE_INTEGER end, frequency;
+        QueryPerformanceCounter(&end);
+        QueryPerformanceFrequency(&frequency);
+        LOG_INFO(kLog, "frame %llu took %.1f ms from the flip before it: %u batches sent to the card, %.1f ms "
+                       "sending them and waiting for it",
+                 s.frame,
+                 s.frame_start.QuadPart != 0 ? static_cast<double>(end.QuadPart - s.frame_start.QuadPart) * 1000.0 /
+                                                   static_cast<double>(frequency.QuadPart)
+                                             : 0.0,
+                 s.frame_submits, s.frame_submit_ms);
     }
+    QueryPerformanceCounter(&s.frame_start);
+    s.frame_submits = 0;
+    s.frame_submit_ms = 0;
     if (s.first_scene_frame == 0 && s.frame_draws + s.frame_waiting != 0) {
         s.first_scene_frame = s.frame;
     }

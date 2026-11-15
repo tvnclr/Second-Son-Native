@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 4: primeira medição de velocidade no jogo
+- O log passou a dizer, a cada 10 segundos, quanto tempo o quadro levou, quantos lotes de comandos foram enviados à placa de vídeo e quanto tempo se gastou enviando e esperando por ela.
+- Medido no cais (6.200 desenhos por quadro): o quadro leva cerca de 95 ms (10 quadros por segundo). Desses, 76 ms são a placa trabalhando, em 110 lotes; os outros 19 ms são o jogo e a preparação dos comandos. Desligando os programas de computação o tempo da placa cai só 3 ms, então o peso está nos desenhos.
+- Nada foi otimizado ainda. O próximo passo de velocidade é medir o tempo de cada etapa dentro da placa pra achar onde ele vai.
+
 ### 15/11/2026 — Marco 4: textos da interface
 - O jogo manda os textos e outros elementos da interface como listas de quadriláteros, um tipo de desenho que a placa de vídeo do PC não tem. O porte agora transforma cada quadrilátero em dois triângulos, com uma lista de índices própria (vale com ou sem lista de índices do jogo).
 - Resultado: o texto de orientação do jogo aparece na tela ("Move along the beach to the Longhouse") e não sobra nenhum desenho de fora do quadro.

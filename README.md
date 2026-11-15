@@ -95,6 +95,6 @@ Opções úteis:
 1. Sombras do sol: uma malha simulada (190 triângulos) sai com a geometria estragada e cobre o mapa de sombras das duas faixas próximas da câmera. Achar qual simulação da fila de computação a alimenta e corrigir; conferir as instruções novas do tradutor que essas simulações usam.
 2. Texturas: detectar quando o jogo muda uma textura que já foi enviada à placa (o vídeo troca a imagem a cada quadro) e ler as de uma dimensão em camadas.
 3. Vídeo: decodificar de verdade (H.264, com o decodificador do Windows), pra o vídeo de abertura aparecer; achar por que o jogo novo não toca o vídeo da introdução.
-4. Velocidade: sair dos 8 quadros por segundo no jogo.
+4. Velocidade: o quadro do jogo leva 95 ms, e 76 ms disso são a placa de vídeo desenhando. Medir o tempo de cada etapa dentro da placa e atacar as mais caras.
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).
