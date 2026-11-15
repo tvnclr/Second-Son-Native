@@ -90,8 +90,8 @@ Opções úteis:
 
 ## Próximo passo
 
-1. Cores: achar por que a imagem sai desbotada (comparar etapa por etapa com o build antigo).
-2. Texturas que faltam: as de uma dimensão em camadas e os níveis menores da arrumação em blocos espalhados.
+1. Cores: achar por que a imagem sai desbotada. Pista: três imagens são lidas antes de o jogo desenhar nelas pela primeira vez, e o que o código entrega ali (branco) fica preso na cadeia que passa dados de um quadro pro outro. Seguir essa cadeia (etapas 45 a 48) e comparar com o build antigo.
+2. Texturas: ler as de uma dimensão em camadas e detectar quando o jogo muda uma textura que já foi enviada à placa.
 3. Velocidade: voltar aos 60 quadros por segundo com o quadro inteiro.
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).
