@@ -255,7 +255,22 @@ bool CreateDevice(Context& c, std::string* error) {
     VkPhysicalDeviceFeatures2 offered{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     VkPhysicalDeviceVulkan12Features offered12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     offered.pNext = &offered12;
+    // A draw that reads a picture it also draws into (the game's decals read the material
+    // pictures they blend into): the picture stays where it is, in a layout made for that,
+    // instead of being copied first.
+    VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT offered_loop{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT};
+    VkPhysicalDeviceAttachmentFeedbackLoopDynamicStateFeaturesEXT offered_loop_state{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_DYNAMIC_STATE_FEATURES_EXT};
+    const bool loop_extensions = has(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME) &&
+                                 has(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_DYNAMIC_STATE_EXTENSION_NAME);
+    if (loop_extensions) {
+        offered12.pNext = &offered_loop;
+        offered_loop.pNext = &offered_loop_state;
+    }
     Vk::vkGetPhysicalDeviceFeatures2(c.physical, &offered);
+    g.feedback_loop = loop_extensions && offered_loop.attachmentFeedbackLoopLayout == VK_TRUE &&
+                      offered_loop_state.attachmentFeedbackLoopDynamicState == VK_TRUE;
     // The big array of the game's textures as slots the card looks up by number when a program
     // runs, instead of a table the driver prepares whenever a program that names the array is
     // bound (which costs several microseconds a draw).
@@ -317,6 +332,19 @@ bool CreateDevice(Context& c, std::string* error) {
         extensions.push_back(VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME);
         *chain = &clip_control;
         chain = &clip_control.pNext;
+    }
+    VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT loop{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT};
+    loop.attachmentFeedbackLoopLayout = VK_TRUE;
+    VkPhysicalDeviceAttachmentFeedbackLoopDynamicStateFeaturesEXT loop_state{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_DYNAMIC_STATE_FEATURES_EXT};
+    loop_state.attachmentFeedbackLoopDynamicState = VK_TRUE;
+    if (g.feedback_loop) {
+        extensions.push_back(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME);
+        extensions.push_back(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_DYNAMIC_STATE_EXTENSION_NAME);
+        *chain = &loop;
+        loop.pNext = &loop_state;
+        chain = &loop_state.pNext;
     }
     VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     info.pNext = &features;

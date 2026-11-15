@@ -61,6 +61,8 @@ struct Settings {
                                     // card at once, so the card starts on long passes early (0 = off)
     bool gpu_wave_votes = true;     // compute programs decide branches per subgroup, as the GPU does
                                     // per wave (off: every thread alone)
+    bool gpu_feedback_loop = true;  // a draw that reads a picture it draws into reads it in place
+                                    // (off: from a copy made when its pass starts)
     bool gpu_flush_submits = false; // send the recorded commands to the card at the end of every
                                     // submission of the game, not only where the game can see it
     bool gpu_times = false;      // measure the card's time per pass and log the costliest ones

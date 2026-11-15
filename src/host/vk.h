@@ -126,7 +126,7 @@
     X(vkGetMemoryHostPointerPropertiesEXT)                                                         \
     X(vkCmdBindTransformFeedbackBuffersEXT)                                                        \
     X(vkCmdBeginTransformFeedbackEXT)                                                              \
-    X(vkCmdEndTransformFeedbackEXT)
+    X(vkCmdEndTransformFeedbackEXT)                                                                    X(vkCmdSetAttachmentFeedbackLoopEnableEXT)
 
 namespace Vk {
 

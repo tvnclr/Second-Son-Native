@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 4: velocidade, 11ª rodada (decalques leem o quadro sem cópia)
+- **Medido.** Por quadro, 44 cópias inteiras de imagens de 1920x1080 e 344 trocas de modo de imagem na placa. As etapas de decalques (17 etapas pequenas, de 1 a 11 desenhos cada) leem as imagens de material em que elas mesmas desenham (cor e normal); o porte copiava essas imagens no começo de cada etapa, o que custava uns 0,2 ms por etapa mesmo com um desenho só.
+- **Como o build antigo faz.** O shadPS4 usa o modo da placa feito pra isso (VK_EXT_attachment_feedback_loop_layout, com o estado dinâmico): a imagem fica no lugar e é lida e escrita ao mesmo tempo. A RTX 4060 tem os dois.
+- **Mudança.** O porte faz o mesmo quando a placa oferece: nada de cópia, a imagem entra nesse modo antes da etapa. `--gpu_feedback_loop=0` volta às cópias.
+- **Resultado.** Trabalho da placa por quadro de 17,6 pra 14,9 ms; trocas de modo de 344 pra 177; cópias de 44 pra 1. O quadro no cais caiu de 29,1 pra 26,6 ms (de 34 pra 37,5 quadros por segundo).
+- **Correção junto.** Com a pergunta por chamada da rodada anterior, apareceu uma vez, no carregamento, o aviso de que o jogo e um programa de computação escreveram o mesmo pedaço de memória entre duas perguntas. Agora, antes de cada lote, o porte olha também os pedaços que lotes adiantados ainda vão devolver e os buffers que o lote vai escrever; o aviso sumiu (custa 0,5 ms por quadro).
+- **Conferido:** imagem do cais igual (o chão, onde ficam os decalques, com diferença média de 0,24 em 255); zero mensagens da camada de validação do Vulkan no cais e na cena 01.
+
 ### 15/11/2026 — Marco 4: velocidade, décima rodada (uma pergunta por chamada do jogo sobre as páginas escritas)
 - **Por quê.** O porte perguntava ao Windows pelas páginas que o jogo escreveu antes de cada lote mandado à placa, umas 30 vezes por quadro. Os dados que uma chamada do jogo entrega já estavam escritos antes da chamada; o que muda no meio dela são só as escritas do próprio fluxo de comandos (marcadores, dados e cópias), que o porte mesmo faz.
 - **Mudança.** O porte pergunta pelas partes que o jogo escreve todo quadro uma vez por chamada do jogo, e anota ele mesmo cada escrita do fluxo de comandos, que vai pra cópia da placa no lote seguinte.

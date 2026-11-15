@@ -277,6 +277,11 @@ struct State {
     // Pages the command stream itself wrote (labels, data, copies: NoteWrite), as offsets into the
     // memory: they reach the card's copy with the next batch, whatever the looks find.
     std::vector<std::pair<u64, u64>> noted;
+    // The buffers the batch's compute programs write (offsets into the memory): looked at before
+    // every such batch even inside a call, so that what another thread of the game wrote there
+    // meanwhile reaches the card's copy first and is not wiped when the batch's results are
+    // copied back piece by piece.
+    std::vector<std::pair<u64, u64>> must_look;
     bool memory_failed = false;
 
     // What is being recorded into `commands`.
@@ -361,6 +366,7 @@ struct State {
     // the viewport and scissor, the pipeline): a draw repeats only what changes. All pipelines
     // leave the same state open, so what was set stays set from draw to draw.
     u32 set_state[16] = {};
+    bool scope_feedback = false; // a colour picture of the open scope is in the feedback-loop layout
     bool state_is_set = false, view_is_set = false;
     VkViewport set_viewport{};
     VkRect2D set_scissor{};
@@ -496,6 +502,9 @@ bool CreateTargetImage(State& s, Target* target) {
                                 : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT) |
                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                  VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!target->depth && g.feedback_loop) {
+        info.usage |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT; // read by a draw that draws into it
+    }
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (!Check(s, Vk::vkCreateImage(g.device, &info, nullptr, &target->image), "vkCreateImage")) {
         return false;
@@ -630,8 +639,11 @@ void ImageBarrier(VkCommandBuffer commands, VkImage image, VkImageAspectFlags as
                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
+u32 g_frame_layout_changes = 0, g_frame_read_copies = 0; // gpu_times: per frame, for the log
+
 void MoveTo(VkCommandBuffer commands, Target& target, VkImageLayout layout, bool keep_contents = true) {
     if (target.layout != layout) {
+        ++g_frame_layout_changes;
         ImageBarrier(commands, target.image, AspectOf(target),
                      keep_contents ? target.layout : VK_IMAGE_LAYOUT_UNDEFINED, layout);
         target.layout = layout;
@@ -1276,6 +1288,27 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
         }
         lap(2);
     }
+    // And the pieces batches sent ahead wrote that are not back in the game's pages yet: what
+    // another thread wrote there since is caught now (then the copy back waits, see below), not
+    // found only when the copy back has already gone over it.
+    for (const VkBufferCopy& range : s.late_flags) {
+        const u64 piece_bytes = 4ull * Gcn::kWrittenPieceWords;
+        s.must_look.push_back({range.srcOffset / 4 * piece_bytes, (range.srcOffset + range.size) / 4 * piece_bytes});
+    }
+    std::sort(s.must_look.begin(), s.must_look.end());
+    for (size_t i = 0; i < s.must_look.size();) { // overlapping buffers: one question
+        const u64 from = s.must_look[i].first & ~0xFFFull;
+        u64 to = s.must_look[i].second;
+        size_t j = i + 1;
+        while (j < s.must_look.size() && s.must_look[j].first <= to + kSyncChunk) {
+            to = s.must_look[j].second > to ? s.must_look[j].second : to;
+            ++j;
+        }
+        to = (to + 0xFFF) & ~0xFFFull;
+        look(s.memory_base + from, (to < s.memory_size ? to : s.memory_size) - from);
+        i = j;
+    }
+    s.must_look.clear();
     s.asked_chunks.clear();
     if (!same) {
         ++s.sync_batch;
@@ -1519,6 +1552,7 @@ void Flush(State& s, u32 reason = 0) {
         }
         Vk::vkCmdCopyBuffer(s.commands, s.written_flags, s.written_flags_read,
                             static_cast<u32>(flag_ranges.size()), flag_ranges.data());
+        s.must_look.insert(s.must_look.end(), s.copy_back.begin(), s.copy_back.end());
         s.copy_back.clear();
     }
     MarkTime(s, false, true);
@@ -1638,6 +1672,7 @@ void BeginRecording(State& s) {
 // Starts drawing into the pictures of `scope`, keeping what they hold.
 void BeginScope(State& s, const Scope& scope) {
     EndScope(s);
+    s.scope_feedback = false;
     VkRenderingAttachmentInfo colours[kMaxTargets] = {};
     u32 count = 0, width = kLargestSide, height = kLargestSide;
     const auto fit = [&](const Target& target) {
@@ -1650,9 +1685,14 @@ void BeginScope(State& s, const Scope& scope) {
         if (target == nullptr) {
             continue;
         }
-        MoveTo(s.commands, *target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        // A picture a draw of this scope also reads stays in the layout made for that.
+        const VkImageLayout layout = target->layout == VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
+                                         ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
+                                         : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        MoveTo(s.commands, *target, layout);
+        s.scope_feedback = s.scope_feedback || layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         colours[n].imageView = target->layer_views[scope.layers[n]];
-        colours[n].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        colours[n].imageLayout = layout;
         colours[n].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         colours[n].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         count = n + 1;
@@ -1787,6 +1827,9 @@ VkPipeline CreatePipeline(State& s, VkShaderModule vertex, VkShaderModule fragme
     if (g.depth_bounds) {
         dynamic_states.push_back(VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE);
         dynamic_states.push_back(VK_DYNAMIC_STATE_DEPTH_BOUNDS);
+    }
+    if (g.feedback_loop) {
+        dynamic_states.push_back(VK_DYNAMIC_STATE_ATTACHMENT_FEEDBACK_LOOP_ENABLE_EXT);
     }
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     dynamic.dynamicStateCount = static_cast<u32>(dynamic_states.size());
@@ -1961,6 +2004,9 @@ void CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w,
     rendering.layerCount = 1;
     Vk::vkCmdBeginRendering(s.side, &rendering);
     Vk::vkCmdBindPipeline(s.side, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    if (s.g->feedback_loop) {
+        Vk::vkCmdSetAttachmentFeedbackLoopEnableEXT(s.side, VK_IMAGE_ASPECT_NONE);
+    }
     Vk::vkCmdBindDescriptorSets(s.side, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 1, &s.memory_set,
                                 0, nullptr);
     Vk::vkCmdPushConstants(s.side, s.layout, kAllStages, 0,
@@ -2248,8 +2294,11 @@ bool Grow(State& s, Target& target, u32 layers) {
         return false;
     }
     for (auto& [key, view] : target.texture_views) {
-        view.view = MakeTextureView(s, target, key);
-        s.textures.ReplaceView(view.slot, view.view, ReadLayout(target), (key & 3) == kAspectStencil);
+        const bool feedback = (key >> 63) != 0; // see TargetSlot
+        view.view = MakeTextureView(s, target, key & ~(1ull << 63));
+        s.textures.ReplaceView(view.slot, view.view,
+                               feedback ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT : ReadLayout(target),
+                               (key & 3) == kAspectStencil);
     }
     return !s.broken;
 }
@@ -2365,7 +2414,13 @@ u32 OrderWrittenThrough(const Textures::Shape& shape) {
 
 // The slot of the view of `target` a texture descriptor asks for; 0 (the stand-in) when no slot
 // is left.
-u32 TargetSlot(State& s, Target& target, const Textures::Shape& shape, u32 aspect) {
+// Whether a draw that reads `target` while drawing into it can read it in place (the feedback-loop
+// layout) instead of from a copy made when the pass starts using it that way.
+bool FeedbackLoop(const State& s, const Target& target) {
+    return s.g->feedback_loop && Config::Get().gpu_feedback_loop && !target.depth && !target.general;
+}
+
+u32 TargetSlot(State& s, Target& target, const Textures::Shape& shape, u32 aspect, bool feedback = false) {
     const bool four = target.format != VK_FORMAT_R8_UNORM && target.format != VK_FORMAT_R16_UNORM &&
                       target.format != VK_FORMAT_R16_SFLOAT && target.format != VK_FORMAT_R32_SFLOAT &&
                       target.format != VK_FORMAT_R8G8_UNORM && target.format != VK_FORMAT_R16G16_UNORM &&
@@ -2385,15 +2440,19 @@ u32 TargetSlot(State& s, Target& target, const Textures::Shape& shape, u32 aspec
     key |= static_cast<u64>(stacked ? shape.first_layer & 0xFFFF : 0) << 16;
     key |= static_cast<u64>(stacked ? shape.layers & 0xFFFF : 1) << 32;
     key |= static_cast<u64>(target.levels > 1 ? shape.first_level & 0xF : 0) << 48;
+    key |= static_cast<u64>(feedback ? 1 : 0) << 63; // read while it is drawn into: another layout
     const auto found = target.texture_views.find(key);
     if (found != target.texture_views.end()) {
         return found->second.slot;
     }
     Flush(s, 3); // the descriptor set changes: nothing recorded with it may be waiting
     TextureView view;
-    view.view = MakeTextureView(s, target, key);
+    view.view = MakeTextureView(s, target, key & ~(1ull << 63));
     view.slot = view.view != VK_NULL_HANDLE
-                    ? s.textures.AddView(view.view, ReadLayout(target), aspect == kAspectStencil)
+                    ? s.textures.AddView(view.view,
+                                         feedback ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
+                                                  : ReadLayout(target),
+                                         aspect == kAspectStencil)
                     : 0;
     target.texture_views[key] = view;
     return view.slot;
@@ -2530,7 +2589,8 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
                 drawn = drawn || scope.colours[n] == f.target;
             }
             Target* source = f.target;
-            if (drawn) {
+            const bool in_place = drawn && FeedbackLoop(s, *f.target);
+            if (drawn && !in_place) {
                 if (f.target->copy == nullptr) {
                     auto copy = std::make_unique<Target>();
                     copy->address = f.target->address;
@@ -2546,7 +2606,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
                 }
                 source = f.target->copy.get();
             }
-            slot = TargetSlot(s, *source, f.shape, f.aspect);
+            slot = TargetSlot(s, *source, f.shape, f.aspect, in_place);
             uses->push_back(TextureUse{f.target, drawn});
         } else {
             if (setup.texture_kind[i] != Gcn::kTextureNone && !s.textures.Known(textures[i])) {
@@ -2633,7 +2693,7 @@ void SetDrawState(State& s, const Scope& scope) {
     // batch, nothing has to be set again.
     const u32 now[16] = {control,       writable ? 1u : 0u, s.ctx[0x10B], s.ctx[0x10C], s.ctx[0x10D], s.ctx[0x205],
                          s.ctx[0x2E1],  s.ctx[0x2DF],       s.ctx[0x2E0], s.ctx[0x105], s.ctx[0x106], s.ctx[0x107],
-                         s.ctx[0x108],  s.ctx[0x008],       s.ctx[0x009], 0};
+                         s.ctx[0x108],  s.ctx[0x008],       s.ctx[0x009], s.scope_feedback ? 1u : 0u};
     if (s.state_is_set && std::memcmp(now, s.set_state, sizeof(now)) == 0) {
         return;
     }
@@ -2669,6 +2729,10 @@ void SetDrawState(State& s, const Scope& scope) {
     Vk::vkCmdSetDepthBias(c, F(s.ctx[0x2E1]), F(s.ctx[0x2DF]), F(s.ctx[0x2E0]) / 16.0f);
     const float constant[4] = {F(s.ctx[0x105]), F(s.ctx[0x106]), F(s.ctx[0x107]), F(s.ctx[0x108])};
     Vk::vkCmdSetBlendConstants(c, constant);
+    if (s.g->feedback_loop) {
+        Vk::vkCmdSetAttachmentFeedbackLoopEnableEXT(c, s.scope_feedback ? VK_IMAGE_ASPECT_COLOR_BIT
+                                                                         : VK_IMAGE_ASPECT_NONE);
+    }
     if (s.g->depth_bounds) {
         const auto unit = [](float value) { return !(value > 0.0f) ? 0.0f : value > 1.0f ? 1.0f : value; };
         Vk::vkCmdSetDepthBoundsTestEnable(c, (control >> 3) & 1);
@@ -2676,8 +2740,20 @@ void SetDrawState(State& s, const Scope& scope) {
     }
 }
 
+// The frame a per-frame tool looks at: the one its setting names, or, with gpu_frame_at, the first
+// whole frame after that second of the run (the setting then only switches the tool on).
+u64 Chosen(const State& s, u32 named) {
+    return named == 0 ? 0 : Config::Get().gpu_frame_at != 0 ? s.timed_frame : named;
+}
+
 // Copies a picture into its stand-by copy, which is then read as a texture.
 void CopyForReading(State& s, Target& from, Target& to) {
+    ++g_frame_read_copies;
+    if (s.frame == Chosen(s, Config::Get().gpu_trace)) {
+        LOG_INFO(kLog, "trace: pass %u reads the picture at %#llx (%ux%u, Vulkan format %d) while drawing into it: "
+                       "copied first", s.pass_number, from.address, from.width, from.height,
+                 static_cast<int>(from.format));
+    }
     EndScope(s);
     ClearFresh(s.commands, from);
     to.fresh = false;
@@ -2694,11 +2770,6 @@ void CopyForReading(State& s, Target& from, Target& to) {
 
 void DrawOne(State& s, u64 index_address, u32 index_count);
 
-// The frame a per-frame tool looks at: the one its setting names, or, with gpu_frame_at, the first
-// whole frame after that second of the run (the setting then only switches the tool on).
-u64 Chosen(const State& s, u32 named) {
-    return named == 0 ? 0 : Config::Get().gpu_frame_at != 0 ? s.timed_frame : named;
-}
 
 // gpu_probe: copies one pixel of every picture the pass draws into to the probe buffer, to be
 // logged when the frame is shown. `draw` is 0 when the pass ends, or the number of the draw just
@@ -3309,7 +3380,14 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         if (!use.while_drawn && use.target != scope.depth) {
             s.pass_reads.push_back(use.target); // for gpu_probe after a draw
         }
-        if (use.while_drawn) {
+        if (use.while_drawn && FeedbackLoop(s, target)) {
+            // Read in place: the picture goes into the layout for that before the scope starts.
+            if (target.layout != VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT) {
+                EndScope(s);
+                ClearFresh(s.commands, target);
+                MoveTo(s.commands, target, VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT);
+            }
+        } else if (use.while_drawn) {
             if (target.copied_in_pass != s.pass) {
                 CopyForReading(s, target, *target.copy);
                 target.copied_in_pass = s.pass;
@@ -4171,8 +4249,9 @@ void OnFlip() {
         for (const auto& [start, end] : s.hot_runs) {
             hot_bytes += end - start;
         }
-        LOG_INFO(kLog, "frame %llu: %zu hot parts of the game's memory, %llu MiB in all", s.frame, s.hot_runs.size(),
-                 hot_bytes >> 20);
+        LOG_INFO(kLog, "frame %llu: %zu hot parts of the game's memory, %llu MiB in all; %u layout changes of "
+                       "pictures, %u copies of a picture read while it is drawn into",
+                 s.frame, s.hot_runs.size(), hot_bytes >> 20, g_frame_layout_changes, g_frame_read_copies);
         LOG_INFO(kLog, "frame %llu: %.1f ms finding the written pages; batches sent because: a submission "
                        "ended %u, the game was about to see a write %u (%u of them without waiting), a texture "
                        "had to be sent %u, a new view of a picture %u, the frame ended %u, a long batch "
@@ -4275,6 +4354,7 @@ void OnFlip() {
     s.frame_ticks_start = __rdtsc();
     std::memset(s.part_ticks, 0, sizeof(s.part_ticks));
     std::memset(s.pixel_ticks, 0, sizeof(s.pixel_ticks));
+    g_frame_layout_changes = g_frame_read_copies = 0;
     s.frame_submits = 0;
     s.frame_submit_ms = 0;
     std::memset(s.frame_wait_ms, 0, sizeof(s.frame_wait_ms));
