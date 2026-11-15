@@ -10,6 +10,7 @@
 #include <deque>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -26,19 +27,32 @@
 
 // Register numbers used here (the GPU's, relative to their space):
 //
-//   context  0x00D screen scissor bottom-right     0x010 depth info (bits 0..1: 0 = no depth)
+//   context  0x000 depth render control (bit 0 / bit 1: the draw clears depth / stencil)
+//            0x002 depth view (bits 0..10: the layer drawn into)
+//            0x008 / 0x009 depth range of the bounds test   0x00A / 0x00B stencil / depth clear value
+//            0x00C / 0x00D screen scissor   0x090 / 0x091 generic scissor   0x094 / 0x095 viewport's
+//            0x010 depth info (bits 0..1: 0 = no depth)   0x011 stencil info (bit 0: there is one)
+//            0x014 / 0x015 depth / stencil address / 256
 //            0x08E colour target write masks, four bits a target
 //            0x102 number added to every index
+//            0x105..0x108 blend constant   0x10B stencil operations
+//            0x10C / 0x10D stencil values, front / back: reference, mask, write mask, value written
 //            0x10F..0x114 viewport: x scale, x offset, y scale, y offset, z scale, z offset
 //            0x191 + n which vertex parameter feeds pixel attribute n
 //            0x1B3 / 0x1B4 what the rasteriser hands the pixel program, and in which registers
 //            0x1C5 how the pixel program packs each colour it writes, four bits a target
-//            0x200 depth control (bits 4..6: compare function, 4 and 6 = "greater")
+//            0x1E0 + n blending of colour target n (bit 30: on; factors and function below it)
+//            0x200 depth control (bit 0 stencil test, 1 depth test, 2 depth write, 3 bounds test,
+//                  4..6 depth comparison, 7 separate back-face stencil, 8..10 / 20..22 stencil
+//                  comparison front / back)
+//            0x202 colour control (bits 4..6: 0 = no colour written, 1 = normal drawing)
 //            0x204 clipping control (bit 19: clip space z runs from 0 to w; clear: from -w to w)
-//            0x318 + 15 * n colour target n: address / 256; + 4: its format word
+//            0x205 polygon control (bits 0..1 faces culled, 2 winding, 11..12 depth offset on)
+//            0x2DF..0x2E1 depth offset: clamp, slope scale (in 1/16), constant
+//            0x318 + 15 * n colour target n: address / 256; + 3: layer; + 4: its format word
 //   shader   0x008 / 0x009 pixel program address, 0x00C..0x01B its 16 user-data registers
 //            0x048 / 0x049 vertex program address, 0x04C..0x05B its 16 user-data registers
-//   user     0x242 primitive type (4 = triangle list)
+//   user     0x242 primitive type (4 = triangle list, 5 fan, 6 strip, 0x13 quads)
 namespace Gpu::Renderer {
 namespace {
 
@@ -48,7 +62,10 @@ constexpr const char* kLog = "gpu.render";
 constexpr u32 kSpaceSize = 0x400;
 constexpr u32 kWidth = 1920; // the game's own picture size
 constexpr u32 kHeight = 1080;
-constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
+constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
+constexpr u32 kLargestSide = 8192;
+constexpr u32 kMostLayers = 64;
+constexpr u32 kAspectColour = 0, kAspectDepth = 1, kAspectStencil = 2;
 constexpr u32 kCheckVertices = 255; // vertices compared per program by translator_check
 constexpr u32 kMaxTargets = 8;
 
@@ -81,9 +98,14 @@ struct PixelProgram {
 // and the game does not wait.
 struct PipelineKey {
     const VertexVariant* vertex = nullptr;
-    const PixelVariant* pixel = nullptr;         // null: the stand-in pixel program
+    const PixelVariant* pixel = nullptr;         // null: no pixel stage, or the stand-in
     std::array<VkFormat, kMaxTargets> formats{}; // per colour target; undefined = none
+    std::array<u32, kMaxTargets> blend{};        // per colour target: its blend register, 0 = off
     u32 write_mask = 0;                          // four bits a target
+    VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    bool depth = false;                          // there is a depth picture
+    bool depth_clamp = false;                    // depth is clamped, not clipped
+    bool stand_in = false;                       // the stand-in pixel program
     bool z_minus_w_to_w = false;                 // the game's clip space
     bool capture = false;                        // for translator_check: positions into a buffer
     auto operator<=>(const PipelineKey&) const = default;
@@ -100,13 +122,40 @@ struct Job {
     PipelineKey key;
 };
 
-// A picture the game draws into, known by its address in the game's memory.
-struct Target {
-    VkImage image = VK_NULL_HANDLE;
+// A view of a picture for reading it as a texture, and its slot in the texture array.
+struct TextureView {
     VkImageView view = VK_NULL_HANDLE;
+    u32 slot = 0;
+};
+
+// A picture the game draws into, known by where it lies in the game's memory and by its size and
+// format: the game uses the same memory for different pictures at different times of a frame.
+struct Target {
+    u64 address = 0;
+    u64 stencil_address = 0; // depth pictures: where the game keeps the stencil values
+    u32 width = 0, height = 0, layers = 1;
+    bool depth = false;
+    u32 swap = 0;            // colour: the order of the components in the game's memory
     VkFormat format = VK_FORMAT_UNDEFINED;
+    VkImage image = VK_NULL_HANDLE;
+    std::vector<VkImageView> layer_views; // for drawing into one layer
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    u64 cleared_in_frame = 0;
+    bool fresh = true;       // nothing drawn yet: zeroed on first use
+    u64 written = 0;         // the draw counter when it was last drawn into
+    u64 written_in_frame = 0;
+    std::map<u64, TextureView> texture_views;
+    std::unique_ptr<Target> copy; // read in its place while it is being drawn into
+    u64 copied_in_pass = 0;
+};
+
+// What draws go into: up to eight colour pictures and a depth picture, one layer of each.
+struct Scope {
+    std::array<Target*, kMaxTargets> colours{};
+    std::array<u32, kMaxTargets> layers{};
+    Target* depth = nullptr;
+    u32 depth_layer = 0;
+    bool depth_read_only = false; // a draw reads the depth picture as a texture
+    bool operator==(const Scope&) const = default;
 };
 
 struct State {
@@ -120,7 +169,6 @@ struct State {
     u32 uconfig[kSpaceSize] = {};
     u32 index_type = 0;
     u32 instances = 1;
-    bool nearer_is_greater = true;
     u64 frame = 1;
 
     VkCommandPool pool = VK_NULL_HANDLE;
@@ -131,8 +179,7 @@ struct State {
     VkDescriptorSet texture_set = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkShaderModule stand_in = VK_NULL_HANDLE;
-    Target depth;
-    Target blank;           // shown when a frame has no scene draws
+    Target blank;           // shown when a frame has no draws
     Target capture_picture; // gpu_save: the shown picture as 8-bit colours
     Textures::Cache textures;
 
@@ -144,14 +191,20 @@ struct State {
     // What is being recorded into `commands`.
     bool recording = false; // `commands` is open
     bool in_scope = false;  // inside a rendering scope
-    std::array<Target*, kMaxTargets> scope_targets{};
+    Scope scope;
+    Scope pass_targets;     // of the last draw; a change starts a new pass
+    u64 pass = 1;
+    u64 draw_counter = 0;
     u32 recorded_draws = 0;
-    Target* shown = nullptr; // what goes to the window at the end of the frame
+    std::vector<std::array<u64, 3>> recorded; // of each recorded draw: programs and first colour address
+    Target* shown = nullptr;       // a picture asked for by a setting
+    Target* last_colour = nullptr; // the picture the frame drew into last
 
     std::map<u64, VertexProgram> vertex_programs;
     std::map<u64, PixelProgram> pixel_programs;
     std::map<PipelineKey, Pipeline> pipelines;
-    std::map<u64, Target> targets;
+    std::deque<Target> targets;
+    std::multimap<u64, Target*> by_address; // also by the stencil's address
 
     // Work for the helper threads that make pipelines.
     SRWLOCK jobs_lock = SRWLOCK_INIT;
@@ -171,13 +224,27 @@ struct State {
     VkBuffer readback = VK_NULL_HANDLE;
     const u8* readback_data = nullptr;
 
-    u32 frame_draws = 0, frame_skipped = 0, frame_waiting = 0, frame_stand_in = 0;
+    // Of the frame being drawn: draws done, and draws left out by reason.
+    u32 frame_draws = 0, frame_clears = 0, frame_waiting = 0, frame_no_vertex = 0, frame_no_pixel = 0;
+    u32 frame_nothing = 0, frame_other = 0, frame_stand_in = 0;
     u64 total_draws = 0, total_frames = 0;
     u32 vertex_translated = 0, vertex_failed = 0, pixel_translated = 0, pixel_failed = 0;
     double translate_ms = 0;
     bool clip_warned = false;
     u64 first_scene_frame = 0, first_complete_frame = 0;
     ULONGLONG last_log = 0;
+
+    // The pass being drawn: a run of draws into the same pictures. Numbered from 1 in each frame.
+    u64 pass_signature = 0;
+    u32 pass_number = 0;
+    bool pass_is_scene = false;
+    std::array<Target*, kMaxTargets> pass_colours{};
+    std::unique_ptr<Target> snapshot; // a picture as a pass left it, for showing
+    u64 snapshot_frame = 0;
+    // gpu_trace: what became of the pass's draws.
+    std::string trace_pass;
+    u32 trace_counts[8] = {};
+    u64 trace_pixel = 0;
 };
 
 State& GetState() {
@@ -205,40 +272,55 @@ u32 MemoryType(const Graphics& g, u32 allowed, VkMemoryPropertyFlags wanted) {
     return ~0u;
 }
 
-bool CreateTarget(State& s, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect,
-                  Target* out) {
+VkImageAspectFlags AspectOf(const Target& target) {
+    return target.depth ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT
+                        : VK_IMAGE_ASPECT_COLOR_BIT;
+}
+
+// The image, and a view of each layer, of a picture whose shape is filled in.
+bool CreateTargetImage(State& s, Target* target) {
     const Graphics& g = *s.g;
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.imageType = VK_IMAGE_TYPE_2D;
-    info.format = format;
-    info.extent = VkExtent3D{kWidth, kHeight, 1};
+    info.format = target->format;
+    info.extent = VkExtent3D{target->width, target->height, 1};
     info.mipLevels = 1;
-    info.arrayLayers = 1;
+    info.arrayLayers = target->layers;
     info.samples = VK_SAMPLE_COUNT_1_BIT;
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
-    info.usage = usage;
+    info.usage = (target->depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                                : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) |
+                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                 VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (!Check(s, Vk::vkCreateImage(g.device, &info, nullptr, &out->image), "vkCreateImage")) {
+    if (!Check(s, Vk::vkCreateImage(g.device, &info, nullptr, &target->image), "vkCreateImage")) {
         return false;
     }
     VkMemoryRequirements needs{};
-    Vk::vkGetImageMemoryRequirements(g.device, out->image, &needs);
+    Vk::vkGetImageMemoryRequirements(g.device, target->image, &needs);
     VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     allocate.allocationSize = needs.size;
     allocate.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     VkDeviceMemory block = VK_NULL_HANDLE;
     if (!Check(s, Vk::vkAllocateMemory(g.device, &allocate, nullptr, &block), "image memory") ||
-        !Check(s, Vk::vkBindImageMemory(g.device, out->image, block, 0), "vkBindImageMemory")) {
+        !Check(s, Vk::vkBindImageMemory(g.device, target->image, block, 0), "vkBindImageMemory")) {
         return false;
     }
-    VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    view.image = out->image;
-    view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    view.format = format;
-    view.subresourceRange = VkImageSubresourceRange{aspect, 0, 1, 0, 1};
-    out->format = format;
-    out->layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    return Check(s, Vk::vkCreateImageView(g.device, &view, nullptr, &out->view), "vkCreateImageView");
+    target->layer_views.assign(target->layers, VK_NULL_HANDLE);
+    for (u32 layer = 0; layer < target->layers; ++layer) {
+        VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        view.image = target->image;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = target->format;
+        view.subresourceRange = VkImageSubresourceRange{AspectOf(*target), 0, 1, layer, 1};
+        if (!Check(s, Vk::vkCreateImageView(g.device, &view, nullptr, &target->layer_views[layer]),
+                   "vkCreateImageView")) {
+            return false;
+        }
+    }
+    target->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    target->fresh = true;
+    return true;
 }
 
 // A buffer the CPU can read, kept mapped.
@@ -338,17 +420,41 @@ void ImageBarrier(VkCommandBuffer commands, VkImage image, VkImageAspectFlags as
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image;
-    barrier.subresourceRange = VkImageSubresourceRange{aspect, 0, 1, 0, 1};
+    barrier.subresourceRange = VkImageSubresourceRange{aspect, 0, 1, 0, VK_REMAINING_ARRAY_LAYERS};
     Vk::vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
 void MoveTo(VkCommandBuffer commands, Target& target, VkImageLayout layout, bool keep_contents = true) {
     if (target.layout != layout) {
-        ImageBarrier(commands, target.image,
-                     target.format == kDepthFormat ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
+        ImageBarrier(commands, target.image, AspectOf(target),
                      keep_contents ? target.layout : VK_IMAGE_LAYOUT_UNDEFINED, layout);
         target.layout = layout;
+    }
+}
+
+// The layout a picture is in while it is read as a texture.
+VkImageLayout ReadLayout(const Target& target) {
+    return target.depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                        : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+}
+
+// Zeroes a picture nothing has been drawn into yet. Not inside a rendering scope.
+void ClearFresh(VkCommandBuffer commands, Target& target) {
+    if (!target.fresh) {
+        return;
+    }
+    target.fresh = false;
+    MoveTo(commands, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+    const VkImageSubresourceRange whole{AspectOf(target), 0, 1, 0, VK_REMAINING_ARRAY_LAYERS};
+    if (target.depth) {
+        const VkClearDepthStencilValue zero{0.0f, 0};
+        Vk::vkCmdClearDepthStencilImage(commands, target.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero,
+                                        1, &whole);
+    } else {
+        const VkClearColorValue zero{};
+        Vk::vkCmdClearColorImage(commands, target.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1,
+                                 &whole);
     }
 }
 
@@ -417,7 +523,11 @@ bool Init(State& s) {
     memory_binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     memory_binding.descriptorCount = 1;
     memory_binding.stageFlags = stages;
-    VkDescriptorSetLayoutBinding texture_bindings[2] = {};
+    VkDescriptorSetLayoutBinding texture_bindings[3] = {};
+    texture_bindings[2].binding = 2;
+    texture_bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    texture_bindings[2].descriptorCount = Gcn::kIntegerTextureSlots;
+    texture_bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     texture_bindings[0].binding = 0;
     texture_bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     texture_bindings[0].descriptorCount = Gcn::kTextureSlots;
@@ -430,10 +540,11 @@ bool Init(State& s) {
     memory_layout.bindingCount = 1;
     memory_layout.pBindings = &memory_binding;
     VkDescriptorSetLayoutCreateInfo texture_layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    texture_layout.bindingCount = 2;
+    texture_layout.bindingCount = 3;
     texture_layout.pBindings = texture_bindings;
     const VkDescriptorPoolSize pool_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
-                                               {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, Gcn::kTextureSlots},
+                                               {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                                                Gcn::kTextureSlots + Gcn::kIntegerTextureSlots},
                                                {VK_DESCRIPTOR_TYPE_SAMPLER, Gcn::kSamplerSlots}};
     VkDescriptorPoolCreateInfo descriptor_pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     descriptor_pool.maxSets = 2;
@@ -473,13 +584,13 @@ bool Init(State& s) {
         s.broken = true;
         return false;
     }
-    const VkImageUsageFlags colour_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                                           VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    if (!CreateTarget(s, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                      VK_IMAGE_ASPECT_DEPTH_BIT, &s.depth) ||
-        !CreateTarget(s, VK_FORMAT_R8G8B8A8_UNORM, colour_usage, VK_IMAGE_ASPECT_COLOR_BIT, &s.blank) ||
-        !CreateTarget(s, VK_FORMAT_R8G8B8A8_UNORM, colour_usage, VK_IMAGE_ASPECT_COLOR_BIT,
-                      &s.capture_picture)) {
+    const auto own_picture = [&](Target* target) {
+        target->width = kWidth;
+        target->height = kHeight;
+        target->format = VK_FORMAT_R8G8B8A8_UNORM;
+        return CreateTargetImage(s, target);
+    };
+    if (!own_picture(&s.blank) || !own_picture(&s.capture_picture)) {
         return false;
     }
     Textures::Setup setup;
@@ -502,9 +613,7 @@ bool Init(State& s) {
             s.capture_data = static_cast<const float*>(data);
         }
     }
-    LOG_INFO(kLog, "GPU view on: the scene is drawn by the graphics card, %ux%u, showing colour "
-                   "target %u of the scene passes",
-             kWidth, kHeight, Config::Get().gpu_target);
+    LOG_INFO(kLog, "GPU view on: the game's frame is drawn by the graphics card");
     return true;
 }
 
@@ -617,7 +726,18 @@ void Flush(State& s) {
     EndScope(s);
     Vk::vkEndCommandBuffer(s.commands);
     s.recording = false;
-    SubmitAndWait(s, s.commands, nullptr);
+    if (!SubmitAndWait(s, s.commands, nullptr)) {
+        LOG_ERROR(kLog, "the card gave up on %zu draws of frame %llu; their programs:", s.recorded.size(),
+                  s.frame);
+        std::map<std::array<u64, 3>, u32> distinct;
+        for (const auto& draw : s.recorded) {
+            ++distinct[draw];
+        }
+        for (const auto& [draw, count] : distinct) {
+            LOG_ERROR(kLog, "  vertex %#llx, pixel %#llx, into %#llx: %u draw(s)", draw[0], draw[1], draw[2],
+                      count);
+        }
+    }
 }
 
 void BeginRecording(State& s) {
@@ -631,51 +751,86 @@ void BeginRecording(State& s) {
     s.recording = true;
     s.in_scope = false;
     s.recorded_draws = 0;
+    s.recorded.clear();
 }
 
-// Starts drawing into `targets` (and the depth picture). A picture is cleared the first time a
-// frame draws into it.
-void BeginScope(State& s, const std::array<Target*, kMaxTargets>& targets) {
+// Starts drawing into the pictures of `scope`, keeping what they hold.
+void BeginScope(State& s, const Scope& scope) {
     EndScope(s);
     VkRenderingAttachmentInfo colours[kMaxTargets] = {};
-    u32 count = 0;
+    u32 count = 0, width = kLargestSide, height = kLargestSide;
+    const auto fit = [&](const Target& target) {
+        width = target.width < width ? target.width : width;
+        height = target.height < height ? target.height : height;
+    };
     for (u32 n = 0; n < kMaxTargets; ++n) {
         colours[n].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        Target* target = targets[n];
+        Target* target = scope.colours[n];
         if (target == nullptr) {
             continue;
         }
-        const bool clear = target->cleared_in_frame != s.frame;
-        target->cleared_in_frame = s.frame;
-        MoveTo(s.commands, *target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, !clear);
-        colours[n].imageView = target->view;
+        MoveTo(s.commands, *target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        colours[n].imageView = target->layer_views[scope.layers[n]];
         colours[n].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        colours[n].loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        colours[n].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         colours[n].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         count = n + 1;
+        fit(*target);
     }
-    const bool clear_depth = s.depth.cleared_in_frame != s.frame;
-    s.depth.cleared_in_frame = s.frame;
-    MoveTo(s.commands, s.depth, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, !clear_depth);
     VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    depth.imageView = s.depth.view;
-    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-    depth.loadOp = clear_depth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    depth.clearValue.depthStencil = VkClearDepthStencilValue{s.nearer_is_greater ? 0.0f : 1.0f, 0};
     VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    rendering.renderArea = VkRect2D{{0, 0}, {kWidth, kHeight}};
+    if (scope.depth != nullptr) {
+        const VkImageLayout layout = scope.depth_read_only ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                                           : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        MoveTo(s.commands, *scope.depth, layout);
+        depth.imageView = scope.depth->layer_views[scope.depth_layer];
+        depth.imageLayout = layout;
+        depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        rendering.pDepthAttachment = &depth;
+        rendering.pStencilAttachment = &depth;
+        fit(*scope.depth);
+    }
+    rendering.renderArea = VkRect2D{{0, 0}, {width, height}};
     rendering.layerCount = 1;
     rendering.colorAttachmentCount = count;
     rendering.pColorAttachments = colours;
-    rendering.pDepthAttachment = &depth;
     Vk::vkCmdBeginRendering(s.commands, &rendering);
-    const VkRect2D scissor{{0, 0}, {kWidth, kHeight}};
-    Vk::vkCmdSetScissor(s.commands, 0, 1, &scissor);
     s.in_scope = true;
-    s.scope_targets = targets;
+    s.scope = scope;
 }
 
+VkBlendFactor BlendFactor(u32 factor) {
+    switch (factor) {
+    case 1: return VK_BLEND_FACTOR_ONE;
+    case 2: return VK_BLEND_FACTOR_SRC_COLOR;
+    case 3: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+    case 4: return VK_BLEND_FACTOR_SRC_ALPHA;
+    case 5: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    case 6: return VK_BLEND_FACTOR_DST_ALPHA;
+    case 7: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+    case 8: return VK_BLEND_FACTOR_DST_COLOR;
+    case 9: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+    case 10: return VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
+    case 13: return VK_BLEND_FACTOR_CONSTANT_COLOR;
+    case 14: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+    case 19: return VK_BLEND_FACTOR_CONSTANT_ALPHA;
+    case 20: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+    default: return VK_BLEND_FACTOR_ZERO; // 0, and the two-colour factors (not provided)
+    }
+}
+
+VkBlendOp BlendFunction(u32 function) {
+    switch (function) {
+    case 1: return VK_BLEND_OP_SUBTRACT;
+    case 2: return VK_BLEND_OP_MIN;
+    case 3: return VK_BLEND_OP_MAX;
+    case 4: return VK_BLEND_OP_REVERSE_SUBTRACT;
+    default: return VK_BLEND_OP_ADD;
+    }
+}
+
+// `fragment` may be null: a draw that only writes depth needs no pixel stage.
 VkPipeline CreatePipeline(State& s, VkShaderModule vertex, VkShaderModule fragment, const PipelineKey& key) {
     const Graphics& g = *s.g;
     VkPipelineShaderStageCreateInfo stages[2] = {};
@@ -690,7 +845,7 @@ VkPipeline CreatePipeline(State& s, VkShaderModule vertex, VkShaderModule fragme
     VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo assembly{
         VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    assembly.topology = key.topology;
     VkPipelineViewportDepthClipControlCreateInfoEXT clip{
         VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT};
     clip.negativeOneToOne = VK_TRUE;
@@ -706,30 +861,54 @@ VkPipeline CreatePipeline(State& s, VkShaderModule vertex, VkShaderModule fragme
     raster.cullMode = VK_CULL_MODE_NONE;
     raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     raster.lineWidth = 1.0f;
+    raster.depthClampEnable = key.depth_clamp ? VK_TRUE : VK_FALSE;
     raster.rasterizerDiscardEnable = key.capture ? VK_TRUE : VK_FALSE;
     VkPipelineMultisampleStateCreateInfo multisample{
         VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    depth.depthTestEnable = VK_TRUE;
-    depth.depthWriteEnable = VK_TRUE;
-    depth.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+    depth.maxDepthBounds = 1.0f;
     VkPipelineColorBlendAttachmentState attachments[kMaxTargets] = {};
     u32 count = 0;
     for (u32 n = 0; n < kMaxTargets; ++n) {
-        if (key.formats[n] != VK_FORMAT_UNDEFINED) {
-            attachments[n].colorWriteMask = (key.write_mask >> (4 * n)) & 0xF; // same bit order
-            count = n + 1;
+        if (key.formats[n] == VK_FORMAT_UNDEFINED) {
+            continue;
         }
+        VkPipelineColorBlendAttachmentState& a = attachments[n];
+        a.colorWriteMask = (key.write_mask >> (4 * n)) & 0xF; // same bit order
+        const u32 blend = key.blend[n];
+        if (blend != 0) {
+            const bool separate = ((blend >> 29) & 1) != 0;
+            a.blendEnable = VK_TRUE;
+            a.srcColorBlendFactor = BlendFactor(blend & 0x1F);
+            a.colorBlendOp = BlendFunction((blend >> 5) & 7);
+            a.dstColorBlendFactor = BlendFactor((blend >> 8) & 0x1F);
+            a.srcAlphaBlendFactor = separate ? BlendFactor((blend >> 16) & 0x1F) : a.srcColorBlendFactor;
+            a.alphaBlendOp = separate ? BlendFunction((blend >> 21) & 7) : a.colorBlendOp;
+            a.dstAlphaBlendFactor = separate ? BlendFactor((blend >> 24) & 0x1F) : a.dstColorBlendFactor;
+        }
+        count = n + 1;
     }
     VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     blend.attachmentCount = count;
     blend.pAttachments = attachments;
-    const VkDynamicState dynamic_states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-                                             VK_DYNAMIC_STATE_DEPTH_COMPARE_OP};
+    // Everything a draw can change without needing another pipeline.
+    std::vector<VkDynamicState> dynamic_states = {
+        VK_DYNAMIC_STATE_VIEWPORT,           VK_DYNAMIC_STATE_SCISSOR,
+        VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,  VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
+        VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,   VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE,
+        VK_DYNAMIC_STATE_STENCIL_OP,         VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+        VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+        VK_DYNAMIC_STATE_CULL_MODE,          VK_DYNAMIC_STATE_FRONT_FACE,
+        VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE,  VK_DYNAMIC_STATE_DEPTH_BIAS,
+        VK_DYNAMIC_STATE_BLEND_CONSTANTS};
+    if (g.depth_bounds) {
+        dynamic_states.push_back(VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE);
+        dynamic_states.push_back(VK_DYNAMIC_STATE_DEPTH_BOUNDS);
+    }
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dynamic.dynamicStateCount = static_cast<u32>(std::size(dynamic_states));
-    dynamic.pDynamicStates = dynamic_states;
+    dynamic.dynamicStateCount = static_cast<u32>(dynamic_states.size());
+    dynamic.pDynamicStates = dynamic_states.data();
     VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     info.pNext = &rendering;
@@ -738,13 +917,12 @@ VkPipeline CreatePipeline(State& s, VkShaderModule vertex, VkShaderModule fragme
     info.pInputAssemblyState = &assembly;
     info.pRasterizationState = &raster;
     info.layout = s.layout;
-    if (key.capture) {
-        info.stageCount = 1;
-    } else {
+    info.stageCount = fragment != VK_NULL_HANDLE ? 2 : 1;
+    if (!key.capture) {
         rendering.colorAttachmentCount = count;
         rendering.pColorAttachmentFormats = key.formats.data();
-        rendering.depthAttachmentFormat = kDepthFormat;
-        info.stageCount = 2;
+        rendering.depthAttachmentFormat = key.depth ? kDepthFormat : VK_FORMAT_UNDEFINED;
+        rendering.stencilAttachmentFormat = rendering.depthAttachmentFormat;
         info.pViewportState = &viewport;
         info.pMultisampleState = &multisample;
         info.pDepthStencilState = &depth;
@@ -768,7 +946,8 @@ VkPipeline MakePipeline(State& s, const PipelineKey& key) {
     const VkShaderModule fragment =
         key.pixel != nullptr ? CreateModule(s, key.pixel->spirv) : VK_NULL_HANDLE;
     if (vertex != VK_NULL_HANDLE && (key.pixel == nullptr || fragment != VK_NULL_HANDLE)) {
-        pipeline = CreatePipeline(s, vertex, key.pixel != nullptr ? fragment : s.stand_in, key);
+        pipeline = CreatePipeline(
+            s, vertex, key.pixel != nullptr ? fragment : key.stand_in ? s.stand_in : VK_NULL_HANDLE, key);
     }
     if (vertex != VK_NULL_HANDLE) {
         Vk::vkDestroyShaderModule(s.g->device, vertex, nullptr);
@@ -1027,9 +1206,218 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, bool z_minus_w_to
 
 u64 Mix(u64 hash, u64 value) { return (hash ^ value) * 0x100000001B3ull; }
 
+// The Vulkan format for a colour target's format word (bits 2..6: layout, bits 8..10: number
+// type, where 6 is sRGB and 7 float). Layouts not listed draw into 16-bit floats.
+VkFormat TargetFormat(u32 info) {
+    const u32 layout = (info >> 2) & 0x1F, number = (info >> 8) & 7;
+    const bool is_float = number == 7;
+    switch (layout) {
+    case 1: return VK_FORMAT_R8_UNORM;
+    case 2: return is_float ? VK_FORMAT_R16_SFLOAT : VK_FORMAT_R16_UNORM;
+    case 3: return VK_FORMAT_R8G8_UNORM;
+    case 4: return VK_FORMAT_R32_SFLOAT;
+    case 5: return is_float ? VK_FORMAT_R16G16_SFLOAT : VK_FORMAT_R16G16_UNORM;
+    case 7: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    case 8:
+    case 9: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+    case 10: return number == 6 ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+    case 11: return VK_FORMAT_R32G32_SFLOAT;
+    case 12: return is_float ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R16G16B16A16_UNORM;
+    case 14: return VK_FORMAT_R32G32B32A32_SFLOAT;
+    default: return VK_FORMAT_R16G16B16A16_SFLOAT;
+    }
+}
+
+Target* NewTarget(State& s, u64 address, u32 width, u32 height, u32 layers, VkFormat format, bool depth) {
+    Target& target = s.targets.emplace_back();
+    target.address = address;
+    target.width = width;
+    target.height = height;
+    target.layers = layers;
+    target.format = format;
+    target.depth = depth;
+    if (!CreateTargetImage(s, &target)) {
+        return nullptr;
+    }
+    s.by_address.emplace(address, &target);
+    return &target;
+}
+
+// The view of a picture that a key of Target::texture_views stands for: bits 0..1 what is read
+// (colour, depth, stencil), four times three bits what x, y, z, w receive, then the first layer
+// and the number of layers asked for.
+VkImageView MakeTextureView(State& s, const Target& target, u64 key) {
+    u32 first = static_cast<u32>(key >> 16) & 0xFFFF, count = static_cast<u32>(key >> 32) & 0xFFFF;
+    if (first >= target.layers) {
+        first = 0;
+    }
+    count = count < target.layers - first ? count : target.layers - first;
+    const u32 aspect = static_cast<u32>(key) & 3;
+    VkImageViewCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    info.image = target.image;
+    info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    info.format = target.format;
+    info.components = VkComponentMapping{static_cast<VkComponentSwizzle>((key >> 2) & 7),
+                                         static_cast<VkComponentSwizzle>((key >> 5) & 7),
+                                         static_cast<VkComponentSwizzle>((key >> 8) & 7),
+                                         static_cast<VkComponentSwizzle>((key >> 11) & 7)};
+    info.subresourceRange = VkImageSubresourceRange{
+        aspect == kAspectColour  ? static_cast<VkImageAspectFlags>(VK_IMAGE_ASPECT_COLOR_BIT)
+        : aspect == kAspectDepth ? static_cast<VkImageAspectFlags>(VK_IMAGE_ASPECT_DEPTH_BIT)
+                                 : static_cast<VkImageAspectFlags>(VK_IMAGE_ASPECT_STENCIL_BIT),
+        0, 1, first, count != 0 ? count : 1};
+    VkImageView view = VK_NULL_HANDLE;
+    Check(s, Vk::vkCreateImageView(s.g->device, &info, nullptr, &view), "vkCreateImageView");
+    return view;
+}
+
+// More layers for a picture: a new image. What was drawn is lost; this happens while the game
+// draws its first frame.
+bool Grow(State& s, Target& target, u32 layers) {
+    Flush(s);
+    target.layers = layers;
+    if (!CreateTargetImage(s, &target)) { // the old image and its views are left behind
+        return false;
+    }
+    for (auto& [key, view] : target.texture_views) {
+        view.view = MakeTextureView(s, target, key);
+        s.textures.ReplaceView(view.slot, view.view, ReadLayout(target), (key & 3) == kAspectStencil);
+    }
+    return !s.broken;
+}
+
+// The picture behind colour target `n` of the registers, for a draw area of the given size.
+Target* ColourTarget(State& s, u32 n, u32 width, u32 height, u32* layer) {
+    const u64 address = static_cast<u64>(s.ctx[0x318 + 15 * n]) << 8;
+    const u32 info = s.ctx[0x31C + 15 * n];
+    const VkFormat format = TargetFormat(info);
+    *layer = s.ctx[0x31B + 15 * n] & 0x7FF;
+    if (*layer >= kMostLayers) {
+        return nullptr;
+    }
+    Target* target = nullptr;
+    const auto range = s.by_address.equal_range(address);
+    for (auto it = range.first; it != range.second; ++it) {
+        Target* t = it->second;
+        if (!t->depth && t->width == width && t->height == height && t->format == format) {
+            target = t;
+        }
+    }
+    if (target == nullptr) {
+        target = NewTarget(s, address, width, height, *layer + 1, format, false);
+        if (target == nullptr) {
+            return nullptr;
+        }
+        target->swap = (info >> 11) & 3;
+        LOG_DEBUG(kLog, "colour picture at %#llx: %ux%u, format word %#x, drawn as Vulkan format %d",
+                  address, width, height, info, static_cast<int>(format));
+    } else if (*layer >= target->layers && !Grow(s, *target, *layer + 1)) {
+        return nullptr;
+    }
+    return target;
+}
+
+Target* DepthTarget(State& s, u32 width, u32 height, u32* layer) {
+    const u64 address = static_cast<u64>(s.ctx[0x014]) << 8;
+    const u64 stencil = (s.ctx[0x011] & 1) != 0 ? static_cast<u64>(s.ctx[0x015]) << 8 : 0;
+    *layer = s.ctx[0x002] & 0x7FF;
+    if (*layer >= kMostLayers) {
+        return nullptr;
+    }
+    Target* target = nullptr;
+    const auto range = s.by_address.equal_range(address);
+    for (auto it = range.first; it != range.second; ++it) {
+        Target* t = it->second;
+        if (t->depth && t->address == address && t->width == width && t->height == height) {
+            target = t;
+        }
+    }
+    if (target == nullptr) {
+        target = NewTarget(s, address, width, height, *layer + 1, kDepthFormat, true);
+        if (target == nullptr) {
+            return nullptr;
+        }
+        LOG_DEBUG(kLog, "depth picture at %#llx: %ux%u (stencil at %#llx)", address, width, height, stencil);
+    } else if (*layer >= target->layers && !Grow(s, *target, *layer + 1)) {
+        return nullptr;
+    }
+    if (stencil != 0 && stencil != address && target->stencil_address != stencil) {
+        target->stencil_address = stencil;
+        s.by_address.emplace(stencil, target);
+    }
+    return target;
+}
+
+// The picture a texture descriptor points at, if the game has drawn one there: the one of that
+// size drawn into last. `aspect` says what of it the texture is.
+Target* FindTarget(State& s, const Textures::Shape& shape, u32* aspect) {
+    Target* best = nullptr;
+    const auto range = s.by_address.equal_range(shape.address);
+    for (auto it = range.first; it != range.second; ++it) {
+        Target* t = it->second;
+        if (t->width == shape.width && t->height == shape.height &&
+            (best == nullptr || t->written > best->written)) {
+            best = t;
+        }
+    }
+    if (best != nullptr) {
+        *aspect = !best->depth ? kAspectColour : shape.address == best->address ? kAspectDepth : kAspectStencil;
+    }
+    return best;
+}
+
+// The slot of the view of `target` a texture descriptor asks for; 0 (the stand-in) when no slot
+// is left.
+u32 TargetSlot(State& s, Target& target, const Textures::Shape& shape, u32 aspect) {
+    // The descriptor counts components as they lie in the game's memory; the picture on the
+    // card holds them in the order the pixel program wrote them.
+    static constexpr VkComponentSwizzle kInMemory[4][4] = {
+        {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_A},
+        {VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_A},
+        {VK_COMPONENT_SWIZZLE_A, VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R},
+        {VK_COMPONENT_SWIZZLE_A, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_B}};
+    const bool four = target.format != VK_FORMAT_R8_UNORM && target.format != VK_FORMAT_R16_UNORM &&
+                      target.format != VK_FORMAT_R16_SFLOAT && target.format != VK_FORMAT_R32_SFLOAT &&
+                      target.format != VK_FORMAT_R8G8_UNORM && target.format != VK_FORMAT_R16G16_UNORM &&
+                      target.format != VK_FORMAT_R16G16_SFLOAT && target.format != VK_FORMAT_R32G32_SFLOAT;
+    u64 key = aspect;
+    for (u32 i = 0; i < 4; ++i) {
+        const u32 select = shape.select[i];
+        const VkComponentSwizzle part =
+            select == 1  ? VK_COMPONENT_SWIZZLE_ONE
+            : select < 4 ? VK_COMPONENT_SWIZZLE_ZERO
+            : aspect != kAspectColour
+                  ? (select == 4 ? VK_COMPONENT_SWIZZLE_R : VK_COMPONENT_SWIZZLE_ZERO)
+                  : kInMemory[four ? target.swap : 0][select - 4];
+        key |= static_cast<u64>(part) << (2 + 3 * i);
+    }
+    const bool stacked = shape.type == 13;
+    key |= static_cast<u64>(stacked ? shape.first_layer & 0xFFFF : 0) << 16;
+    key |= static_cast<u64>(stacked ? shape.layers & 0xFFFF : 1) << 32;
+    const auto found = target.texture_views.find(key);
+    if (found != target.texture_views.end()) {
+        return found->second.slot;
+    }
+    Flush(s); // the descriptor set changes: nothing recorded with it may be waiting
+    TextureView view;
+    view.view = MakeTextureView(s, target, key);
+    view.slot = view.view != VK_NULL_HANDLE
+                    ? s.textures.AddView(view.view, ReadLayout(target), aspect == kAspectStencil)
+                    : 0;
+    target.texture_views[key] = view;
+    return view.slot;
+}
+
+// A picture of the game's that a draw reads as a texture.
+struct TextureUse {
+    Target* target;
+    bool while_drawn; // the draw also draws into it: its copy is read
+};
+
 // The translation of the pixel program the registers name, for the state they hold, with the
-// textures and samplers it uses put on the card. Null when the stand-in has to do.
-const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, Gcn::ShaderConstants* constants) {
+// textures and samplers it uses put on the card. Null when it cannot be had.
+const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope& scope,
+                             Gcn::ShaderConstants* constants, std::vector<TextureUse>* uses) {
     const u64 address = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
                         (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
     if (address == 0) {
@@ -1040,8 +1428,8 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, Gcn::ShaderC
         program.analysed = true;
         program.info = Gcn::AnalyzeProgram(address);
         if (!program.info.ok) {
-            LOG_WARN(kLog, "pixel program at %#llx is not translated: %s; the stand-in draws instead",
-                     address, program.info.error.c_str());
+            LOG_WARN(kLog, "pixel program at %#llx is not translated: %s", address,
+                     program.info.error.c_str());
             ++s.pixel_failed;
         }
     }
@@ -1069,13 +1457,25 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, Gcn::ShaderC
     setup.input_layout = s.ctx[0x1B4] != 0 ? s.ctx[0x1B4] : s.ctx[0x1B3];
     setup.export_formats = s.ctx[0x1C5];
     for (u32 n = 0; n < kMaxTargets; ++n) {
-        if (s.ctx[0x318 + 15 * n] != 0 && ((s.ctx[0x08E] >> (4 * n)) & 0xF) != 0) {
+        if (scope.colours[n] != nullptr) {
             setup.targets |= 1u << n;
         }
     }
     key = Mix(Mix(Mix(key, setup.input_layout), setup.export_formats), setup.targets);
+    struct Found {
+        Target* target;
+        u32 aspect;
+        Textures::Shape shape;
+    };
+    Found found_targets[Gcn::kMaxProgramTextures] = {};
     for (size_t i = 0; i < textures.size(); ++i) {
-        setup.texture_kind[i] = Textures::Kind(textures[i]);
+        Found& f = found_targets[i];
+        f.shape = Textures::ShapeOf(textures[i]);
+        f.target = FindTarget(s, f.shape, &f.aspect);
+        setup.texture_kind[i] = f.target == nullptr            ? Textures::Kind(textures[i])
+                                : f.aspect == kAspectStencil ? Gcn::kTextureUint
+                                : f.shape.type == 13          ? Gcn::kTextureArray
+                                                              : Gcn::kTexture2D;
         key = Mix(key, setup.texture_kind[i]);
     }
     if ((vertex.parameters & needed) != needed) {
@@ -1092,8 +1492,8 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, Gcn::ShaderC
         PixelVariant& variant = found->second;
         variant.ok = translation.ok;
         if (!translation.ok) {
-            LOG_WARN(kLog, "pixel program at %#llx is not translated: %s; the stand-in draws instead",
-                     address, translation.error.c_str());
+            LOG_WARN(kLog, "pixel program at %#llx is not translated: %s", address,
+                     translation.error.c_str());
             ++s.pixel_failed;
         } else {
             variant.spirv = std::move(translation.spirv);
@@ -1114,63 +1514,51 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, Gcn::ShaderC
     }
     std::memcpy(constants->pixel_user_data, user_data, sizeof(constants->pixel_user_data));
     for (size_t i = 0; i < textures.size(); ++i) {
-        if (setup.texture_kind[i] != Gcn::kTextureNone && s.recording && !s.textures.Known(textures[i])) {
-            Flush(s); // a new texture is sent to the card on the queue: recorded draws go first
+        const Found& f = found_targets[i];
+        u32 slot = 0;
+        if (f.target != nullptr) {
+            bool drawn = false;
+            for (u32 n = 0; n < kMaxTargets; ++n) {
+                drawn = drawn || scope.colours[n] == f.target;
+            }
+            Target* source = f.target;
+            if (drawn) {
+                if (f.target->copy == nullptr) {
+                    auto copy = std::make_unique<Target>();
+                    copy->address = f.target->address;
+                    copy->width = f.target->width;
+                    copy->height = f.target->height;
+                    copy->layers = f.target->layers;
+                    copy->format = f.target->format;
+                    copy->swap = f.target->swap;
+                    if (!CreateTargetImage(s, copy.get())) {
+                        return nullptr;
+                    }
+                    f.target->copy = std::move(copy);
+                }
+                source = f.target->copy.get();
+            }
+            slot = TargetSlot(s, *source, f.shape, f.aspect);
+            uses->push_back(TextureUse{f.target, drawn});
+        } else {
+            if (setup.texture_kind[i] != Gcn::kTextureNone && s.recording && !s.textures.Known(textures[i])) {
+                Flush(s); // a new texture is sent to the card on the queue: recorded draws go first
+            }
+            slot = s.textures.Slot(textures[i]);
         }
-        constants->texture_slot[i] = static_cast<u16>(s.textures.Slot(textures[i]));
+        constants->texture_slot[i] = static_cast<u16>(slot);
     }
     for (size_t i = 0; i < samplers.size(); ++i) {
-        constants->sampler_slot[i] = static_cast<u8>(s.textures.SamplerSlot(samplers[i]));
+        const bool compare = program.info.resources.samplers[i].compare != 0;
+        if (s.recording && !s.textures.KnownSampler(samplers[i], compare)) {
+            Flush(s);
+        }
+        constants->sampler_slot[i] = static_cast<u8>(s.textures.SamplerSlot(samplers[i], compare));
     }
     return &found->second;
 }
 
-// The Vulkan format for a colour target's format word (bits 2..6: layout, bits 8..10: number
-// type, where 6 is sRGB and 7 float). Layouts not listed draw into 16-bit floats.
-VkFormat TargetFormat(u32 info) {
-    const u32 layout = (info >> 2) & 0x1F, number = (info >> 8) & 7;
-    const bool is_float = number == 7;
-    switch (layout) {
-    case 1: return VK_FORMAT_R8_UNORM;
-    case 2: return is_float ? VK_FORMAT_R16_SFLOAT : VK_FORMAT_R16_UNORM;
-    case 3: return VK_FORMAT_R8G8_UNORM;
-    case 4: return VK_FORMAT_R32_SFLOAT;
-    case 5: return is_float ? VK_FORMAT_R16G16_SFLOAT : VK_FORMAT_R16G16_UNORM;
-    case 7: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
-    case 8:
-    case 9: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-    case 10: return number == 6 ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
-    case 11: return VK_FORMAT_R32G32_SFLOAT;
-    case 12: return is_float ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R16G16B16A16_UNORM;
-    case 14: return VK_FORMAT_R32G32B32A32_SFLOAT;
-    default: return VK_FORMAT_R16G16B16A16_SFLOAT;
-    }
-}
-
-// The picture behind colour target `n` of the registers, or null when the draw does not write it.
-Target* TargetFor(State& s, u32 n) {
-    const u64 address = static_cast<u64>(s.ctx[0x318 + 15 * n]) << 8;
-    if (address == 0 || ((s.ctx[0x08E] >> (4 * n)) & 0xF) == 0) {
-        return nullptr;
-    }
-    const VkFormat format = TargetFormat(s.ctx[0x31C + 15 * n]);
-    Target& target = s.targets[address ^ (static_cast<u64>(format) << 44)];
-    if (target.image == VK_NULL_HANDLE) {
-        if (!CreateTarget(s, format,
-                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                              VK_IMAGE_USAGE_SAMPLED_BIT,
-                          VK_IMAGE_ASPECT_COLOR_BIT, &target)) {
-            return nullptr;
-        }
-        LOG_INFO(kLog, "colour target at %#llx (slot %u of a scene pass): format word %#x, drawn as "
-                       "Vulkan format %d",
-                 address, n, s.ctx[0x31C + 15 * n], static_cast<int>(format));
-    }
-    return &target;
-}
-
-// The scene's geometry: full-size passes with a depth buffer that write the material targets
-// (three or more colour targets). Same choice as the CPU picture.
+// The material passes: full-size, with a depth picture and three or more colour pictures.
 bool IsScenePass(const State& s) {
     if ((s.ctx[0x00D] & 0xFFFF) != 1920 || (s.ctx[0x00D] >> 16) != 1080 || (s.ctx[0x010] & 3) == 0) {
         return false;
@@ -1184,10 +1572,291 @@ bool IsScenePass(const State& s) {
     return targets >= 3;
 }
 
-void Draw(State& s, u64 index_address, u32 index_count) {
-    if (s.broken || !IsScenePass(s)) {
+// The part of a picture of the given size the game's scissors leave. A pair of registers nothing
+// has written (zero) cuts nothing.
+VkRect2D ScissorOf(const State& s, u32 width, u32 height) {
+    s32 x0 = 0, y0 = 0, x1 = static_cast<s32>(width), y1 = static_cast<s32>(height);
+    const auto cut = [&](u32 top_left, u32 bottom_right) {
+        if (bottom_right == 0) {
+            return;
+        }
+        const s32 left = top_left & 0x7FFF, top = (top_left >> 16) & 0x7FFF;
+        const s32 right = bottom_right & 0x7FFF, bottom = (bottom_right >> 16) & 0x7FFF;
+        x0 = left > x0 ? left : x0;
+        y0 = top > y0 ? top : y0;
+        x1 = right < x1 ? right : x1;
+        y1 = bottom < y1 ? bottom : y1;
+    };
+    cut(s.ctx[0x00C], s.ctx[0x00D]);
+    cut(s.ctx[0x090], s.ctx[0x091]);
+    cut(s.ctx[0x094], s.ctx[0x095]);
+    if (x1 < x0) {
+        x1 = x0;
+    }
+    if (y1 < y0) {
+        y1 = y0;
+    }
+    return VkRect2D{{x0, y0}, {static_cast<u32>(x1 - x0), static_cast<u32>(y1 - y0)}};
+}
+
+VkStencilOp StencilOperation(u32 operation) {
+    switch (operation) {
+    case 1: return VK_STENCIL_OP_ZERO;
+    case 2:
+    case 3:
+    case 4: return VK_STENCIL_OP_REPLACE;
+    case 5: return VK_STENCIL_OP_INCREMENT_AND_CLAMP;
+    case 6: return VK_STENCIL_OP_DECREMENT_AND_CLAMP;
+    case 7: return VK_STENCIL_OP_INVERT;
+    case 8: return VK_STENCIL_OP_INCREMENT_AND_WRAP;
+    case 9: return VK_STENCIL_OP_DECREMENT_AND_WRAP;
+    default: return VK_STENCIL_OP_KEEP; // 0, and the bitwise ones (not provided)
+    }
+}
+
+// The state of a draw that the pipeline leaves open, from the registers.
+void SetDrawState(State& s, const Scope& scope) {
+    const VkCommandBuffer c = s.commands;
+    const u32 control = scope.depth != nullptr ? s.ctx[0x200] : 0;
+    const bool writable = !scope.depth_read_only;
+    Vk::vkCmdSetDepthTestEnable(c, (control >> 1) & 1);
+    Vk::vkCmdSetDepthWriteEnable(c, writable ? (control >> 2) & 1 : 0);
+    Vk::vkCmdSetDepthCompareOp(c, static_cast<VkCompareOp>((control >> 4) & 7)); // same numbering
+    Vk::vkCmdSetStencilTestEnable(c, control & 1);
+    const u32 operations = s.ctx[0x10B];
+    const bool two_sided = ((control >> 7) & 1) != 0;
+    for (u32 face = 0; face < 2; ++face) {
+        const bool back = face == 1 && two_sided;
+        const u32 shift = back ? 12 : 0;
+        const u32 values = s.ctx[back ? 0x10D : 0x10C];
+        const u32 fail = (operations >> shift) & 0xF, pass = (operations >> (shift + 4)) & 0xF;
+        const u32 depth_fail = (operations >> (shift + 8)) & 0xF;
+        const VkStencilFaceFlags which = face == 0 ? VK_STENCIL_FACE_FRONT_BIT : VK_STENCIL_FACE_BACK_BIT;
+        Vk::vkCmdSetStencilOp(c, which, StencilOperation(fail), StencilOperation(pass),
+                              StencilOperation(depth_fail),
+                              static_cast<VkCompareOp>((control >> (back ? 20 : 8)) & 7));
+        Vk::vkCmdSetStencilCompareMask(c, which, (values >> 8) & 0xFF);
+        Vk::vkCmdSetStencilWriteMask(c, which, writable ? (values >> 16) & 0xFF : 0);
+        // The GPU has one value for the test and one for "replace"; Vulkan has one for both.
+        const bool writes_other = fail == 4 || pass == 4 || depth_fail == 4;
+        Vk::vkCmdSetStencilReference(c, which, writes_other ? values >> 24 : values & 0xFF);
+    }
+    const u32 polygon = s.ctx[0x205];
+    Vk::vkCmdSetCullMode(c, polygon & 3); // same bits: front, back
+    Vk::vkCmdSetFrontFace(c, ((polygon >> 2) & 1) != 0 ? VK_FRONT_FACE_CLOCKWISE
+                                                       : VK_FRONT_FACE_COUNTER_CLOCKWISE);
+    Vk::vkCmdSetDepthBiasEnable(c, ((polygon >> 11) & 3) != 0 ? VK_TRUE : VK_FALSE);
+    Vk::vkCmdSetDepthBias(c, F(s.ctx[0x2E1]), F(s.ctx[0x2DF]), F(s.ctx[0x2E0]) / 16.0f);
+    const float constant[4] = {F(s.ctx[0x105]), F(s.ctx[0x106]), F(s.ctx[0x107]), F(s.ctx[0x108])};
+    Vk::vkCmdSetBlendConstants(c, constant);
+    if (s.g->depth_bounds) {
+        const auto unit = [](float value) { return !(value > 0.0f) ? 0.0f : value > 1.0f ? 1.0f : value; };
+        Vk::vkCmdSetDepthBoundsTestEnable(c, (control >> 3) & 1);
+        Vk::vkCmdSetDepthBounds(c, unit(F(s.ctx[0x008])), unit(F(s.ctx[0x009])));
+    }
+}
+
+// Copies a picture into its stand-by copy, which is then read as a texture.
+void CopyForReading(State& s, Target& from, Target& to) {
+    EndScope(s);
+    ClearFresh(s.commands, from);
+    to.fresh = false;
+    MoveTo(s.commands, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    MoveTo(s.commands, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+    VkImageCopy region{};
+    region.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, from.layers};
+    region.dstSubresource = region.srcSubresource;
+    region.extent = VkExtent3D{from.width, from.height, 1};
+    Vk::vkCmdCopyImage(s.commands, from.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to.image,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    MoveTo(s.commands, to, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+void DrawOne(State& s, u64 index_address, u32 index_count);
+
+// A pass is over. Keeps a copy of one of its pictures when a setting asks to see it as it is now
+// (later passes of the frame may draw over it), and writes the trace line.
+void EndPass(State& s) {
+    if (s.pass_number == 0) {
         return;
     }
+    Target* wanted = nullptr;
+    if (Config::Get().gpu_show_pass == s.pass_number) {
+        for (u32 n = kMaxTargets; n-- > 0;) {
+            wanted = s.pass_colours[n] != nullptr ? s.pass_colours[n] : wanted;
+        }
+    } else if (Config::Get().gpu_target < kMaxTargets && s.pass_is_scene) {
+        wanted = s.pass_colours[Config::Get().gpu_target];
+    }
+    if (wanted != nullptr && !s.broken) {
+        if (s.snapshot == nullptr || s.snapshot->format != wanted->format ||
+            s.snapshot->width != wanted->width || s.snapshot->height != wanted->height) {
+            Flush(s);
+            s.snapshot = std::make_unique<Target>();
+            s.snapshot->width = wanted->width;
+            s.snapshot->height = wanted->height;
+            s.snapshot->format = wanted->format;
+            if (!CreateTargetImage(s, s.snapshot.get())) {
+                return;
+            }
+        }
+        if (!s.recording) {
+            BeginRecording(s);
+        }
+        VkImageCopy region{};
+        region.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.dstSubresource = region.srcSubresource;
+        region.extent = VkExtent3D{wanted->width, wanted->height, 1};
+        EndScope(s);
+        ClearFresh(s.commands, *wanted);
+        s.snapshot->fresh = false;
+        MoveTo(s.commands, *wanted, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        MoveTo(s.commands, *s.snapshot, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+        Vk::vkCmdCopyImage(s.commands, wanted->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           s.snapshot->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        s.snapshot_frame = s.frame;
+    }
+    if (s.frame == Config::Get().gpu_trace) {
+        LOG_INFO(kLog, "trace %3u: %s: %u drawn, %u clears, %u draw nothing, %u wait, %u no vertex "
+                       "program, %u no pixel program (last %#llx), %u other",
+                 s.pass_number, s.trace_pass.c_str(), s.trace_counts[0], s.trace_counts[1],
+                 s.trace_counts[2], s.trace_counts[3], s.trace_counts[4], s.trace_counts[5], s.trace_pixel,
+                 s.trace_counts[6]);
+    }
+    std::memset(s.trace_counts, 0, sizeof(s.trace_counts));
+}
+
+// Follows the passes (one log line each in the frame gpu_trace names) and draws.
+void Draw(State& s, u64 index_address, u32 index_count) {
+    u64 signature = Mix(0xCBF29CE484222325ull, s.ctx[0x00D]);
+    for (u32 n = 0; n < kMaxTargets; ++n) {
+        const bool used = s.ctx[0x318 + 15 * n] != 0 && ((s.ctx[0x08E] >> (4 * n)) & 0xF) != 0;
+        signature = Mix(signature, used ? s.ctx[0x318 + 15 * n] : 0);
+    }
+    signature = Mix(signature, (s.ctx[0x010] & 3) != 0 ? s.ctx[0x014] : 0);
+    if (signature != s.pass_signature || s.pass_number == 0) {
+        EndPass(s);
+        s.pass_signature = signature;
+        s.pass_number += 1;
+        s.pass_is_scene = IsScenePass(s);
+        s.pass_colours = {};
+        if (s.frame == Config::Get().gpu_trace) {
+            char text[256];
+            int length = std::snprintf(text, sizeof(text), "%ux%u", s.ctx[0x00D] & 0x7FFF,
+                                       (s.ctx[0x00D] >> 16) & 0x7FFF);
+            for (u32 n = 0; n < kMaxTargets; ++n) {
+                if (s.ctx[0x318 + 15 * n] != 0 && ((s.ctx[0x08E] >> (4 * n)) & 0xF) != 0 && length < 200) {
+                    length += std::snprintf(text + length, sizeof(text) - length, " c%u=%llx", n,
+                                            static_cast<u64>(s.ctx[0x318 + 15 * n]) << 8);
+                }
+            }
+            if ((s.ctx[0x010] & 3) != 0 && length < 220) {
+                std::snprintf(text + length, sizeof(text) - length, " z=%llx",
+                              static_cast<u64>(s.ctx[0x014]) << 8);
+            }
+            s.trace_pass = text;
+        }
+    }
+    const u32 before[7] = {s.frame_draws, s.frame_clears, s.frame_nothing, s.frame_waiting,
+                           s.frame_no_vertex, s.frame_no_pixel, s.frame_other};
+    DrawOne(s, index_address, index_count);
+    const u32 after[7] = {s.frame_draws, s.frame_clears, s.frame_nothing, s.frame_waiting,
+                          s.frame_no_vertex, s.frame_no_pixel, s.frame_other};
+    for (u32 i = 0; i < 7; ++i) {
+        s.trace_counts[i] += after[i] - before[i];
+    }
+    if (after[5] != before[5]) {
+        s.trace_pixel = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+                        (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
+    }
+}
+
+void DrawOne(State& s, u64 index_address, u32 index_count) {
+    if (s.broken) {
+        return;
+    }
+    // What the draw goes into.
+    const u32 render_control = s.ctx[0x000];
+    const u32 colour_mode = (s.ctx[0x202] >> 4) & 7;
+    const u32 width = s.ctx[0x00D] & 0x7FFF, height = (s.ctx[0x00D] >> 16) & 0x7FFF;
+    if (width == 0 || height == 0 || width > kLargestSide || height > kLargestSide || colour_mode > 1) {
+        ++s.frame_other; // no draw area, or a colour operation that is not drawing (resolve, ...)
+        return;
+    }
+    Scope scope;
+    PipelineKey key;
+    bool any_colour = false;
+    for (u32 n = 0; n < kMaxTargets && colour_mode == 1; ++n) {
+        if (s.ctx[0x318 + 15 * n] == 0 || ((s.ctx[0x08E] >> (4 * n)) & 0xF) == 0 ||
+            ((s.ctx[0x31C + 15 * n] >> 2) & 0x1F) == 0) { // no address, nothing written, or no format
+            continue;
+        }
+        scope.colours[n] = ColourTarget(s, n, width, height, &scope.layers[n]);
+        if (scope.colours[n] == nullptr) {
+            ++s.frame_other;
+            return;
+        }
+        key.formats[n] = scope.colours[n]->format;
+        any_colour = true;
+    }
+    if ((s.ctx[0x010] & 3) != 0 && s.ctx[0x014] != 0) {
+        scope.depth = DepthTarget(s, width, height, &scope.depth_layer);
+        if (scope.depth == nullptr) {
+            ++s.frame_other;
+            return;
+        }
+    }
+    const u32 depth_control = scope.depth != nullptr ? s.ctx[0x200] : 0;
+    if (scope.depth != nullptr && (render_control & 3) != 0) {
+        // The draw is the game's way of clearing the depth picture (and the stencil values).
+        if (!s.recording) {
+            BeginRecording(s);
+        }
+        if (scope.depth->fresh) {
+            EndScope(s);
+            ClearFresh(s.commands, *scope.depth);
+        }
+        Scope only_depth;
+        only_depth.depth = scope.depth;
+        only_depth.depth_layer = scope.depth_layer;
+        if (!s.in_scope || !(only_depth == s.scope)) {
+            BeginScope(s, only_depth);
+        }
+        VkClearAttachment clear{};
+        clear.aspectMask = ((render_control & 1) != 0 ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) |
+                           ((render_control & 2) != 0 ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+        clear.clearValue.depthStencil = VkClearDepthStencilValue{F(s.ctx[0x00B]), s.ctx[0x00A] & 0xFF};
+        const VkClearRect area{ScissorOf(s, scope.depth->width, scope.depth->height), 0, 1};
+        if (area.rect.extent.width != 0 && area.rect.extent.height != 0) {
+            Vk::vkCmdClearAttachments(s.commands, 1, &clear, 1, &area);
+        }
+        scope.depth->written = ++s.draw_counter;
+        ++s.recorded_draws;
+        ++s.frame_clears;
+        return;
+    }
+    // A draw that writes neither colour nor depth nor stencil only prepares the depth picture
+    // for reading on the PS4's GPU.
+    if (!any_colour && (scope.depth == nullptr || ((depth_control & 1) == 0 && (depth_control & 6) != 6))) {
+        ++s.frame_nothing;
+        return;
+    }
+    switch (s.uconfig[0x242]) {
+    case 4: key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; break;
+    case 5: key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN; break;
+    case 6: key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; break;
+    case 0x13: // quads: one quad without an index buffer is a fan
+        if (index_count != 4 || index_address != 0) {
+            ++s.frame_other;
+            return;
+        }
+        key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+        break;
+    default:
+        ++s.frame_other;
+        return;
+    }
+
     DrawCall draw;
     draw.program = (static_cast<u64>(s.sh[Pm4::kShPgmLoVs]) << 8) |
                    (static_cast<u64>(s.sh[Pm4::kShPgmLoVs + 1] & 0xFF) << 40);
@@ -1199,19 +1868,18 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     const float x_scale = F(s.ctx[0x10F]), x_offset = F(s.ctx[0x110]);
     const float y_scale = F(s.ctx[0x111]), y_offset = F(s.ctx[0x112]);
     const float z_scale = F(s.ctx[0x113]), z_offset = F(s.ctx[0x114]);
-    // Draws of one or two triangles in these passes are screen-covering helpers, not scenery.
-    if (s.uconfig[0x242] != 4 || index_count <= 6 || draw.program == 0 || !(x_scale > 0.0f) ||
-        y_scale == 0.0f || !EnsureMemory(s)) {
-        ++s.frame_skipped;
+    if (index_count == 0 || draw.program == 0 || !(x_scale > 0.0f) || y_scale == 0.0f || !EnsureMemory(s)) {
+        ++s.frame_other;
         return;
     }
     if (index_address != 0 &&
         (index_address < s.memory_base ||
          index_address + static_cast<u64>(index_count) * draw.index_bytes > s.memory_base + s.memory_size)) {
-        ++s.frame_skipped;
+        ++s.frame_other;
         return;
     }
-    const bool z_minus_w_to_w = ((s.ctx[0x204] >> 19) & 1) == 0;
+    const u32 clip_control = s.ctx[0x204];
+    const bool z_minus_w_to_w = ((clip_control >> 19) & 1) == 0;
     if (z_minus_w_to_w && !s.g->depth_clip_control && !s.clip_warned) {
         s.clip_warned = true;
         LOG_WARN(kLog, "the game's clip space has z from -w to w and this card cannot be asked for "
@@ -1219,39 +1887,44 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     }
     const VertexVariant* vertex = VertexFor(s, draw, z_minus_w_to_w);
     if (vertex == nullptr || s.broken) {
-        ++s.frame_skipped;
+        ++s.frame_no_vertex;
         return;
     }
     Gcn::ShaderConstants constants{};
     std::memcpy(constants.vertex_user_data, draw.user_data, sizeof(constants.vertex_user_data));
     constants.memory_base = static_cast<u32>(s.memory_base);
     constants.memory_last_word = static_cast<u32>(s.memory_size / 4 - 1);
-    const PixelVariant* pixel = Config::Get().gpu_stand_in ? nullptr : PixelFor(s, *vertex, &constants);
+    std::vector<TextureUse> uses;
+    const bool stand_in = Config::Get().gpu_stand_in && IsScenePass(s);
+    const PixelVariant* pixel = stand_in ? nullptr : PixelFor(s, *vertex, scope, &constants, &uses);
     if (s.broken) {
+        return;
+    }
+    if (pixel == nullptr && any_colour && !stand_in) {
+        ++s.frame_no_pixel; // without its pixel program a draw has no colours to write
         return;
     }
 
-    // The pictures the draw writes, and the pipeline that goes with them.
-    std::array<Target*, kMaxTargets> targets{};
-    PipelineKey key;
     key.vertex = vertex;
     key.pixel = pixel;
+    key.stand_in = stand_in;
+    key.depth = scope.depth != nullptr;
+    key.depth_clamp = s.g->depth_clamp && ((clip_control >> 26) & 3) != 0;
     key.z_minus_w_to_w = z_minus_w_to_w;
     bool first = true;
     for (u32 n = 0; n < kMaxTargets; ++n) {
-        targets[n] = TargetFor(s, n);
-        if (targets[n] == nullptr) {
+        if (scope.colours[n] == nullptr) {
             continue;
         }
-        key.formats[n] = targets[n]->format;
+        const u32 mask = (s.ctx[0x08E] >> (4 * n)) & 0xF;
         // The stand-in writes one colour: it goes to the first target, the others stay as they are.
-        if (pixel != nullptr ? (pixel->targets & (1u << n)) != 0 : first) {
-            key.write_mask |= (pixel != nullptr ? (s.ctx[0x08E] >> (4 * n)) & 0xF : 0xFu) << (4 * n);
+        if (stand_in ? first : (pixel->targets & (1u << n)) != 0) {
+            key.write_mask |= (stand_in ? 0xFu : mask) << (4 * n);
+        }
+        if (!stand_in && ((s.ctx[0x1E0 + n] >> 30) & 1) != 0) {
+            key.blend[n] = s.ctx[0x1E0 + n] & 0x7FFFFFFF;
         }
         first = false;
-    }
-    if (s.broken) {
-        return;
     }
     auto found = s.pipelines.find(key);
     if (found == s.pipelines.end()) {
@@ -1262,7 +1935,7 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     const u8 state = found->second.state.load(std::memory_order_acquire);
     if (state != Pipeline::kReady) {
         s.frame_waiting += state == Pipeline::kWaiting ? 1 : 0;
-        ++s.frame_skipped;
+        s.frame_other += state == Pipeline::kWaiting ? 0 : 1;
         return;
     }
     const VkPipeline pipeline = found->second.pipeline.load(std::memory_order_relaxed);
@@ -1270,26 +1943,61 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     if (!s.recording) {
         BeginRecording(s);
     }
-    if (!s.in_scope || targets != s.scope_targets) {
-        BeginScope(s, targets);
+    // A change of the pictures drawn into starts a new pass.
+    Scope targets_only = scope;
+    targets_only.depth_read_only = false;
+    if (!(targets_only == s.pass_targets)) {
+        s.pass_targets = targets_only;
+        ++s.pass;
     }
-    const u32 wanted = Config::Get().gpu_target;
-    if (wanted < kMaxTargets && targets[wanted] != nullptr) {
-        s.shown = targets[wanted];
+    // The pictures the draw reads as textures have to be in the layout for reading; one that is
+    // also drawn into is read from a copy made when the pass starts using it that way.
+    for (const TextureUse& use : uses) {
+        Target& target = *use.target;
+        if (use.while_drawn) {
+            if (target.copied_in_pass != s.pass) {
+                CopyForReading(s, target, *target.copy);
+                target.copied_in_pass = s.pass;
+            }
+        } else if (use.target == scope.depth) {
+            scope.depth_read_only = true;
+        } else if (target.fresh || target.layout != ReadLayout(target)) {
+            EndScope(s);
+            ClearFresh(s.commands, target);
+            MoveTo(s.commands, target, ReadLayout(target));
+        }
     }
-    // Which way "nearer" goes is taken from the draws that say it (less or greater). Draws that
-    // test for equality rely on a depth pass this view does not draw: they get the direction of
-    // the draws before them, with "or equal".
-    const u32 z_function = (s.ctx[0x200] >> 4) & 7;
-    if (z_function == 4 || z_function == 6) {
-        s.nearer_is_greater = true;
-    } else if (z_function == 1 || z_function == 3) {
-        s.nearer_is_greater = false;
+    for (u32 n = 0; n <= kMaxTargets; ++n) {
+        Target* target = n < kMaxTargets ? scope.colours[n] : scope.depth;
+        if (target != nullptr && target->fresh) {
+            EndScope(s);
+            ClearFresh(s.commands, *target);
+        }
     }
-    Vk::vkCmdSetDepthCompareOp(s.commands, s.nearer_is_greater ? VK_COMPARE_OP_GREATER_OR_EQUAL
-                                                               : VK_COMPARE_OP_LESS_OR_EQUAL);
+    if (!s.in_scope || !(scope == s.scope)) {
+        BeginScope(s, scope);
+    }
+    s.pass_colours = scope.colours;
+    for (u32 n = 0; n < kMaxTargets; ++n) {
+        if (scope.colours[n] != nullptr) {
+            scope.colours[n]->written = s.draw_counter + 1;
+            scope.colours[n]->written_in_frame = s.frame;
+            if (scope.colours[n]->address == Config::Get().gpu_show) {
+                s.shown = scope.colours[n];
+            }
+        }
+    }
+    if (scope.colours[0] != nullptr) {
+        s.last_colour = scope.colours[0];
+    }
+    if (scope.depth != nullptr && !scope.depth_read_only) {
+        scope.depth->written = s.draw_counter + 1;
+    }
+    ++s.draw_counter;
+
+    SetDrawState(s, scope);
     // The game's viewport maps clip space to pixels as scale * coordinate + offset.
-    const auto unit = [](float value) { return value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value; };
+    const auto unit = [](float value) { return !(value > 0.0f) ? 0.0f : value > 1.0f ? 1.0f : value; };
     VkViewport viewport{};
     viewport.x = x_offset - x_scale;
     viewport.y = y_offset - y_scale;
@@ -1298,6 +2006,8 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     viewport.minDepth = unit(z_minus_w_to_w ? z_offset - z_scale : z_offset);
     viewport.maxDepth = unit(z_offset + z_scale);
     Vk::vkCmdSetViewport(s.commands, 0, 1, &viewport);
+    const VkRect2D scissor = ScissorOf(s, width, height);
+    Vk::vkCmdSetScissor(s.commands, 0, 1, &scissor);
     Vk::vkCmdPushConstants(s.commands, s.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(constants), &constants);
     Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -1311,10 +2021,16 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     }
     ++s.recorded_draws;
     ++s.frame_draws;
-    s.frame_stand_in += pixel == nullptr ? 1 : 0;
+    s.frame_stand_in += stand_in ? 1 : 0;
+    s.recorded.push_back({draw.program,
+                          (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+                              (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40),
+                          scope.colours[0] != nullptr ? scope.colours[0]->address
+                          : scope.depth != nullptr    ? scope.depth->address
+                                                      : 0});
 }
 
-void SavePicture(State& s) {
+void SavePicture(State& s, const wchar_t* suffix = L"") {
     std::vector<u32> pixels(static_cast<size_t>(kWidth) * kHeight);
     for (size_t i = 0; i < pixels.size(); ++i) {
         const u8* p = s.readback_data + 4 * i;
@@ -1324,18 +2040,18 @@ void SavePicture(State& s) {
     std::error_code ignored;
     std::filesystem::create_directories(folder, ignored);
     wchar_t name[64];
-    std::swprintf(name, std::size(name), L"\\gpu-%llu.png", s.frame);
+    std::swprintf(name, std::size(name), L"\\gpu-%llu%ls.png", s.frame, suffix);
     if (Png::Write(folder + name, pixels.data(), kWidth, kHeight)) {
-        LOG_INFO(kLog, "frame %llu saved as local\\captures\\gpu-%llu.png", s.frame, s.frame);
+        LOG_INFO(kLog, "frame %llu saved as local\\captures\\gpu-%llu%ls.png", s.frame, s.frame, suffix);
     } else {
         LOG_WARN(kLog, "the picture could not be saved");
     }
 }
 
-void Blit(VkCommandBuffer commands, VkImage from, VkImage to, VkExtent2D to_size) {
+void Blit(VkCommandBuffer commands, VkImage from, VkExtent2D from_size, VkImage to, VkExtent2D to_size) {
     VkImageBlit blit{};
     blit.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    blit.srcOffsets[1] = VkOffset3D{static_cast<s32>(kWidth), static_cast<s32>(kHeight), 1};
+    blit.srcOffsets[1] = VkOffset3D{static_cast<s32>(from_size.width), static_cast<s32>(from_size.height), 1};
     blit.dstSubresource = blit.srcSubresource;
     blit.dstOffsets[1] = VkOffset3D{static_cast<s32>(to_size.width), static_cast<s32>(to_size.height), 1};
     Vk::vkCmdBlitImage(commands, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to,
@@ -1364,8 +2080,11 @@ void Present(State& s) {
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Vk::vkResetCommandBuffer(s.side, 0);
     Vk::vkBeginCommandBuffer(s.side, &begin);
-    Target* picture = s.shown;
-    if (picture == nullptr) { // no scene draws in this frame: a dark picture
+    // The picture a setting asks for, else the one the frame drew last: the game's final picture.
+    Target* picture = s.snapshot_frame == s.frame ? s.snapshot.get()
+                      : s.shown != nullptr        ? s.shown
+                                                  : s.last_colour;
+    if (picture == nullptr || picture->depth) { // nothing drawn in this frame: a dark picture
         picture = &s.blank;
         MoveTo(s.side, s.blank, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
         const VkClearColorValue dark{{0.10f, 0.11f, 0.14f, 1.0f}};
@@ -1373,18 +2092,20 @@ void Present(State& s) {
         Vk::vkCmdClearColorImage(s.side, s.blank.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dark, 1,
                                  &whole);
     }
+    ClearFresh(s.side, *picture);
     MoveTo(s.side, *picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    const VkExtent2D size{picture->width, picture->height};
     if (show) {
         ImageBarrier(s.side, window.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        Blit(s.side, picture->image, window.image, window.extent);
+        Blit(s.side, picture->image, size, window.image, window.extent);
         ImageBarrier(s.side, window.image, VK_IMAGE_ASPECT_COLOR_BIT,
                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
     if (save && s.readback != VK_NULL_HANDLE) {
-        // Through an 8-bit picture, whatever the format of the one shown.
+        // Through an 8-bit picture, whatever the format and size of the one shown.
         MoveTo(s.side, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
-        Blit(s.side, picture->image, s.capture_picture.image, VkExtent2D{kWidth, kHeight});
+        Blit(s.side, picture->image, size, s.capture_picture.image, VkExtent2D{kWidth, kHeight});
         MoveTo(s.side, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         VkBufferImageCopy region{};
         region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -1402,6 +2123,35 @@ void Present(State& s) {
     if (save && s.readback != VK_NULL_HANDLE) {
         SavePicture(s);
     }
+    if (save && s.readback != VK_NULL_HANDLE && Config::Get().gpu_save_all) {
+        // Every colour picture of some size this frame drew into, as it is at the frame's end.
+        for (Target& target : s.targets) {
+            if (target.depth || target.width < 240 || target.written_in_frame != s.frame) {
+                continue;
+            }
+            Vk::vkResetCommandBuffer(s.side, 0);
+            Vk::vkBeginCommandBuffer(s.side, &begin);
+            ClearFresh(s.side, target);
+            MoveTo(s.side, target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            MoveTo(s.side, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+            Blit(s.side, target.image, VkExtent2D{target.width, target.height}, s.capture_picture.image,
+                 VkExtent2D{kWidth, kHeight});
+            MoveTo(s.side, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            VkBufferImageCopy region{};
+            region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = VkExtent3D{kWidth, kHeight, 1};
+            Vk::vkCmdCopyImageToBuffer(s.side, s.capture_picture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                       s.readback, 1, &region);
+            Vk::vkEndCommandBuffer(s.side);
+            if (!SubmitAndWait(s, s.side, nullptr)) {
+                return;
+            }
+            wchar_t suffix[64];
+            std::swprintf(suffix, std::size(suffix), L"-%llx-%ux%u-f%d", target.address, target.width,
+                          target.height, static_cast<int>(target.format));
+            SavePicture(s, suffix);
+        }
+    }
 }
 
 void LogReport() {
@@ -1410,11 +2160,12 @@ void LogReport() {
         return;
     }
     LOG_INFO(kLog, "GPU view: %llu frames, %llu draws by the card (%.0f a frame); translated: %u "
-                   "vertex and %u pixel programs (not: %u and %u); %u pipelines made, %u refused",
+                   "vertex and %u pixel programs (not: %u and %u); %u pipelines made, %u refused; "
+                   "%zu pictures drawn into",
              s.total_frames, s.total_draws,
              s.total_frames != 0 ? static_cast<double>(s.total_draws) / s.total_frames : 0.0,
              s.vertex_translated, s.pixel_translated, s.vertex_failed, s.pixel_failed, s.made.load(),
-             s.refused.load());
+             s.refused.load(), s.targets.size());
     LOG_INFO(kLog, "making the programs took %.0f ms of translation and %.0f ms of the graphics "
                    "driver's time, spread over %u helper threads",
              s.translate_ms, static_cast<double>(s.driver_microseconds.load()) / 1000.0, s.helpers);
@@ -1500,28 +2251,35 @@ void OnFlip() {
     if (s.broken) {
         return;
     }
+    EndPass(s);
+    s.pass_number = 0;
     Present(s);
     s.total_draws += s.frame_draws;
     s.total_frames += 1;
     const ULONGLONG now = GetTickCount64();
+    const u32 left_out = s.frame_waiting + s.frame_no_vertex + s.frame_no_pixel + s.frame_other;
     if (now - s.last_log >= 10000) {
         s.last_log = now;
-        LOG_INFO(kLog, "frame %llu: %u scene draws by the card (%u with the stand-in pixel program), "
-                       "%u left out (%u of them waiting for a pipeline)",
-                 s.frame, s.frame_draws, s.frame_stand_in, s.frame_skipped, s.frame_waiting);
+        LOG_INFO(kLog, "frame %llu: %u draws and %u clears by the card, %u that draw nothing; left "
+                       "out: %u waiting for a pipeline, %u without vertex program, %u without pixel "
+                       "program, %u other",
+                 s.frame, s.frame_draws, s.frame_clears, s.frame_nothing, s.frame_waiting,
+                 s.frame_no_vertex, s.frame_no_pixel, s.frame_other);
     }
     if (s.first_scene_frame == 0 && s.frame_draws + s.frame_waiting != 0) {
         s.first_scene_frame = s.frame;
     }
     if (s.first_complete_frame == 0 && s.frame_draws != 0 && s.frame_waiting == 0) {
         s.first_complete_frame = s.frame;
-        LOG_INFO(kLog, "frame %llu is the first with every pipeline ready (%u draws); the first "
-                       "scene draw came in frame %llu",
-                 s.frame, s.frame_draws, s.first_scene_frame);
+        LOG_INFO(kLog, "frame %llu is the first with every pipeline ready (%u draws, %u left out); "
+                       "the first draw came in frame %llu",
+                 s.frame, s.frame_draws, left_out, s.first_scene_frame);
     }
     s.frame += 1;
     s.shown = nullptr;
-    s.frame_draws = s.frame_skipped = s.frame_waiting = s.frame_stand_in = 0;
+    s.last_colour = nullptr;
+    s.frame_draws = s.frame_clears = s.frame_waiting = s.frame_no_vertex = s.frame_no_pixel = 0;
+    s.frame_nothing = s.frame_other = s.frame_stand_in = 0;
 }
 
 } // namespace Gpu::Renderer

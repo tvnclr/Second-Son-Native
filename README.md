@@ -10,7 +10,7 @@ O código original do jogo roda direto no processador do PC. Este projeto fornec
 
 ## Estado atual (14/11/2026)
 
-**Marcos 1 e 2 concluídos: o jogo roda inteiro por dentro, quadro após quadro, a 60 por segundo. Marco 3 em andamento: a placa de vídeo já desenha a cena com as texturas e os shaders do próprio jogo, ainda sem luz. Não há som.**
+**Marcos 1 e 2 concluídos: o jogo roda inteiro por dentro, quadro após quadro, a 60 por segundo. Marco 3 em andamento: a placa de vídeo já repete todas as etapas do quadro com os shaders e as texturas do próprio jogo, mas a imagem final ainda sai preta, porque faltam os shaders de computação. Não há som.**
 
 Num teste de 60 segundos o jogo:
 
@@ -25,9 +25,11 @@ Quem recebe esses quadros é uma placa de vídeo "de mentira": ela executa só o
 
 Das 417 funções do sistema que o jogo pede, 316 existem; as outras respondem zero e ficam registradas no log (`python tools\coverage.py` lista as que faltam).
 
-O trabalho está no marco 3 de 6. Com `--gpu_view=1`, a placa de vídeo desenha a cada quadro a etapa principal da cena (cerca de 240 desenhos, 1920x1080, 60 quadros por segundo) com os shaders de vértice e de pixel do próprio jogo, traduzidos pro formato do Vulkan, e com as texturas do jogo. A placa lê a memória do jogo direto, sem cópia; as texturas são lidas da memória do jogo e reorganizadas. O que aparece é a cor do material de cada superfície: ainda não há luz, sombra nem céu, que vêm das outras etapas do quadro.
+O trabalho está no marco 3 de 6. Com `--gpu_view=1`, a placa de vídeo repete a cada quadro todos os desenhos que o jogo manda (cerca de 1.960 na cena de abertura, em 119 etapas): pré-passe de profundidade, cores do material, decalques, oclusão, sombras, luz, água, neblina, brilho e interface. Usa os shaders de vértice e de pixel do próprio jogo, traduzidos pro formato do Vulkan, as texturas do jogo, e imagens próprias no lugar dos alvos de desenho do jogo. A placa lê a memória do jogo direto, sem cópia.
 
-A tradução é conferida de três jeitos: os shaders de vértice contra um interpretador que roda os mesmos shaders no processador (`--translator_check=1`, 120 de 120 batem), todos os shaders no verificador oficial (`spirv-val`), e a execução com a camada de validação do Vulkan. Na primeira execução a cena aparece aos poucos durante alguns segundos, enquanto o driver da placa prepara os shaders em segundo plano; o jogo não espera.
+O que já sai certo nas etapas intermediárias: a geometria, a profundidade, as cores do material, os mapas de sombra e o céu. O que falta pra imagem final: os shaders de computação. São eles que gravam as listas de luzes, a exposição e o mapa do céu; sem eles a etapa de luz não ilumina nada e a imagem final sai preta. Com o quadro inteiro a velocidade está em cerca de 20 quadros por segundo; ainda não foi otimizado.
+
+A tradução é conferida de três jeitos: os shaders de vértice contra um interpretador que roda os mesmos shaders no processador (`--translator_check=1`, 392 de 392 batem), todos os shaders no verificador oficial (`spirv-val`, 800 módulos), e a execução com a camada de validação do Vulkan. Na primeira execução as etapas aparecem aos poucos, enquanto o driver da placa prepara os shaders em segundo plano; o jogo não espera.
 
 ## Pastas
 
@@ -77,16 +79,17 @@ Opções úteis:
 - `--window=1` abre uma janela. Por enquanto ela mostra uma tela de teste: uma cor que gira no ritmo dos quadros do jogo.
 - `--display=2` escolhe a segunda tela a partir da esquerda (0 = a principal).
 - `--frame_census=1200` grava o raio-x do quadro 1.200 em `local\captures\`.
-- `--gpu_view=1` desenha a cena na placa de vídeo, a cada quadro (precisa de `--window=1`); `--gpu_save=600` grava o quadro 600 em `local\captures\`.
-- `--gpu_target=1` mostra outro alvo de desenho da cena (0 = cor do material, o padrão); `--gpu_stand_in=1` troca os shaders de pixel do jogo por um cinza que mostra o relevo.
+- `--gpu_view=1` desenha o quadro do jogo na placa de vídeo (precisa de `--window=1`); a janela mostra a última imagem que o quadro desenhou. `--gpu_save=600` grava o quadro 600 em `local\captures\`; com `--gpu_save_all=1` grava também todas as imagens intermediárias.
+- Pra olhar dentro do quadro: `--gpu_trace=600` lista no log as etapas do quadro 600; `--gpu_show_pass=52` mostra a imagem da etapa 52 como ela ficou; `--gpu_target=0` mostra um alvo das etapas de material (0 = cor); `--gpu_show=10fcdf0000` mostra o alvo desenhado nesse endereço.
+- `--gpu_stand_in=1` troca os shaders de pixel das etapas de material por um cinza que mostra o relevo.
 - `--translator_check=1` compara cada shader traduzido com o interpretador; `--shader_dump=1` grava os shaders traduzidos em `local\captures\spirv\`.
 - `--vk_validation=1` liga a camada de validação do Vulkan; precisa do kit do Vulkan instalado e de `vulkan_sdk_dir` no `ssn.cfg`.
 - `--geometry_view=300` desenha a geometria da cena no processador a cada 300 quadros (precisa de `--window=1`); `--geometry_save=3` grava as três primeiras em `local\captures\`.
 
 ## Próximo passo
 
-1. Mapas de cubo e os outros tipos de textura que faltam.
-2. As outras etapas do quadro (profundidade, sombras, luz, pós-processamento), com os alvos de desenho de uma etapa servindo de textura pra seguinte: a imagem final do jogo.
-3. Shaders de computação.
+1. Shaders de computação: gravam em texturas e na memória do jogo. Com eles a etapa de luz passa a iluminar e a imagem final deixa de ser preta.
+2. Conferir a imagem final contra o build antigo, etapa por etapa.
+3. Velocidade: voltar aos 60 quadros por segundo com o quadro inteiro.
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).

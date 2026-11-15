@@ -878,6 +878,8 @@ RunReport Run(Machine& m) {
             case Sopp::kSNop:
             case Sopp::kSWaitcnt:
             case Sopp::kSBarrier: break;
+            case 13: case 14: case 15: case 16: case 17: case 19: case 20: case 21: case 22:
+                break; // talk to the GPU's scheduler and debugger only (see gcn_spirv.cpp)
             case Sopp::kSEndpgm:
                 report.status = m.have_position ? RunStatus::Ok : RunStatus::NoPosition;
                 return report;

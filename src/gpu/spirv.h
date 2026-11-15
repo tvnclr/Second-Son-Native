@@ -72,6 +72,7 @@ public:
 
     // One instruction with a result of `type`, and one without a result.
     Id Op(spv::Op op, Id type, std::initializer_list<u32> operands);
+    Id Op(spv::Op op, Id type, const std::vector<u32>& operands);
     void Do(spv::Op op, std::initializer_list<u32> operands);
     void Do(spv::Op op, const std::vector<u32>& operands);
     Id Ext(GLSLstd450 instruction, Id type, std::initializer_list<u32> operands);

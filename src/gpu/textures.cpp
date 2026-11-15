@@ -17,8 +17,13 @@
 //     word 3: bits 0..11 what x, y, z, w receive (three bits each: 0 = zero, 1 = one, 4..7 = the
 //             texture's first..fourth component), bits 12..15 first level shown, bits 16..19 last
 //             level, bits 20..24 arrangement ("tile mode"), bit 25 sizes padded to powers of
-//             two, bits 28..31 type (8 = one-dimensional, 9 = two-dimensional)
+//             two, bits 28..31 type (8 = one-dimensional, 9 = two-dimensional, 11 = cube,
+//             13 = layers of two-dimensional pictures)
 //     word 4: bits 0..12 depth - 1, bits 13..26 row length - 1 (pixels of level 0's rows in memory)
+//     word 5: bits 0..12 first layer shown, bits 13..25 last layer
+// * Layers. A cube map has six (+x, -x, +y, -y, +z, -z). In memory each level holds all its
+//   layers one after the other; a cube whose sizes are padded to powers of two stores eight
+//   layers in every level but the first (the layer count is padded too).
 // * Data formats: 1 = 8 bits, 2 = 16, 3 = 8+8, 4 = 32, 5 = 16+16, 7 = 11+11+10 floats,
 //   9 = 2+10+10+10, 10 = 8x4, 11 = 32+32, 12 = 16x4, 14 = 32x4, 35..41 = BC1..BC7 (4x4 pixel
 //   blocks of 8 bytes for BC1 and BC4, 16 bytes for the others).
@@ -45,6 +50,8 @@ namespace {
 constexpr const char* kLog = "gpu.texture";
 constexpr u32 kTypeOneDimensional = 8;
 constexpr u32 kTypeTwoDimensional = 9;
+constexpr u32 kTypeCube = 11;
+constexpr u32 kTypeLayers = 13;
 constexpr u32 kArrangeRows = 8;
 constexpr u32 kArrangeTiles = 13;
 constexpr u64 kLargestTexture = 256ull << 20;
@@ -57,6 +64,8 @@ struct Description {
     u32 arrangement = 0, type = 0;
     bool padded = false;
     u32 select[4] = {};
+    u32 first_layer = 0, layers = 1; // shown
+    u32 stored_layers = 1;
 };
 
 Description Describe(const Gcn::TextureWords& t) {
@@ -75,6 +84,14 @@ Description Describe(const Gcn::TextureWords& t) {
     d.padded = ((t.w[3] >> 25) & 1) != 0;
     d.type = (t.w[3] >> 28) & 0xF;
     d.row_length = ((t.w[4] >> 13) & 0x3FFF) + 1;
+    if (d.type == kTypeCube) {
+        d.layers = d.stored_layers = 6;
+    } else if (d.type == kTypeLayers) {
+        const u32 first = t.w[5] & 0x1FFF, last = (t.w[5] >> 13) & 0x1FFF;
+        d.first_layer = first;
+        d.layers = last >= first ? last - first + 1 : 1;
+        d.stored_layers = (t.w[4] & 0x1FFF) + 1 > last + 1 ? (t.w[4] & 0x1FFF) + 1 : last + 1;
+    }
     return d;
 }
 
@@ -117,7 +134,7 @@ struct Level {
     u32 width = 0, height = 0;  // pixels
     u32 columns = 0, rows = 0;  // elements that matter
     u32 stored_columns = 0;     // elements in a stored row
-    u64 offset = 0, size = 0;   // bytes, from the texture's address
+    u64 offset = 0, size = 0;   // bytes, from the texture's address; the size is one layer's
 };
 
 std::vector<Level> LevelsOf(const Description& d, const Layout& layout) {
@@ -160,7 +177,9 @@ std::vector<Level> LevelsOf(const Description& d, const Layout& layout) {
         level.stored_columns = stored_width;
         level.offset = offset;
         level.size = static_cast<u64>(stored_width) * stored_height * layout.element_bytes;
-        offset += level.size;
+        const u32 stored_layers =
+            d.type == kTypeCube && d.padded && n != 0 ? std::bit_ceil(d.stored_layers) : d.stored_layers;
+        offset += level.size * stored_layers;
     }
     return levels;
 }
@@ -180,8 +199,8 @@ u64 TileIndex(u32 x, u32 y, u32 stored_columns) {
 }
 
 // Copies a level into plain row order.
-void Straighten(const Description& d, const Layout& layout, const Level& level, u8* out) {
-    const u8* in = reinterpret_cast<const u8*>(d.address + level.offset);
+void Straighten(const Description& d, const Layout& layout, const Level& level, u32 layer, u8* out) {
+    const u8* in = reinterpret_cast<const u8*>(d.address + level.offset + level.size * layer);
     const u32 size = layout.element_bytes;
     if (d.arrangement != kArrangeTiles) {
         for (u32 y = 0; y < level.rows; ++y) {
@@ -221,14 +240,15 @@ u32 MemoryType(const Host::Presenter::Graphics& g, u32 allowed, VkMemoryProperty
 
 struct LevelPixels {
     u32 width, height;
-    std::vector<u8> bytes;
+    std::vector<u8> bytes; // the layers one after the other
 };
 
 // A texture on the card from pixels in plain row order. Records into `commands`; the staging
 // buffer it returns has to live until those commands have run.
 bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, VkFormat format,
-                 const std::vector<LevelPixels>& levels, u32 first_level, VkComponentMapping mapping,
-                 VkImageView* view, VkBuffer* staging, VkDeviceMemory* staging_memory) {
+                 const std::vector<LevelPixels>& levels, u32 layers, u32 first_level, u32 first_layer,
+                 u32 shown_layers, VkComponentMapping mapping, VkImageView* view, VkBuffer* staging,
+                 VkDeviceMemory* staging_memory) {
     u64 total = 0;
     for (const LevelPixels& level : levels) {
         total += (level.bytes.size() + 15) & ~15ull;
@@ -258,7 +278,7 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
     info.format = format;
     info.extent = VkExtent3D{levels[0].width, levels[0].height, 1};
     info.mipLevels = static_cast<u32>(levels.size());
-    info.arrayLayers = 1;
+    info.arrayLayers = layers;
     info.samples = VK_SAMPLE_COUNT_1_BIT;
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
     info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -274,7 +294,7 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
         Vk::vkBindImageMemory(g.device, image, memory, 0) != VK_SUCCESS) {
         return false;
     }
-    const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, info.mipLevels, 0, 1};
+    const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, info.mipLevels, 0, layers};
     VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -290,7 +310,8 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
     for (size_t n = 0; n < levels.size(); ++n) {
         std::memcpy(static_cast<u8*>(mapped) + offset, levels[n].bytes.data(), levels[n].bytes.size());
         regions[n].bufferOffset = offset;
-        regions[n].imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, static_cast<u32>(n), 0, 1};
+        regions[n].imageSubresource =
+            VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, static_cast<u32>(n), 0, layers};
         regions[n].imageExtent = VkExtent3D{levels[n].width, levels[n].height, 1};
         offset += (levels[n].bytes.size() + 15) & ~15ull;
     }
@@ -304,11 +325,11 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
     VkImageViewCreateInfo view_info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     view_info.image = image;
-    view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view_info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     view_info.format = format;
     view_info.components = mapping;
-    view_info.subresourceRange = VkImageSubresourceRange{VK_IMAGE_ASPECT_COLOR_BIT, first_level,
-                                                         info.mipLevels - first_level, 0, 1};
+    view_info.subresourceRange = VkImageSubresourceRange{
+        VK_IMAGE_ASPECT_COLOR_BIT, first_level, info.mipLevels - first_level, first_layer, shown_layers};
     return Vk::vkCreateImageView(g.device, &view_info, nullptr, view) == VK_SUCCESS;
 }
 
@@ -316,12 +337,35 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
 
 u8 Kind(const Gcn::TextureWords& texture) {
     const Description d = Describe(texture);
-    if (d.address == 0 || (d.type != kTypeTwoDimensional && d.type != kTypeOneDimensional) ||
+    const bool known_type = d.type == kTypeTwoDimensional || d.type == kTypeOneDimensional ||
+                            d.type == kTypeCube || d.type == kTypeLayers;
+    if (d.address == 0 || !known_type ||
         (d.arrangement != kArrangeRows && d.arrangement != kArrangeTiles) || d.first_level >= d.levels ||
+        d.first_layer + d.layers > d.stored_layers ||
         LayoutOf(d.data_format, d.number_format).element_bytes == 0) {
         return Gcn::kTextureNone;
     }
-    return d.type == kTypeOneDimensional ? Gcn::kTexture1D : Gcn::kTexture2D;
+    return d.type == kTypeOneDimensional ? Gcn::kTexture1D
+           : d.type == kTypeCube         ? Gcn::kTextureCube
+           : d.type == kTypeLayers       ? Gcn::kTextureArray
+                                         : Gcn::kTexture2D;
+}
+
+Shape ShapeOf(const Gcn::TextureWords& texture) {
+    const Description d = Describe(texture);
+    Shape shape{};
+    shape.address = d.address;
+    shape.width = d.width;
+    shape.height = d.height;
+    shape.type = d.type;
+    shape.data_format = d.data_format;
+    shape.number_format = d.number_format;
+    shape.first_layer = d.first_layer;
+    shape.layers = d.layers;
+    for (u32 i = 0; i < 4; ++i) {
+        shape.select[i] = d.select[i];
+    }
+    return shape;
 }
 
 Cache::Key Cache::KeyOf(const Gcn::TextureWords& t) {
@@ -361,14 +405,24 @@ bool Cache::Start(const Setup& setup) {
     VkImageView view = VK_NULL_HANDLE;
     VkBuffer staging = VK_NULL_HANDLE;
     VkDeviceMemory staging_memory = VK_NULL_HANDLE;
-    const bool created = CreateImage(g, commands_, VK_FORMAT_R8G8B8A8_UNORM, white, 0, VkComponentMapping{},
-                                     &view, &staging, &staging_memory);
+    std::vector<LevelPixels> zero(1);
+    zero[0] = LevelPixels{1, 1, {0}};
+    VkImageView integer_view = VK_NULL_HANDLE;
+    VkBuffer integer_staging = VK_NULL_HANDLE;
+    VkDeviceMemory integer_staging_memory = VK_NULL_HANDLE;
+    const bool created =
+        CreateImage(g, commands_, VK_FORMAT_R8G8B8A8_UNORM, white, 1, 0, 0, 1, VkComponentMapping{}, &view,
+                    &staging, &staging_memory) &&
+        CreateImage(g, commands_, VK_FORMAT_R8_UINT, zero, 1, 0, 0, 1, VkComponentMapping{}, &integer_view,
+                    &integer_staging, &integer_staging_memory);
     if (!created || !Submit()) {
-        LOG_ERROR(kLog, "the stand-in texture could not be made");
+        LOG_ERROR(kLog, "the stand-in textures could not be made");
         return false;
     }
     Vk::vkDestroyBuffer(g.device, staging, nullptr);
     Vk::vkFreeMemory(g.device, staging_memory, nullptr);
+    Vk::vkDestroyBuffer(g.device, integer_staging, nullptr);
+    Vk::vkFreeMemory(g.device, integer_staging_memory, nullptr);
 
     VkSamplerCreateInfo plain{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     plain.magFilter = VK_FILTER_LINEAR;
@@ -388,7 +442,18 @@ bool Cache::Start(const Setup& setup) {
     for (VkDescriptorImageInfo& entry : samplers) {
         entry.sampler = sampler;
     }
-    VkWriteDescriptorSet writes[2] = {};
+    std::vector<VkDescriptorImageInfo> integers(Gcn::kIntegerTextureSlots);
+    for (VkDescriptorImageInfo& image : integers) {
+        image.imageView = integer_view;
+        image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    VkWriteDescriptorSet writes[3] = {};
+    writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[2].dstSet = setup_.descriptor_set;
+    writes[2].dstBinding = 2;
+    writes[2].descriptorCount = Gcn::kIntegerTextureSlots;
+    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    writes[2].pImageInfo = integers.data();
     writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[0].dstSet = setup_.descriptor_set;
     writes[0].dstBinding = 0;
@@ -400,8 +465,31 @@ bool Cache::Start(const Setup& setup) {
     writes[1].descriptorCount = Gcn::kSamplerSlots;
     writes[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
     writes[1].pImageInfo = samplers.data();
-    Vk::vkUpdateDescriptorSets(g.device, 2, writes, 0, nullptr);
+    Vk::vkUpdateDescriptorSets(g.device, 3, writes, 0, nullptr);
     return true;
+}
+
+void Cache::ReplaceView(u32 slot, VkImageView view, VkImageLayout layout, bool integer) {
+    VkDescriptorImageInfo image{};
+    image.imageView = view;
+    image.imageLayout = layout;
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet = setup_.descriptor_set;
+    write.dstBinding = integer ? 2 : 0;
+    write.dstArrayElement = slot;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    write.pImageInfo = &image;
+    Vk::vkUpdateDescriptorSets(setup_.graphics->device, 1, &write, 0, nullptr);
+}
+
+u32 Cache::AddView(VkImageView view, VkImageLayout layout, bool integer) {
+    u32& next = integer ? next_integer_slot_ : next_slot_;
+    if (next >= (integer ? Gcn::kIntegerTextureSlots : Gcn::kTextureSlots)) {
+        return 0;
+    }
+    ReplaceView(next, view, layout, integer);
+    return next++;
 }
 
 bool Cache::Known(const Gcn::TextureWords& texture) const {
@@ -442,7 +530,10 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot) {
     const Description d = Describe(texture);
     const Layout layout = LayoutOf(d.data_format, d.number_format);
     const std::vector<Level> levels = LevelsOf(d, layout);
-    const u64 total = levels.back().offset + levels.back().size;
+    const u64 total = levels.back().offset +
+                      levels.back().size * (d.type == kTypeCube && d.padded && levels.size() > 1
+                                                ? std::bit_ceil(d.stored_layers)
+                                                : d.stored_layers);
     if (total > kLargestTexture || !Readable(d.address, total)) {
         LOG_WARN(kLog, "texture at %#llx (%ux%u, format %u, %u levels): its %llu bytes are not all "
                        "in mapped memory; the stand-in is used",
@@ -451,10 +542,13 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot) {
     }
     std::vector<LevelPixels> pixels(levels.size());
     for (size_t n = 0; n < levels.size(); ++n) {
+        const u64 layer_bytes = static_cast<u64>(levels[n].columns) * levels[n].rows * layout.element_bytes;
         pixels[n].width = levels[n].width;
         pixels[n].height = levels[n].height;
-        pixels[n].bytes.resize(static_cast<u64>(levels[n].columns) * levels[n].rows * layout.element_bytes);
-        Straighten(d, layout, levels[n], pixels[n].bytes.data());
+        pixels[n].bytes.resize(layer_bytes * d.stored_layers);
+        for (u32 layer = 0; layer < d.stored_layers; ++layer) {
+            Straighten(d, layout, levels[n], layer, pixels[n].bytes.data() + layer_bytes * layer);
+        }
         bytes_ += pixels[n].bytes.size();
     }
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -466,8 +560,8 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot) {
     VkImageView view = VK_NULL_HANDLE;
     VkBuffer staging = VK_NULL_HANDLE;
     VkDeviceMemory staging_memory = VK_NULL_HANDLE;
-    const bool created = CreateImage(g, commands_, layout.format, pixels, d.first_level, mapping, &view,
-                                     &staging, &staging_memory);
+    const bool created = CreateImage(g, commands_, layout.format, pixels, d.stored_layers, d.first_level,
+                                     d.first_layer, d.layers, mapping, &view, &staging, &staging_memory);
     const bool sent = Submit() && created;
     if (staging != VK_NULL_HANDLE) {
         Vk::vkDestroyBuffer(g.device, staging, nullptr);
@@ -497,8 +591,12 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot) {
     return true;
 }
 
-u32 Cache::SamplerSlot(const Gcn::SamplerWords& words) {
-    const std::array<u32, 4> key{words.w[0], words.w[1], words.w[2], words.w[3]};
+bool Cache::KnownSampler(const Gcn::SamplerWords& words, bool compare) const {
+    return sampler_slots_.count({words.w[0], words.w[1], words.w[2], words.w[3], compare ? 1u : 0u}) != 0;
+}
+
+u32 Cache::SamplerSlot(const Gcn::SamplerWords& words, bool compare) {
+    const std::array<u32, 5> key{words.w[0], words.w[1], words.w[2], words.w[3], compare ? 1u : 0u};
     const auto found = sampler_slots_.find(key);
     if (found != sampler_slots_.end()) {
         return found->second;
@@ -527,6 +625,10 @@ u32 Cache::SamplerSlot(const Gcn::SamplerWords& words) {
         info.minLod = static_cast<float>(words.w[1] & 0xFFF) / 256.0f;
         info.maxLod = between == 0 ? info.minLod : static_cast<float>((words.w[1] >> 12) & 0xFFF) / 256.0f;
         info.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+        if (compare) { // the GPU's numbering of the comparisons is Vulkan's
+            info.compareEnable = VK_TRUE;
+            info.compareOp = static_cast<VkCompareOp>((words.w[0] >> 12) & 7);
+        }
         VkSampler sampler = VK_NULL_HANDLE;
         if (Vk::vkCreateSampler(setup_.graphics->device, &info, nullptr, &sampler) == VK_SUCCESS) {
             slot = next_sampler_slot_++;

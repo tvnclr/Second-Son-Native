@@ -48,6 +48,11 @@ Module::Module() {
 }
 
 void Module::Capability(spv::Capability capability) {
+    for (size_t i = 1; i < capabilities_.size(); i += 2) {
+        if (capabilities_[i] == static_cast<u32>(capability)) {
+            return;
+        }
+    }
     Emit(capabilities_, spv::OpCapability, {static_cast<u32>(capability)});
 }
 
@@ -229,6 +234,15 @@ Id Module::Op(spv::Op op, Id type, std::initializer_list<u32> operands) {
     code_->push_back(type);
     code_->push_back(id);
     code_->insert(code_->end(), operands);
+    return id;
+}
+
+Id Module::Op(spv::Op op, Id type, const std::vector<u32>& operands) {
+    const Id id = NewId();
+    code_->push_back(static_cast<u32>(op) | (static_cast<u32>(operands.size() + 3) << 16));
+    code_->push_back(type);
+    code_->push_back(id);
+    code_->insert(code_->end(), operands.begin(), operands.end());
     return id;
 }
 

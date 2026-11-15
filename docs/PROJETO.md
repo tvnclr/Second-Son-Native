@@ -238,3 +238,23 @@ O que isso pede do desenhista, além do que já existe:
 - leituras de textura que faltam no tradutor: comparação (sombras), quatro vizinhos, texturas em camadas, texturas de inteiros (estêncil), gravação em textura;
 - shaders de computação, que gravam em texturas e na memória do jogo.
 
+## 13. O quadro inteiro na placa (14/11/2026)
+
+Como o desenhista trata o que o mapa do quadro (seção 12) pede.
+
+- **Um alvo é um endereço, um tamanho e um formato.** O jogo desenha em memória que ele mesmo reservou e reaproveita o mesmo endereço pra imagens diferentes ao longo do quadro (por exemplo, 1920x1080 em 16 bits e depois 960x540). Cada combinação vira uma imagem nossa na placa. O tamanho vem do recorte de tela que o jogo ajusta a cada etapa.
+- **Uma textura que aponta pra um alvo é o alvo.** Antes de procurar os pixels na memória do jogo, o desenhista pergunta se há um alvo naquele endereço com aquele tamanho; havendo, o shader lê a imagem do alvo (a mais recente). Profundidade e estêncil são duas "vistas" da mesma imagem.
+- **Ordem das componentes.** O jogo guarda as cores de quatro componentes numa ordem diferente da que o shader escreve; o descritor de textura desfaz isso ao ler. Nossas imagens ficam na ordem do shader, e a vista de leitura compõe as duas trocas.
+- **Ler o que se está desenhando.** Na GPU do PS4 um decalque lê o alvo em que desenha. No Vulkan isso não pode; o desenhista tira uma cópia do alvo quando a etapa começa a usá-lo assim, e o shader lê a cópia. Decalques que se sobrepõem na mesma etapa veem a cópia, não um ao outro.
+- **Limpezas.** O jogo limpa a profundidade com um desenho marcado num registrador; isso vira uma limpeza direta. Os desenhos de tela cheia que só "descompactam" a profundidade pra leitura não fazem nada aqui.
+- **Estado dinâmico.** Quase todo o estado de um desenho é ajustado na hora, sem precisar de outro pipeline; só a mistura de cores, os formatos dos alvos e o tipo de primitiva entram na chave do pipeline. São uns 500 pipelines na cena de abertura.
+
+| Medida (cena de abertura) | Valor |
+|---|---|
+| Desenhos por quadro | 1.963, mais 10 limpezas; 14 desenhos sem efeito pulados; 2 deixados de fora (primitiva não coberta) |
+| Shaders traduzidos | 394 de vértice, 413 de pixel, nenhum recusado |
+| Pipelines | cerca de 500 |
+| Imagens de alvo | 1.191 (1.140 são níveis pequenos de textura que o jogo desenha uma vez, no carregamento) |
+| Texturas na placa | 589 de 599 (177 MiB) |
+| Velocidade | cerca de 20 quadros por segundo (sem otimização) |
+

@@ -23,13 +23,17 @@ namespace Gcn {
 
 inline constexpr u32 kTextureSlots = 2048; // size of the texture array the programs index
 inline constexpr u32 kSamplerSlots = 128;
+inline constexpr u32 kIntegerTextureSlots = 32; // textures of whole numbers (stencil)
 inline constexpr u32 kMaxProgramTextures = 32;
 inline constexpr u32 kMaxProgramSamplers = 16;
 
 // What a translated program expects around it; the renderer provides it.
 //   descriptor set 0, binding 0   the memory array (a storage buffer)
-//   descriptor set 1, binding 0   texture2D textures[kTextureSlots]
+//   descriptor set 1, binding 0   texture2DArray textures[kTextureSlots]
 //   descriptor set 1, binding 1   sampler samplers[kSamplerSlots]
+//   descriptor set 1, binding 2   utexture2DArray integer_textures[kIntegerTextureSlots]
+// Every texture is a stack of layers on the card: a plain picture is a stack of one, a cube map
+// a stack of its six faces (the programs work out the face and the place on it themselves).
 //   push constants                ShaderConstants
 struct ShaderConstants {
     u32 vertex_user_data[16]; // the vertex stage's user-data registers (s0..s15 at its start)
@@ -74,6 +78,7 @@ struct ProgramResources {
     struct Ref {
         s16 load;        // -1: user-data registers from `word` on; else words of loads[load]
         u16 word;
+        u8 compare = 0;  // samplers: 1 when the program uses it for reads that compare (shadows)
     };
     std::vector<Load> loads;
     std::vector<Ref> textures;
@@ -124,9 +129,13 @@ struct PixelSetup {
     u32 targets;           // bit n: colour target n exists; colours for the others are dropped
     u8 texture_kind[kMaxProgramTextures]; // per texture: one of the kinds below
 };
-inline constexpr u8 kTextureNone = 0; // reads of it give zero
-inline constexpr u8 kTexture2D = 1;   // a two-dimensional texture with float results
-inline constexpr u8 kTexture1D = 2;   // a one-dimensional one: the program gives one coordinate
+inline constexpr u8 kTextureNone = 0;  // reads of it give zero
+inline constexpr u8 kTexture2D = 1;    // a two-dimensional texture with float results
+inline constexpr u8 kTexture1D = 2;    // a one-dimensional one: the program gives one coordinate
+inline constexpr u8 kTextureArray = 3; // layers: the program gives the layer as a third coordinate
+inline constexpr u8 kTextureCube = 4;  // six faces: the program gives the place on a face (each
+                                       // coordinate plus one) and the face's number
+inline constexpr u8 kTextureUint = 5;  // two-dimensional, whole numbers: lives in the integer array
 
 // A pixel program. Inputs: one vec4 per vertex parameter it reads; outputs: one vec4 per colour
 // target it writes.

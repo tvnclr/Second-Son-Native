@@ -3,17 +3,19 @@
 
 #include "base/types.h"
 
-// The first drawing done by the graphics card (src/gpu/renderer.cpp), setting gpu_view=1.
+// The game's frame drawn by the graphics card (src/gpu/renderer.cpp), setting gpu_view=1.
 //
-// It follows the game's command stream and, for the draws of the scene's main geometry passes,
-// runs the game's own vertex programs on the graphics card, translated to SPIR-V
-// (gpu/gcn_spirv.h). The card reads vertices, indices and constants straight from the game's
-// memory, which it is handed as one buffer, as on the PS4, where both processors share it.
+// It follows the game's command stream and repeats every draw with Vulkan: the game's vertex and
+// pixel programs translated to SPIR-V (gpu/gcn_spirv.h), into pictures of our own that stand for
+// the ones the game draws into, with the state the registers ask for (depth and stencil tests,
+// blending, culling, scissor, depth offset). The card reads vertices, indices and constants
+// straight from the game's memory, which it is handed as one buffer, as on the PS4, where both
+// processors share it. Textures come from gpu/textures.h; a picture one pass drew is the texture
+// of a later pass.
 //
-// What it is not yet: the game's pixel programs, textures, render targets and passes. Every
-// triangle of the scene goes to one picture of our own, shaded by a small stand-in pixel program
-// (how much the surface faces the viewer, with distance haze), the same look as the CPU picture
-// of gpu/geometry_view.h, but drawn on every frame.
+// What it does not do yet: compute programs (their results are missing where passes read them:
+// light lists, exposure, the sky's reflection picture), geometry and tessellation stages, the
+// rarer primitive kinds, and writing the pictures back to the game's memory.
 namespace Gpu::Renderer {
 
 bool Enabled();

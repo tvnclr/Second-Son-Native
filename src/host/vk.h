@@ -91,7 +91,24 @@
     X(vkCmdBlitImage)                                                                              \
     X(vkCmdClearColorImage)                                                                        \
     X(vkCreateSampler)                                                                             \
-    X(vkCmdCopyImageToBuffer)
+    X(vkCmdCopyImageToBuffer)                                                                      \
+    X(vkCmdCopyImage)                                                                              \
+    X(vkCmdClearAttachments)                                                                       \
+    X(vkCmdClearDepthStencilImage)                                                                 \
+    X(vkCmdSetCullMode)                                                                            \
+    X(vkCmdSetFrontFace)                                                                           \
+    X(vkCmdSetDepthTestEnable)                                                                     \
+    X(vkCmdSetDepthWriteEnable)                                                                    \
+    X(vkCmdSetStencilTestEnable)                                                                   \
+    X(vkCmdSetStencilOp)                                                                           \
+    X(vkCmdSetStencilCompareMask)                                                                  \
+    X(vkCmdSetStencilWriteMask)                                                                    \
+    X(vkCmdSetStencilReference)                                                                    \
+    X(vkCmdSetDepthBias)                                                                           \
+    X(vkCmdSetDepthBiasEnable)                                                                     \
+    X(vkCmdSetBlendConstants)                                                                      \
+    X(vkCmdSetDepthBounds)                                                                         \
+    X(vkCmdSetDepthBoundsTestEnable)
 
 // Functions of extensions: null when the driver or the device does not have them.
 #define SSN_VK_INSTANCE_OPTIONAL_FUNCTIONS(X)                                                      \

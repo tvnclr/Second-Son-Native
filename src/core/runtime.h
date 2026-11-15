@@ -28,9 +28,15 @@ struct Settings {
     u32 display = 0;             // which screen the window opens on: 0 = primary, n = n-th from the left
     u32 geometry_view = 0;       // draw the scene's geometry on the CPU every N-th frame (0 = off)
     u32 geometry_save = 0;       // save that many of those pictures as PNG under local/captures
-    bool gpu_view = false;       // draw the scene's geometry on the graphics card, every frame
+    bool gpu_view = false;       // draw the game's frame on the graphics card, every frame
     u32 gpu_save = 0;            // save the GPU view's picture of this frame as PNG (0 = none)
-    u32 gpu_target = 0;          // which colour target of the scene passes the GPU view shows
+    u32 gpu_target = 99;         // show this colour target of the material passes (0..7) instead
+                                 // of the frame's last picture
+    u64 gpu_show = 0;            // show the picture drawn at this address instead (hexadecimal)
+    u32 gpu_show_pass = 0;       // show the first colour picture of this pass as the pass left it
+                                 // (passes are numbered as gpu_trace lists them)
+    bool gpu_save_all = false;   // with gpu_save: also save every picture that frame drew into
+    u32 gpu_trace = 0;           // log what the GPU view does with each pass of this frame
     bool gpu_stand_in = false;   // draw with the stand-in pixel program instead of the game's
     bool translator_check = false; // compare each translated vertex program with the interpreter
     bool shader_dump = false;    // write every translated shader to local/captures/spirv

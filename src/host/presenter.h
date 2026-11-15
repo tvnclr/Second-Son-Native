@@ -36,6 +36,8 @@ struct Graphics {
     u64 host_pointer_alignment = 0;  // 0 = the card cannot be given memory of this process
     bool transform_feedback = false; // vertex results can be captured into a buffer
     bool depth_clip_control = false; // clip space with z from -w to w can be asked for
+    bool depth_bounds = false;       // pixels can be tested against a depth range
+    bool depth_clamp = false;        // depth can be clamped instead of clipped
     u32 push_constant_bytes = 0;     // room for per-draw constants
 };
 const Graphics* GetGraphics();

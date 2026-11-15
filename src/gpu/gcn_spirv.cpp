@@ -43,6 +43,7 @@ constexpr u32 kExec = 126;
 constexpr u32 kExportPosition0 = 12;
 constexpr u32 kExportParameter0 = 32;
 constexpr size_t kMaxInstructions = 16384;
+constexpr u32 kMostTurns = 8192; // blocks a program with a loop may run through
 
 enum class Format : u8 {
     Unknown, Sopp, Sopc, Sop1, Sopk, Sop2, Smrd, Vop3, Mubuf, Mtbuf, Exp, Mimg, Vintrp, Vop1, Vopc, Vop2,
@@ -240,12 +241,12 @@ void FindResources(const std::map<u64, Inst>& insts, Program* out) {
                 return false;
             }
         }
-        *ref = ProgramResources::Ref{start.load, start.word};
+        *ref = ProgramResources::Ref{start.load, start.word, 0};
         return true;
     };
     const auto index_of = [](std::vector<ProgramResources::Ref>& list, ProgramResources::Ref ref, size_t limit) {
         for (size_t i = 0; i < list.size(); ++i) {
-            if (list[i].load == ref.load && list[i].word == ref.word) {
+            if (list[i].load == ref.load && list[i].word == ref.word && list[i].compare == ref.compare) {
                 return static_cast<s16>(i);
             }
         }
@@ -318,12 +319,13 @@ void FindResources(const std::map<u64, Inst>& insts, Program* out) {
             if (run(((in.w1 >> 16) & 0x1F) * 4, 8, &ref)) {
                 site.texture = index_of(out->resources.textures, ref, kMaxProgramTextures);
             }
-            if (((in.w0 >> 18) & 0x7F) >= Mimg::kImageSample &&
-                run(((in.w1 >> 21) & 0x1F) * 4, 4, &ref)) {
+            const u32 op = (in.w0 >> 18) & 0x7F;
+            if (op >= Mimg::kImageSample && run(((in.w1 >> 21) & 0x1F) * 4, 4, &ref)) {
+                // Operations 32..95 come in groups of sixteen whose upper half compares.
+                ref.compare = op < Mimg::kImageGetLod && ((op - Mimg::kImageSample) & 8) != 0 ? 1 : 0;
                 site.sampler = index_of(out->resources.samplers, ref, kMaxProgramSamplers);
             }
             out->sites[address] = site;
-            const u32 op = (in.w0 >> 18) & 0x7F;
             const u8 how = op <= Mimg::kImageLoadMipPckSgn                                ? kUseLoad
                            : op >= Mimg::kImageStore && op <= Mimg::kImageStoreMipPck   ? kUseStore
                            : op >= Mimg::kImageGather4 && op <= Mimg::kImageGather4CLzO ? kUseGather
@@ -458,7 +460,10 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out) {
                     leaders.insert(target);
                     leaders.insert(next);
                     work.push_back(target);
-                } else if (op != Sopp::kSNop && op != Sopp::kSWaitcnt && op != Sopp::kSBarrier) {
+                } else if (op != Sopp::kSNop && op != Sopp::kSWaitcnt && op != Sopp::kSBarrier &&
+                           (op < 13 || op > 22 || op == 18)) {
+                    // 13..22 but 18 (trap) only talk to the GPU's scheduler and debugger: halt,
+                    // sleep, priority, messages, cache, performance level, trace data.
                     out->error = Describe("program-flow instruction not translated", in);
                     return false;
                 }
@@ -623,6 +628,9 @@ public:
         m.EntryPoint(vertex ? spv::ExecutionModelVertex : spv::ExecutionModelFragment, main, "main");
         if (!vertex) {
             m.ExecutionMode(main, spv::ExecutionModeOriginUpperLeft);
+            if (depth_ != 0) {
+                m.ExecutionMode(main, spv::ExecutionModeDepthReplacing);
+            }
             m.Capability(spv::CapabilityDerivativeControl);
         }
         if (capture_) {
@@ -682,9 +690,9 @@ private:
                 m.Decorate(position_out_, spv::DecorationOffset, {0});
             }
         } else if (!p_.resources.textures.empty()) {
-            // texture2D textures[kTextureSlots]; sampler samplers[kSamplerSlots];
+            // texture2DArray textures[kTextureSlots]; sampler samplers[kSamplerSlots];
             image_type_ = m.Type(spv::OpTypeImage,
-                                 {t_float_, spv::Dim2D, 0, 0, 0, 1, spv::ImageFormatUnknown});
+                                 {t_float_, spv::Dim2D, 0, 1, 0, 1, spv::ImageFormatUnknown});
             sampler_type_ = m.Type(spv::OpTypeSampler, {});
             sampled_image_type_ = m.Type(spv::OpTypeSampledImage, {image_type_});
             textures_ = m.Global(m.Array(image_type_, kTextureSlots), spv::StorageClassUniformConstant);
@@ -693,6 +701,18 @@ private:
             samplers_ = m.Global(m.Array(sampler_type_, kSamplerSlots), spv::StorageClassUniformConstant);
             m.Decorate(samplers_, spv::DecorationDescriptorSet, {1});
             m.Decorate(samplers_, spv::DecorationBinding, {1});
+            bool integers = false;
+            for (size_t i = 0; i < p_.resources.textures.size() && i < kMaxProgramTextures; ++i) {
+                integers = integers || setup_->texture_kind[i] == kTextureUint;
+            }
+            if (integers) {
+                integer_image_type_ = m.Type(spv::OpTypeImage,
+                                             {t_uint_, spv::Dim2D, 0, 1, 0, 1, spv::ImageFormatUnknown});
+                integer_textures_ = m.Global(m.Array(integer_image_type_, kIntegerTextureSlots),
+                                             spv::StorageClassUniformConstant);
+                m.Decorate(integer_textures_, spv::DecorationDescriptorSet, {1});
+                m.Decorate(integer_textures_, spv::DecorationBinding, {2});
+            }
         }
     }
 
@@ -1742,7 +1762,19 @@ private:
         const bool packed = ((in.w0 >> 10) & 1) != 0;
         if (stage_ == Stage::Pixel) {
             if (target >= 8) {
-                return true; // depth, stencil and coverage written by the program: not used yet
+                // Depth, stencil and coverage written by the program: the depth (first register)
+                // is used, the other two are not yet.
+                if (target == 8 && (enable & 1) != 0) {
+                    if (depth_ == 0) {
+                        depth_ = m.Local(t_uint_, Cu(0));
+                    }
+                    Id value = V(in.w1 & 0xFF);
+                    if (exec_dynamic_) {
+                        value = Sel(Active(), value, m.Load(t_uint_, depth_));
+                    }
+                    m.Store(depth_, value);
+                }
+                return true;
             }
             if ((targets_ & (1u << target)) == 0) {
                 targets_ |= 1u << target;
@@ -1840,75 +1872,178 @@ private:
         return m.Load(t_uint_, m.Op(spv::OpAccessChain, constant_pointer_, {constants_, Cu(member), Cu(index)}));
     }
 
-    // A texture read. One- and two-dimensional textures with float results so far; the others,
-    // and texture reads in vertex programs, give zero. A one-dimensional texture is on the card
-    // as a two-dimensional one a single row high.
+    // A texture read. The operations come in families (GPU numbering): 0 and 1 read one pixel by
+    // its number; 32..63 are filtered reads and 64..95 reads of the four pixels around a place,
+    // each in groups of eight: plain, with a level clamp, with slopes, with both, with a level,
+    // with a level bias, bias and clamp, level zero; the second eight of sixteen compare with a
+    // reference value, and the upper half of each family takes pixel offsets. The address
+    // registers hold, in this order: offsets, bias, reference, slopes, coordinates, level.
+    // Texture reads in vertex programs, and of textures that are not on the card, give zero.
     bool EmitImage(const Inst& in) {
         const u32 op = (in.w0 >> 18) & 0x7F, mask = (in.w0 >> 8) & 0xF;
         const u32 vaddr = in.w1 & 0xFF, vdata = (in.w1 >> 8) & 0xFF;
         const auto site = p_.sites.find(in.address);
         const s32 texture = site != p_.sites.end() ? site->second.texture : -1;
         const s32 sampler = site != p_.sites.end() ? site->second.sampler : -1;
-        const bool samples = op >= Mimg::kImageSample;
-        Id texel = 0;
+        enum class Read { Load, Sample, Gather, Size } read;
+        u32 variant = 0;
+        bool compare = false, offset = false;
+        if (op == Mimg::kImageLoad || op == Mimg::kImageLoadMip) {
+            read = Read::Load;
+        } else if (op >= Mimg::kImageSample && op <= Mimg::kImageSampleCLzO) {
+            read = Read::Sample;
+            variant = (op - Mimg::kImageSample) & 7;
+            compare = ((op - Mimg::kImageSample) & 8) != 0;
+            offset = op >= Mimg::kImageSampleO;
+        } else if (op >= Mimg::kImageGather4 && op <= Mimg::kImageGather4CLzO) {
+            read = Read::Gather;
+            variant = (op - Mimg::kImageGather4) & 7;
+            compare = ((op - Mimg::kImageGather4) & 8) != 0;
+            offset = op >= Mimg::kImageGather4O;
+        } else if (op == Mimg::kImageGetResinfo) {
+            read = Read::Size;
+        } else {
+            return false;
+        }
         const u8 kind = stage_ == Stage::Pixel && texture >= 0 ? setup_->texture_kind[texture] : kTextureNone;
-        const u32 axes = kind == kTexture1D ? 1 : 2; // coordinates the program provides
-        if (kind != kTextureNone && (!samples || sampler >= 0)) {
+        const bool filtered = read == Read::Sample || read == Read::Gather;
+        Id values[4] = {};
+        u32 count = 0;
+        const auto from_vector = [&](Id texel, bool is_float, u32 components) {
+            for (u32 i = 0; i < 4; ++i) {
+                if (((components >> i) & 1) != 0) {
+                    values[count++] = is_float ? AsU(m.Op(spv::OpCompositeExtract, t_float_, {texel, i}))
+                                               : m.Op(spv::OpCompositeExtract, t_uint_, {texel, i});
+                }
+            }
+        };
+        if (kind == kTextureNone || (filtered && sampler < 0) ||
+            (kind == kTextureUint && read != Read::Load) || (compare && read == Read::Gather)) {
+            reads_textures_ = true;
+            for (u32 i = 0; i < 4; ++i) {
+                if (((mask >> i) & 1) != 0 || read == Read::Gather) {
+                    values[count++] = Cu(0);
+                }
+            }
+        } else {
+            const bool integer = kind == kTextureUint;
             const Id slot = And(Shr(PushedWord(4, static_cast<u32>(texture) / 2), Cu(16 * (texture & 1))),
                                 Cu(0xFFFF));
-            const Id image = m.Load(image_type_,
-                                    m.Op(spv::OpAccessChain,
-                                         m.Pointer(spv::StorageClassUniformConstant, image_type_),
-                                         {textures_, slot}));
-            const auto sampled = [&] {
+            const Id type = integer ? integer_image_type_ : image_type_;
+            const Id image = m.Load(type, m.Op(spv::OpAccessChain,
+                                               m.Pointer(spv::StorageClassUniformConstant, type),
+                                               {integer ? integer_textures_ : textures_, slot}));
+            const Id t_vec3 = m.Vector(t_float_, 3), t_ivec3 = m.Vector(t_int_, 3);
+            // Registers a place takes, and how many of them a slope has.
+            const u32 given = kind == kTexture1D ? 1 : kind == kTextureArray || kind == kTextureCube ? 3 : 2;
+            const u32 sloped = kind == kTexture1D ? 1 : 2;
+            u32 next = vaddr;
+            const Id offsets = offset ? V(next++) : 0;
+            const Id bias = filtered && (variant == 5 || variant == 6) ? AsF(V(next++)) : 0;
+            const Id reference = compare ? AsF(V(next++)) : 0;
+            Id slopes[2] = {};
+            if (read == Read::Sample && (variant == 2 || variant == 3)) {
+                for (Id& slope : slopes) {
+                    slope = m.Op(spv::OpCompositeConstruct, t_vec2_,
+                                 {AsF(V(next)), sloped == 2 ? AsF(V(next + 1)) : Cf(0.0f)});
+                    next += kind == kTextureCube ? 3 : sloped;
+                }
+            }
+            if (read == Read::Load) {
+                const Id layer = given == 3 ? AsI(V(next + 2)) : m.ConstI(0);
+                const Id where = m.Op(spv::OpCompositeConstruct, t_ivec3,
+                                      {AsI(V(next)), given >= 2 ? AsI(V(next + 1)) : m.ConstI(0), layer});
+                const Id level = op == Mimg::kImageLoadMip ? AsI(V(next + given)) : m.ConstI(0);
+                const Id texel = m.Op(spv::OpImageFetch, integer ? t_uvec4_ : t_vec4_,
+                                      {image, where, spv::ImageOperandsLodMask, level});
+                from_vector(texel, !integer, mask);
+            } else if (read == Read::Size) {
+                m.Capability(spv::CapabilityImageQuery);
+                const Id size = m.Op(spv::OpImageQuerySizeLod, t_ivec3, {image, AsI(V(vaddr))});
+                const Id levels = m.Op(spv::OpImageQueryLevels, t_int_, {image});
+                for (u32 i = 0; i < 4; ++i) {
+                    if (((mask >> i) & 1) != 0) {
+                        values[count++] = AsU(i == 3 ? levels : m.Op(spv::OpCompositeExtract, t_int_, {size, i}));
+                    }
+                }
+            } else {
                 const Id sampler_slot = And(
                     Shr(PushedWord(5, static_cast<u32>(sampler) / 4), Cu(8 * (sampler & 3))), Cu(0xFF));
                 const Id object = m.Load(sampler_type_,
                                          m.Op(spv::OpAccessChain,
                                               m.Pointer(spv::StorageClassUniformConstant, sampler_type_),
                                               {samplers_, sampler_slot}));
-                return m.Op(spv::OpSampledImage, sampled_image_type_, {image, object});
-            };
-            const auto place = [&](u32 first) {
-                return m.Op(spv::OpCompositeConstruct, t_vec2_,
-                            {AsF(V(vaddr + first)), axes == 2 ? AsF(V(vaddr + first + 1)) : Cf(0.0f)});
-            };
-            switch (op) {
-            case Mimg::kImageSample:
-                texel = m.Op(spv::OpImageSampleImplicitLod, t_vec4_, {sampled(), place(0)});
-                break;
-            case Mimg::kImageSampleLz:
-                texel = m.Op(spv::OpImageSampleExplicitLod, t_vec4_,
-                             {sampled(), place(0), spv::ImageOperandsLodMask, Cf(0.0f)});
-                break;
-            case Mimg::kImageSampleL:
-                texel = m.Op(spv::OpImageSampleExplicitLod, t_vec4_,
-                             {sampled(), place(0), spv::ImageOperandsLodMask, AsF(V(vaddr + axes))});
-                break;
-            case Mimg::kImageSampleB:
-                texel = m.Op(spv::OpImageSampleImplicitLod, t_vec4_,
-                             {sampled(), place(1), spv::ImageOperandsBiasMask, AsF(V(vaddr))});
-                break;
-            case Mimg::kImageLoad:
-            case Mimg::kImageLoadMip: {
-                const Id where = m.Op(spv::OpCompositeConstruct, m.Vector(t_int_, 2),
-                                      {AsI(V(vaddr)), axes == 2 ? AsI(V(vaddr + 1)) : m.ConstI(0)});
-                texel = m.Op(spv::OpImageFetch, t_vec4_,
-                             {image, where, spv::ImageOperandsLodMask,
-                              op == Mimg::kImageLoadMip ? AsI(V(vaddr + axes)) : m.ConstI(0)});
-                break;
-            }
-            default: return false;
-            }
-        } else {
-            reads_textures_ = true;
-        }
-        Id values[4];
-        u32 count = 0;
-        for (u32 i = 0; i < 4; ++i) {
-            if (((mask >> i) & 1) != 0) {
-                values[count++] =
-                    texel != 0 ? AsU(m.Op(spv::OpCompositeExtract, t_float_, {texel, i})) : Cu(0);
+                const Id sampled = m.Op(spv::OpSampledImage, sampled_image_type_, {image, object});
+                Id x = AsF(V(next));
+                Id y = given >= 2 ? AsF(V(next + 1)) : Cf(0.0f);
+                Id layer = given == 3 ? AsF(V(next + 2)) : Cf(0.0f);
+                if (kind == kTextureCube) {
+                    x = FBin(spv::OpFSub, x, Cf(1.0f));
+                    y = FBin(spv::OpFSub, y, Cf(1.0f));
+                }
+                next += given;
+                if (offset) { // whole pixels, six signed bits each: x from bit 0, y from bit 8
+                    m.Capability(spv::CapabilityImageQuery);
+                    const Id size = m.Op(spv::OpImageQuerySizeLod, t_ivec3, {image, m.ConstI(0)});
+                    const auto shifted = [&](Id coordinate, u32 bit, u32 axis) {
+                        const Id pixels = m.Op(spv::OpConvertSToF, t_float_,
+                                               {AsI(Sar(Shl(offsets, Cu(26 - bit)), Cu(26)))});
+                        const Id extent = m.Op(spv::OpConvertSToF, t_float_,
+                                               {m.Op(spv::OpCompositeExtract, t_int_, {size, axis})});
+                        return FBin(spv::OpFAdd, coordinate, FBin(spv::OpFDiv, pixels, extent));
+                    };
+                    x = shifted(x, 0, 0);
+                    y = shifted(y, 8, 1);
+                }
+                const Id place = m.Op(spv::OpCompositeConstruct, t_vec3, {x, y, layer});
+                if (read == Read::Gather) {
+                    u32 component = 0;
+                    while (component < 3 && ((mask >> component) & 1) == 0) {
+                        ++component;
+                    }
+                    const Id texel = m.Op(spv::OpImageGather, t_vec4_, {sampled, place, m.ConstI(static_cast<s32>(component))});
+                    from_vector(texel, true, 0xF);
+                } else {
+                    std::vector<u32> operands = {sampled, place};
+                    if (compare) {
+                        operands.push_back(reference);
+                    }
+                    u32 extras = 0;
+                    std::vector<u32> extra;
+                    const bool level_given = variant == 4 || variant == 7;
+                    if (bias != 0 && stage_ == Stage::Pixel) {
+                        extras |= spv::ImageOperandsBiasMask;
+                        extra.push_back(bias);
+                    }
+                    if (level_given || (stage_ != Stage::Pixel && slopes[0] == 0)) {
+                        extras |= spv::ImageOperandsLodMask;
+                        extra.push_back(variant == 4 ? AsF(V(next)) : Cf(0.0f));
+                    } else if (slopes[0] != 0) {
+                        extras |= spv::ImageOperandsGradMask;
+                        extra.push_back(slopes[0]);
+                        extra.push_back(slopes[1]);
+                    }
+                    if (extras != 0) {
+                        operands.push_back(extras);
+                        operands.insert(operands.end(), extra.begin(), extra.end());
+                    }
+                    const bool explicit_level = (extras & (spv::ImageOperandsLodMask | spv::ImageOperandsGradMask)) != 0;
+                    if (compare) {
+                        const Id lit = m.Op(explicit_level ? spv::OpImageSampleDrefExplicitLod
+                                                           : spv::OpImageSampleDrefImplicitLod,
+                                            t_float_, operands);
+                        for (u32 i = 0; i < 4; ++i) {
+                            if (((mask >> i) & 1) != 0) {
+                                values[count++] = AsU(lit);
+                            }
+                        }
+                    } else {
+                        const Id texel = m.Op(explicit_level ? spv::OpImageSampleExplicitLod
+                                                             : spv::OpImageSampleImplicitLod,
+                                              t_vec4_, operands);
+                        from_vector(texel, true, mask);
+                    }
+                }
             }
         }
         for (u32 i = 0; i < count; ++i) {
@@ -2055,6 +2190,9 @@ private:
             index_of[p_.blocks[i].address] = static_cast<u32>(i);
         }
         const Id next = m.Local(t_uint_, Cu(static_cast<u32>(p_.entry)));
+        // A program whose loop count comes from data that is wrong (data another program was to
+        // write, say) must not hang the card: the loop gives up after kMostTurns blocks.
+        const Id turns = m.Local(t_uint_, Cu(0));
         const Id head = m.NewId(), dispatch = m.NewId(), resume = m.NewId(), exit = m.NewId();
         const Id after_switch = m.NewId(), stray = m.NewId();
         std::vector<Id> labels(p_.blocks.size());
@@ -2103,6 +2241,11 @@ private:
         m.Label(stray);
         m.Do(spv::OpBranch, {exit});
         m.Label(after_switch);
+        const Id turn = Add(m.Load(t_uint_, turns), Cu(1));
+        m.Store(turns, turn);
+        const Id go_on = m.NewId();
+        m.Do(spv::OpBranchConditional, {Cmp(spv::OpUGreaterThan, turn, Cu(kMostTurns)), exit, go_on});
+        m.Label(go_on);
         m.Do(spv::OpBranch, {resume});
         m.Label(resume);
         m.Do(spv::OpBranch, {head});
@@ -2137,6 +2280,11 @@ private:
             m.Label(stop);
             m.Do(spv::OpTerminateInvocation, {});
             m.Label(go_on);
+        }
+        if (depth_ != 0) {
+            const Id out = m.Global(t_float_, spv::StorageClassOutput);
+            m.Decorate(out, spv::DecorationBuiltIn, {spv::BuiltInFragDepth});
+            m.Store(out, AsF(m.Load(t_uint_, depth_)));
         }
         targets_ &= setup_->targets;
         for (u32 n = 0; n < 8; ++n) {
@@ -2236,7 +2384,8 @@ private:
     Spirv::Module m;
     Id t_void_ = 0, t_bool_ = 0, t_uint_ = 0, t_int_ = 0, t_float_ = 0, t_vec2_ = 0, t_vec4_ = 0, t_uvec4_ = 0;
     Id image_type_ = 0, sampler_type_ = 0, sampled_image_type_ = 0, textures_ = 0, samplers_ = 0;
-    Id input_[32] = {}, target_[8][4] = {}, discarded_ = 0;
+    Id integer_image_type_ = 0, integer_textures_ = 0;
+    Id input_[32] = {}, target_[8][4] = {}, discarded_ = 0, depth_ = 0;
     u32 targets_ = 0;
     Id memory_ = 0, memory_word_pointer_ = 0, constants_ = 0, constant_pointer_ = 0;
     Id position_out_ = 0, read_word_ = 0, load_element_ = 0, mul_extended_type_ = 0;

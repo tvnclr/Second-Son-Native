@@ -262,6 +262,16 @@ bool CreateDevice(Context& c, std::string* error) {
         offered.features.shaderSampledImageArrayDynamicIndexing;
     // The game's colour targets each have their own write mask.
     features.features.independentBlend = offered.features.independentBlend;
+    // State of the game's draws: a depth range test, depth clamping, a limit on the depth offset.
+    features.features.depthBounds = offered.features.depthBounds;
+    features.features.depthClamp = offered.features.depthClamp;
+    features.features.depthBiasClamp = offered.features.depthBiasClamp;
+    // Pixel and compute programs that write to memory and to textures.
+    features.features.fragmentStoresAndAtomics = offered.features.fragmentStoresAndAtomics;
+    features.features.shaderStorageImageWriteWithoutFormat =
+        offered.features.shaderStorageImageWriteWithoutFormat;
+    g.depth_bounds = offered.features.depthBounds == VK_TRUE;
+    g.depth_clamp = offered.features.depthClamp == VK_TRUE;
     VkPhysicalDeviceVulkan13Features features13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     features13.dynamicRendering = VK_TRUE;
     features13.synchronization2 = VK_TRUE;
