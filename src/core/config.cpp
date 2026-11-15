@@ -221,6 +221,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         wchar_t* end = nullptr;
         s.gpu_show = std::wcstoull(value.c_str(), &end, 16);
         return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_compute") {
+        return ParseBool(value, &s.gpu_compute) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_stand_in") {
         return ParseBool(value, &s.gpu_stand_in) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"translator_check") {

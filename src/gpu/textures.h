@@ -29,7 +29,7 @@ namespace Gpu::Textures {
 struct Setup {
     const Host::Presenter::Graphics* graphics = nullptr;
     VkCommandPool pool = VK_NULL_HANDLE;
-    // binding 0: textures, binding 1: samplers, binding 2: integer textures
+    // binding 0: textures, binding 1: samplers, binding 2: integer textures, binding 3: volumes
     VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
 };
 
@@ -44,6 +44,8 @@ struct Shape {
     u32 type;         // 9 two-dimensional, 11 cube, 13 layers
     u32 data_format, number_format;
     u32 first_layer, layers;
+    u32 first_level, levels; // the level a read starts at, and how many the texture has
+    VkFormat format;         // undefined when the card has none for it
     u32 select[4]; // what x, y, z, w receive: 0 zero, 1 one, 4..7 the first..fourth component
 };
 Shape ShapeOf(const Gcn::TextureWords& texture);
@@ -82,6 +84,7 @@ private:
     u32 next_slot_ = 1;
     u32 next_sampler_slot_ = 1;
     u32 next_integer_slot_ = 1;
+    u32 next_volume_slot_ = 1;
     // For the end-of-run report: textures by format and arrangement.
     std::map<std::array<u32, 4>, u32> kinds_;
     u64 bytes_ = 0;

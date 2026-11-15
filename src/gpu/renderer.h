@@ -13,9 +13,11 @@
 // processors share it. Textures come from gpu/textures.h; a picture one pass drew is the texture
 // of a later pass.
 //
-// What it does not do yet: compute programs (their results are missing where passes read them:
-// light lists, exposure, the sky's reflection picture), geometry and tessellation stages, the
-// rarer primitive kinds, and writing the pictures back to the game's memory.
+// Compute programs run too, where the command stream dispatches them: they read and write the
+// game's memory through the same buffer, and write textures.
+//
+// What it does not do yet: geometry and tessellation stages, the rarer primitive kinds, pixel
+// programs that write textures, and writing the pictures back to the game's memory.
 namespace Gpu::Renderer {
 
 bool Enabled();

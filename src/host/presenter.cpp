@@ -270,6 +270,8 @@ bool CreateDevice(Context& c, std::string* error) {
     features.features.fragmentStoresAndAtomics = offered.features.fragmentStoresAndAtomics;
     features.features.shaderStorageImageWriteWithoutFormat =
         offered.features.shaderStorageImageWriteWithoutFormat;
+    features.features.shaderStorageImageExtendedFormats = offered.features.shaderStorageImageExtendedFormats;
+    features.features.shaderFloat64 = offered.features.shaderFloat64; // one compute program needs it
     g.depth_bounds = offered.features.depthBounds == VK_TRUE;
     g.depth_clamp = offered.features.depthClamp == VK_TRUE;
     VkPhysicalDeviceVulkan13Features features13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};

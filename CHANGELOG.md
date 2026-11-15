@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 14/11/2026 — Marco 3: shaders de computação e a primeira imagem final
+- `src\gpu\gcn_spirv.cpp`: o tradutor passou a cobrir os shaders de computação (`TranslateComputeProgram`). Cada execução é uma thread de um grupo: recebe o lugar dela no grupo e o número do grupo. Novidades: gravação na memória do jogo e operações atômicas nela, gravação em textura, a memória que as threads de um grupo dividem (leitura, escrita, soma, mínimo e máximo atômicos), a barreira que espera o grupo todo, contas em precisão dupla (um shader usa), teste de tipo de número, mínimo e máximo de três inteiros. Uma instrução que só vale pra lanes ligadas e tem efeito fora dos registradores (gravar) fica dentro de um desvio próprio.
+- `src\gpu\renderer.cpp`: os disparos de computação do fluxo de comandos são executados na ordem, entre os desenhos (38 por quadro na cena de abertura). A textura que um shader de computação grava vira uma imagem nossa com todos os níveis, que os desenhos seguintes leem como qualquer alvo. A placa passou a gravar na memória do jogo (a mesma que ela já lia sem cópia).
+- Texturas de volume (`src\gpu\textures.cpp` e o tradutor): o jogo usa uma pra ajustar as cores no fim do quadro; sem ela a imagem final saía preta.
+- Um ponteiro de descritor que não leva a lugar nenhum deixou de recusar o shader inteiro: aquela textura lê zero. Era isso que impedia o maior shader de computação (1.423 instruções, a iluminação) de rodar.
+- Conferido: 10 shaders de computação traduzidos, nenhum recusado; 808 módulos passam no `spirv-val`; zero mensagens da camada de validação em 70 s; 394 shaders de vértice batem com o interpretador; o jogo segue rodando com a placa gravando na memória dele.
+- Como está a imagem: a imagem final do jogo aparece pela primeira vez, com o céu, o brilho em volta dele e o ajuste de cores, mas as superfícies saem todas de um cinza arroxeado uniforme: a luz ainda não chega nelas. Os shaders de computação não têm conferência numérica (não há interpretador pra eles); a causa pode estar neles ou na leitura do que eles gravam.
+
 ### 14/11/2026 — Marco 3: a placa desenha todas as etapas do quadro
 - `src\gpu\renderer.cpp`: o desenhista deixou de escolher só as etapas de material e passou a repetir todos os desenhos do quadro (1.963 por quadro na cena de abertura, mais 10 limpezas).
   - **Alvos.** Cada alvo do jogo vira uma imagem nossa, reconhecida por endereço, tamanho e formato (o jogo usa o mesmo endereço pra alvos diferentes ao longo do quadro). Alvos de profundidade com estêncil, alvos em camadas (as fatias da sombra do sol), alvos de qualquer tamanho.

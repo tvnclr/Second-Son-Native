@@ -258,3 +258,22 @@ Como o desenhista trata o que o mapa do quadro (seção 12) pede.
 | Texturas na placa | 589 de 599 (177 MiB) |
 | Velocidade | cerca de 20 quadros por segundo (sem otimização) |
 
+## 14. Shaders de computação (14/11/2026)
+
+Um shader de computação não desenha: roda um número de vezes dado pelo disparo (grupos) vezes o tamanho do grupo (threads), e o que ele produz fica em memória ou em texturas.
+
+- **Um por thread.** Como nos outros estágios, a tradução modela uma pista da GPU. Aqui uma pista é uma thread de um grupo. A GPU entrega à thread o lugar dela no grupo e, se o shader pediu, o número do grupo; a tradução lê os mesmos valores do Vulkan.
+- **Memória.** As gravações vão pra memória do jogo pelo mesmo vetor de palavras que os shaders já liam. O jogo vê o resultado quando a placa termina, e os desenhos seguintes também (listas, constantes, vértices).
+- **Texturas gravadas.** A textura que um shader grava vira uma imagem nossa com todos os níveis de detalhe; cada disparo recebe a vista do nível em que vai gravar. O jogo monta assim, a cada quadro, uma imagem de 512x512 com dez níveis (um disparo por nível).
+- **Memória do grupo e barreira.** As threads de um grupo dividem um bloco de memória e esperam umas pelas outras numa barreira. O Vulkan tem as duas coisas com o mesmo sentido.
+- **Efeitos condicionais.** Na GPU, uma instrução só vale pras pistas ligadas. Pra registradores isso é uma escolha entre o valor novo e o antigo; pra gravações é um desvio de verdade em volta da gravação.
+
+| Shader (endereço na cena de abertura) | Instruções | Por quadro | O que faz, pelo que lê e grava |
+|---|---|---|---|
+| 0x10edad6300, 0x10edadee00, 0x10edaa5000, 0x10edaaa000, 0x10edad4e00 | 55 a 223 | 26 disparos, antes do primeiro desenho | só memória: preparam dados que os desenhos leem |
+| 0x10edacfd00 e 0x10edaa2f00 | 328 e 135 | 1 + 9 | a imagem de 512x512 e os níveis menores dela |
+| 0x10edafa400 | 1.423 | 1 (120x68 grupos de 16x16) | lê 19 texturas (material, profundidade, sombras) e grava 2: a iluminação |
+| 0x10edad7200 | 209 | 1 | lê a cor iluminada e grava em memória: a exposição (usa precisão dupla) |
+
+Não há conferência numérica pra eles: o interpretador roda uma pista sozinha, e esses shaders dependem do grupo (memória dividida, barreira). Ficam conferidos pelo `spirv-val`, pela camada de validação e pelo resultado na imagem.
+

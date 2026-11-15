@@ -24,6 +24,8 @@ namespace Gcn {
 inline constexpr u32 kTextureSlots = 2048; // size of the texture array the programs index
 inline constexpr u32 kSamplerSlots = 128;
 inline constexpr u32 kIntegerTextureSlots = 32; // textures of whole numbers (stencil)
+inline constexpr u32 kStorageSlots = 4;         // textures one program can write to
+inline constexpr u32 kVolumeTextureSlots = 16;  // three-dimensional textures
 inline constexpr u32 kMaxProgramTextures = 32;
 inline constexpr u32 kMaxProgramSamplers = 16;
 
@@ -32,11 +34,14 @@ inline constexpr u32 kMaxProgramSamplers = 16;
 //   descriptor set 1, binding 0   texture2DArray textures[kTextureSlots]
 //   descriptor set 1, binding 1   sampler samplers[kSamplerSlots]
 //   descriptor set 1, binding 2   utexture2DArray integer_textures[kIntegerTextureSlots]
+//   descriptor set 1, binding 3   texture3D volume_textures[kVolumeTextureSlots]
+//   descriptor set 2, binding 0   writeonly image2DArray written[kStorageSlots]
 // Every texture is a stack of layers on the card: a plain picture is a stack of one, a cube map
 // a stack of its six faces (the programs work out the face and the place on it themselves).
 //   push constants                ShaderConstants
 struct ShaderConstants {
-    u32 vertex_user_data[16]; // the vertex stage's user-data registers (s0..s15 at its start)
+    u32 vertex_user_data[16]; // the vertex stage's user-data registers (s0..s15 at its start);
+                              // a compute program's, when one runs
     u32 memory_base;          // low 32 bits of the address of the array's first word
     u32 memory_last_word;     // index of the array's last word; reads beyond it land on it
     u32 pixel_user_data[16];  // the pixel stage's user-data registers
@@ -58,6 +63,9 @@ struct Translation {
     u32 instructions = 0;
     u32 blocks = 0;         // 1 = straight-line code
     bool reads_textures = false; // a texture read that is not translated yet: it gives zero
+    // Compute: the textures the program writes (indices into ProgramResources::textures); the
+    // n-th one is written through element n of the `written` array.
+    std::vector<u8> stored;
 };
 
 // A vertex program. Outputs: the position (built-in) and one vec4 per parameter written.
@@ -136,9 +144,22 @@ inline constexpr u8 kTextureArray = 3; // layers: the program gives the layer as
 inline constexpr u8 kTextureCube = 4;  // six faces: the program gives the place on a face (each
                                        // coordinate plus one) and the face's number
 inline constexpr u8 kTextureUint = 5;  // two-dimensional, whole numbers: lives in the integer array
+inline constexpr u8 kTexture3D = 6;    // a volume: lives in the volume array
 
 // A pixel program. Inputs: one vec4 per vertex parameter it reads; outputs: one vec4 per colour
 // target it writes.
 Translation TranslatePixelProgram(u64 program, const PixelSetup& setup);
+
+// The GPU state a compute program's translation depends on.
+struct ComputeSetup {
+    u32 threads[3];            // threads in a group along x, y, z
+    u32 group_number_axes;     // bit n: the group's number along axis n is handed to the program
+    u32 first_system_register; // where those numbers start: after the user-data registers
+    u32 shared_words;          // size of the memory the threads of a group share
+    u8 texture_kind[kMaxProgramTextures];
+};
+// A compute program: it reads and writes the game's memory and textures. One invocation is one
+// thread of a group; its memory writes are word-sized and aligned.
+Translation TranslateComputeProgram(u64 program, const ComputeSetup& setup);
 
 } // namespace Gcn

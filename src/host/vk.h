@@ -108,7 +108,9 @@
     X(vkCmdSetDepthBiasEnable)                                                                     \
     X(vkCmdSetBlendConstants)                                                                      \
     X(vkCmdSetDepthBounds)                                                                         \
-    X(vkCmdSetDepthBoundsTestEnable)
+    X(vkCmdSetDepthBoundsTestEnable)                                                               \
+    X(vkCreateComputePipelines)                                                                    \
+    X(vkCmdDispatch)
 
 // Functions of extensions: null when the driver or the device does not have them.
 #define SSN_VK_INSTANCE_OPTIONAL_FUNCTIONS(X)                                                      \

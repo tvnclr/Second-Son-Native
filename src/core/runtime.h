@@ -38,6 +38,7 @@ struct Settings {
     bool gpu_save_all = false;   // with gpu_save: also save every picture that frame drew into
     u32 gpu_trace = 0;           // log what the GPU view does with each pass of this frame
     bool gpu_stand_in = false;   // draw with the stand-in pixel program instead of the game's
+    bool gpu_compute = true;     // run the game's compute programs on the card
     bool translator_check = false; // compare each translated vertex program with the interpreter
     bool shader_dump = false;    // write every translated shader to local/captures/spirv
     bool vk_validation = false;  // run Vulkan's validation layer and log what it reports
