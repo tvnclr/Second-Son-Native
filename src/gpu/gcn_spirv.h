@@ -137,6 +137,8 @@ struct PixelSetup {
     u32 input_layout;      // which registers hold what at the start (SPI_PS_INPUT_ADDR)
     u32 export_formats;    // how packed colours are encoded, 4 bits a target (SPI_SHADER_COL_FORMAT)
     u32 targets;           // bit n: colour target n exists; colours for the others are dropped
+    u32 sampler_degamma;   // bit n: the program's n-th sampler asks the GPU to turn what it reads
+                           // from sRGB into linear light (the colours, not the fourth component)
     u8 texture_kind[kMaxProgramTextures]; // per texture: one of the kinds below
 };
 inline constexpr u8 kTextureNone = 0;  // reads of it give zero

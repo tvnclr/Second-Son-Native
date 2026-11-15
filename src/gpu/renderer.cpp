@@ -1547,7 +1547,10 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             setup.targets |= 1u << n;
         }
     }
-    key = Mix(Mix(Mix(key, setup.input_layout), setup.export_formats), setup.targets);
+    for (size_t i = 0; i < samplers.size() && i < 32; ++i) {
+        setup.sampler_degamma |= ((samplers[i].w[0] >> 20) & 1) << i; // the sampler's "force degamma" bit
+    }
+    key = Mix(Mix(Mix(Mix(key, setup.input_layout), setup.export_formats), setup.targets), setup.sampler_degamma);
     struct Found {
         Target* target;
         u32 aspect;
@@ -1842,9 +1845,15 @@ void Draw(State& s, u64 index_address, u32 index_count) {
                                             static_cast<u64>(s.ctx[0x318 + 15 * n]) << 8);
                 }
             }
-            if ((s.ctx[0x010] & 3) != 0 && length < 220) {
-                std::snprintf(text + length, sizeof(text) - length, " z=%llx",
-                              static_cast<u64>(s.ctx[0x014]) << 8);
+            if ((s.ctx[0x010] & 3) != 0 && length < 200) {
+                length += std::snprintf(text + length, sizeof(text) - length, " z=%llx",
+                                        static_cast<u64>(s.ctx[0x014]) << 8);
+            }
+            if (((s.ctx[0x200] >> 3) & 1) != 0 && length < 210) { // the depth bounds test is on
+                float low, high;
+                std::memcpy(&low, &s.ctx[0x008], 4);
+                std::memcpy(&high, &s.ctx[0x009], 4);
+                std::snprintf(text + length, sizeof(text) - length, " bounds=%g..%g", low, high);
             }
             s.trace_pass = text;
         }

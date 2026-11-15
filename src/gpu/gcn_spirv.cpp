@@ -2118,7 +2118,7 @@ private:
             }
         };
         if (kind == kTextureNone || (filtered && sampler < 0) ||
-            (kind == kTextureUint && read != Read::Load) || (compare && read == Read::Gather)) {
+            (kind == kTextureUint && read != Read::Load)) {
             reads_textures_ = true;
             for (u32 i = 0; i < 4; ++i) {
                 if (((mask >> i) & 1) != 0 || read == Read::Gather) {
@@ -2198,7 +2198,11 @@ private:
                     y = shifted(y, 8, 1);
                 }
                 const Id place = m.Op(spv::OpCompositeConstruct, t_vec3, {x, y, layer});
-                if (read == Read::Gather) {
+                if (read == Read::Gather && compare) {
+                    // The four texels around the place, each compared with the reference: 1 or 0.
+                    const Id texel = m.Op(spv::OpImageDrefGather, t_vec4_, {sampled, place, reference});
+                    from_vector(texel, true, 0xF);
+                } else if (read == Read::Gather) {
                     u32 component = 0;
                     while (component < 3 && ((mask >> component) & 1) == 0) {
                         ++component;
@@ -2240,9 +2244,25 @@ private:
                             }
                         }
                     } else {
-                        const Id texel = m.Op(explicit_level ? spv::OpImageSampleExplicitLod
-                                                             : spv::OpImageSampleImplicitLod,
-                                              t_vec4_, operands);
+                        Id texel = m.Op(explicit_level ? spv::OpImageSampleExplicitLod
+                                                       : spv::OpImageSampleImplicitLod,
+                                        t_vec4_, operands);
+                        if (setup_ != nullptr && sampler >= 0 && ((setup_->sampler_degamma >> sampler) & 1) != 0) {
+                            // The sampler asks for sRGB to linear. The GPU does it texel by texel
+                            // before filtering; here it is done on the filtered colour.
+                            Id parts[4];
+                            for (u32 i = 0; i < 3; ++i) {
+                                const Id c = m.Op(spv::OpCompositeExtract, t_float_, {texel, i});
+                                const Id low = FBin(spv::OpFDiv, c, Cf(12.92f));
+                                const Id high = m.Ext(GLSLstd450Pow, t_float_,
+                                                      {FBin(spv::OpFDiv, FBin(spv::OpFAdd, c, Cf(0.055f)), Cf(1.055f)),
+                                                       Cf(2.4f)});
+                                parts[i] = m.Op(spv::OpSelect, t_float_,
+                                                {m.Op(spv::OpFOrdLessThanEqual, t_bool_, {c, Cf(0.04045f)}), low, high});
+                            }
+                            parts[3] = m.Op(spv::OpCompositeExtract, t_float_, {texel, 3});
+                            texel = m.Op(spv::OpCompositeConstruct, t_vec4_, {parts[0], parts[1], parts[2], parts[3]});
+                        }
                         from_vector(texel, true, mask);
                     }
                 }

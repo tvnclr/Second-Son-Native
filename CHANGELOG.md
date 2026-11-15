@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 4: contornos brancos e imagem clara demais resolvidos
+- **Causa.** No PS4, o filtro de uma textura pode pedir que a placa converta a cor de sRGB pra luz linear na hora da leitura. O jogo usa isso em dois lugares do fim do quadro: o suavizador de bordas lê a imagem assim e converte de volta por conta própria, e a cópia final pra tela faz o mesmo. O porte ignorava o pedido, então a conversão de volta era aplicada sobre uma cor que nunca tinha sido convertida: nas bordas saíam contornos brancos, e na cópia final a imagem inteira clareava.
+- **Correção.** O tradutor agora atende esse pedido nos shaders de pixel (a conversão é feita sobre a cor já filtrada). As texturas de material que usam o mesmo pedido também passam a ser lidas do jeito certo.
+- **Sombras.** O tradutor passou a fazer a leitura de sombra que compara quatro pontos de uma vez (não era usada nesta cena, mas faltava).
+- **Ferramenta:** a lista de etapas (`--gpu_trace`) mostra a faixa do teste de limites de profundidade quando ele está ligado.
+- **Resultado.** A imagem do cais sai nítida, sem contornos e com contraste. Ainda sai escura demais: as duas faixas de sombra do sol mais próximas da câmera marcam quase tudo como sombra, então falta a luz direta do sol no chão e nos tanques. A faixa distante funciona.
+- **Conferido:** 952 de 952 shaders de vértice batem com o interpretador (5 programas usam uma instrução que o interpretador ainda não tem e ficaram sem comparação); 2.067 shaders traduzidos passam no verificador oficial; zero mensagens da camada de validação do Vulkan.
+
 ### 15/11/2026 — Marco 4 começa: o porte chega ao jogo e mostra o cais
 - **Vídeo (primeira versão).** `src\libs\videodec.cpp` implementa o decodificador de vídeo do PS4 (`libSceVideodec`, 6 funções). Ainda não decodifica: cada pedaço do vídeo recebe um quadro preto. O jogo marca o tempo do vídeo por conta própria, então o vídeo de abertura dura os 10 s dele (tela preta) e o jogo segue. Antes o jogo ficava parado esperando o vídeo.
 - **Fila de computação.** No jogo, parte das tarefas de computação chega por uma fila separada da fila de desenho (simulações de partículas e de tecido, com programas de mais de mil instruções). A placa agora executa essas tarefas também. Com elas, um quadro do jogo tem cerca de 630 tarefas de computação.
