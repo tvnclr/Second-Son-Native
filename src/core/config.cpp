@@ -223,6 +223,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_trace_pass) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_mirror") {
         return ParseBool(value, &s.gpu_mirror) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_vertex_formats") {
+        return ParseBool(value, &s.gpu_vertex_formats) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_async") {
         return ParseBool(value, &s.gpu_async) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_flush_submits") {

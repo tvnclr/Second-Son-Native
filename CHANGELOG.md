@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 4: velocidade, quarta rodada (programas de vértice traduzidos pro formato dos seus dados)
+- **Mudança.** O tradutor agora descobre de onde vem o descritor de cada buffer que um programa de vértice lê. Na hora do desenho o porte lê o passo e o formato desses descritores e pede uma tradução com esses valores fixos; a placa então faz só a conversão que aquele formato precisa, em vez de testar todos os formatos a cada vértice. Uma tradução vale pra uma sub-rotina de busca e um conjunto de formatos; se outro desenho usar o mesmo programa com formatos diferentes, ganha a sua.
+- **Resultado.** A etapa de materiais caiu de 9,3 ms pra 3,3 ms na placa, e a dos personagens de 1,35 ms pra 0,4 ms. O trabalho da placa por quadro caiu de 29 ms pra cerca de 23 ms. O quadro inteiro caiu pouco (de 55 ms pra uns 54 ms), porque agora quem limita é o que acontece fora da placa: o jogo, a preparação dos comandos e as esperas obrigatórias. Sobra na placa a iluminação por computação (uns 10 ms numa tarefa só).
+- `--gpu_vertex_formats=0` volta à tradução genérica.
+- **Conferido:** 972 de 972 traduções de shaders de vértice batem com o interpretador, já com os formatos fixos (5 programas sem comparação); 2.095 shaders traduzidos passam no verificador oficial; zero mensagens da camada de validação do Vulkan; imagem do cais igual à da referência.
+
 ### 15/11/2026 — Marco 4: velocidade, investigação da etapa de materiais (sem ganho ainda)
 - **O que foi medido.** A etapa de materiais gasta cerca de 9 ms na placa. Testes, um de cada vez: com um programa de pixel trivial ela cai pra 1 ms; lendo zeros no lugar das constantes, não muda; com texturas três níveis mais grossas, não muda; com os desenhos limitados a 1 pixel, não muda. Conclusão: o custo não é por pixel. É por desenho, uns 7 microssegundos, e só aparece com os programas de pixel de verdade.
 - **Causa confirmada.** Com o programa de pixel trivial, o driver descarta do programa de vértice tudo que não é posição; com o de verdade, o programa de vértice roda inteiro. Teste: um programa de pixel trivial que lê os dados que o vértice entrega fez a etapa voltar a custar 7,9 ms. O peso está nos programas de vértice (buscar e converter cada atributo de forma genérica, a cada vértice). A correção, traduzir cada programa de vértice já sabendo o formato dos seus atributos, fica pro próximo passo.

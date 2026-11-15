@@ -90,7 +90,9 @@ struct VertexProgram {
     bool known = false;
     bool failed = false;
     s32 call_register = -1;
-    std::map<u64, VertexVariant> variants; // by the address of the subroutine it calls
+    // By the subroutine it calls and the strides and formats of the buffers it reads through.
+    std::map<u64, VertexVariant> variants;
+    std::map<u64, Gcn::ProgramResources> layouts; // by subroutine: where those buffers' descriptors are
 };
 
 struct PixelVariant {
@@ -358,6 +360,7 @@ struct State {
         u32 swap; // the picture's component order in the game's memory (0 = as written)
     };
     std::vector<Probe> probes;
+    std::vector<Gcn::BufferWords> vertex_words; // of the draw being looked at (VertexFor)
     std::vector<Target*> pass_reads; // the game's pictures the last draw read as textures
     VkBuffer probe_buffer = VK_NULL_HANDLE;
     const u8* probe_data = nullptr;
@@ -1728,11 +1731,13 @@ struct DrawCall {
 
 // Runs the first vertices of `draw` through the translated program on the card and through the
 // interpreter on the CPU, and compares the positions.
-void CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w) {
+void CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w,
+                            const std::vector<Gcn::BufferWords>* known_buffers) {
     if (s.capture == VK_NULL_HANDLE) {
         return;
     }
-    const Gcn::Translation translation = Gcn::TranslateVertexProgram(draw.program, draw.user_data, true);
+    const Gcn::Translation translation =
+        Gcn::TranslateVertexProgram(draw.program, draw.user_data, true, known_buffers);
     if (!translation.ok) {
         return;
     }
@@ -1850,26 +1855,102 @@ double MillisecondsSince(const LARGE_INTEGER& start) {
            static_cast<double>(frequency.QuadPart);
 }
 
-// The translation of the vertex program a draw uses, or null.
+u64 Mix(u64 hash, u64 value);
+
+// The stride and format words of the buffers a vertex program reads through (resources.read_buffers),
+// as the draw's registers and the game's memory hold them now. False when one of them cannot be
+// reached inside the memory the card sees.
+bool BufferWordsOf(const State& s, const Gcn::ProgramResources& resources, const u32* user_data,
+                   std::vector<Gcn::BufferWords>* out) {
+    const auto inside = [&s](u64 address, u64 bytes) {
+        return address >= s.memory_base && address + bytes <= s.memory_base + s.memory_size;
+    };
+    // Where a load's words are: the address its pointer holds, plus its offset.
+    const auto place = [&](const auto& self, s16 index, u64* address) -> bool {
+        const Gcn::ProgramResources::Load& load = resources.loads[index];
+        u32 pointer[2];
+        if (load.parent < 0) {
+            if (load.word + 2u > 16) {
+                return false;
+            }
+            pointer[0] = user_data[load.word];
+            pointer[1] = user_data[load.word + 1];
+        } else {
+            u64 parent = 0;
+            if (!self(self, load.parent, &parent) || load.word + 2u > resources.loads[load.parent].words ||
+                !inside(parent + 4ull * load.word, 8)) {
+                return false;
+            }
+            std::memcpy(pointer, reinterpret_cast<const void*>(parent + 4ull * load.word), 8);
+        }
+        *address = ((pointer[0] | (static_cast<u64>(pointer[1]) << 32)) & 0xFFFFFFFFFFFCull) + load.offset;
+        return true;
+    };
+    out->clear();
+    for (const Gcn::ProgramResources::Ref& ref : resources.read_buffers) {
+        u32 words[4];
+        if (ref.load < 0) {
+            if (ref.word + 4u > 16) {
+                return false;
+            }
+            std::memcpy(words, user_data + ref.word, 16);
+        } else {
+            u64 address = 0;
+            if (!place(place, ref.load, &address) || ref.word + 4u > resources.loads[ref.load].words ||
+                !inside(address + 4ull * ref.word, 16)) {
+                return false;
+            }
+            std::memcpy(words, reinterpret_cast<const void*>(address + 4ull * ref.word), 16);
+        }
+        out->push_back(Gcn::BufferWords{words[1] & 0x3FFF0000u, words[3]});
+    }
+    return true;
+}
+
+// The translation of the vertex program a draw uses, or null. A translation is made for one
+// fetch subroutine and one set of strides and formats of the buffers the program reads through.
 const VertexVariant* VertexFor(State& s, const DrawCall& draw, bool z_minus_w_to_w) {
     VertexProgram& program = s.vertex_programs[draw.program];
     if (program.failed) {
         return nullptr;
     }
+    u64 subroutine = 0;
+    const Gcn::ProgramResources* layout = nullptr;
     if (program.known) {
-        u64 subroutine = 0;
         if (program.call_register >= 0) {
             subroutine = draw.user_data[program.call_register] |
                          (static_cast<u64>(draw.user_data[program.call_register + 1]) << 32);
         }
-        const auto found = program.variants.find(subroutine);
-        if (found != program.variants.end()) {
-            return &found->second;
+        const auto found = program.layouts.find(subroutine);
+        layout = found != program.layouts.end() ? &found->second : nullptr;
+    }
+    if (layout == nullptr) {
+        Gcn::VertexLayout analysed = Gcn::AnalyzeVertexProgram(draw.program, draw.user_data);
+        if (analysed.ok) {
+            program.known = true;
+            program.call_register = analysed.call_register;
+            subroutine = analysed.call_target;
+            layout = &(program.layouts[subroutine] = std::move(analysed.resources));
         }
+    }
+    std::vector<Gcn::BufferWords>& words = s.vertex_words;
+    const bool formats_known = layout != nullptr && Config::Get().gpu_vertex_formats && EnsureMemory(s) &&
+                               BufferWordsOf(s, *layout, draw.user_data, &words);
+    u64 key = Mix(0xCBF29CE484222325ull, subroutine);
+    if (formats_known) {
+        for (const Gcn::BufferWords& w : words) {
+            key = Mix(Mix(key, w[0]), w[1]);
+        }
+    } else {
+        key = Mix(key, ~0ull);
+    }
+    if (const auto found = program.variants.find(key); found != program.variants.end()) {
+        return &found->second;
     }
     LARGE_INTEGER start;
     QueryPerformanceCounter(&start);
-    Gcn::Translation translation = Gcn::TranslateVertexProgram(draw.program, draw.user_data, false);
+    Gcn::Translation translation =
+        Gcn::TranslateVertexProgram(draw.program, draw.user_data, false, formats_known ? &words : nullptr);
     s.translate_ms += MillisecondsSince(start);
     if (!translation.ok) {
         LOG_WARN(kLog, "vertex program at %#llx is not translated: %s; its draws are left out",
@@ -1880,7 +1961,7 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, bool z_minus_w_to
     }
     program.known = true;
     program.call_register = translation.call_register;
-    VertexVariant& variant = program.variants[translation.call_target];
+    VertexVariant& variant = program.variants[key];
     variant.spirv = std::move(translation.spirv);
     variant.parameters = translation.parameters;
     ++s.vertex_translated;
@@ -1889,10 +1970,10 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, bool z_minus_w_to
               draw.program, translation.call_target, translation.instructions, translation.blocks,
               variant.spirv.size(), translation.reads_textures ? ", reads textures (as zero)" : "");
     if (Config::Get().shader_dump) {
-        DumpShader("vs", draw.program, translation.call_target, variant.spirv);
+        DumpShader("vs", draw.program, key, variant.spirv);
     }
     if (Config::Get().translator_check) {
-        CompareWithInterpreter(s, draw, z_minus_w_to_w);
+        CompareWithInterpreter(s, draw, z_minus_w_to_w, formats_known ? &words : nullptr);
     }
     return &variant;
 }

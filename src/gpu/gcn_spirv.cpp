@@ -146,6 +146,7 @@ struct ImageSite {
 struct Program {
     Stage stage = Stage::Vertex;
     std::map<u64, ImageSite> sites; // by the texture read's address
+    std::map<u64, s16> load_buffers; // by a buffer load's address: its index in resources.read_buffers
     ProgramResources resources;
     std::vector<ImageUse> uses;
     bool writes_memory = false;
@@ -373,6 +374,14 @@ void FindResources(Program* out) {
                         index_of(out->resources.written_buffers, ref, 64) < 0) {
                         out->resources.written_unknown = true;
                     }
+                } else {
+                    ProgramResources::Ref ref;
+                    if (run(((in.w1 >> 16) & 0x1F) * 4, 4, &ref)) {
+                        const s16 index = index_of(out->resources.read_buffers, ref, 64);
+                        if (index >= 0) {
+                            out->load_buffers[in.address] = index;
+                        }
+                    }
                 }
                 break;
             }
@@ -443,8 +452,8 @@ void FindResources(Program* out) {
     }
     // Only the loads that lead to a descriptor are kept. A load's parent always comes before it.
     std::vector<bool> needed(loads.size(), false);
-    for (const auto* list :
-         {&out->resources.textures, &out->resources.samplers, &out->resources.written_buffers}) {
+    for (const auto* list : {&out->resources.textures, &out->resources.samplers,
+                             &out->resources.written_buffers, &out->resources.read_buffers}) {
         for (const ProgramResources::Ref& ref : *list) {
             if (ref.load >= 0) {
                 needed[ref.load] = true;
@@ -467,7 +476,8 @@ void FindResources(Program* out) {
             out->resources.loads.push_back(load);
         }
     }
-    for (auto* list : {&out->resources.textures, &out->resources.samplers, &out->resources.written_buffers}) {
+    for (auto* list : {&out->resources.textures, &out->resources.samplers, &out->resources.written_buffers,
+                       &out->resources.read_buffers}) {
         for (ProgramResources::Ref& ref : *list) {
             if (ref.load >= 0) {
                 ref.load = renumbered[ref.load];
@@ -651,8 +661,12 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out) {
             out->entry = i;
         }
     }
-    if (out->stage != Stage::Vertex) {
-        FindResources(out);
+    FindResources(out);
+    if (out->stage == Stage::Vertex) { // only the buffers it reads through are of use there
+        out->sites.clear();
+        out->uses.clear();
+        out->resources.textures.clear();
+        out->resources.samplers.clear();
     }
     return true;
 }
@@ -663,6 +677,11 @@ public:
             const ComputeSetup* compute = nullptr)
         : p_(program), stage_(program.stage), capture_(capture), setup_(setup), compute_(compute),
           kinds_(setup != nullptr ? setup->texture_kind : compute != nullptr ? compute->texture_kind : nullptr) {}
+
+    // The stride and format words of the buffers of ProgramResources::read_buffers, to be built in.
+    void SetKnownBuffers(const std::vector<BufferWords>* known) {
+        known_buffers_ = known != nullptr && known->size() == p_.resources.read_buffers.size() ? known : nullptr;
+    }
 
     bool Run(Translation* out) {
         t_void_ = m.Void();
@@ -1876,7 +1895,17 @@ private:
         const u32 op = typed ? (w0 >> 16) & 7 : (w0 >> 18) & 0x7F;
         const u32 vaddr = w1 & 0xFF, vdata = (w1 >> 8) & 0xFF, desc_reg = ((w1 >> 16) & 0x1F) * 4;
         const bool index_enable = ((w0 >> 13) & 1) != 0, offset_enable = ((w0 >> 12) & 1) != 0;
-        const Id d1 = S(desc_reg + 1), d3 = S(desc_reg + 3);
+        // With the descriptor's stride and format known when the program is translated they are
+        // constants, and the card's compiler keeps only the one conversion that format needs.
+        const BufferWords* known = nullptr;
+        if (known_buffers_ != nullptr) {
+            const auto found = p_.load_buffers.find(in.address);
+            if (found != p_.load_buffers.end()) {
+                known = &(*known_buffers_)[found->second];
+            }
+        }
+        const Id d1 = known != nullptr ? Cu((*known)[0]) : S(desc_reg + 1);
+        const Id d3 = known != nullptr ? Cu((*known)[1]) : S(desc_reg + 3);
         Id address = Add(S(desc_reg), Cu(w0 & 0xFFF));
         Id inside = Cu(w0 & 0xFFF); // bytes from the element's (or the buffer's) start
         const u32 scalar_offset = w1 >> 24;
@@ -3080,6 +3109,7 @@ private:
     u32 targets_ = 0;
     Id memory_ = 0, memory_word_pointer_ = 0, constants_ = 0, constant_pointer_ = 0;
     Id memory_type_ = 0, host_memory_ = 0, written_flags_ = 0;
+    const std::vector<BufferWords>* known_buffers_ = nullptr;
     Id global_store_ = 0;
     std::map<u32, Id> lane_slots_; // (vector register << 8 | lane) -> the variable standing for it
     Id position_out_ = 0, read_word_ = 0, load_element_ = 0, mul_extended_type_ = 0;
@@ -3098,7 +3128,8 @@ private:
 
 } // namespace
 
-Translation TranslateVertexProgram(u64 program, const u32 user_data[16], bool capture_position) {
+Translation TranslateVertexProgram(u64 program, const u32 user_data[16], bool capture_position,
+                                   const std::vector<BufferWords>* known_buffers) {
     Translation out;
     Program discovered;
     if (!Discover(program, user_data, &discovered)) {
@@ -3110,8 +3141,22 @@ Translation TranslateVertexProgram(u64 program, const u32 user_data[16], bool ca
     out.instructions = discovered.instructions;
     out.blocks = static_cast<u32>(discovered.blocks.size());
     Emitter emitter(discovered, capture_position, nullptr);
+    emitter.SetKnownBuffers(known_buffers);
     out.ok = emitter.Run(&out);
     return out;
+}
+
+VertexLayout AnalyzeVertexProgram(u64 program, const u32 user_data[16]) {
+    VertexLayout layout;
+    Program discovered;
+    if (!Discover(program, user_data, &discovered)) {
+        return layout;
+    }
+    layout.ok = true;
+    layout.call_register = discovered.call_register;
+    layout.call_target = discovered.call_target;
+    layout.resources = std::move(discovered.resources);
+    return layout;
 }
 
 ProgramInfo AnalyzeProgram(u64 program) {

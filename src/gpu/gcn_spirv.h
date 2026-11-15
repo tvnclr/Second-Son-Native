@@ -80,7 +80,6 @@ struct Translation {
 // A vertex program. Outputs: the position (built-in) and one vec4 per parameter written.
 // `capture_position` also marks the position for capture into buffer 0 (16 bytes a vertex),
 // which is how the result is compared with the interpreter's.
-Translation TranslateVertexProgram(u64 program, const u32 user_data[16], bool capture_position);
 
 // Where a program's texture and sampler descriptors come from. A descriptor is a run of words
 // (8 for a texture, 4 for a sampler) either in the user-data registers or in memory the program
@@ -104,7 +103,30 @@ struct ProgramResources {
     // whether it also writes through one whose place could not be followed.
     std::vector<Ref> written_buffers;
     bool written_unknown = false;
+    // The buffer descriptors the program reads through whose place could be followed. Their
+    // stride and format rarely change for a program: a translation can have them built in.
+    std::vector<Ref> read_buffers;
 };
+// The words of a buffer descriptor a translation can have built in: word 1 with only the stride
+// (bits 16..29), and word 3 (what each component receives, number format, data format).
+using BufferWords = std::array<u32, 2>;
+
+// A vertex program (see above). `known_buffers`, when given, has one entry per
+// ProgramResources::read_buffers of the program (VertexLayout): the translation then holds
+// those strides and formats as constants, which makes the fetch of a vertex's attributes short,
+// and is only valid for draws whose descriptors have the same words.
+Translation TranslateVertexProgram(u64 program, const u32 user_data[16], bool capture_position,
+                                   const std::vector<BufferWords>* known_buffers = nullptr);
+
+// What the renderer needs to know about a vertex program before it asks for a translation: the
+// subroutine it calls (as in Translation) and the buffers it reads through.
+struct VertexLayout {
+    bool ok = false;
+    s32 call_register = -1;
+    u64 call_target = 0;
+    ProgramResources resources; // loads and read_buffers
+};
+VertexLayout AnalyzeVertexProgram(u64 program, const u32 user_data[16]);
 
 // What a program does with one of its textures (bits of ImageUse::how).
 inline constexpr u8 kUseSample = 1;   // filtered read
