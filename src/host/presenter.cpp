@@ -324,6 +324,7 @@ bool CreateDevice(Context& c, std::string* error) {
     VkPhysicalDeviceProperties basic{};
     Vk::vkGetPhysicalDeviceProperties(c.physical, &basic);
     g.push_constant_bytes = basic.limits.maxPushConstantsSize;
+    g.timestamp_period = basic.limits.timestampComputeAndGraphics != VK_FALSE ? basic.limits.timestampPeriod : 0.0f;
     g.instance = c.instance;
     g.physical = c.physical;
     g.device = c.device;

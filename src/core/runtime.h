@@ -50,6 +50,12 @@ struct Settings {
     u32 gpu_trace_pass_to = 0;   // with gpu_trace_pass: every pass from that one to this one
     bool gpu_trace_buffers = false; // with gpu_trace_pass: also the buffers each vertex program is
                                     // handed, with their first words
+    bool gpu_mirror = true;      // programs read a copy of the game's memory kept inside the card
+                                 // (off: they read the game's pages over the bus, which is slow)
+    bool gpu_flush_submits = false; // send the recorded commands to the card at the end of every
+                                    // submission of the game, not only where the game can see it
+    bool gpu_times = false;      // measure the card's time per pass and log the costliest ones
+                                 // with the frame line that comes every ten seconds
     bool gpu_stand_in = false;   // draw with the stand-in pixel program instead of the game's
     bool gpu_compute = true;     // run the game's compute programs on the card
     bool translator_check = false; // compare each translated vertex program with the interpreter

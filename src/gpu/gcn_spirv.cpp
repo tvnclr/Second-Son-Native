@@ -745,6 +745,7 @@ private:
         if (stage_ != Stage::Compute) {
             m.MemberDecorate(memory_type, 0, spv::DecorationNonWritable);
         }
+        memory_type_ = memory_type;
         memory_ = m.Global(memory_type, spv::StorageClassStorageBuffer);
         m.Decorate(memory_, spv::DecorationDescriptorSet, {0});
         m.Decorate(memory_, spv::DecorationBinding, {0});
@@ -822,6 +823,17 @@ private:
         return m.Op(spv::OpAccessChain, memory_word_pointer_, {memory_, Cu(0), clamped});
     }
     Id Memory(Id index) { return m.Load(t_uint_, MemoryPointer(index)); }
+    // The same word in the game's own pages (set 0, binding 2). Programs read the card's copy of
+    // the memory (binding 0); what they write goes to both, so the game sees it too.
+    Id HostPointer(Id index) {
+        if (host_memory_ == 0) {
+            host_memory_ = m.Global(memory_type_, spv::StorageClassStorageBuffer);
+            m.Decorate(host_memory_, spv::DecorationDescriptorSet, {0});
+            m.Decorate(host_memory_, spv::DecorationBinding, {2});
+        }
+        const Id clamped = m.Ext(GLSLstd450UMin, t_uint_, {index, Constant(2)});
+        return m.Op(spv::OpAccessChain, memory_word_pointer_, {host_memory_, Cu(0), clamped});
+    }
     // An address (its low 32 bits) as a byte offset into the array.
     Id Relative(Id address) { return Sub(address, Constant(1)); }
 
@@ -2592,6 +2604,7 @@ private:
             WhenActive([&] {
                 for (u32 i = 0; i < words; ++i) {
                     m.Store(MemoryPointer(Add(index, Cu(i))), values[i]);
+                    m.Store(HostPointer(Add(index, Cu(i))), values[i]);
                 }
             });
             return true;
@@ -2603,7 +2616,9 @@ private:
             WhenActive([&] {
                 const Id pointer = MemoryPointer(index);
                 const Id old = m.Load(t_uint_, pointer);
-                m.Store(pointer, Or(And(old, Not(field)), And(Shl(value, shift), field)));
+                const Id merged = Or(And(old, Not(field)), And(Shl(value, shift), field));
+                m.Store(pointer, merged);
+                m.Store(HostPointer(index), merged);
             });
             return true;
         }
@@ -2623,7 +2638,10 @@ private:
         }
         const Id value = V(vdata);
         const Id before = m.Local(t_uint_, Cu(0));
-        WhenActive([&] { m.Store(before, Atomic(atomic, MemoryPointer(index), value)); });
+        WhenActive([&] {
+            m.Store(before, Atomic(atomic, MemoryPointer(index), value));
+            Atomic(atomic, HostPointer(index), value); // the same step on the game's own pages
+        });
         if (((in.w0 >> 14) & 1) != 0) { // the instruction asks for the value that was there
             SetV(vdata, m.Load(t_uint_, before));
         }
@@ -3018,6 +3036,7 @@ private:
     Id input_[32] = {}, target_[8][4] = {}, discarded_ = 0, depth_ = 0;
     u32 targets_ = 0;
     Id memory_ = 0, memory_word_pointer_ = 0, constants_ = 0, constant_pointer_ = 0;
+    Id memory_type_ = 0, host_memory_ = 0;
     Id global_store_ = 0;
     std::map<u32, Id> lane_slots_; // (vector register << 8 | lane) -> the variable standing for it
     Id position_out_ = 0, read_word_ = 0, load_element_ = 0, mul_extended_type_ = 0;

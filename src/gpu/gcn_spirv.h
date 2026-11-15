@@ -33,6 +33,8 @@ inline constexpr u32 kGlobalStoreWords = 16384; // the GPU's global store, in 32
 // What a translated program expects around it; the renderer provides it.
 //   descriptor set 0, binding 0   the memory array (a storage buffer)
 //   descriptor set 0, binding 1   the GPU's global store: uint words[kGlobalStoreWords]
+//   descriptor set 0, binding 2   the memory array again, as the game's own pages: binding 0 may
+//                                 be a copy inside the card, so a program writes every word to both
 //   descriptor set 1, binding 0   texture2DArray textures[kTextureSlots]
 //   descriptor set 1, binding 1   sampler samplers[kSamplerSlots]
 //   descriptor set 1, binding 2   utexture2DArray integer_textures[kIntegerTextureSlots]

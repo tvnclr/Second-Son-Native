@@ -52,6 +52,17 @@ bool Decommit(u64 addr, u64 size);          // gives the memory back; the range 
 bool Release(u64 addr, u64 size);           // decommits and frees the address range
 bool IsReserved(u64 addr, u64 size);        // the whole range is reserved
 
+// Written pages. The arena is reserved so that Windows notes every 4 KiB page that gets written
+// ("write watch": kept by the memory manager itself, no exception reaches the writing thread).
+// The GPU view uses it to keep its copy of the game's memory current.
+// Whether the notes are kept (false when Windows refused the arena with them).
+bool TracksWrites();
+// The pages of [start, start + size), inside the arena, written since they were last taken: up to
+// `capacity` addresses into `pages`, ascending; returns how many. The pages returned are forgotten.
+size_t TakeWrittenPages(u64 start, u64 size, u64* pages, size_t capacity);
+// Forgets every written page of the range.
+void ForgetWrittenPages(u64 start, u64 size);
+
 // Safety cap for a development machine that is in use: Commit fails once the total would pass it.
 void SetCommitLimit(u64 bytes); // default 12 GB
 struct Stats {

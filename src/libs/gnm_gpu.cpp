@@ -147,7 +147,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
         // far" and reuses the buffers those draws read.
         const auto settle = [&] {
             if (render || compute_render) {
-                Renderer::OnSubmitEnd();
+                Renderer::OnSubmitEnd(true);
             }
         };
         if (census) {

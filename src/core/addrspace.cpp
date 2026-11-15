@@ -199,6 +199,7 @@ struct State {
     std::map<u64, u64> host_blocks;    // Windows reservations outside the areas: base -> end
     u64 runtime_next = kRuntimeBase;   // bump pointer of ReserveRuntime
     u64 commit_limit = kDefaultCommitLimit;
+    bool tracks_writes = false;        // the arena was reserved with Windows' write watch
 };
 
 State& GetState() {
@@ -444,7 +445,18 @@ bool Init(std::string* error) {
     for (size_t i = 0; i < std::size(kAreas); ++i) {
         const Area& area = kAreas[i];
         void* wanted = reinterpret_cast<void*>(area.base);
-        void* got = VirtualAlloc(wanted, area.size, MEM_RESERVE, PAGE_NOACCESS);
+        void* got = nullptr;
+        if (&area == &kArena) { // with the notes of written pages, if Windows gives them
+            got = VirtualAlloc(wanted, area.size, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_NOACCESS);
+            s.tracks_writes = got == wanted;
+            if (got != nullptr && got != wanted) {
+                VirtualFree(got, 0, MEM_RELEASE);
+                got = nullptr;
+            }
+        }
+        if (got == nullptr) {
+            got = VirtualAlloc(wanted, area.size, MEM_RESERVE, PAGE_NOACCESS);
+        }
         if (got == wanted) {
             continue;
         }
@@ -680,6 +692,28 @@ bool IsReserved(u64 addr, u64 size) {
     std::lock_guard guard(s.mutex);
     const u64 end = addr + (size ? size : 1);
     return end > addr && s.reserved.Covers(addr, end);
+}
+
+bool TracksWrites() { return GetState().tracks_writes; }
+
+size_t TakeWrittenPages(u64 start, u64 size, u64* pages, size_t capacity) {
+    if (!GetState().tracks_writes || capacity == 0) {
+        return 0;
+    }
+    static_assert(sizeof(void*) == sizeof(u64));
+    ULONG_PTR count = capacity;
+    DWORD granularity = 0;
+    if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, reinterpret_cast<void*>(start), size,
+                      reinterpret_cast<void**>(pages), &count, &granularity) != 0) {
+        return 0;
+    }
+    return count;
+}
+
+void ForgetWrittenPages(u64 start, u64 size) {
+    if (GetState().tracks_writes) {
+        ResetWriteWatch(reinterpret_cast<void*>(start), size);
+    }
 }
 
 void SetCommitLimit(u64 bytes) {

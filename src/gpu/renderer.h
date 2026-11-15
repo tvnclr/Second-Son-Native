@@ -25,9 +25,13 @@ bool Enabled();
 void OnPacket(u32 header, const u32* body, u32 body_words);
 // One packet of a compute queue's stream (queues are numbered as the game's submits name them).
 void OnComputePacket(u32 queue, u32 header, const u32* body, u32 body_words);
-// The end of one submission: what was recorded is sent to the card and waited for, so the card
-// has read the game's memory before the game goes on and may change it.
-void OnSubmitEnd();
+// What was recorded is sent to the card and waited for. `settling`: the command stream is about
+// to do something the game can see (write a label, copy memory), which stands for "the GPU got
+// this far": everything before it has to have run, and has to have read the game's memory before
+// the game reuses it. Without `settling` it is the end of one submission, which the game cannot
+// see: the commands then wait for the next such point or for the end of the frame (the setting
+// gpu_flush_submits sends them at once, as it used to be).
+void OnSubmitEnd(bool settling = false);
 // The GPU's global store as the card holds it (Gcn::kGlobalStoreWords words), for the packets
 // that fill it or copy from it; null when the card is not drawing. Call OnSubmitEnd first.
 u8* GlobalStore();

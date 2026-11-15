@@ -39,6 +39,7 @@ struct Graphics {
     bool depth_bounds = false;       // pixels can be tested against a depth range
     bool depth_clamp = false;        // depth can be clamped instead of clipped
     u32 push_constant_bytes = 0;     // room for per-draw constants
+    float timestamp_period = 0;      // nanoseconds a tick of the card's clock lasts (0: no clock)
 };
 const Graphics* GetGraphics();
 

@@ -17,6 +17,7 @@
 
 #include "base/log.h"
 #include "base/png.h"
+#include "core/addrspace.h"
 #include "core/runtime.h"
 #include "gpu/gcn_interp.h"
 #include "gpu/gcn_spirv.h"
@@ -63,6 +64,9 @@ constexpr const char* kLog = "gpu.render";
 constexpr u32 kSpaceSize = 0x400;
 constexpr u32 kQuadIndexWords = 1u << 20; // room for the triangle indices of the quads of one flush
 constexpr u32 kMostProbes = 16384;        // gpu_probe: pixels looked at in one frame
+constexpr u32 kTimeMarks = 512;           // gpu_times: readings of the card's clock in one batch
+constexpr u64 kSyncChunk = 256ull << 10;  // the grain of the "hot" parts of the game's memory
+constexpr u16 kSyncHeat = 60;             // frames a part stays hot after a write
 constexpr u32 kWidth = 1920; // the game's own picture size
 constexpr u32 kHeight = 1080;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
@@ -211,6 +215,29 @@ struct State {
     // The game's memory as the card sees it.
     VkBuffer memory = VK_NULL_HANDLE;
     u64 memory_base = 0, memory_size = 0;
+    // The game's own pages as a buffer. `memory` is what programs read: a copy of them inside
+    // the card's memory, or the same buffer when there is no copy.
+    VkBuffer host_memory = VK_NULL_HANDLE;
+    VkCommandBuffer sync = VK_NULL_HANDLE; // the commands that bring the copy up to date
+    std::vector<VkBufferCopy> sync_regions;
+    std::vector<u64> sync_pages;
+    std::vector<u16> chunk_heat;                // per kSyncChunk of the memory: frames it stays hot
+    std::vector<std::pair<u64, u64>> hot_runs;  // the hot parts, as offsets [start, end)
+    std::vector<u32> asked_chunks;              // quiet parts the programs of this batch point at
+    std::vector<u32> chunk_asked;               // per part: the batch it was last put on that list in
+    u32 sync_batch = 1;                         // counts the looks
+    struct Touched {                            // a buffer or table already noted in this batch
+        u64 base = 0, bytes = 0;
+        u32 batch = 0;
+    };
+    std::array<Touched, 8192> touched;
+    bool sync_whole_due = true;                 // the next look takes all of the memory (once a frame)
+    u32 frame_synced_pages = 0; // pages copied this frame
+    double frame_sync_ms = 0;   // time spent asking which pages were written, and recording the copies
+    // gpu_times: sums over the last frames, for the "pace" line.
+    double pace_ms = 0, pace_card_ms = 0, pace_wait_ms = 0, pace_sync_ms = 0, pace_slowest = 0;
+    u32 pace_frames = 0;
+    u32 flush_reasons[8] = {};  // batches sent this frame, by what made them go (FlushFor)
     bool memory_failed = false;
 
     // What is being recorded into `commands`.
@@ -263,6 +290,18 @@ struct State {
     u32 frame_nothing = 0, frame_other = 0, frame_stand_in = 0;
     u32 frame_submits = 0;      // batches of commands sent to the card and waited for
     double frame_submit_ms = 0; // time spent sending them and waiting
+    // gpu_times: the card's clock is read at the start and the end of every batch and wherever
+    // the pass or the kind of work (draws / compute) changes; the time between two readings of a
+    // batch goes to the pass the first one names.
+    struct TimeMark {
+        u32 pass;
+        bool compute;
+    };
+    VkQueryPool time_pool = VK_NULL_HANDLE;
+    std::vector<TimeMark> time_marks;                 // of the batch being recorded
+    std::map<std::pair<u32, bool>, double> pass_time; // milliseconds this frame, by pass and kind
+    std::map<std::pair<u32, bool>, u32> pass_work;    // draws or dispatches this frame
+    double frame_card_ms = 0;                         // the sum
     LARGE_INTEGER frame_start{};
     u64 total_draws = 0, total_frames = 0;
     u32 vertex_translated = 0, vertex_failed = 0, pixel_translated = 0, pixel_failed = 0;
@@ -521,12 +560,16 @@ void ClearFresh(VkCommandBuffer commands, Target& target) {
 }
 
 // Sends a finished command buffer to the card and waits until the card is done with it.
-bool SubmitAndWait(State& s, VkCommandBuffer commands, const Host::Presenter::Target* target) {
+// Sends a batch of commands to the card and waits for it; `first`, when given, is a batch that
+// runs before it (the copies that bring the card's copy of the game's memory up to date).
+bool SubmitAndWait(State& s, VkCommandBuffer commands, const Host::Presenter::Target* target,
+                   VkCommandBuffer first = VK_NULL_HANDLE) {
     const Graphics& g = *s.g;
     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    const VkCommandBuffer both[2] = {first, commands};
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &commands;
+    submit.commandBufferCount = first != VK_NULL_HANDLE ? 2 : 1;
+    submit.pCommandBuffers = first != VK_NULL_HANDLE ? both : &commands;
     if (target != nullptr) {
         submit.waitSemaphoreCount = 1;
         submit.pWaitSemaphores = &target->acquired;
@@ -570,10 +613,10 @@ bool Init(State& s) {
     VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pool.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     pool.queueFamilyIndex = g.queue_family;
-    VkCommandBuffer buffers[2] = {};
+    VkCommandBuffer buffers[3] = {};
     VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    allocate.commandBufferCount = 2;
+    allocate.commandBufferCount = 3;
     VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     if (!Check(s, Vk::vkCreateCommandPool(g.device, &pool, nullptr, &s.pool), "vkCreateCommandPool")) {
         return false;
@@ -585,13 +628,15 @@ bool Init(State& s) {
     }
     s.commands = buffers[0];
     s.side = buffers[1];
+    s.sync = buffers[2];
 
     // What translated programs expect around them (gcn_spirv.h): the game's memory in set 0, the
     // textures and samplers in set 1, and the per-draw constants.
     const VkShaderStageFlags stages = kAllStages;
     const VkShaderStageFlags texture_stages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-    VkDescriptorSetLayoutBinding memory_bindings[2] = {}; // the game's memory; the global store
-    for (u32 n = 0; n < 2; ++n) {
+    // The game's memory as programs read it; the global store; the game's own pages, for writes.
+    VkDescriptorSetLayoutBinding memory_bindings[3] = {};
+    for (u32 n = 0; n < 3; ++n) {
         memory_bindings[n].binding = n;
         memory_bindings[n].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         memory_bindings[n].descriptorCount = 1;
@@ -615,12 +660,12 @@ bool Init(State& s) {
     texture_bindings[1].descriptorCount = Gcn::kSamplerSlots;
     texture_bindings[1].stageFlags = texture_stages;
     VkDescriptorSetLayoutCreateInfo memory_layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    memory_layout.bindingCount = 2;
+    memory_layout.bindingCount = 3;
     memory_layout.pBindings = memory_bindings;
     VkDescriptorSetLayoutCreateInfo texture_layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     texture_layout.bindingCount = 4;
     texture_layout.pBindings = texture_bindings;
-    const VkDescriptorPoolSize pool_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2},
+    const VkDescriptorPoolSize pool_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3},
                                                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
                                                 Gcn::kTextureSlots + Gcn::kIntegerTextureSlots +
                                                     Gcn::kVolumeTextureSlots},
@@ -778,7 +823,8 @@ bool EnsureMemory(State& s) {
     VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     info.pNext = &external;
     info.size = size;
-    info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+    info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkResult result = Vk::vkCreateBuffer(g.device, &info, nullptr, &buffer);
@@ -813,20 +859,234 @@ bool EnsureMemory(State& s) {
     if (result != VK_SUCCESS) {
         return fail("vkBindBufferMemory", result);
     }
-    VkDescriptorBufferInfo range{buffer, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    write.dstSet = s.memory_set;
-    write.dstBinding = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    write.pBufferInfo = &range;
-    Vk::vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
+    s.host_memory = buffer;
     s.memory = buffer;
     s.memory_base = low;
     s.memory_size = size;
     LOG_INFO(kLog, "the card now sees the game's memory %#llx..%#llx (%llu MiB) directly, set up "
                    "in %llu ms",
              low, high, size >> 20, GetTickCount64() - start);
+
+    // Reading the game's pages from the card goes over the bus and is slow (a draw's vertices,
+    // every constant a pixel reads). So programs read a copy inside the card's own memory, kept
+    // current page by page from Windows' notes of what the game wrote (SyncMemory).
+    if (Config::Get().gpu_mirror && AddrSpace::TracksWrites()) {
+        const ULONGLONG copy_start = GetTickCount64();
+        VkBufferCreateInfo copy_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        copy_info.size = size;
+        copy_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                          VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        copy_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VkBuffer copy = VK_NULL_HANDLE;
+        VkDeviceMemory copy_block = VK_NULL_HANDLE;
+        bool made = Vk::vkCreateBuffer(g.device, &copy_info, nullptr, &copy) == VK_SUCCESS;
+        if (made) {
+            Vk::vkGetBufferMemoryRequirements(g.device, copy, &needs);
+            VkMemoryAllocateInfo local{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            local.allocationSize = needs.size;
+            local.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            made = local.memoryTypeIndex != ~0u &&
+                   Vk::vkAllocateMemory(g.device, &local, nullptr, &copy_block) == VK_SUCCESS &&
+                   Vk::vkBindBufferMemory(g.device, copy, copy_block, 0) == VK_SUCCESS;
+        }
+        if (made) {
+            AddrSpace::ForgetWrittenPages(low, size); // what is written from here on is copied later
+            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            Vk::vkResetCommandBuffer(s.sync, 0);
+            Vk::vkBeginCommandBuffer(s.sync, &begin);
+            const VkBufferCopy whole{0, 0, size};
+            Vk::vkCmdCopyBuffer(s.sync, buffer, copy, 1, &whole);
+            Vk::vkEndCommandBuffer(s.sync);
+            made = SubmitAndWait(s, s.sync, nullptr);
+        }
+        if (made) {
+            s.memory = copy;
+            s.chunk_heat.assign((size + kSyncChunk - 1) / kSyncChunk, 0);
+            s.chunk_asked.assign(s.chunk_heat.size(), 0);
+            LOG_INFO(kLog, "programs read a copy of that memory inside the card (%llu MiB, made in %llu ms)",
+                     size >> 20, GetTickCount64() - copy_start);
+        } else {
+            LOG_WARN(kLog, "the card has no room for a copy of the game's memory (%llu MiB): programs read "
+                           "the game's pages over the bus, which is slow",
+                     size >> 20);
+        }
+    }
+    const VkDescriptorBufferInfo ranges[2] = {{s.memory, 0, VK_WHOLE_SIZE}, {s.host_memory, 0, VK_WHOLE_SIZE}};
+    VkWriteDescriptorSet writes[2] = {};
+    for (u32 n = 0; n < 2; ++n) {
+        writes[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[n].dstSet = s.memory_set;
+        writes[n].dstBinding = n == 0 ? 0 : 2;
+        writes[n].descriptorCount = 1;
+        writes[n].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[n].pBufferInfo = &ranges[n];
+    }
+    Vk::vkUpdateDescriptorSets(g.device, 2, writes, 0, nullptr);
+    return true;
+}
+
+// Notes that programs about to run can read `bytes` of the game's memory at `start`: parts of it
+// that count as quiet are asked about before the next batch goes to the card (SyncMemory), so
+// data the game wrote just now and uses at once is in the card's copy in time.
+void Touch(State& s, u64 start, u64 bytes) {
+    if (start < s.memory_base || start >= s.memory_base + s.memory_size || s.chunk_heat.empty()) {
+        return;
+    }
+    const u64 first = (start - s.memory_base) / kSyncChunk;
+    u64 last = (start - s.memory_base + bytes) / kSyncChunk;
+    last = last < s.chunk_heat.size() ? last : s.chunk_heat.size() - 1;
+    last = last - first > 1024 ? first + 1024 : last; // a size that makes no sense: its start will do
+    for (u64 n = first; n <= last; ++n) {
+        if (s.chunk_heat[n] == 0 && s.chunk_asked[n] != s.sync_batch) {
+            s.chunk_asked[n] = s.sync_batch; // once per batch
+            s.asked_chunks.push_back(static_cast<u32>(n));
+        }
+    }
+}
+
+// The same for everything a program can reach from its 16 user-data registers: buffer
+// descriptors held in the registers, and the tables of descriptors and pointers the registers
+// point at (the vertex buffer table, the extended user data). Whatever looks like an address of
+// the game's memory counts; too much is harmless.
+void TouchFrom(State& s, const u32* data) {
+    if (s.memory == s.host_memory || s.chunk_heat.empty()) {
+        return;
+    }
+    const u64 low = s.memory_base, high = s.memory_base + s.memory_size;
+    // The same buffer or table comes with draw after draw: each is looked at once per batch.
+    const auto seen = [&s](u64 base, u64 bytes) {
+        State::Touched& memo = s.touched[((base >> 6) ^ (bytes * 0x9E3779B1ull)) % s.touched.size()];
+        if (memo.base == base && memo.bytes == bytes && memo.batch == s.sync_batch) {
+            return true;
+        }
+        memo = State::Touched{base, bytes, s.sync_batch};
+        return false;
+    };
+    const auto descriptor = [&](const u32* w) {
+        const u64 base = w[0] | (static_cast<u64>(w[1] & 0xFF) << 32);
+        if (base < low || base >= high) {
+            return;
+        }
+        const u32 stride = (w[1] >> 16) & 0x3FFF;
+        u64 bytes = stride != 0 ? static_cast<u64>(stride) * w[2] : w[2];
+        bytes = bytes > (256ull << 20) ? 0x10000 : bytes + 64; // not a size: a pointer; some room after it
+        if (!seen(base, bytes)) {
+            Touch(s, base, bytes);
+        }
+    };
+    for (u32 i = 0; i + 3 < 16; ++i) {
+        descriptor(data + i);
+    }
+    for (u32 i = 0; i + 1 < 16; ++i) {
+        const u64 table = data[i] | (static_cast<u64>(data[i + 1] & 0xFFFF) << 32);
+        if ((table & 3) != 0 || table < low || table + 4 * 64 > high || seen(table, ~0ull)) {
+            continue;
+        }
+        Touch(s, table, 4 * 64);
+        const u32* w = reinterpret_cast<const u32*>(table);
+        for (u32 n = 0; n + 3 < 64; n += 2) {
+            descriptor(w + n);
+        }
+    }
+}
+
+// Brings the card's copy of the game's memory up to date: the pages the game wrote since the
+// last time are copied from the game's pages, in a batch of commands that runs before the one
+// about to be sent. False when there is nothing to copy.
+bool SyncMemory(State& s) {
+    if (s.memory == s.host_memory || s.memory == VK_NULL_HANDLE) {
+        return false;
+    }
+    std::vector<VkBufferCopy>& regions = s.sync_regions;
+    regions.clear();
+    if (s.sync_pages.empty()) {
+        s.sync_pages.resize(1u << 16);
+    }
+    LARGE_INTEGER asked;
+    QueryPerformanceCounter(&asked);
+    struct Timed {
+        State& s;
+        LARGE_INTEGER& from;
+        ~Timed() {
+            LARGE_INTEGER now, per_second;
+            QueryPerformanceCounter(&now);
+            QueryPerformanceFrequency(&per_second);
+            s.frame_sync_ms += static_cast<double>(now.QuadPart - from.QuadPart) * 1000.0 /
+                               static_cast<double>(per_second.QuadPart);
+        }
+    } timed{s, asked};
+    // Asking Windows about all of the memory takes milliseconds (it walks every page), and the
+    // game makes dozens of batches a frame. So the memory is looked at whole once per frame, and
+    // in between only two kinds of parts are asked about: the ones written in the last frames
+    // ("hot": the buffers the game fills every frame) and the quiet ones the recorded programs
+    // point at (Touch). A page neither hot nor pointed at from a program's registers (reached
+    // only through an address inside a buffer) that is written and used inside the same frame
+    // reaches the card one frame late.
+    const auto look = [&](u64 start, u64 size) {
+        for (;;) {
+            const size_t count = AddrSpace::TakeWrittenPages(start, size, s.sync_pages.data(), s.sync_pages.size());
+            for (size_t i = 0; i < count; ++i) {
+                const u64 offset = s.sync_pages[i] - s.memory_base;
+                s.chunk_heat[offset / kSyncChunk] = kSyncHeat;
+                if (!regions.empty() && regions.back().srcOffset + regions.back().size == offset) {
+                    regions.back().size += 0x1000; // the page after the last one: one longer copy
+                } else {
+                    regions.push_back(VkBufferCopy{offset, offset, 0x1000});
+                }
+            }
+            s.frame_synced_pages += static_cast<u32>(count);
+            if (count < s.sync_pages.size()) {
+                break;
+            }
+        }
+    };
+    if (s.sync_whole_due) {
+        s.sync_whole_due = false;
+        look(s.memory_base, s.memory_size);
+        s.hot_runs.clear();
+        const u64 chunks = s.chunk_heat.size();
+        for (u64 n = 0; n < chunks; ++n) {
+            if (s.chunk_heat[n] == 0) {
+                continue;
+            }
+            --s.chunk_heat[n];
+            const u64 start = n * kSyncChunk;
+            const u64 end = start + kSyncChunk < s.memory_size ? start + kSyncChunk : s.memory_size;
+            if (!s.hot_runs.empty() && start - s.hot_runs.back().second <= 2 * kSyncChunk) {
+                s.hot_runs.back().second = end; // a small quiet gap: one question for both parts
+            } else {
+                s.hot_runs.push_back({start, end});
+            }
+        }
+    } else {
+        for (const auto& [start, end] : s.hot_runs) {
+            look(s.memory_base + start, end - start);
+        }
+        // The quiet parts the programs of this batch point at, neighbours in one question.
+        std::sort(s.asked_chunks.begin(), s.asked_chunks.end());
+        for (size_t i = 0; i < s.asked_chunks.size();) {
+            size_t j = i + 1;
+            while (j < s.asked_chunks.size() && s.asked_chunks[j] == s.asked_chunks[j - 1] + 1) {
+                ++j;
+            }
+            const u64 start = s.asked_chunks[i] * kSyncChunk;
+            const u64 end = (s.asked_chunks[j - 1] + 1) * kSyncChunk;
+            look(s.memory_base + start, (end < s.memory_size ? end : s.memory_size) - start);
+            i = j;
+        }
+    }
+    s.asked_chunks.clear();
+    ++s.sync_batch;
+    if (regions.empty()) {
+        return false;
+    }
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    Vk::vkResetCommandBuffer(s.sync, 0);
+    Vk::vkBeginCommandBuffer(s.sync, &begin);
+    Vk::vkCmdCopyBuffer(s.sync, s.host_memory, s.memory, static_cast<u32>(regions.size()), regions.data());
+    Vk::vkEndCommandBuffer(s.sync);
     return true;
 }
 
@@ -837,15 +1097,47 @@ void EndScope(State& s) {
     }
 }
 
+// gpu_times: reads the card's clock at this point of the batch being recorded, for work of the
+// given kind in the current pass. Nothing happens while the pass and kind are those of the last
+// reading (`force` reads anyway: the end of a batch).
+void MarkTime(State& s, bool compute, bool force = false) {
+    if (s.time_pool == VK_NULL_HANDLE || !s.recording || s.time_marks.size() >= kTimeMarks) {
+        return;
+    }
+    if (!force && !s.time_marks.empty() && s.time_marks.back().pass == s.pass_number &&
+        s.time_marks.back().compute == compute) {
+        return;
+    }
+    EndScope(s); // the clock is read between draws, not inside a scope: the card works tile by tile there
+    Vk::vkCmdWriteTimestamp(s.commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, s.time_pool,
+                            static_cast<u32>(s.time_marks.size()));
+    s.time_marks.push_back({s.pass_number, compute});
+}
+
 // Sends what was recorded to the card and waits for it.
-void Flush(State& s) {
+void Flush(State& s, u32 reason = 0) {
     if (!s.recording) {
         return;
     }
     EndScope(s);
+    MarkTime(s, false, true);
     Vk::vkEndCommandBuffer(s.commands);
     s.recording = false;
-    if (!SubmitAndWait(s, s.commands, nullptr)) {
+    ++s.flush_reasons[reason & 7];
+    const bool sent = SubmitAndWait(s, s.commands, nullptr, SyncMemory(s) ? s.sync : VK_NULL_HANDLE);
+    if (sent && s.time_marks.size() >= 2) {
+        std::vector<u64> ticks(s.time_marks.size());
+        if (Vk::vkGetQueryPoolResults(s.g->device, s.time_pool, 0, static_cast<u32>(ticks.size()),
+                                      8 * ticks.size(), ticks.data(), 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+            for (size_t i = 0; i + 1 < ticks.size(); ++i) {
+                const double ms = static_cast<double>(ticks[i + 1] - ticks[i]) * s.g->timestamp_period / 1.0e6;
+                s.pass_time[{s.time_marks[i].pass, s.time_marks[i].compute}] += ms;
+                s.frame_card_ms += ms;
+            }
+        }
+    }
+    s.time_marks.clear();
+    if (!sent) {
         LOG_ERROR(kLog, "the card gave up on %zu draws of frame %llu; their programs:", s.recorded.size(),
                   s.frame);
         std::map<std::array<u64, 3>, u32> distinct;
@@ -872,6 +1164,21 @@ void BeginRecording(State& s) {
     s.recorded_draws = 0;
     s.quad_index_used = 0; // nothing recorded reads the quad indices any more
     s.recorded.clear();
+    if (Config::Get().gpu_times && s.g->timestamp_period > 0.0f) {
+        if (s.time_pool == VK_NULL_HANDLE) {
+            VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            info.queryCount = kTimeMarks;
+            if (Vk::vkCreateQueryPool(s.g->device, &info, nullptr, &s.time_pool) != VK_SUCCESS) {
+                s.time_pool = VK_NULL_HANDLE;
+            }
+        }
+        if (s.time_pool != VK_NULL_HANDLE) {
+            Vk::vkCmdResetQueryPool(s.commands, s.time_pool, 0, kTimeMarks);
+            s.time_marks.clear();
+            MarkTime(s, false, true);
+        }
+    }
 }
 
 // Starts drawing into the pictures of `scope`, keeping what they hold.
@@ -1184,6 +1491,9 @@ void CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w)
     constants.memory_last_word = static_cast<u32>(s.memory_size / 4 - 1);
     const bool was_recording = s.recording;
     Flush(s); // the capture uses the queue: what was recorded goes first
+    if (SyncMemory(s)) { // and it reads the card's copy of the game's memory
+        SubmitAndWait(s, s.sync, nullptr);
+    }
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Vk::vkResetCommandBuffer(s.side, 0);
@@ -1545,7 +1855,7 @@ u32 TargetSlot(State& s, Target& target, const Textures::Shape& shape, u32 aspec
     if (found != target.texture_views.end()) {
         return found->second.slot;
     }
-    Flush(s); // the descriptor set changes: nothing recorded with it may be waiting
+    Flush(s, 3); // the descriptor set changes: nothing recorded with it may be waiting
     TextureView view;
     view.view = MakeTextureView(s, target, key);
     view.slot = view.view != VK_NULL_HANDLE
@@ -1692,7 +2002,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             uses->push_back(TextureUse{f.target, drawn});
         } else {
             if (setup.texture_kind[i] != Gcn::kTextureNone && s.recording && !s.textures.Known(textures[i])) {
-                Flush(s); // a new texture is sent to the card on the queue: recorded draws go first
+                Flush(s, 2); // a new texture is sent to the card on the queue: recorded draws go first
             }
             slot = s.textures.Slot(textures[i]);
         }
@@ -1701,7 +2011,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     for (size_t i = 0; i < samplers.size(); ++i) {
         const bool compare = program.info.resources.samplers[i].compare != 0;
         if (s.recording && !s.textures.KnownSampler(samplers[i], compare)) {
-            Flush(s);
+            Flush(s, 2);
         }
         constants->sampler_slot[i] = static_cast<u8>(s.textures.SamplerSlot(samplers[i], compare));
     }
@@ -2198,9 +2508,11 @@ void Draw(State& s, u64 index_address, u32 index_count) {
         ++s.frame_other;
         return;
     }
+    MarkTime(s, false);
     DrawOne(s, index_address, index_count);
     const u32 after[7] = {s.frame_draws, s.frame_clears, s.frame_nothing, s.frame_waiting,
                           s.frame_no_vertex, s.frame_no_pixel, s.frame_other};
+    s.pass_work[{s.pass_number, false}] += after[0] - before[0];
     for (u32 i = 0; i < 7; ++i) {
         s.trace_counts[i] += after[i] - before[i];
     }
@@ -2338,6 +2650,12 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
          index_address + static_cast<u64>(index_count) * draw.index_bytes > s.memory_base + s.memory_size)) {
         ++s.frame_other;
         return;
+    }
+    // What the draw's programs can read of the game's memory has to be current in the card's copy.
+    TouchFrom(s, draw.user_data);
+    TouchFrom(s, &s.sh[Pm4::kShPgmLoPs + 4]);
+    if (index_address != 0) {
+        Touch(s, index_address, static_cast<u64>(index_count) * draw.index_bytes);
     }
     const u32 clip_control = s.ctx[0x204];
     const bool z_minus_w_to_w = ((clip_control >> 19) & 1) == 0;
@@ -2630,6 +2948,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
         leave("a descriptor pointer leads nowhere");
         return;
     }
+    TouchFrom(s, user_data); // what it can read has to be current in the card's copy of the memory
     Gcn::ComputeSetup setup{};
     u64 key = 0xCBF29CE484222325ull;
     for (u32 k = 0; k < 3; ++k) {
@@ -2752,7 +3071,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
             slot = TargetSlot(s, *f.target, f.shape, f.aspect);
         } else if (setup.texture_kind[i] != Gcn::kTextureNone) {
             if (s.recording && !s.textures.Known(textures[i])) {
-                Flush(s);
+                Flush(s, 2);
             }
             slot = s.textures.Slot(textures[i]);
         }
@@ -2761,7 +3080,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
     for (size_t i = 0; i < samplers.size(); ++i) {
         const bool compare = program.info.resources.samplers[i].compare != 0;
         if (s.recording && !s.textures.KnownSampler(samplers[i], compare)) {
-            Flush(s);
+            Flush(s, 2);
         }
         constants.sampler_slot[i] = static_cast<u8>(s.textures.SamplerSlot(samplers[i], compare));
     }
@@ -2782,6 +3101,8 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
         BeginRecording(s);
     }
     EndScope(s);
+    MarkTime(s, true);
+    ++s.pass_work[{s.pass_number, true}];
     if (s.written_stand_in.layout != VK_IMAGE_LAYOUT_GENERAL) {
         MoveTo(s.commands, s.written_stand_in, VK_IMAGE_LAYOUT_GENERAL, false);
     }
@@ -2839,8 +3160,9 @@ void Blit(VkCommandBuffer commands, VkImage from, VkExtent2D from_size, VkImage 
 }
 
 void Present(State& s) {
-    Flush(s);
+    Flush(s, 6);
     s.textures.NewFrame();
+    s.sync_whole_due = true;
     if (s.broken) {
         return;
     }
@@ -3107,10 +3429,13 @@ u8* GlobalStore() {
     return s.enabled && !s.broken ? s.global_store : nullptr;
 }
 
-void OnSubmitEnd() {
+void OnSubmitEnd(bool settling) {
     State& s = GetState();
+    if (!settling && !Config::Get().gpu_flush_submits) {
+        return; // what is recorded goes with the next write the game can see, or with the frame
+    }
     if (!s.broken && s.recording && s.recorded_draws != 0) {
-        Flush(s);
+        Flush(s, settling ? 4 : 1);
     }
 }
 
@@ -3138,16 +3463,74 @@ void OnFlip() {
         QueryPerformanceCounter(&end);
         QueryPerformanceFrequency(&frequency);
         LOG_INFO(kLog, "frame %llu took %.1f ms from the flip before it: %u batches sent to the card, %.1f ms "
-                       "sending them and waiting for it",
+                       "sending them and waiting for it; %u pages the game wrote (%u KiB) copied into the card",
                  s.frame,
                  s.frame_start.QuadPart != 0 ? static_cast<double>(end.QuadPart - s.frame_start.QuadPart) * 1000.0 /
                                                    static_cast<double>(frequency.QuadPart)
                                              : 0.0,
-                 s.frame_submits, s.frame_submit_ms);
+                 s.frame_submits, s.frame_submit_ms, s.frame_synced_pages, 4 * s.frame_synced_pages);
+        u64 hot_bytes = 0;
+        for (const auto& [start, end] : s.hot_runs) {
+            hot_bytes += end - start;
+        }
+        LOG_INFO(kLog, "frame %llu: %zu hot parts of the game's memory, %llu MiB in all", s.frame, s.hot_runs.size(),
+                 hot_bytes >> 20);
+        LOG_INFO(kLog, "frame %llu: %.1f ms finding the written pages; batches sent because: a submission "
+                       "ended %u, the game was about to see a write %u, a texture had to be sent %u, a new "
+                       "view of a picture %u, the frame ended %u, other %u",
+                 s.frame, s.frame_sync_ms, s.flush_reasons[1], s.flush_reasons[4], s.flush_reasons[2],
+                 s.flush_reasons[3], s.flush_reasons[6],
+                 s.flush_reasons[0] + s.flush_reasons[5] + s.flush_reasons[7]);
+        if (!s.pass_time.empty()) { // gpu_times: where the card's time of this frame went
+            std::vector<std::pair<double, std::pair<u32, bool>>> order;
+            for (const auto& [what, ms] : s.pass_time) {
+                order.push_back({ms, what});
+            }
+            std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            LOG_INFO(kLog, "frame %llu: the card worked %.1f ms in all; the costliest parts:", s.frame,
+                     s.frame_card_ms);
+            for (size_t i = 0; i < order.size() && i < 16; ++i) {
+                const auto& [ms, what] = order[i];
+                LOG_INFO(kLog, "    pass %3u, %s: %6.2f ms for %u %s", what.first, what.second ? "compute" : "draws  ",
+                         ms, s.pass_work[what], what.second ? "dispatches" : "draws");
+            }
+        }
+    }
+    if (Config::Get().gpu_times && s.frame_start.QuadPart != 0) { // every frame's time, for the pace
+        LARGE_INTEGER end, frequency;
+        QueryPerformanceCounter(&end);
+        QueryPerformanceFrequency(&frequency);
+        const double ms = static_cast<double>(end.QuadPart - s.frame_start.QuadPart) * 1000.0 /
+                          static_cast<double>(frequency.QuadPart);
+        s.pace_ms += ms;
+        s.pace_frames += 1;
+        s.pace_slowest = ms > s.pace_slowest ? ms : s.pace_slowest;
+        s.pace_card_ms += s.frame_card_ms;
+        s.pace_wait_ms += s.frame_submit_ms;
+        s.pace_sync_ms += s.frame_sync_ms;
+        if (ms > 400.0) {
+            LOG_INFO(kLog, "frame %llu was slow: %.0f ms (%u batches, %.1f ms waiting for the card, %.1f ms "
+                           "finding written pages)",
+                     s.frame, ms, s.frame_submits, s.frame_submit_ms, s.frame_sync_ms);
+        }
+        if (s.pace_frames == 50) {
+            LOG_INFO(kLog, "pace: the last 50 frames took %.1f ms each on average (slowest %.0f ms): %.1f ms "
+                           "of card work, %.1f ms sending and waiting, %.1f ms finding written pages",
+                     s.pace_ms / 50, s.pace_slowest, s.pace_card_ms / 50, s.pace_wait_ms / 50,
+                     s.pace_sync_ms / 50);
+            s.pace_ms = s.pace_card_ms = s.pace_wait_ms = s.pace_sync_ms = s.pace_slowest = 0;
+            s.pace_frames = 0;
+        }
     }
     QueryPerformanceCounter(&s.frame_start);
     s.frame_submits = 0;
     s.frame_submit_ms = 0;
+    s.pass_time.clear();
+    s.pass_work.clear();
+    s.frame_card_ms = 0;
+    s.frame_synced_pages = 0;
+    s.frame_sync_ms = 0;
+    std::memset(s.flush_reasons, 0, sizeof(s.flush_reasons));
     if (s.first_scene_frame == 0 && s.frame_draws + s.frame_waiting != 0) {
         s.first_scene_frame = s.frame;
     }
