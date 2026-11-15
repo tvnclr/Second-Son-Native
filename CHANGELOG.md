@@ -4,6 +4,15 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 4: velocidade, terceira rodada (a placa trabalha enquanto o jogo prepara o lote seguinte)
+- **Mudança.** Quando o jogo chega num ponto em que enxergaria o resultado (uma escrita de marcador), e o lote gravado não deixa nada pra o jogo nem pra o porte ler de volta, o lote vai pra placa sem espera, e o porte continua gravando o seguinte. Até 47 lotes podem ficar adiantados; qualquer leitura de volta espera todos.
+- **Por que é seguro.** Os shaders leem a cópia da memória que fica na placa. As páginas que o jogo escreveu são fotografadas na hora, num buffer intermediário, e a placa copia desse buffer na ordem dos lotes. O que o jogo escrever depois só chega à cópia depois do lote que já foi.
+- **O que continua esperando.** Lotes com simulações ou outros programas de computação que gravam na memória do jogo (o começo do quadro, a iluminação, a medição de exposição), lotes com os quadriláteros da interface, a troca de textura e o fim do quadro. No cais, 12 dos 32 lotes do quadro vão sem espera.
+- **Resultado.** O quadro no cais caiu de 61 ms pra cerca de 55 ms (de 16 pra 18 quadros por segundo). O ganho é pequeno porque os dois blocos mais pesados da placa (materiais e iluminação) ficam logo antes de lotes que precisam esperar.
+- **Arrumação.** O arquivo `src\gpu\renderer.cpp` tinha ido pro repositório com fins de linha do Windows no commit `917c4fe` (por isso o diff enorme daquele commit); voltou ao padrão do projeto.
+- `--gpu_async=0` volta a esperar cada lote. Com `--gpu_times=1` o log lista os lotes de um quadro e por que cada um esperou.
+- **Conferido:** 958 de 958 shaders de vértice batem com o interpretador (5 sem comparação); 2.077 shaders traduzidos passam no verificador oficial; zero mensagens da camada de validação do Vulkan; imagem do cais igual à da referência.
+
 ### 15/11/2026 — Marco 4: velocidade, segunda rodada (escritas das simulações)
 - **Causa.** As simulações do começo do quadro são centenas de tarefas de computação pequenas (600 a 860 por quadro, quase todas de um grupo só). Cada palavra que elas gravavam ia também, uma a uma, pras páginas do jogo, pelo barramento. Num teste sem essas escritas o bloco caiu de 26 ms pra 1 ms.
 - **Mudança.** Os programas de computação agora gravam só na cópia da memória que fica na placa e marcam, numa tabela também na placa, cada pedaço de 16 KiB em que escreveram. No fim do lote o porte lê as marcas dos buffers que esses programas gravam (o tradutor descobre quais são seguindo de onde vêm os descritores) e copia de volta pras páginas do jogo só os pedaços marcados, de uma vez. Um programa que grava por um descritor que o tradutor não consegue seguir continua gravando palavra por palavra nos dois lugares (6 de 115 programas no cais).

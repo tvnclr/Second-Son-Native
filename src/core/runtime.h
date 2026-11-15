@@ -52,6 +52,8 @@ struct Settings {
                                     // handed, with their first words
     bool gpu_mirror = true;      // programs read a copy of the game's memory kept inside the card
                                  // (off: they read the game's pages over the bus, which is slow)
+    bool gpu_async = true;          // let the card work on a batch while the game prepares the next
+                                    // one, where nothing has to be read back right after it
     bool gpu_flush_submits = false; // send the recorded commands to the card at the end of every
                                     // submission of the game, not only where the game can see it
     bool gpu_times = false;      // measure the card's time per pass and log the costliest ones
