@@ -1123,6 +1123,18 @@ private:
     // flow the same for the four, as on the GPU. A vertex has no neighbours: its lane is all.
     Id AnyLane(Id mask) {
         const Id mine = And(mask, Cu(1));
+        if (stage_ == Stage::Compute && compute_ != nullptr && compute_->wave_votes) {
+            // The threads of a compute group run in subgroups on the card (32 on NVIDIA, a half
+            // of the PS4's wave of 64): "some lane" is asked of the subgroup's threads that are
+            // here. A skipped stretch (execz) is then skipped by all of them or by none, and they
+            // stay in step; a thread whose lane is off goes through with its writes masked.
+            if (!votes_declared_) {
+                votes_declared_ = true;
+                m.Capability(spv::CapabilityGroupNonUniform);
+                m.Capability(spv::CapabilityGroupNonUniformVote);
+            }
+            return m.Op(spv::OpGroupNonUniformAny, t_bool_, {Cu(spv::ScopeSubgroup), NotZero(mine)});
+        }
         if (stage_ != Stage::Pixel) {
             return NotZero(mine);
         }
@@ -3096,6 +3108,7 @@ private:
     const bool capture_;
     const PixelSetup* const setup_;
     const ComputeSetup* const compute_;
+    bool votes_declared_ = false;
     const u8* const kinds_;
     Spirv::Module m;
     Id t_void_ = 0, t_bool_ = 0, t_uint_ = 0, t_int_ = 0, t_float_ = 0, t_vec2_ = 0, t_vec4_ = 0, t_uvec4_ = 0;

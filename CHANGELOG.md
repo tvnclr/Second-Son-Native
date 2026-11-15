@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 4: velocidade, nona rodada (a iluminação caiu de 9 pra 3,4 ms)
+- **Antes, pra entender.** Uma leitura em quatro partes (o programa de iluminação do jogo, a nossa tradução dele e os projetos de referência, com uma revisão cruzada). O programa do jogo divide a tela em blocos de 16x16 pixels: cada bloco monta a lista das luzes que o tocam e depois cada pixel soma essas luzes. Ele não tem nada de errado, e um projeto de referência (kam0n4ik) roda esse mesmo programa em 1,6 a 1,8 ms numa placa mais fraca, sem mudar nada nele. A diferença estava na nossa tradução: no PS4, quem decide pular um trecho é o grupo de 64 pixels que roda junto; na nossa tradução cada pixel decidia sozinho. Dentro dos laços de luz, os pixels iluminados e os apagados seguiam caminhos diferentes, saíam de compasso, e a placa acabava rodando o laço várias vezes pro mesmo grupo. A correção do Dee0n não se aplica aqui (é sobre outro tipo de programa).
+- **Mudança.** Nos programas de computação, os desvios passam a ser decididos em grupo, pelos pixels que a placa roda juntos (32 na NVIDIA), como o PS4 decide pelo grupo de 64. Um pixel de fora continua passando pelo trecho sem gravar nada, então o resultado é o mesmo.
+- **Resultado.** A iluminação caiu de 9,1 pra 3,4 ms na placa, e as outras tarefas de computação do começo do quadro de 2,5 pra 1,9 ms. O quadro no cais caiu de 36,4 pra 29,9 ms (de 27 pra 33 quadros por segundo). `--gpu_wave_votes=0` volta ao jeito antigo.
+- **Conferido:** 971 de 971 programas de vértice batem com o interpretador; 2.089 shaders traduzidos passam no verificador oficial; zero mensagens da camada de validação do Vulkan; imagem do cais igual (as únicas diferenças são as folhas das árvores, que balançam com o vento, e a pose do Delsin).
+- **Achado na leitura, ainda não corrigido:** algumas leituras de textura do programa de iluminação não são reconhecidas pela tradução e voltam zero (uma delas é a máscara de sombra de cada luz). Fica anotado pra conferência.
+
 ### 15/11/2026 — Marco 4: velocidade, oitava rodada (escolher o programa de pixel de cada desenho ficou mais barato)
 - **Medido.** Escolher o programa de pixel e as texturas de cada desenho custava 7 ms por quadro ao porte: 3,3 ms procurando as texturas na tabela das já enviadas (duas buscas por textura), 2 ms lendo os descritores (o porte reservava memória nova a cada desenho), 0,9 ms montando o resto e 0,5 ms nos amostradores.
 - **Mudança.** Uma pequena tabela de lembrança na frente da tabela de texturas e da de amostradores (os mesmos poucos centos aparecem desenho após desenho), uma busca só por textura, e a leitura dos descritores reaproveita a mesma memória de um desenho pro outro.

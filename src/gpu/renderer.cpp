@@ -3509,6 +3509,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
     }
     TouchFrom(s, user_data); // what it can read has to be current in the card's copy of the memory
     Gcn::ComputeSetup setup{};
+    setup.wave_votes = Config::Get().gpu_wave_votes;
     u64 key = 0xCBF29CE484222325ull;
     for (u32 k = 0; k < 3; ++k) {
         setup.threads[k] = (sh[Pm4::kShComputeNumThreadX + k] & 0xFFFF) != 0

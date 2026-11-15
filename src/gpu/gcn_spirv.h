@@ -201,6 +201,10 @@ struct ComputeSetup {
     u32 first_system_register; // where those numbers start: after the user-data registers
     u32 shared_words;          // size of the memory the threads of a group share
     u8 texture_kind[kMaxProgramTextures];
+    // Branches on exec and vcc, and "some lane" tests, are decided by the threads of the card's
+    // subgroup together (a vote), as the GPU decides them for its whole wave; off: every thread
+    // decides alone. Threads that decide alone drift apart in loops whose body some skip.
+    bool wave_votes = true;
 };
 // A compute program: it reads and writes the game's memory and textures. One invocation is one
 // thread of a group; its memory writes are word-sized and aligned.

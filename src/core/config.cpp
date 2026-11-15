@@ -245,6 +245,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_probe_y) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_frame_at") {
         return ParseU32(value, &s.gpu_frame_at) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_wave_votes") {
+        return ParseBool(value, &s.gpu_wave_votes) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_piece_draws") {
         return ParseU32(value, &s.gpu_piece_draws) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_save_every") {
