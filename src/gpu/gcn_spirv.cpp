@@ -3179,11 +3179,16 @@ ProgramInfo AnalyzeProgram(u64 program) {
 bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
                         std::vector<TextureWords>* textures, std::vector<SamplerWords>* samplers,
                         std::vector<std::array<u32, 4>>* written) {
-    std::vector<std::vector<u32>> loaded(resources.loads.size());
+    // The loaded words of every load, one after the other (kept from call to call: this runs for
+    // every draw, and allocating each time was a good part of its cost).
+    thread_local std::vector<u32> pool;
+    thread_local std::vector<std::pair<size_t, size_t>> loaded; // per load: first word in pool, count
+    pool.clear();
+    loaded.clear();
     // The words a reference starts in, when `count` of them are there.
     const auto words = [&](s16 load, u16 word, u32 count) -> const u32* {
-        const u32* source = load < 0 ? user_data : loaded[load].data();
-        const size_t available = load < 0 ? 16 : loaded[load].size();
+        const u32* source = load < 0 ? user_data : pool.data() + loaded[load].first;
+        const size_t available = load < 0 ? 16 : loaded[load].second;
         return word + count <= available ? source + word : nullptr;
     };
     for (size_t i = 0; i < resources.loads.size(); ++i) {
@@ -3196,9 +3201,11 @@ bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
             ((pointer[0] | (static_cast<u64>(pointer[1]) << 32)) & 0xFFFFFFFFFFFCull) + load.offset;
         // A pointer that leads nowhere belongs to something this draw does not use: its words
         // read as zero, and a descriptor of zeros is no texture.
-        loaded[i].assign(load.words, 0);
+        const size_t first = pool.size();
+        pool.resize(first + load.words, 0); // may move the pool: `pointer` is not used after this
+        loaded.emplace_back(first, load.words);
         if (Readable(address, 4ull * load.words)) {
-            std::memcpy(loaded[i].data(), reinterpret_cast<const void*>(address), 4ull * load.words);
+            std::memcpy(pool.data() + first, reinterpret_cast<const void*>(address), 4ull * load.words);
         }
     }
     textures->clear();

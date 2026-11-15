@@ -90,6 +90,9 @@ private:
         u64 checked = 0;                // the frame they were last compared in
     };
     static Key KeyOf(const Gcn::TextureWords& texture);
+    // The entry of a texture already sent, or null. A small table in front of the map: the same
+    // few hundred textures come draw after draw (map entries never move, so pointers stay good).
+    Entry* Find(const Key& key);
     // Sends the texture's pixels: to a new image shown in `slot`, or, when the entry has an
     // image, to that one.
     bool Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry);
@@ -103,6 +106,16 @@ private:
     u64 frame_ = 1;
     u32 refreshed_ = 0;
     std::map<std::array<u32, 5>, u32> sampler_slots_;
+    struct Remembered {
+        Key key{};
+        Entry* entry = nullptr;
+    };
+    struct RememberedSampler {
+        std::array<u32, 5> key{};
+        u32 slot = ~0u; // ~0: nothing remembered
+    };
+    std::array<Remembered, 1024> remembered_{};
+    mutable std::array<RememberedSampler, 256> remembered_samplers_{};
     u32 next_slot_ = 1;
     u32 next_sampler_slot_ = 1;
     u32 next_integer_slot_ = 1;

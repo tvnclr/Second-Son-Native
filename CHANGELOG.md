@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Marco 4: velocidade, oitava rodada (escolher o programa de pixel de cada desenho ficou mais barato)
+- **Medido.** Escolher o programa de pixel e as texturas de cada desenho custava 7 ms por quadro ao porte: 3,3 ms procurando as texturas na tabela das já enviadas (duas buscas por textura), 2 ms lendo os descritores (o porte reservava memória nova a cada desenho), 0,9 ms montando o resto e 0,5 ms nos amostradores.
+- **Mudança.** Uma pequena tabela de lembrança na frente da tabela de texturas e da de amostradores (os mesmos poucos centos aparecem desenho após desenho), uma busca só por textura, e a leitura dos descritores reaproveita a mesma memória de um desenho pro outro.
+- **Resultado.** De 7 ms pra 3,2 ms por quadro. O quadro no cais foi de 38,7 pra 37,2 ms: a placa recebe o trabalho mais cedo, e o resto do ganho virou espera pela iluminação, que continua sendo o gargalo.
+- Com `--gpu_times=1` o log mostra as partes dessa escolha.
+- **Conferido:** imagem do cais igual à anterior (diferenças só de animação); nenhum aviso novo.
+
 ### 15/11/2026 — Marco 4: velocidade, sétima rodada (desenhos mandados pra placa em pedaços)
 - **Antes, pra entender.** Uma leitura em quatro partes (o código do porte, a desmontagem do jogo e o código do build antigo, com uma revisão cruzada) mostrou como o jogo fecha um quadro. Ele mantém um quadro na placa de cada vez: antes de entregar o quadro seguinte, espera um marcador que o fim do quadro anterior escreve. Ele não espera o sinal vertical da tela, e lê de volta no mesmo quadro só os dados das partículas (com espera) e a exposição da câmera (sem espera). Como o porte prepara os comandos dentro da própria entrega, a placa só pode adiantar trabalho dentro do mesmo quadro.
 - **O que a medição mostrou.** Com um cronômetro novo por motivo de espera: dos 16 ms de espera por quadro, 13 ms ficavam no último lote do quadro. A placa recebia a maior etapa (2.076 desenhos) só aos 21 ms do quadro, e a etapa da iluminação aos 25 ms: até lá ela ficava parada enquanto o porte gravava.

@@ -259,6 +259,10 @@ struct State {
     // 0..5: parts of a draw (targets, asking for memory, vertex program, pixel program, pipeline,
     // recording); 6: dispatches; 7: draws in all.
     u64 part_ticks[8] = {};
+    std::vector<Gcn::TextureWords> pixel_textures; // PixelFor's scratch
+    std::vector<Gcn::SamplerWords> pixel_samplers;
+    u64 pixel_ticks[5] = {}; // inside PixelFor: resources, setup and targets, variant, texture slots, samplers
+    double pace_pixel_ms[5] = {};
     u64 frame_ticks_start = 0;
     double pace_part_ms[8] = {};
     double pace_sync_part_ms[3] = {}; // of finding written pages: the whole look, hot parts, parts asked for
@@ -2385,6 +2389,12 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     if (address == 0) {
         return nullptr;
     }
+    u64 mark = __rdtsc();
+    const auto part = [&](u32 n) { // gpu_times: the time since the last call goes to part n
+        const u64 now = __rdtsc();
+        s.pixel_ticks[n] += now - mark;
+        mark = now;
+    };
     PixelProgram& program = s.pixel_programs[address];
     if (!program.analysed) {
         program.analysed = true;
@@ -2399,11 +2409,12 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         return nullptr;
     }
     const u32* user_data = &s.sh[Pm4::kShPgmLoPs + 4];
-    std::vector<Gcn::TextureWords> textures;
-    std::vector<Gcn::SamplerWords> samplers;
+    std::vector<Gcn::TextureWords>& textures = s.pixel_textures; // kept from draw to draw: no allocation
+    std::vector<Gcn::SamplerWords>& samplers = s.pixel_samplers;
     if (!Gcn::ReadResources(program.info.resources, user_data, &textures, &samplers)) {
         return nullptr;
     }
+    part(0);
     Gcn::PixelSetup setup{};
     u64 key = 0xCBF29CE484222325ull;
     u32 needed = 0; // vertex parameters the program reads
@@ -2451,6 +2462,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     if ((vertex.parameters & needed) != needed) {
         return nullptr; // the vertex program does not provide what this one reads
     }
+    part(1);
     auto found = program.variants.find(key);
     if (found == program.variants.end()) {
         LARGE_INTEGER start;
@@ -2482,6 +2494,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     if (!found->second.ok) {
         return nullptr;
     }
+    part(2);
     std::memcpy(constants->pixel_user_data, user_data, sizeof(constants->pixel_user_data));
     for (size_t i = 0; i < textures.size(); ++i) {
         const Found& f = found_targets[i];
@@ -2518,6 +2531,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         }
         constants->texture_slot[i] = static_cast<u16>(slot);
     }
+    part(3);
     for (size_t i = 0; i < samplers.size(); ++i) {
         const bool compare = program.info.resources.samplers[i].compare != 0;
         if (!s.textures.KnownSampler(samplers[i], compare)) {
@@ -2525,6 +2539,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         }
         constants->sampler_slot[i] = static_cast<u8>(s.textures.SamplerSlot(samplers[i], compare));
     }
+    part(4);
     return &found->second;
 }
 
@@ -4166,6 +4181,9 @@ void OnFlip() {
         for (u32 n = 0; n < 8 && ticks != 0; ++n) {
             s.pace_part_ms[n] += static_cast<double>(s.part_ticks[n]) * ms / static_cast<double>(ticks);
         }
+        for (u32 n = 0; n < 5 && ticks != 0; ++n) {
+            s.pace_pixel_ms[n] += static_cast<double>(s.pixel_ticks[n]) * ms / static_cast<double>(ticks);
+        }
         if (ms > 400.0) {
             LOG_INFO(kLog, "frame %llu was slow: %.0f ms (%u batches, %.1f ms waiting for the card, %.1f ms "
                            "finding written pages, %u conflicts)",
@@ -4198,6 +4216,11 @@ void OnFlip() {
             }
             LOG_INFO(kLog, "pace, waiting for the card by reason (ms a frame): %s", sites.c_str());
             std::memset(s.pace_wait_site_ms, 0, sizeof(s.pace_wait_site_ms));
+            LOG_INFO(kLog, "pace, choosing pixel programs: reading resources %.1f ms, setup and pictures %.1f, "
+                           "variant %.1f, texture slots %.1f, samplers %.1f",
+                     s.pace_pixel_ms[0] / 50, s.pace_pixel_ms[1] / 50, s.pace_pixel_ms[2] / 50, s.pace_pixel_ms[3] / 50,
+                     s.pace_pixel_ms[4] / 50);
+            std::memset(s.pace_pixel_ms, 0, sizeof(s.pace_pixel_ms));
             std::memset(s.pace_part_ms, 0, sizeof(s.pace_part_ms));
             std::memset(s.pace_sync_part_ms, 0, sizeof(s.pace_sync_part_ms));
             s.pace_ms = s.pace_card_ms = s.pace_wait_ms = s.pace_sync_ms = s.pace_slowest = 0;
@@ -4212,6 +4235,7 @@ void OnFlip() {
     s.frame_inside_ms = 0;
     s.frame_ticks_start = __rdtsc();
     std::memset(s.part_ticks, 0, sizeof(s.part_ticks));
+    std::memset(s.pixel_ticks, 0, sizeof(s.pixel_ticks));
     s.frame_submits = 0;
     s.frame_submit_ms = 0;
     std::memset(s.frame_wait_ms, 0, sizeof(s.frame_wait_ms));

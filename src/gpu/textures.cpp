@@ -592,19 +592,36 @@ bool Cache::Changed(Entry& entry) {
     return true;
 }
 
+Cache::Entry* Cache::Find(const Key& key) {
+    u64 hash = 0xCBF29CE484222325ull;
+    for (u32 word : key) {
+        hash = (hash ^ word) * 0x100000001B3ull;
+    }
+    Remembered& memo = remembered_[(hash ^ (hash >> 29)) % remembered_.size()];
+    if (memo.entry != nullptr && memo.key == key) {
+        return memo.entry;
+    }
+    const auto found = slots_.find(key);
+    if (found == slots_.end()) {
+        return nullptr;
+    }
+    memo = Remembered{key, &found->second};
+    return &found->second;
+}
+
 bool Cache::Known(const Gcn::TextureWords& texture) {
-    const auto found = slots_.find(KeyOf(texture));
-    return found != slots_.end() && !Changed(found->second);
+    Entry* entry = Find(KeyOf(texture));
+    return entry != nullptr && !Changed(*entry);
 }
 
 u32 Cache::Slot(const Gcn::TextureWords& texture) {
     const Key key = KeyOf(texture);
-    const auto found = slots_.find(key);
+    Entry* known = Find(key);
     LARGE_INTEGER frequency, start, end;
-    QueryPerformanceFrequency(&frequency);
-    if (found != slots_.end()) {
-        Entry& entry = found->second;
+    if (known != nullptr) {
+        Entry& entry = *known;
         if (Changed(entry)) {
+            QueryPerformanceFrequency(&frequency);
             QueryPerformanceCounter(&start);
             if (!Upload(texture, entry.slot, &entry)) {
                 entry.image = VK_NULL_HANDLE; // it keeps its last pixels and is not looked at again
@@ -617,6 +634,7 @@ u32 Cache::Slot(const Gcn::TextureWords& texture) {
         }
         return entry.slot;
     }
+    QueryPerformanceFrequency(&frequency);
     const Description d = Describe(texture);
     ++kinds_[{d.data_format, d.number_format, d.arrangement, d.type}];
     Entry entry;
@@ -729,14 +747,31 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
 }
 
 bool Cache::KnownSampler(const Gcn::SamplerWords& words, bool compare) const {
-    return sampler_slots_.count({words.w[0], words.w[1], words.w[2], words.w[3], compare ? 1u : 0u}) != 0;
+    const std::array<u32, 5> key{words.w[0], words.w[1], words.w[2], words.w[3], compare ? 1u : 0u};
+    const u32 hash = (words.w[0] * 0x9E3779B1u) ^ (words.w[1] * 0x85EBCA6Bu) ^ (words.w[2] * 0xC2B2AE35u) ^
+                     (words.w[3] * 0x27D4EB2Fu) ^ (compare ? 1u : 0u);
+    RememberedSampler& memo = remembered_samplers_[(hash ^ (hash >> 15)) % remembered_samplers_.size()];
+    if (memo.slot != ~0u && memo.key == key) {
+        return true;
+    }
+    const auto found = sampler_slots_.find(key);
+    if (found == sampler_slots_.end()) {
+        return false;
+    }
+    memo = RememberedSampler{key, found->second};
+    return true;
 }
 
 u32 Cache::SamplerSlot(const Gcn::SamplerWords& words, bool compare) {
     const std::array<u32, 5> key{words.w[0], words.w[1], words.w[2], words.w[3], compare ? 1u : 0u};
-    const auto found = sampler_slots_.find(key);
-    if (found != sampler_slots_.end()) {
-        return found->second;
+    if (KnownSampler(words, compare)) { // fills the table in front of the map
+        const u32 hash = (words.w[0] * 0x9E3779B1u) ^ (words.w[1] * 0x85EBCA6Bu) ^ (words.w[2] * 0xC2B2AE35u) ^
+                         (words.w[3] * 0x27D4EB2Fu) ^ (compare ? 1u : 0u);
+        const RememberedSampler& memo = remembered_samplers_[(hash ^ (hash >> 15)) % remembered_samplers_.size()];
+        if (memo.slot != ~0u && memo.key == key) {
+            return memo.slot;
+        }
+        return sampler_slots_.find(key)->second;
     }
     u32 slot = 0;
     if (next_sampler_slot_ < Gcn::kSamplerSlots) {
