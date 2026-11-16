@@ -258,6 +258,38 @@ u64 TileIndex(u32 x, u32 y, u32 stored_columns) {
     return static_cast<u64>(tile) * 64 + inside;
 }
 
+// The place in its tile of each of a tile's 64 elements, in the order they lie in memory (the
+// inverse of TileIndex's): x in bits 0..2, y in bits 3..5.
+constexpr std::array<u8, 64> kTileOrder = [] {
+    std::array<u8, 64> order{};
+    for (u32 i = 0; i < 64; ++i) {
+        const u32 x = (i & 1) | ((i >> 1) & 2) | ((i >> 2) & 4);
+        const u32 y = ((i >> 1) & 1) | ((i >> 2) & 2) | ((i >> 3) & 4);
+        order[i] = static_cast<u8>(x | (y << 3));
+    }
+    return order;
+}();
+
+// A tile-arranged level in plain row order, tile by tile in the order the tiles lie in memory,
+// with copies of one element's fixed size.
+template <typename Element>
+void StraightenTiles(const u8* in, const Level& level, u8* out) {
+    const u32 tiles_across = level.stored_columns / 8;
+    for (u32 ty = 0; ty * 8 < level.rows; ++ty) {
+        for (u32 tx = 0; tx * 8 < level.columns; ++tx) {
+            const u8* tile = in + (static_cast<u64>(ty) * tiles_across + tx) * 64 * sizeof(Element);
+            const bool whole = tx * 8 + 8 <= level.columns && ty * 8 + 8 <= level.rows;
+            for (u32 i = 0; i < 64; ++i) {
+                const u32 x = tx * 8 + (kTileOrder[i] & 7), y = ty * 8 + (kTileOrder[i] >> 3);
+                if (whole || (x < level.columns && y < level.rows)) {
+                    std::memcpy(out + (static_cast<u64>(y) * level.columns + x) * sizeof(Element),
+                                tile + i * sizeof(Element), sizeof(Element));
+                }
+            }
+        }
+    }
+}
+
 // Copies a level into plain row order.
 void Straighten(const Description& d, const Layout& layout, const Level& level, u32 layer, u8* out) {
     const u8* in = reinterpret_cast<const u8*>(d.address + level.offset + level.size * layer);
@@ -269,6 +301,17 @@ void Straighten(const Description& d, const Layout& layout, const Level& level, 
                         static_cast<u64>(level.columns) * size);
         }
         return;
+    }
+    struct Sixteen {
+        u64 low, high;
+    };
+    switch (size) {
+    case 1: StraightenTiles<u8>(in, level, out); return;
+    case 2: StraightenTiles<u16>(in, level, out); return;
+    case 4: StraightenTiles<u32>(in, level, out); return;
+    case 8: StraightenTiles<u64>(in, level, out); return;
+    case 16: StraightenTiles<Sixteen>(in, level, out); return;
+    default: break;
     }
     for (u32 y = 0; y < level.rows; ++y) {
         u8* row = out + static_cast<u64>(y) * level.columns * size;

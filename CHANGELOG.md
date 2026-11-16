@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Texturas desembaralhadas duas vezes mais rápido
+- A maior parte das texturas do jogo fica na memória em blocos de 8×8 elementos, numa ordem embaralhada; o porte as põe em ordem de linhas antes de enviar. Isso era feito elemento por elemento, com uma cópia pequena e o cálculo da posição a cada vez.
+- Agora cada bloco é percorrido na ordem em que está na memória, com uma tabela das 64 posições e cópias de tamanho fixo (1, 2, 4, 8 ou 16 bytes), que o compilador faz numa instrução só. Um teste comparou as duas versões em 150 casos (todos os tamanhos de elemento e medidas que não são múltiplos de 8): resultado idêntico.
+- Medição no save 06 (túnel), 2 minutos, com o cache quente:
+  - o quadro da carga da cena caiu de 1.578 para 882 ms (texturas: 1.028 → 468 ms);
+  - quadros acima de 50 ms: de 17 para 6, somando 3,3 s → 2,1 s.
+- As texturas aparecem certas na foto do túnel.
+
 ### 16/11/2026 — Texturas enviadas sem esperar a placa
 - Cada textura nova fazia o porte mandar à placa o lote de desenhos em gravação, enviar a cópia da textura e esperar a placa terminar tudo antes de seguir. Numa carga de cena com mil texturas, eram mil esperas completas.
 - Agora a cópia vai na fila da placa e ninguém espera: a ordem da fila e as barreiras da cópia já a põem entre os desenhos de antes e os de depois. O buffer temporário de cada cópia é liberado quando a placa avisa que acabou (até 32 cópias e 256 MB em voo).
