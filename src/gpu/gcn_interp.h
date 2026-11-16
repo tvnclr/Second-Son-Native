@@ -96,6 +96,10 @@ struct ComputeRun {
 RunReport RunComputeThread(const ComputeRun& run, const u32 group[3], const u32 thread[3], u32 writer,
                            ComputeMemory& memory);
 
+// A read of the dispatch itself (an indirect dispatch's group counts) through `memory`: the words
+// count as read, like any input, but by no thread.
+RunStatus ReadComputeMemory(ComputeMemory& memory, u64 address, void* out, u32 bytes);
+
 const char* StatusName(RunStatus status);
 
 // The format and opcode of an instruction word as one number (format << 16 | opcode), for counting

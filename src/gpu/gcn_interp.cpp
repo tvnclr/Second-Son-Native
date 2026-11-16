@@ -315,31 +315,29 @@ struct Machine {
 };
 
 // One word of a compute run's memory (ComputeMemory): the run's own write when there is one,
-// else the private copy of the game's page, made on the first read of that page.
-bool ComputeWord(Machine& m, u64 address, u32* value) {
-    ComputeMemory& memory = *m.memory;
+// else the private copy of the game's page, made on the first read of that page. `reader` is the
+// writer number + 1 of the thread that reads, or 0 for a read of the dispatch itself (its group
+// counts), which belongs to no thread.
+RunStatus MemoryWord(ComputeMemory& memory, u64 address, u32 reader, u32* value) {
     if (address < memory.low || address + 4 > memory.high) {
-        m.fault = RunStatus::BadMemory; // the card would read its last word: not followed here
-        return false;
+        return RunStatus::BadMemory; // the card would read its last word: not followed here
     }
     if (const auto written = memory.written.find(address); written != memory.written.end()) {
-        if (written->second.writer != m.writer) {
+        if (reader != 0 && written->second.writer + 1 != reader) {
             ++memory.cross_thread;
             memory.cross_address = address;
         }
         *value = written->second.value;
-        return true;
+        return RunStatus::Ok;
     }
     const u64 page_address = address & ~0xFFFull;
     auto found = memory.pages.find(page_address);
     if (found == memory.pages.end()) {
         if (memory.pages.size() >= memory.most_pages) {
-            m.fault = RunStatus::TooLarge;
-            return false;
+            return RunStatus::TooLarge;
         }
         if (!Readable(page_address, 4096)) {
-            m.fault = RunStatus::BadMemory;
-            return false;
+            return RunStatus::BadMemory;
         }
         auto page = std::make_unique<ComputeMemory::Page>();
         std::memcpy(page->words, reinterpret_cast<const void*>(page_address), sizeof(page->words));
@@ -348,9 +346,20 @@ bool ComputeWord(Machine& m, u64 address, u32* value) {
     ComputeMemory::Page& page = *found->second;
     const u32 index = static_cast<u32>(address - page_address) / 4;
     page.read[index / 64] |= 1ull << (index % 64);
-    u32& reader = page.reader[index];
-    reader = reader == 0 || reader == m.writer + 1 ? m.writer + 1 : ComputeMemory::kManyReaders;
+    if (reader != 0) {
+        u32& last = page.reader[index];
+        last = last == 0 || last == reader ? reader : ComputeMemory::kManyReaders;
+    }
     *value = page.words[index];
+    return RunStatus::Ok;
+}
+
+bool ComputeWord(Machine& m, u64 address, u32* value) {
+    const RunStatus status = MemoryWord(*m.memory, address, m.writer + 1, value);
+    if (status != RunStatus::Ok) {
+        m.fault = status;
+        return false;
+    }
     return true;
 }
 
@@ -1359,6 +1368,22 @@ RunReport RunVertexProgram(u64 program, const u32 user_data[16], u32 vertex_id, 
         *parameter_mask = m.parameter_mask;
     }
     return report;
+}
+
+RunStatus ReadComputeMemory(ComputeMemory& memory, u64 address, void* out, u32 bytes) {
+    u8* to = static_cast<u8*>(out);
+    for (u32 i = 0; i < bytes;) {
+        const u64 at = address + i;
+        const u32 shift = static_cast<u32>(at & 3);
+        const u32 take = 4 - shift < bytes - i ? 4 - shift : bytes - i;
+        u32 word = 0;
+        if (const RunStatus status = MemoryWord(memory, at & ~3ull, 0, &word); status != RunStatus::Ok) {
+            return status;
+        }
+        std::memcpy(to + i, reinterpret_cast<const u8*>(&word) + shift, take);
+        i += take;
+    }
+    return RunStatus::Ok;
 }
 
 RunReport RunComputeThread(const ComputeRun& run, const u32 group[3], const u32 thread[3], u32 writer,

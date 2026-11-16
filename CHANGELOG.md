@@ -4,6 +4,17 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Comparação dos programas de computação, passo 6: preparar a comparação
+- Sexto passo do plano de `docs/compute-check.md`. Quando um programa passa pelo filtro e pela sonda, o despacho agora:
+  1. espera a placa terminar tudo o que veio antes, e o que ela gravou voltar para a memória do jogo;
+  2. roda no interpretador os grupos escolhidos;
+  3. monta as listas do que copiar da placa: as páginas lidas e as palavras gravadas.
+- Por enquanto só registra os tamanhos; as cópias e a comparação vêm nos passos 7 e 8.
+- Os grupos: todos, quando as threads cabem no teto (`compute_check_threads`, 16.384); senão o grupo 0, o último (onde as threads encontram o fim dos buffers) e os seguintes até o teto. No máximo 50 milhões de passos por conferência.
+- Save 06, 70 s: os 7 candidatos ficaram prontos para comparar. Os tamanhos, que o estudo não tinha conseguido confirmar: todos são despachos diretos de grupos de 64 threads; 4F62C46C, CFE61C5C e BDB8B51B com 1 grupo, D7FE6238 com 3, 046E8C53 com 14, 929B8015 e 2BCE4AEE com 183. O maior gravou 105.075 palavras (410 KiB) e levou 83 ms de interpretador, uma vez só por programa. Nenhuma palavra gravada fica fora do que volta para o jogo.
+- Com a memória já atualizada pela espera, 6 programas que a sonda tinha rodado seguiram outro caminho e chegaram numa instrução que falta (`buffer_atomic_umin`/`umax`, `v_readfirstlane_b32`, `v_cmp_class_f32`). Ficam marcados e não são tentados de novo.
+- Tempo total da conferência na rodada: 150 ms.
+
 ### 16/11/2026 — Comparação dos programas de computação, passo 5: o filtro, a sonda e o censo
 - Quinto passo do plano de `docs/compute-check.md`. Com `compute_check=1`, cada programa de computação passa por um filtro na primeira vez que aparece: precisa gravar memória em buffers de lugar conhecido, não ler textura e não rodar em passo travado (o A16FA93A). Quem passa vai para a sonda: o grupo 0 roda no interpretador sobre as páginas do jogo como estão, só lendo, sem esperar a placa.
 - Save 06, 70 s, 181 programas vistos:

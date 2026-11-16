@@ -4927,6 +4927,211 @@ bool ProbeCompute(State& s, u64 address, const ComputeProgram& program, const Gc
     return true;
 }
 
+// The buffers a compute program writes (Gcn::ReadResources), as offsets [start, end) into the
+// card's copy of the memory: what goes back to the game's pages when the batch ends (Flush).
+std::vector<std::pair<u64, u64>> WrittenRanges(const State& s, const std::vector<std::array<u32, 4>>& written_buffers) {
+    std::vector<std::pair<u64, u64>> ranges;
+    for (const std::array<u32, 4>& w : written_buffers) {
+        const u64 base = w[0] | (static_cast<u64>(w[1] & 0xFF) << 32);
+        const u32 stride = (w[1] >> 16) & 0x3FFF;
+        const u64 bytes = stride != 0 ? static_cast<u64>(stride) * w[2] : w[2];
+        if (base < s.memory_base || base >= s.memory_base + s.memory_size || bytes == 0) {
+            continue;
+        }
+        const u64 start = (base - s.memory_base) & ~3ull;
+        u64 end = (base - s.memory_base + bytes + 3) & ~3ull;
+        end = end > s.memory_size ? s.memory_size : end;
+        ranges.push_back({start, end});
+    }
+    return ranges;
+}
+
+// One comparison of a dispatch with the interpreter, from PrepareComputeCheck on.
+struct ComputeCheck {
+    u64 tries_key = 0;          // in State::check_tries
+    Gcn::ComputeMemory memory;  // what the interpreter read and wrote
+    u32 groups[3] = {};         // the dispatch's group counts
+    bool indirect = false;      // read from memory, as the card reads them
+    std::vector<u64> sampled;   // the groups the interpreter ran (linear numbers, x fastest), in order
+    u32 threads_per_group = 0;
+    u64 steps = 0;
+    // As offsets [start, end) into the card's copy of the memory: the pages read (inputs), the
+    // words written (outputs, gaps of 64 bytes or less filled), and what goes back to the game.
+    std::vector<std::pair<u64, u64>> inputs, outputs, copied_back;
+    u64 input_bytes = 0, output_bytes = 0;
+    u64 outside_copy_back = 0; // words written outside every copied_back range
+    double wait_ms = 0, interpreter_ms = 0;
+};
+
+constexpr u32 kCheckSteps = 200000;           // per thread
+constexpr u64 kCheckBudget = 50000000;        // steps per check, looked at between groups
+constexpr u64 kCheckInputBytes = 16ull << 20; // pages read; the words written take the rest, twice
+
+// Before the dispatch is recorded: waits for the card (everything before the dispatch has run and
+// what it wrote is back in the game's pages), runs the sampled groups (docs/compute-check.md,
+// section 9) in the interpreter over a private copy of the pages, and lists what to copy from the
+// card. False when there is nothing to compare; the reason is logged and the attempt counted.
+bool PrepareComputeCheck(State& s, u64 address, const ComputeProgram& program, const Gcn::ComputeSetup& setup,
+                         const u32* sh, const u32 direct_groups[3], u64 indirect_args, u64 variant,
+                         const std::vector<std::array<u32, 4>>& written_buffers, ComputeCheck* check) {
+    State::ComputeCheckTotals& totals = s.compute_check;
+    const u64 id = CheckedProgram(program, address);
+    check->tries_key = Mix(id, variant);
+    ++s.check_tries[check->tries_key];
+    const auto give_up = [&](bool inconclusive, const char* why) {
+        totals.inconclusive += inconclusive ? 1 : 0;
+        LOG_INFO(kLog, "compute check: program %#llx (%08X) not compared this time: %s", address, program.info.hash,
+                 why);
+        return false;
+    };
+    LARGE_INTEGER start;
+    QueryPerformanceCounter(&start);
+    Flush(s); // wait 1
+    if (s.broken) {
+        return false;
+    }
+    check->wait_ms = MillisecondsSince(start);
+    QueryPerformanceCounter(&start);
+    Gcn::ComputeMemory& memory = check->memory;
+    memory.low = s.memory_base;
+    memory.high = s.memory_base + s.memory_size;
+    check->indirect = indirect_args != 0;
+    if (!check->indirect) {
+        std::memcpy(check->groups, direct_groups, sizeof(check->groups));
+    } else if (Gcn::ReadComputeMemory(memory, indirect_args, check->groups, sizeof(check->groups)) !=
+               Gcn::RunStatus::Ok) {
+        return give_up(true, "its group counts cannot be read");
+    }
+    const u64 groups = static_cast<u64>(check->groups[0]) * check->groups[1] * check->groups[2];
+    if (groups == 0) {
+        return give_up(false, "the dispatch runs no group");
+    }
+    // The groups to run: all of them when their threads fit under the cap; else group 0, the last
+    // group (its threads meet the buffers' ends), then 1, 2, ... as far as the cap goes.
+    check->threads_per_group = setup.threads[0] * setup.threads[1] * setup.threads[2];
+    const u64 cap = std::max<u64>(1, Config::Get().compute_check_threads / check->threads_per_group);
+    std::vector<u64> order;
+    if (groups <= cap) {
+        for (u64 g = 0; g < groups; ++g) {
+            order.push_back(g);
+        }
+    } else {
+        order.push_back(0);
+        order.push_back(groups - 1);
+        for (u64 g = 1; order.size() < cap && g < groups - 1; ++g) {
+            order.push_back(g);
+        }
+    }
+    Gcn::ComputeRun run;
+    run.program = address;
+    std::memcpy(run.user_data, &sh[0x240], sizeof(run.user_data));
+    for (u32 k = 0; k < 3; ++k) {
+        run.threads[k] = setup.threads[k];
+    }
+    run.group_number_axes = setup.group_number_axes;
+    run.first_system_register = setup.first_system_register;
+    run.step_limit = kCheckSteps;
+    for (size_t i = 0; i < order.size() && check->steps < kCheckBudget; ++i) {
+        const u64 linear = order[i];
+        const u32 group[3] = {static_cast<u32>(linear % check->groups[0]),
+                              static_cast<u32>((linear / check->groups[0]) % check->groups[1]),
+                              static_cast<u32>(linear / (static_cast<u64>(check->groups[0]) * check->groups[1]))};
+        for (u32 t = 0; t < check->threads_per_group; ++t) {
+            const u32 thread[3] = {t % setup.threads[0], (t / setup.threads[0]) % setup.threads[1],
+                                   t / (setup.threads[0] * setup.threads[1])};
+            const u32 writer = static_cast<u32>(i) * check->threads_per_group + t;
+            const Gcn::RunReport report = Gcn::RunComputeThread(run, group, thread, writer, memory);
+            check->steps += report.steps;
+            if (report.status == Gcn::RunStatus::Ok) {
+                continue;
+            }
+            check->interpreter_ms = MillisecondsSince(start);
+            totals.ms += check->wait_ms + check->interpreter_ms;
+            char why[160];
+            std::snprintf(why, sizeof(why), "thread %u,%u,%u of group %u,%u,%u stopped: %s (instruction %08x at +%#x)",
+                          thread[0], thread[1], thread[2], group[0], group[1], group[2],
+                          Gcn::StatusName(report.status), report.word, report.offset);
+            if (report.status == Gcn::RunStatus::UnknownInstruction) { // missed by the probe: never again
+                s.check_probes[id] = kProbeLacks;
+                ++totals.unsupported;
+                auto& missing = s.check_missing[Gcn::InstructionClass(report.word)];
+                ++missing.first;
+                missing.second = report.word;
+            }
+            return give_up(report.status != Gcn::RunStatus::UnknownInstruction, why);
+        }
+        check->sampled.push_back(linear);
+    }
+    check->interpreter_ms = MillisecondsSince(start);
+    totals.ms += check->wait_ms + check->interpreter_ms;
+    if (memory.cross_thread != 0) {
+        char why[128];
+        std::snprintf(why, sizeof(why), "its threads talk through memory (%u times; the last at %#llx)",
+                      memory.cross_thread, static_cast<unsigned long long>(memory.cross_address));
+        return give_up(true, why);
+    }
+    if (memory.written.empty()) {
+        char why[96];
+        std::snprintf(why, sizeof(why), "the %zu groups run wrote nothing", check->sampled.size());
+        return give_up(false, why);
+    }
+    // What to copy from the card: the pages read, and the words written.
+    for (const auto& [page, words] : memory.pages) {
+        const u64 from = std::max(page, s.memory_base) - s.memory_base;
+        const u64 to = std::min(page + 4096, s.memory_base + s.memory_size) - s.memory_base;
+        if (!check->inputs.empty() && check->inputs.back().second == from) {
+            check->inputs.back().second = to;
+        } else {
+            check->inputs.push_back({from, to});
+        }
+        check->input_bytes += to - from;
+    }
+    for (const auto& [word, value] : memory.written) {
+        const u64 at = word - s.memory_base;
+        if (!check->outputs.empty() && at <= check->outputs.back().second + 64) {
+            check->outputs.back().second = at + 4;
+        } else {
+            check->outputs.push_back({at, at + 4});
+        }
+    }
+    for (const auto& [from, to] : check->outputs) {
+        check->output_bytes += to - from;
+    }
+    check->copied_back = WrittenRanges(s, written_buffers);
+    for (const auto& [word, value] : memory.written) {
+        const u64 at = word - s.memory_base;
+        bool inside = false;
+        for (const auto& [from, to] : check->copied_back) {
+            inside = inside || (at >= from && at + 4 <= to);
+        }
+        check->outside_copy_back += inside ? 0 : 1;
+    }
+    // Registers the GPU hands a thread that neither the translator nor the interpreter provides.
+    const u32 rsrc2 = sh[Pm4::kShComputeRsrc1 + 1];
+    const char* missing_registers = (rsrc2 & (1u << 10)) != 0 && (rsrc2 & 1) != 0
+                                        ? "; it asks for the group's size and scratch registers, which neither side gives"
+                                    : (rsrc2 & (1u << 10)) != 0 ? "; it asks for the group's size register, which neither side gives"
+                                    : (rsrc2 & 1) != 0 ? "; it asks for the scratch registers, which neither side gives"
+                                                       : "";
+    LOG_INFO(kLog, "compute check: program %#llx (%08X) prepared: %s groups %ux%ux%u of %ux%ux%u threads; ran %zu "
+                   "of %llu groups (%llu threads, %llu steps); read %zu pages (%llu KiB to copy in %zu pieces), "
+                   "wrote %zu words (%llu KiB to copy in %zu pieces), %llu of them outside what goes back to the "
+                   "game; waited %.1f ms, interpreter %.1f ms%s",
+             address, program.info.hash, check->indirect ? "indirect," : "direct,", check->groups[0], check->groups[1],
+             check->groups[2], setup.threads[0], setup.threads[1], setup.threads[2], check->sampled.size(),
+             static_cast<unsigned long long>(groups),
+             static_cast<unsigned long long>(check->sampled.size()) * check->threads_per_group,
+             static_cast<unsigned long long>(check->steps), memory.pages.size(),
+             static_cast<unsigned long long>(check->input_bytes >> 10), check->inputs.size(), memory.written.size(),
+             static_cast<unsigned long long>(check->output_bytes >> 10), check->outputs.size(),
+             static_cast<unsigned long long>(check->outside_copy_back), check->wait_ms, check->interpreter_ms,
+             missing_registers);
+    if (check->input_bytes > kCheckInputBytes || check->input_bytes + 2 * check->output_bytes > kComputeCheckBytes) {
+        return give_up(true, "its copies would not fit in the check's buffer");
+    }
+    return true;
+}
+
 // The census of what kept programs from being compared, most programs first.
 std::string MissingInstructions(const State& s) {
     std::vector<std::pair<u32, u32>> list; // programs, instruction class
@@ -5258,9 +5463,26 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         leave("no descriptor set left");
         return;
     }
-    // compute_check: the gate and the probe (the comparison itself comes in later steps).
-    if (Config::Get().compute_check && WantComputeCheck(s, address, program, setup, key)) {
-        ProbeCompute(s, address, program, setup, user_data);
+    // compute_check (docs/compute-check.md): the gate, the probe, then a wait for the card and the
+    // interpreter over the sampled groups.
+    std::unique_ptr<ComputeCheck> check;
+    if (Config::Get().compute_check && WantComputeCheck(s, address, program, setup, key) &&
+        ProbeCompute(s, address, program, setup, user_data)) {
+        check = std::make_unique<ComputeCheck>();
+        const u32 direct[3] = {groups_x, groups_y, groups_z};
+        if (!PrepareComputeCheck(s, address, program, setup, sh, direct, indirect_args, key, written_buffers,
+                                 check.get())) {
+            check.reset();
+        }
+        if (s.broken) {
+            return;
+        }
+    }
+    if (check) {
+        // The copies of the card's words around the dispatch, and the comparison, come with steps 7
+        // and 8 of the plan; until then a prepared check only reports its sizes.
+        s.check_tries[check->tries_key] = kCheckDone;
+        check.reset();
     }
     if (!s.recording) {
         BeginRecording(s);
@@ -5291,18 +5513,8 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             const std::array<u32, 4>& w = written_buffers[0];
             s.traced_written = w[0] | (static_cast<u64>(w[1] & 0xFF) << 32);
         }
-        for (const std::array<u32, 4>& w : written_buffers) { // the buffers it writes: back to the game afterwards
-            const u64 base = w[0] | (static_cast<u64>(w[1] & 0xFF) << 32);
-            const u32 stride = (w[1] >> 16) & 0x3FFF;
-            const u64 bytes = stride != 0 ? static_cast<u64>(stride) * w[2] : w[2];
-            if (base < s.memory_base || base >= s.memory_base + s.memory_size || bytes == 0) {
-                continue;
-            }
-            const u64 start = (base - s.memory_base) & ~3ull;
-            u64 end = (base - s.memory_base + bytes + 3) & ~3ull;
-            end = end > s.memory_size ? s.memory_size : end;
-            s.copy_back.push_back({start, end});
-        }
+        const std::vector<std::pair<u64, u64>> back = WrittenRanges(s, written_buffers);
+        s.copy_back.insert(s.copy_back.end(), back.begin(), back.end()); // back to the game afterwards
     }
     if (s.written_stand_in.layout != VK_IMAGE_LAYOUT_GENERAL) {
         MoveTo(s.commands, s.written_stand_in, VK_IMAGE_LAYOUT_GENERAL, false);
