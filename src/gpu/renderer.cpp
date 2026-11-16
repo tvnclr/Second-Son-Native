@@ -363,6 +363,11 @@ struct State {
     u32 helpers = 0;
     std::atomic<u32> made{0}, refused{0};
     std::atomic<u64> driver_microseconds{0};
+    // Hitches (frames over 50 ms): compute pipelines made on the game's thread, and the totals at
+    // the start of the frame, to tell what the frame spent.
+    double compute_create_ms = 0;
+    double hitch_translate_ms = 0, hitch_compute_create_ms = 0, hitch_textures_ms = 0;
+    u32 hitch_programs = 0;
 
     // translator_check
     VkBuffer capture = VK_NULL_HANDLE;
@@ -4488,8 +4493,11 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                 info.stage.module = module;
                 info.stage.pName = "main";
                 info.layout = s.layout;
+                LARGE_INTEGER made_from;
+                QueryPerformanceCounter(&made_from);
                 const VkResult result = Vk::vkCreateComputePipelines(s.g->device, VK_NULL_HANDLE, 1, &info,
                                                                      nullptr, &variant.pipeline);
+                s.compute_create_ms += MillisecondsSince(made_from);
                 Vk::vkDestroyShaderModule(s.g->device, module, nullptr);
                 if (result != VK_SUCCESS) {
                     LOG_WARN(kLog, "vkCreateComputePipelines for %#llx: %s", address, Vk::ResultName(result));
@@ -5418,6 +5426,27 @@ void OnFlip() {
             s.pace_inside_ms = 0;
             s.pace_frames = 0;
         }
+    }
+    // A frame of more than 50 ms (a hitch): what in it took the time, for every such frame.
+    if (s.frame_start.QuadPart != 0) {
+        LARGE_INTEGER end, frequency;
+        QueryPerformanceCounter(&end);
+        QueryPerformanceFrequency(&frequency);
+        const double ms = static_cast<double>(end.QuadPart - s.frame_start.QuadPart) * 1000.0 /
+                          static_cast<double>(frequency.QuadPart);
+        const double textures_ms = s.textures.Usage().upload_ms;
+        const u32 programs = s.vertex_translated + s.pixel_translated + s.compute_translated;
+        if (ms > 50.0 && s.frame > 1) {
+            LOG_INFO(kLog, "frame %llu took %.0f ms: %.0f ms translating %u new program(s), %.0f ms making compute "
+                           "pipelines on the game's thread, %.0f ms sending textures, %.0f ms waiting for the card",
+                     s.frame, ms, s.translate_ms - s.hitch_translate_ms, programs - s.hitch_programs,
+                     s.compute_create_ms - s.hitch_compute_create_ms, textures_ms - s.hitch_textures_ms,
+                     s.frame_submit_ms);
+        }
+        s.hitch_translate_ms = s.translate_ms;
+        s.hitch_compute_create_ms = s.compute_create_ms;
+        s.hitch_textures_ms = textures_ms;
+        s.hitch_programs = programs;
     }
     QueryPerformanceCounter(&s.frame_start);
     if (s.inside_start.QuadPart != 0) { // the submission that carries the flip goes on in the next frame

@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Relatório de engasgos: a causa é a criação de pipelines de computação
+- Todo quadro acima de 50 ms agora aparece no log com o que o tomou: tradução de programas novos, criação de pipelines de computação (feita na hora, na thread do jogo), envio de texturas e espera pela placa.
+- Rodada de 4,5 minutos no save 06 (túnel, andando sozinho): quase todo o tempo dos engasgos é a criação de pipelines de computação. Exemplos: 5.097 ms de 5.136 ms (14 programas novos), 4.916 de 4.955, 3.381 de 3.412, e dezenas de 150 a 1.100 ms. Tradução (1 a 36 ms), texturas e espera pela placa somam pouco.
+- O driver da NVIDIA guarda em disco o que já compilou (depois disso, ~1 ms por pipeline), mas a mudança do tamanho do arranjo de texturas deixou tudo novo para ele. Numa instalação nova, é isso que acontece na primeira vez de cada efeito. Próximo passo: criar os pipelines de computação fora da thread do jogo, e criar antes de jogar os que já foram vistos (a decisão "shaders antes de jogar" do `docs/PROJETO.md`).
+
 ### 16/11/2026 — Conferência do som (sem mudança no código)
 - Nas rodadas longas (10 saves, 10 minutos cada), o som tocou o tempo todo, sem nenhum quadro de áudio perdido. O volume mais alto a cada 10 s acompanha a cena:
   - picos de 0,78 e 0,93 na cena do carro com o Reggie (sirene e falas);
