@@ -3,6 +3,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 
 #include "base/types.h"
 
@@ -42,11 +43,14 @@ RunReport RunVertexProgram(u64 program, const u32 user_data[16], u32 vertex_id, 
 
 // How a value depends on float rounding, which the card and the CPU need not do alike: the
 // compute check compares such words more loosely (docs/compute-check.md, section 8).
+// Ordered is the strongest: a value that depends on the order the card's threads ran in (the old
+// value an atomic hands back) cannot be compared word for word at all.
 enum class Rounding : u8 {
     Exact,   // raw data, or exact integer math on it: the card must give the same bits
     Rounded, // integer math on rounded values, or written under a condition that depends on them:
              // a difference is still reported, as one that may come from rounding
     Float,   // a float result: it may differ in its last bits (compared with a tolerance)
+    Ordered, // depends on the threads' order: compared as a set (the same values, in any order)
 };
 
 // What a compute run sees of the game's memory (the compute check, docs/compute-check.md): its
@@ -57,6 +61,7 @@ struct ComputeMemory {
     size_t most_pages = 4096;        // 16 MiB of inputs at most (TooLarge)
     size_t most_written = 1u << 20;  // words written at most (TooLarge)
     static constexpr u32 kManyReaders = 0xFFFFFFFF;
+    static constexpr u32 kManyWriters = 0xFFFFFFFF; // Word::writer of a word several threads' atomics changed
     struct Page {
         u32 words[1024];
         u64 read[16];      // a bit per word: the run read it
@@ -66,17 +71,27 @@ struct ComputeMemory {
     std::map<u64, std::unique_ptr<Page>> pages; // by page address
     struct Word {
         u32 value;
-        u32 writer;        // the thread that wrote it
+        u32 writer;        // the thread that wrote it (kManyWriters: atomics of several threads)
         u32 offset;        // the store's distance from the program's start, in bytes
         Rounding rounding; // of the value, of its address, and of the lane being on
+        u8 atomic = 0;     // the atomic instruction that changed it last (MUBUF numbering); 0: a store
+        u8 part = 0;       // which word of its store it is (0..3)
+        Rounding value_rounding = Rounding::Exact; // of the value alone, for Ordered words compared as sets
+        bool decided_by_order = false; // written under a lane mask that depends on the threads' order:
+                                       // which threads write at all is the order's choice
     };
     std::map<u64, Word> written; // the run's writes, by word address
     // Threads that talked to each other through memory: on the card they run side by side, here
     // one after another, so the order is not the card's and the run proves nothing. Counted when
     // a thread reads what another wrote, writes what another read, or writes another value over
-    // another thread's.
+    // another thread's; atomics of several threads on one word are not (that is what they are for),
+    // but a plain read or write of a word another thread's atomic changed is.
     u32 cross_thread = 0;
     u64 cross_address = 0; // the last such word
+    // Stores (by their place in the program) of which a thread's, placed by the threads' order,
+    // fell outside its buffer: the buffer is full, and which threads' stores land in it is then
+    // the order's choice (a limited number of places handed out by an atomic counter).
+    std::set<u32> cut_by_order;
 };
 
 // One compute program and the registers its threads start from.
@@ -91,8 +106,9 @@ struct ComputeRun {
 
 // Runs one thread of a compute program over `memory`: `group` is its group's number and `thread`
 // its place in the group; `writer` names it in the overlay. Whole-word buffer stores (dword to
-// dwordx4) go to the overlay, with their rounding. A barrier, a texture instruction or an export
-// is reported as not implemented: one thread run alone cannot do them right.
+// dwordx4) and buffer atomics go to the overlay, with their rounding. A barrier, a texture
+// instruction or an export is reported as not implemented: one thread run alone cannot do them
+// right.
 RunReport RunComputeThread(const ComputeRun& run, const u32 group[3], const u32 thread[3], u32 writer,
                            ComputeMemory& memory);
 

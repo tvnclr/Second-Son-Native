@@ -79,6 +79,12 @@ Code Mubuf(u32 op, u32 vdata, u32 offset, u32 vaddr = 0, bool index = false, boo
     const u32 w1 = (kZero << 24) | (1u << 16) | (vdata << 8) | vaddr;
     return {w0, w1};
 }
+// A buffer atomic (MUBUF), descriptor in s[4:7]; `glc`: the old value comes back in vdata.
+Code MubufAtomic(u32 op, u32 vdata, u32 offset, bool glc, u32 vaddr = 0, bool add_offset = false) {
+    Code code = Mubuf(op, vdata, offset, vaddr, false, add_offset);
+    code[0] |= glc ? 1u << 14 : 0;
+    return code;
+}
 constexpr u32 kUnknown = 0xC8000000u;    // an interpolation instruction: never in compute programs
 constexpr u32 kCmpxEqU32 = 0xD2;         // v_cmpx_eq_u32: the compare result goes to EXEC too
 const u32 kEnd = Sopp(Gcn::Sopp::kSEndpgm);
@@ -442,6 +448,162 @@ int main() {
         Expect(ran && WordIs(memory, data + 256 + 20, 0, Rounding::Exact) &&
                    WordIs(memory, data + 256 + 160, 0, Rounding::Exact),
                "v_mbcnt with a mask in a register gives b");
+    }
+    // ---- Growth: buffer atomics ----
+    const auto set_word = [&](u64 address, u32 value) { std::memcpy(reinterpret_cast<void*>(address), &value, 4); };
+    { // Appending: each thread takes the next place from a counter (atomic add with glc) and writes
+      // there. The counter's final value does not depend on the threads' order; the places do.
+        std::memset(reinterpret_cast<void*>(data), 0, 256);
+        set_word(data, 10); // the counter starts at 10
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024);
+        const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 1, Int(1))},
+                                MubufAtomic(Gcn::Mubuf::kBufferAtomicAdd, 1, 0, true), // v1 = old counter
+                                {Vop2(Gcn::Vop2::kVLshlrevB32, 2, Int(2), 1)},          // v2 = v1 * 4
+                                Mubuf(Mubufs::kBufferStoreDword, 0, 64, 2, false, true), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        const Gcn::ComputeMemory::Word* counter = nullptr;
+        const bool ran = RunThreads(run, memory, 4) == RunStatus::Ok;
+        counter = Written(memory, data);
+        Expect(ran && counter != nullptr && counter->value == 14 && counter->atomic == Gcn::Mubuf::kBufferAtomicAdd &&
+                   counter->rounding == Rounding::Exact && counter->writer == Gcn::ComputeMemory::kManyWriters,
+               "an atomic add counts every thread, and its final value is Exact");
+        Expect(WordIs(memory, data + 64 + 40, 0, Rounding::Ordered) && WordIs(memory, data + 64 + 52, 3, Rounding::Ordered),
+               "a store at the place an atomic handed back is Ordered");
+        Expect(memory.cross_thread == 0, "atomics of several threads on a word are no conflict");
+        const auto page = memory.pages.find(data & ~0xFFFull);
+        const u32 index = static_cast<u32>(data & 0xFFF) / 4;
+        Expect(page != memory.pages.end() && ((page->second->read[index / 64] >> (index % 64)) & 1) != 0,
+               "the counter's first value is read as an input");
+    }
+    { // Minimum and maximum of the threads' values (5, 12, 3, 10).
+        set_word(data, 0xFFFFFFFFu);
+        set_word(data + 4, 0);
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024);
+        const Code code = Join({{Vop2(Gcn::Vop2::kVMulI32I24, 1, Int(7), 0), Vop2(Gcn::Vop2::kVAddI32, 1, Int(5), 1),
+                                 Vop2(Gcn::Vop2::kVAndB32, 1, Int(15), 1)},
+                                MubufAtomic(Gcn::Mubuf::kBufferAtomicUmin, 1, 0, false),
+                                MubufAtomic(Gcn::Mubuf::kBufferAtomicUmax, 1, 4, false), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 4) == RunStatus::Ok && WordIs(memory, data, 3, Rounding::Exact) &&
+                   WordIs(memory, data + 4, 12, Rounding::Exact),
+               "atomic umin and umax keep the smallest and the largest value");
+    }
+    { // A float operand makes the word Float; a swap's word depends on the order.
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024);
+        const Code code = Join({{Vop2(Gcn::Vop2::kVAddF32, 1, kOneFloat, 0)},
+                                MubufAtomic(Gcn::Mubuf::kBufferAtomicUmax, 1, 8, false),
+                                MubufAtomic(Gcn::Mubuf::kBufferAtomicSwap, 0, 12, false), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        const bool ran = RunThreads(run, memory, 2) == RunStatus::Ok;
+        const Gcn::ComputeMemory::Word* swapped = Written(memory, data + 12);
+        Expect(ran && WordIs(memory, data + 8, 0x3F800000u, Rounding::Float), "an atomic of a float result is Float");
+        Expect(swapped != nullptr && swapped->rounding == Rounding::Ordered, "a swapped word is Ordered");
+    }
+    { // A plain read of a word another thread changed by an atomic is a conflict, and so is an
+      // atomic on a word another thread stored to.
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024);
+        const Code read_after = Join({{Vop1(Gcn::Vop1::kVMovB32, 1, Int(1)), Vopc(kCmpxEqU32, kZero, 0)},
+                                      MubufAtomic(Gcn::Mubuf::kBufferAtomicAdd, 1, 0, false),
+                                      {kAllOn, Vopc(kCmpxEqU32, Int(1), 0)}, Mubuf(Mubufs::kBufferLoadDword, 2, 0),
+                                      {kEnd}});
+        run.program = Place(read_after);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 2) == RunStatus::Ok && memory.cross_thread == 1,
+               "a plain read of another thread's atomic word is a conflict");
+        const Code atomic_after = Join({{Vopc(kCmpxEqU32, kZero, 0)}, Mubuf(Mubufs::kBufferStoreDword, 0, 0),
+                                        {kAllOn, Vopc(kCmpxEqU32, Int(1), 0)},
+                                        MubufAtomic(Gcn::Mubuf::kBufferAtomicAdd, 0, 0, false), {kEnd}});
+        run.program = Place(atomic_after);
+        Gcn::ComputeMemory again = MemoryOfBlock();
+        Expect(RunThreads(run, again, 2) == RunStatus::Ok && again.cross_thread == 1,
+               "an atomic on another thread's stored word is a conflict");
+    }
+    { // A place under a limit: only the threads that came first write, so which ones do is the
+      // order's choice; their stores are marked so.
+        std::memset(reinterpret_cast<void*>(data), 0, 256);
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024);
+        const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 1, Int(1))},
+                                MubufAtomic(Gcn::Mubuf::kBufferAtomicAdd, 1, 0, true), // v1 = old counter
+                                {Vopc(0xD4, Int(2), 1),                         // v_cmpx_gt_u32: on while 2 > v1
+                                 Vop2(Gcn::Vop2::kVLshlrevB32, 2, Int(2), 1)},
+                                Mubuf(Mubufs::kBufferStoreDword, 0, 64, 2, false, true), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        const bool ran = RunThreads(run, memory, 4) == RunStatus::Ok;
+        const Gcn::ComputeMemory::Word* first = Written(memory, data + 64);
+        Expect(ran && memory.written.size() == 3 && first != nullptr && first->decided_by_order,
+               "a store under a limit on the order's places is decided by the order");
+    }
+    { // A buffer with room for 2: of 4 threads that take places from a counter, the last 2 fall
+      // outside it, so which threads' stores land is the order's choice.
+        std::memset(reinterpret_cast<void*>(data), 0, 256);
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024); // the counter, at the start
+        run.user_data[8] = static_cast<u32>(data + 64); // the elements: s[8:11], 16 bytes each, 2 of them
+        run.user_data[9] = static_cast<u32>(((data + 64) >> 32) & 0xFFF) | (16u << 16);
+        run.user_data[10] = 2;
+        run.user_data[11] = 0;
+        Code store = Mubuf(Mubufs::kBufferStoreDword, 0, 0, 1, true); // element v1 of s[8:11]
+        store[1] = (store[1] & ~(0x1Fu << 16)) | (2u << 16);
+        const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 1, Int(1))},
+                                MubufAtomic(Gcn::Mubuf::kBufferAtomicAdd, 1, 0, true), store, {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 4) == RunStatus::Ok && memory.written.size() == 3 &&
+                   memory.cut_by_order.count(12) == 1, // the store: after v_mov (4 bytes) and the atomic (8)
+               "a store placed by the order that falls outside its buffer marks the store as cut by the order");
+    }
+    { // A branch on a scalar compare of a place handed back by an atomic: everything after it
+      // depends on the order, even a constant.
+        std::memset(reinterpret_cast<void*>(data), 0, 256);
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024);
+        const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 1, Int(1))},
+                                MubufAtomic(Gcn::Mubuf::kBufferAtomicAdd, 1, 0, true),
+                                {Vop1(Gcn::Vop1::kVReadfirstlaneB32, 20, V(1)),    // s20 = the place
+                                 SopcInline(Gcn::Sopc::kSCmpEqU32, 20, 0), Sopp(Gcn::Sopp::kSCbranchScc0, 0),
+                                 Vop1(Gcn::Vop1::kVMovB32, 2, Int(5))},
+                                Mubuf(Mubufs::kBufferStoreDword, 2, 64), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        const bool ran = RunThreads(run, memory, 1) == RunStatus::Ok;
+        const Gcn::ComputeMemory::Word* word = Written(memory, data + 64);
+        Expect(ran && word != nullptr && word->value_rounding == Rounding::Ordered && word->decided_by_order,
+               "after a branch on the order's value, even a constant depends on the order");
+    }
+    { // The copy s_and_saveexec keeps of EXEC keeps EXEC's own rounding: after a block on a float
+      // compare, EXEC set back from the copy is exact again.
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024);
+        const Code code = Join({{Vop2(Gcn::Vop2::kVAddF32, 1, kOneFloat, 0),          // v1 = 1.0: Float
+                                 Vopc(0x02, kOneFloat, 1),                            // v_cmp_eq_f32: VCC Rounded
+                                 Sop1(Gcn::Sop1::kSAndSaveexecB64, 20, 106),          // s[20:21] = EXEC
+                                 Sop1(Gcn::Sop1::kSMovB64, kExecReg, 20)},            // EXEC = s[20:21]
+                                Mubuf(Mubufs::kBufferStoreDword, 0, 0), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 1) == RunStatus::Ok && WordIs(memory, data, 0, Rounding::Exact),
+               "EXEC set back from s_and_saveexec's copy has its old rounding");
+    }
+    { // Outside the buffer an atomic changes nothing, and with glc gives 0 back.
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 64);
+        const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 1, Int(9))},
+                                MubufAtomic(Gcn::Mubuf::kBufferAtomicAdd, 1, 64, true),
+                                Mubuf(Mubufs::kBufferStoreDword, 1, 0), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 1) == RunStatus::Ok && memory.written.size() == 1 &&
+                   WordIs(memory, data, 0, Rounding::Exact),
+               "an atomic outside the buffer changes nothing and gives 0 back");
     }
     std::printf("%d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;

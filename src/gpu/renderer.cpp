@@ -5221,8 +5221,13 @@ BufferPlace PlaceOf(const ComputeCheck& check, u64 address) {
 }
 
 // The group and the thread in it of a writer number (PrepareComputeCheck: the n-th group run times
-// the threads per group, plus the thread's number in the group).
-void ThreadOf(const ComputeCheck& check, u32 writer, u32 group[3], u32 thread[3]) {
+// the threads per group, plus the thread's number in the group); false for a word several threads'
+// atomics changed.
+bool ThreadOf(const ComputeCheck& check, u32 writer, u32 group[3], u32 thread[3]) {
+    if (writer == Gcn::ComputeMemory::kManyWriters || writer / check.threads_per_group >= check.sampled.size()) {
+        group[0] = group[1] = group[2] = thread[0] = thread[1] = thread[2] = 0;
+        return false;
+    }
     const u64 linear = check.sampled[writer / check.threads_per_group];
     const u32 t = writer % check.threads_per_group;
     group[0] = static_cast<u32>(linear % check.groups[0]);
@@ -5231,10 +5236,27 @@ void ThreadOf(const ComputeCheck& check, u32 writer, u32 group[3], u32 thread[3]
     thread[0] = t % check.run.threads[0];
     thread[1] = (t / check.run.threads[0]) % check.run.threads[1];
     thread[2] = t / (check.run.threads[0] * check.run.threads[1]);
+    return true;
+}
+
+// "thread 3,0,0 of group 1,0,0", or the atomics of several threads.
+void WhoWrote(const ComputeCheck& check, u32 writer, char* out, size_t size) {
+    u32 group[3], thread[3];
+    if (ThreadOf(check, writer, group, thread)) {
+        std::snprintf(out, size, "thread %u,%u,%u of group %u,%u,%u", thread[0], thread[1], thread[2], group[0],
+                      group[1], group[2]);
+    } else {
+        std::snprintf(out, size, "atomics of several threads");
+    }
 }
 
 const char* RoundingName(Gcn::Rounding rounding) {
-    return rounding == Gcn::Rounding::Float ? "float" : rounding == Gcn::Rounding::Rounded ? "rounded" : "exact";
+    switch (rounding) {
+    case Gcn::Rounding::Float: return "float";
+    case Gcn::Rounding::Rounded: return "rounded";
+    case Gcn::Rounding::Ordered: return "placed by the threads' order";
+    default: return "exact";
+    }
 }
 
 // local\captures\compute-check\cs_<address>_<hash>.txt, next to the program's code (cs_<address>.bin,
@@ -5283,13 +5305,12 @@ void DumpComputeCheck(const State& s, u64 address, const ComputeProgram& program
                 break;
             }
             const BufferPlace place = PlaceOf(check, w.address);
-            u32 group[3], thread[3];
-            ThreadOf(check, w.writer, group, thread);
-            std::fprintf(file, "%#llx %d/%llu/%u: %08x %08x %08x %s; %u,%u,%u; %u,%u,%u; +%#x\n",
+            char who[64];
+            WhoWrote(check, w.writer, who, sizeof(who));
+            std::fprintf(file, "%#llx %d/%llu/%u: %08x %08x %08x %s; %s; +%#x\n",
                          static_cast<unsigned long long>(w.address), place.buffer,
                          static_cast<unsigned long long>(place.element), place.word, w.interpreter, w.card, w.before,
-                         RoundingName(w.rounding), group[0], group[1], group[2], thread[0], thread[1], thread[2],
-                         w.offset);
+                         RoundingName(w.rounding), who, w.offset);
         }
     }
     std::fclose(file);
@@ -5339,11 +5360,42 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
 
     const u8* before = s.check_data + check.input_bytes;
     const u8* after = before + check.output_bytes;
+    const u64 groups = static_cast<u64>(check.groups[0]) * check.groups[1] * check.groups[2];
+    // An atomic's final value and a store placed by the threads' order depend on every thread of
+    // the dispatch: they are compared only when the interpreter ran all groups.
+    const bool all_groups = check.sampled.size() == groups;
     size_t range = 0;
     u64 range_at = 0; // where the current output range starts in "before" and "after"
     u32 not_written = 0, rounding_differences = 0, depend_on_rounding = 0, lost = 0;
+    u32 ordered_words = 0, atomic_words = 0, left_out = 0;
     u64 first_lost = 0;
     double worst = 0;
+    // The rules of docs/compute-check.md, section 8, for one word: true when it agrees.
+    const auto agrees = [&](u32 e, u32 c, Gcn::Rounding rounding) {
+        if (e == c) {
+            return true;
+        }
+        if (rounding != Gcn::Rounding::Float) {
+            return false;
+        }
+        const float fe = std::bit_cast<float>(e), fc = std::bit_cast<float>(c);
+        const double difference = std::fabs(static_cast<double>(fe) - static_cast<double>(fc));
+        const double scale = std::max(1.0, std::fabs(static_cast<double>(fe)));
+        const bool agree = (std::isnan(fe) && std::isnan(fc)) || difference <= 1e-3 * scale;
+        if (agree) {
+            worst = std::max(worst, difference / scale);
+        }
+        return agree;
+    };
+    // Stores placed by the threads' order, by store instruction and word in it: the interpreter's
+    // values and the card's at the same places, compared as sets (sorted, then pair by pair).
+    struct Seen {
+        u32 value, before;
+        u64 address;
+        u32 writer;
+        Gcn::Rounding rounding; // the value's own
+    };
+    std::map<std::pair<u32, u8>, std::pair<std::vector<Seen>, std::vector<Seen>>> sets;
     for (const auto& [word_address, word] : check.memory.written) {
         const u64 offset = word_address - s.memory_base;
         while (offset >= check.outputs[range].second) {
@@ -5355,22 +5407,6 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
         std::memcpy(&b, before + position, 4);
         std::memcpy(&c, after + position, 4);
         const u32 e = word.value;
-        depend_on_rounding += word.rounding != Gcn::Rounding::Exact ? 1 : 0;
-        bool agree = e == c;
-        if (!agree && word.rounding == Gcn::Rounding::Float) {
-            const float fe = std::bit_cast<float>(e), fc = std::bit_cast<float>(c);
-            const double difference = std::fabs(static_cast<double>(fe) - static_cast<double>(fc));
-            const double scale = std::max(1.0, std::fabs(static_cast<double>(fe)));
-            agree = (std::isnan(fe) && std::isnan(fc)) || difference <= 1e-3 * scale;
-            if (agree) {
-                worst = std::max(worst, difference / scale);
-            }
-        }
-        if (!agree) {
-            not_written += c == b ? 1 : 0;
-            rounding_differences += word.rounding != Gcn::Rounding::Exact ? 1 : 0;
-            output_differences.push_back({word_address, e, c, b, word.rounding, word.writer, word.offset});
-        }
         // What the card wrote must be in the game's pages now (the copy back after the batch).
         Kernel::Memory::Mapping mapping;
         if (c != b && Kernel::Memory::Find(word_address, &mapping) && !mapping.reserved_only &&
@@ -5379,6 +5415,53 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
             std::memcpy(&page, reinterpret_cast<const void*>(word_address), 4);
             if (page != c && lost++ == 0) {
                 first_lost = word_address;
+            }
+        }
+        const bool atomic = word.atomic != 0, ordered = word.rounding == Gcn::Rounding::Ordered;
+        atomic_words += atomic ? 1 : 0;
+        if ((atomic || ordered) &&
+            (!all_groups || (atomic && ordered) || word.decided_by_order ||
+             word.value_rounding == Gcn::Rounding::Ordered || check.memory.cut_by_order.count(word.offset) != 0)) {
+            // No one answer to compare with: a swap's word, an atomic fed by the threads' order, a
+            // store only some threads make, chosen by their order (a place under a limit), or a
+            // value made from the order itself (from the place a thread was handed: which value
+            // goes with which thread's data is the order's choice, so not even the set is fixed).
+            ++left_out;
+            continue;
+        }
+        if (ordered) {
+            ++ordered_words;
+            auto& set = sets[{word.offset, word.part}];
+            set.first.push_back({e, b, word_address, word.writer, word.value_rounding});
+            set.second.push_back({c, b, word_address, word.writer, word.value_rounding});
+            continue;
+        }
+        depend_on_rounding += word.rounding != Gcn::Rounding::Exact ? 1 : 0;
+        if (!agrees(e, c, word.rounding)) {
+            not_written += c == b ? 1 : 0;
+            rounding_differences += word.rounding != Gcn::Rounding::Exact ? 1 : 0;
+            output_differences.push_back({word_address, e, c, b, word.rounding, word.writer, word.offset});
+        }
+    }
+    for (auto& [store, set] : sets) {
+        auto& [mine, card] = set;
+        // Floats by their value (rounding near zero must not move a value to the other end of the
+        // order, as sorting the bits would), anything else by its bits.
+        const auto key = [](const Seen& x) {
+            if (x.rounding == Gcn::Rounding::Float) {
+                const float f = std::bit_cast<float>(x.value);
+                return std::pair<int, double>{std::isnan(f) ? 2 : 0, std::isnan(f) ? 0.0 : static_cast<double>(f)};
+            }
+            return std::pair<int, double>{1, static_cast<double>(x.value)};
+        };
+        const auto by_value = [&](const Seen& x, const Seen& y) { return key(x) < key(y); };
+        std::sort(mine.begin(), mine.end(), by_value);
+        std::sort(card.begin(), card.end(), by_value);
+        for (size_t i = 0; i < mine.size(); ++i) {
+            if (!agrees(mine[i].value, card[i].value, mine[i].rounding)) {
+                not_written += card[i].value == card[i].before ? 1 : 0;
+                output_differences.push_back({mine[i].address, mine[i].value, card[i].value, card[i].before,
+                                              Gcn::Rounding::Ordered, mine[i].writer, store.first});
             }
         }
     }
@@ -5394,30 +5477,32 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
     const double check_ms = check.wait_ms + check.interpreter_ms + ms;
     if (output_differences.empty()) {
         ++totals.agreed;
+        char kinds[160] = "";
+        if (ordered_words != 0 || atomic_words != 0 || left_out != 0) {
+            std::snprintf(kinds, sizeof(kinds), "; %u placed by the threads' order, compared as sets; %u changed by "
+                                                "atomics; %u left out",
+                          ordered_words, atomic_words, left_out);
+        }
         LOG_INFO(kLog, "compute check: program %#llx (%08X) agrees with the interpreter: %zu of %llu groups, %llu "
-                       "threads, %zu words written (%u depend on rounding, largest difference %.2g), %zu words read, "
+                       "threads, %zu words written (%u depend on rounding, largest difference %.2g%s), %zu words read, "
                        "%.0f ms",
-                 address, program.info.hash, check.sampled.size(),
-                 static_cast<unsigned long long>(static_cast<u64>(check.groups[0]) * check.groups[1] * check.groups[2]),
+                 address, program.info.hash, check.sampled.size(), static_cast<unsigned long long>(groups),
                  static_cast<unsigned long long>(check.sampled.size()) * check.threads_per_group,
-                 check.memory.written.size(), depend_on_rounding, worst, read, check_ms);
+                 check.memory.written.size(), depend_on_rounding, worst, kinds, read, check_ms);
     } else {
         ++totals.differed;
         totals.differed_rounding += rounding_differences == output_differences.size() ? 1 : 0;
         for (size_t i = 0; i < output_differences.size() && i < 9; ++i) {
             const CheckWord& w = output_differences[i];
             const BufferPlace place = PlaceOf(check, w.address);
-            u32 group[3], thread[3];
-            ThreadOf(check, w.writer, group, thread);
-            char where[256];
+            char who[64], where[320];
+            WhoWrote(check, w.writer, who, sizeof(who));
             std::snprintf(where, sizeof(where), "%#llx (buffer %d, element %llu, word %u): interpreter %08x (%g), card "
-                                                "%08x (%g), before %08x, %s; thread %u,%u,%u of group %u,%u,%u, store "
-                                                "at +%#x",
+                                                "%08x (%g), before %08x, %s; %s, store at +%#x",
                           static_cast<unsigned long long>(w.address), place.buffer,
                           static_cast<unsigned long long>(place.element), place.word, w.interpreter,
                           std::bit_cast<float>(w.interpreter), w.card, std::bit_cast<float>(w.card), w.before,
-                          RoundingName(w.rounding), thread[0], thread[1], thread[2], group[0], group[1], group[2],
-                          w.offset);
+                          RoundingName(w.rounding), who, w.offset);
             if (i == 0) {
                 LOG_WARN(kLog, "compute check: program %#llx (%08X) differs from the interpreter in %zu of %zu words "
                                "written (%u not written by the card, %u depend on rounding); first at %s%s",

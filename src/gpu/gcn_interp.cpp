@@ -41,6 +41,13 @@ constexpr u32 kExportParameter0 = 32; // up to 63
 float F(u32 bits) { return std::bit_cast<float>(bits); }
 u32 U(float value) { return std::bit_cast<u32>(value); }
 
+// The PS4's multiply-add (v_mad_f32, v_mac_f32, v_madak_f32, v_madmk_f32): the product is rounded
+// before the sum. Two statements, so that no compiler fuses them (v_fma_f32 is the fused one).
+float MulAdd(float a, float b, float c) {
+    const float product = a * b;
+    return product + c;
+}
+
 float HalfToFloat(u16 half) {
     const u32 sign = (half >> 15) & 1;
     const u32 exponent = (half >> 10) & 0x1F;
@@ -222,6 +229,15 @@ struct Machine {
     Rounding s_rounding[128] = {};
     Rounding v_rounding[256] = {};
     Rounding result = Rounding::Exact;
+    // SCC's rounding (from the instruction that last set it), and the strongest rounding of any
+    // branch taken or not so far: once the path depends on rounding or on the threads' order,
+    // everything after it does too.
+    Rounding scc_rounding = Rounding::Exact;
+    Rounding control = Rounding::Exact;
+    void SetScc(bool value) {
+        scc = value;
+        scc_rounding = result;
+    }
     // A compute thread's lane in its wave of 64 (its flat index in the group, as the GPU cuts a
     // group into waves), and the code of the first operand of the VOP2 or VOP3 instruction being
     // run (v_mbcnt tells a constant mask from one in a register).
@@ -309,9 +325,9 @@ struct Machine {
             v_rounding[n & 255] = result;
         }
     }
-    // A float result: rounding is in the value itself.
+    // A float result: rounding is in the value itself (unless it depends on the threads' order).
     void SetF(u32 n, float value) {
-        result = Rounding::Float;
+        result = result == Rounding::Ordered ? Rounding::Ordered : Rounding::Float;
         SetV(n, U(value));
     }
     // Compare results: one bit per lane, and this wave has one lane.
@@ -328,7 +344,7 @@ RunStatus MemoryWord(ComputeMemory& memory, u64 address, u32 reader, u32* value)
         return RunStatus::BadMemory; // the card would read its last word: not followed here
     }
     if (const auto written = memory.written.find(address); written != memory.written.end()) {
-        if (reader != 0 && written->second.writer + 1 != reader) {
+        if (reader != 0 && written->second.writer != reader - 1) { // another thread's, or several's
             ++memory.cross_thread;
             memory.cross_address = address;
         }
@@ -404,10 +420,11 @@ bool ReadData(Machine& m, u64 address, void* out, u32 bytes) {
 
 // The rounding of what an instruction writes (Machine::result), from its sources, worked out
 // before it runs (compute runs only):
+// * anything made from an Ordered value is Ordered (the strongest state);
 // * moves and selects pass on the largest rounding of the values they move;
 // * anything else computed from a value that is not exact is Rounded;
 // * a mask that decides the result (EXEC for every vector instruction, VCC or the pair named for
-//   v_cndmask) makes an exact result Rounded;
+//   v_cndmask) makes an exact result Rounded, or Ordered when it is Ordered;
 // * loads give exact values, unless their address is not;
 // * float results are raised to Float where they are computed (Machine::SetF).
 // Not followed: SCC (s_cselect, s_cmov) and branches.
@@ -429,20 +446,28 @@ Rounding SourceRounding(const Machine& m, u32 w) {
         return operand <= 126 ? std::max(of(operand), of(operand + 1)) : of(operand);
     };
     const auto computed = [](std::initializer_list<Rounding> sources) {
-        for (const Rounding r : sources) {
-            if (r != Exact) {
-                return Rounded;
+        Rounding r = Exact;
+        for (const Rounding source : sources) {
+            if (source == Ordered) {
+                return Ordered;
             }
+            r = source != Exact ? Rounded : r;
         }
-        return Exact;
+        return r;
     };
     const auto passed = [](Rounding data, Rounding control) {
-        return data != Exact ? data : control != Exact ? Rounded : Exact;
+        return data == Ordered || control == Ordered ? Ordered
+               : data != Exact                       ? data
+               : control != Exact                    ? Rounded
+                                                     : Exact;
     };
     const Rounding exec = m.s_rounding[kExec];
     const u32 top6 = w >> 26;
-    if ((w >> 23) == 0b101111111 || (w >> 23) == 0b101111110) { // SOPP, SOPC: SCC at most
+    if ((w >> 23) == 0b101111111) { // SOPP: no register written
         return Exact;
+    }
+    if ((w >> 23) == 0b101111110) { // SOPC: SCC from the two operands
+        return computed({of(w & 0xFF), of((w >> 8) & 0xFF)});
     }
     if ((w >> 23) == 0b101111101) { // SOP1
         using namespace Sop1;
@@ -461,9 +486,9 @@ Rounding SourceRounding(const Machine& m, u32 w) {
                                                                          : computed({of(a)});
         }
     }
-    if ((w >> 28) == 0b1011) { // SOPK
+    if ((w >> 28) == 0b1011) { // SOPK: a constant, or math and compares on the register
         const u32 op = (w >> 23) & 0x1F;
-        return op == Sopk::kSAddkI32 || op == Sopk::kSMulkI32 ? computed({of((w >> 16) & 0x7F)}) : Exact;
+        return op == Sopk::kSMovkI32 || op == Sopk::kSCmovkI32 ? Exact : computed({of((w >> 16) & 0x7F)});
     }
     if ((w >> 30) == 0b10) { // SOP2
         using namespace Sop2;
@@ -638,9 +663,9 @@ bool RunVop2(Machine& m, u32 op, u32 d, u32 a, u32 b) {
     case kVOrB32: m.SetV(d, a | b); return true;
     case kVXorB32: m.SetV(d, a ^ b); return true;
     case kVBfmB32: m.SetV(d, ((1u << (a & 31)) - 1) << (b & 31)); return true;
-    case kVMacF32: m.SetF(d, fa * fb + F(m.v[d & 255])); return true;
-    case kVMadmkF32: m.SetF(d, fa * F(m.Literal()) + fb); return true;
-    case kVMadakF32: m.SetF(d, fa * fb + F(m.Literal())); return true;
+    case kVMacF32: m.SetF(d, MulAdd(fa, fb, F(m.v[d & 255]))); return true;
+    case kVMadmkF32: m.SetF(d, MulAdd(fa, F(m.Literal()), fb)); return true;
+    case kVMadakF32: m.SetF(d, MulAdd(fa, fb, F(m.Literal()))); return true;
     case kVAddI32: {
         const u64 sum = static_cast<u64>(a) + b;
         m.SetV(d, static_cast<u32>(sum));
@@ -788,7 +813,7 @@ bool RunVop3(Machine& m, u32 w0, u32 w1) {
         case Vop2::kVMulLegacyF32: float_result(fa * fb); return true;
         case Vop2::kVMinF32: float_result(std::fmin(fa, fb)); return true;
         case Vop2::kVMaxF32: float_result(std::fmax(fa, fb)); return true;
-        case Vop2::kVMacF32: float_result(fa * fb + F(m.v[d])); return true;
+        case Vop2::kVMacF32: float_result(MulAdd(fa, fb, F(m.v[d]))); return true;
         case Vop2::kVAddcU32: {
             const u32 carry_reg = (w1 >> 18) & 0x7F;
             const u64 sum = static_cast<u64>(a_raw) + b_raw + (m.Mask(carry_reg) ? 1 : 0);
@@ -814,8 +839,8 @@ bool RunVop3(Machine& m, u32 w0, u32 w1) {
     }
     switch (op) {
     case kVMadF32:
-    case kVMadLegacyF32:
-    case kVFmaF32: float_result(fa * fb + fc); return true;
+    case kVMadLegacyF32: float_result(MulAdd(fa, fb, fc)); return true;
+    case kVFmaF32: float_result(std::fma(fa, fb, fc)); return true; // fused: one rounding
     case kVMin3F32: float_result(std::fmin(fa, std::fmin(fb, fc))); return true;
     case kVMax3F32: float_result(std::fmax(fa, std::fmax(fb, fc))); return true;
     case kVMed3F32: float_result(std::fmax(std::fmin(fa, fb), std::fmin(std::fmax(fa, fb), fc))); return true;
@@ -869,20 +894,20 @@ bool RunSop2(Machine& m, u32 op, u32 d, u32 a_n, u32 b_n) {
                       : op == kSNorB64   ? ~(a | b)
                                          : ~(a ^ b);
         m.SetMask(d, r);
-        m.scc = m.Pair(d) != 0;
+        m.SetScc(m.Pair(d) != 0);
         return true;
     }
     case kSCselectB64: m.SetPair(d, m.scc ? m.Scalar64(a_n) : m.Scalar64(b_n)); return true;
     case kSLshlB64: {
         const u64 r = m.Scalar64(a_n) << (m.Scalar(b_n) & 63);
         m.SetPair(d, r);
-        m.scc = m.Pair(d) != 0;
+        m.SetScc(m.Pair(d) != 0);
         return true;
     }
     case kSLshrB64: {
         const u64 r = m.Scalar64(a_n) >> (m.Scalar(b_n) & 63);
         m.SetPair(d, r);
-        m.scc = m.Pair(d) != 0;
+        m.SetScc(m.Pair(d) != 0);
         return true;
     }
     default: break;
@@ -890,29 +915,29 @@ bool RunSop2(Machine& m, u32 op, u32 d, u32 a_n, u32 b_n) {
     const u32 a = m.Scalar(a_n), b = m.Scalar(b_n);
     u32 r;
     switch (op) {
-    case kSAddU32: r = a + b; m.scc = r < a; break;
-    case kSSubU32: r = a - b; m.scc = b > a; break;
-    case kSAddI32: r = a + b; m.scc = ((~(a ^ b) & (a ^ r)) >> 31) != 0; break;
-    case kSSubI32: r = a - b; m.scc = (((a ^ b) & (a ^ r)) >> 31) != 0; break;
-    case kSMinI32: r = static_cast<s32>(a) < static_cast<s32>(b) ? a : b; m.scc = r == a; break;
-    case kSMinU32: r = a < b ? a : b; m.scc = r == a; break;
-    case kSMaxI32: r = static_cast<s32>(a) > static_cast<s32>(b) ? a : b; m.scc = r == a; break;
-    case kSMaxU32: r = a > b ? a : b; m.scc = r == a; break;
+    case kSAddU32: r = a + b; m.SetScc(r < a); break;
+    case kSSubU32: r = a - b; m.SetScc(b > a); break;
+    case kSAddI32: r = a + b; m.SetScc(((~(a ^ b) & (a ^ r)) >> 31) != 0); break;
+    case kSSubI32: r = a - b; m.SetScc((((a ^ b) & (a ^ r)) >> 31) != 0); break;
+    case kSMinI32: r = static_cast<s32>(a) < static_cast<s32>(b) ? a : b; m.SetScc(r == a); break;
+    case kSMinU32: r = a < b ? a : b; m.SetScc(r == a); break;
+    case kSMaxI32: r = static_cast<s32>(a) > static_cast<s32>(b) ? a : b; m.SetScc(r == a); break;
+    case kSMaxU32: r = a > b ? a : b; m.SetScc(r == a); break;
     case kSCselectB32: r = m.scc ? a : b; break;
-    case kSAndB32: r = a & b; m.scc = r != 0; break;
-    case kSOrB32: r = a | b; m.scc = r != 0; break;
-    case kSXorB32: r = a ^ b; m.scc = r != 0; break;
-    case kSAndn2B32: r = a & ~b; m.scc = r != 0; break;
-    case kSOrn2B32: r = a | ~b; m.scc = r != 0; break;
-    case kSLshlB32: r = a << (b & 31); m.scc = r != 0; break;
-    case kSLshrB32: r = a >> (b & 31); m.scc = r != 0; break;
-    case kSAshrI32: r = static_cast<u32>(static_cast<s32>(a) >> (b & 31)); m.scc = r != 0; break;
+    case kSAndB32: r = a & b; m.SetScc(r != 0); break;
+    case kSOrB32: r = a | b; m.SetScc(r != 0); break;
+    case kSXorB32: r = a ^ b; m.SetScc(r != 0); break;
+    case kSAndn2B32: r = a & ~b; m.SetScc(r != 0); break;
+    case kSOrn2B32: r = a | ~b; m.SetScc(r != 0); break;
+    case kSLshlB32: r = a << (b & 31); m.SetScc(r != 0); break;
+    case kSLshrB32: r = a >> (b & 31); m.SetScc(r != 0); break;
+    case kSAshrI32: r = static_cast<u32>(static_cast<s32>(a) >> (b & 31)); m.SetScc(r != 0); break;
     case kSBfmB32: r = ((1u << (a & 31)) - 1) << (b & 31); break;
     case kSMulI32: r = a * b; break;
     case kSBfeU32: {
         const u32 offset = b & 31, width = (b >> 16) & 0x7F;
         r = width == 0 ? 0 : (a >> offset) & (width >= 32 ? 0xFFFFFFFFu : (1u << width) - 1);
-        m.scc = r != 0;
+        m.SetScc(r != 0);
         break;
     }
     default: return false;
@@ -931,17 +956,17 @@ bool RunSop1(Machine& m, u32 op, u32 d, u32 a_n) {
             m.SetS(d, m.Scalar(a_n));
         }
         return true;
-    case kSNotB32: m.SetS(d, ~m.Scalar(a_n)); m.scc = m.s[d] != 0; return true;
+    case kSNotB32: m.SetS(d, ~m.Scalar(a_n)); m.SetScc(m.s[d] != 0); return true;
     case kSNotB64: {
         const u64 r = ~m.Scalar64(a_n);
         m.SetMask(d, r);
-        m.scc = m.Pair(d) != 0;
+        m.SetScc(m.Pair(d) != 0);
         return true;
     }
     case kSWqmB64: { // "whole quad mode": with one lane the mask is unchanged
         const u64 r = m.Scalar64(a_n);
         m.SetPair(d, r);
-        m.scc = m.Pair(d) != 0;
+        m.SetScc(m.Pair(d) != 0);
         return true;
     }
     case kSSwappcB64: {
@@ -973,7 +998,12 @@ bool RunSop1(Machine& m, u32 op, u32 d, u32 a_n) {
     case kSNorSaveexecB64:
     case kSXnorSaveexecB64: {
         const u64 exec = m.Pair(kExec), a = m.Scalar64(a_n);
+        // The copy of the old EXEC keeps the old EXEC's rounding; the new EXEC takes the
+        // instruction's (from the mask and the old EXEC).
+        const Rounding new_exec = m.result;
+        m.result = m.s_rounding[kExec];
         m.SetPair(d, exec);
+        m.result = new_exec;
         const u64 r = (op == kSAndSaveexecB64     ? a & exec
                        : op == kSOrSaveexecB64    ? a | exec
                        : op == kSXorSaveexecB64   ? a ^ exec
@@ -983,7 +1013,7 @@ bool RunSop1(Machine& m, u32 op, u32 d, u32 a_n) {
                        : op == kSNorSaveexecB64   ? ~(a | exec)
                                                   : ~(a ^ exec)) & 1; // one lane
         m.SetPair(kExec, r);
-        m.scc = r != 0;
+        m.SetScc(r != 0);
         return true;
     }
     default: return false;
@@ -996,19 +1026,19 @@ bool RunSopc(Machine& m, u32 op, u32 a_n, u32 b_n) {
     const s32 sa = static_cast<s32>(a), sb = static_cast<s32>(b);
     switch (op) {
     case kSCmpEqI32:
-    case kSCmpEqU32: m.scc = a == b; return true;
+    case kSCmpEqU32: m.SetScc(a == b); return true;
     case kSCmpLgI32:
-    case kSCmpLgU32: m.scc = a != b; return true;
-    case kSCmpGtI32: m.scc = sa > sb; return true;
-    case kSCmpGeI32: m.scc = sa >= sb; return true;
-    case kSCmpLtI32: m.scc = sa < sb; return true;
-    case kSCmpLeI32: m.scc = sa <= sb; return true;
-    case kSCmpGtU32: m.scc = a > b; return true;
-    case kSCmpGeU32: m.scc = a >= b; return true;
-    case kSCmpLtU32: m.scc = a < b; return true;
-    case kSCmpLeU32: m.scc = a <= b; return true;
-    case kSBitcmp0B32: m.scc = ((a >> (b & 31)) & 1) == 0; return true;
-    case kSBitcmp1B32: m.scc = ((a >> (b & 31)) & 1) != 0; return true;
+    case kSCmpLgU32: m.SetScc(a != b); return true;
+    case kSCmpGtI32: m.SetScc(sa > sb); return true;
+    case kSCmpGeI32: m.SetScc(sa >= sb); return true;
+    case kSCmpLtI32: m.SetScc(sa < sb); return true;
+    case kSCmpLeI32: m.SetScc(sa <= sb); return true;
+    case kSCmpGtU32: m.SetScc(a > b); return true;
+    case kSCmpGeU32: m.SetScc(a >= b); return true;
+    case kSCmpLtU32: m.SetScc(a < b); return true;
+    case kSCmpLeU32: m.SetScc(a <= b); return true;
+    case kSBitcmp0B32: m.SetScc(((a >> (b & 31)) & 1) == 0); return true;
+    case kSBitcmp1B32: m.SetScc(((a >> (b & 31)) & 1) != 0); return true;
     default: return false;
     }
 }
@@ -1024,18 +1054,18 @@ bool RunSopk(Machine& m, u32 op, u32 d, s32 imm) {
             m.SetS(d, static_cast<u32>(imm));
         }
         return true;
-    case kSCmpkEqI32: m.scc = value == imm; return true;
-    case kSCmpkLgI32: m.scc = value != imm; return true;
-    case kSCmpkGtI32: m.scc = value > imm; return true;
-    case kSCmpkGeI32: m.scc = value >= imm; return true;
-    case kSCmpkLtI32: m.scc = value < imm; return true;
-    case kSCmpkLeI32: m.scc = value <= imm; return true;
-    case kSCmpkEqU32: m.scc = m.s[d] == uimm; return true;
-    case kSCmpkLgU32: m.scc = m.s[d] != uimm; return true;
-    case kSCmpkGtU32: m.scc = m.s[d] > uimm; return true;
-    case kSCmpkGeU32: m.scc = m.s[d] >= uimm; return true;
-    case kSCmpkLtU32: m.scc = m.s[d] < uimm; return true;
-    case kSCmpkLeU32: m.scc = m.s[d] <= uimm; return true;
+    case kSCmpkEqI32: m.SetScc(value == imm); return true;
+    case kSCmpkLgI32: m.SetScc(value != imm); return true;
+    case kSCmpkGtI32: m.SetScc(value > imm); return true;
+    case kSCmpkGeI32: m.SetScc(value >= imm); return true;
+    case kSCmpkLtI32: m.SetScc(value < imm); return true;
+    case kSCmpkLeI32: m.SetScc(value <= imm); return true;
+    case kSCmpkEqU32: m.SetScc(m.s[d] == uimm); return true;
+    case kSCmpkLgU32: m.SetScc(m.s[d] != uimm); return true;
+    case kSCmpkGtU32: m.SetScc(m.s[d] > uimm); return true;
+    case kSCmpkGeU32: m.SetScc(m.s[d] >= uimm); return true;
+    case kSCmpkLtU32: m.SetScc(m.s[d] < uimm); return true;
+    case kSCmpkLeU32: m.SetScc(m.s[d] <= uimm); return true;
     case kSAddkI32: m.SetS(d, static_cast<u32>(value + imm)); return true;
     case kSMulkI32: m.SetS(d, static_cast<u32>(value * imm)); return true;
     default: return false;
@@ -1223,7 +1253,13 @@ bool RunBufferStore(Machine& m, u32 w0, u32 w1, u32 words, u32 offset) {
         return false; // only a compute run has memory of its own to write
     }
     const BufferAccess access = Access(m, w0, w1);
-    if (!m.Active() || !access.in_range) {
+    if (!m.Active()) {
+        return true;
+    }
+    if (!access.in_range) {
+        if (m.result == Rounding::Ordered) {
+            m.memory->cut_by_order.insert(offset);
+        }
         return true;
     }
     ComputeMemory& memory = *m.memory;
@@ -1237,22 +1273,118 @@ bool RunBufferStore(Machine& m, u32 w0, u32 w1, u32 words, u32 offset) {
         }
         const u32 value = m.v[(vdata + i) & 255];
         // The value's own rounding, and that of its address and of the lane being on (m.result).
-        const ComputeMemory::Word word{value, m.writer, offset,
-                                       std::max(m.v_rounding[(vdata + i) & 255], m.result)};
+        ComputeMemory::Word word{value, m.writer, offset, std::max(m.v_rounding[(vdata + i) & 255], m.result)};
+        word.part = static_cast<u8>(i);
+        word.value_rounding = m.v_rounding[(vdata + i) & 255];
+        word.decided_by_order = m.s_rounding[kExec] == Rounding::Ordered || m.control == Rounding::Ordered;
         const auto found = memory.written.find(address);
         if (found == memory.written.end() && memory.written.size() >= memory.most_written) {
             m.fault = RunStatus::TooLarge;
             return true;
         }
-        // Another thread read the word (on the card, before or after this write), or wrote
-        // another value to it (which one stays depends on the threads' order).
+        // Another thread read the word (on the card, before or after this write), wrote another
+        // value to it (which one stays depends on the threads' order), or changed it by atomics.
         const u32 reader = ReaderOf(memory, address);
+        const bool other = found != memory.written.end() && found->second.writer != m.writer;
         if ((reader != 0 && reader != m.writer + 1) ||
-            (found != memory.written.end() && found->second.writer != m.writer && found->second.value != value)) {
+            (other && (found->second.atomic != 0 || found->second.value != value))) {
             ++memory.cross_thread;
             memory.cross_address = address;
         }
         memory.written.insert_or_assign(address, word);
+    }
+    return true;
+}
+
+// The buffer atomics the translator handles (MUBUF numbering; gcn_spirv.cpp, EmitBufferStore).
+bool IsAtomic(u32 op) {
+    using namespace Mubuf;
+    return op == kBufferAtomicSwap || op == kBufferAtomicAdd || op == kBufferAtomicSub ||
+           (op >= kBufferAtomicSmin && op <= kBufferAtomicXor);
+}
+
+// A buffer atomic (buffer_atomic_add and the like), in a compute run only: a read-modify-write of
+// one word of the overlay, with the translator's rules (the address of a load, its two low bits
+// ignored; nothing for a lane that is off or outside the descriptor's range). With glc (bit 14)
+// the old value comes back in vdata; a lane outside the range gets 0.
+// On the card the threads meet in any order: the final value of add, sub, min, max, and, or and
+// xor does not depend on it, but the old value each thread gets back does, so it is Ordered, and
+// so is the word a swap leaves.
+bool RunBufferAtomic(Machine& m, u32 w0, u32 w1, u32 offset) {
+    using namespace Mubuf;
+    if (m.memory == nullptr) {
+        return false; // only a compute run has memory of its own to write
+    }
+    const u32 op = (w0 >> 18) & 0x7F;
+    const bool returns = ((w0 >> 14) & 1) != 0;
+    const u32 vdata = (w1 >> 8) & 0xFF;
+    const BufferAccess access = Access(m, w0, w1);
+    if (!m.Active()) {
+        return true;
+    }
+    if (!access.in_range) {
+        if (m.result == Rounding::Ordered) {
+            m.memory->cut_by_order.insert(offset);
+        }
+        if (returns) {
+            m.SetV(vdata, 0);
+        }
+        return true;
+    }
+    ComputeMemory& memory = *m.memory;
+    const u64 address = access.address & ~3ull;
+    const auto found = memory.written.find(address);
+    if (found == memory.written.end() && memory.written.size() >= memory.most_written) {
+        m.fault = RunStatus::TooLarge;
+        return true;
+    }
+    u32 old = 0;
+    if (found != memory.written.end()) {
+        old = found->second.value;
+    } else if (const RunStatus status = MemoryWord(memory, address, 0, &old); status != RunStatus::Ok) {
+        m.fault = status; // the first value is an input like any other, read by no thread in particular
+        return true;
+    }
+    // Atomics of several threads on a word are what atomics are for; a plain write or read of it by
+    // another thread is not.
+    const u32 reader = ReaderOf(memory, address);
+    if ((reader != 0 && reader != m.writer + 1) ||
+        (found != memory.written.end() && found->second.atomic == 0 && found->second.writer != m.writer)) {
+        ++memory.cross_thread;
+        memory.cross_address = address;
+    }
+    const u32 value = m.v[vdata];
+    u32 now = 0;
+    switch (op) {
+    case kBufferAtomicSwap: now = value; break;
+    case kBufferAtomicAdd: now = old + value; break;
+    case kBufferAtomicSub: now = old - value; break;
+    case kBufferAtomicSmin: now = static_cast<s32>(old) < static_cast<s32>(value) ? old : value; break;
+    case kBufferAtomicUmin: now = old < value ? old : value; break;
+    case kBufferAtomicSmax: now = static_cast<s32>(old) > static_cast<s32>(value) ? old : value; break;
+    case kBufferAtomicUmax: now = old > value ? old : value; break;
+    case kBufferAtomicAnd: now = old & value; break;
+    case kBufferAtomicOr: now = old | value; break;
+    default: now = old ^ value; break; // kBufferAtomicXor
+    }
+    ComputeMemory::Word word;
+    word.value = now;
+    word.writer = found == memory.written.end() || found->second.writer == m.writer ? m.writer
+                                                                                     : ComputeMemory::kManyWriters;
+    word.offset = offset;
+    // The operand's rounding and its address's (m.result), and what the word already had.
+    const Rounding operand = std::max(m.v_rounding[vdata], m.result);
+    word.rounding = op == kBufferAtomicSwap ? Rounding::Ordered
+                    : found != memory.written.end() ? std::max(found->second.rounding, operand)
+                                                    : operand;
+    word.atomic = static_cast<u8>(op);
+    word.value_rounding = m.v_rounding[vdata];
+    word.decided_by_order = m.s_rounding[kExec] == Rounding::Ordered || m.control == Rounding::Ordered ||
+                            (found != memory.written.end() && found->second.decided_by_order);
+    memory.written.insert_or_assign(address, word);
+    if (returns) {
+        m.result = Rounding::Ordered;
+        m.SetV(vdata, old);
     }
     return true;
 }
@@ -1270,7 +1402,7 @@ RunReport Run(Machine& m) {
         const u32* at = m.pc;
         const u32 w = *m.pc++;
         m.literal_read = false;
-        m.result = m.compute ? SourceRounding(m, w) : Rounding::Exact;
+        m.result = m.compute ? std::max(SourceRounding(m, w), m.control) : Rounding::Exact;
         bool known = true;
         const u32 top6 = w >> 26;
 
@@ -1298,6 +1430,13 @@ RunReport Run(Machine& m) {
             case Sopp::kSCbranchExecnz: taken = m.Pair(kExec) != 0; break;
             default: known = false; break;
             }
+            // A conditional branch: from here on the path depends on what decided it.
+            if (m.compute && op >= Sopp::kSCbranchScc0 && op <= Sopp::kSCbranchExecnz) {
+                const Rounding condition = op <= Sopp::kSCbranchScc1  ? m.scc_rounding
+                                           : op <= Sopp::kSCbranchVccnz ? m.s_rounding[kVcc]
+                                                                        : m.s_rounding[kExec];
+                m.control = std::max(m.control, condition);
+            }
             if (taken) {
                 m.pc += imm;
             }
@@ -1316,9 +1455,11 @@ RunReport Run(Machine& m) {
             known = RunVop3(m, w, w1);
         } else if (top6 == 0b111000 || top6 == 0b111010) {
             const u32 w1 = *m.pc++;
-            const u32 store_words = top6 == 0b111000 ? StoreWords((w >> 18) & 0x7F) : 0;
-            known = store_words != 0 ? RunBufferStore(m, w, w1, store_words, OffsetOf(m, at))
-                                     : RunBufferLoad(m, w, w1, top6 == 0b111010);
+            const u32 op = (w >> 18) & 0x7F;
+            const u32 store_words = top6 == 0b111000 ? StoreWords(op) : 0;
+            known = store_words != 0                     ? RunBufferStore(m, w, w1, store_words, OffsetOf(m, at))
+                    : top6 == 0b111000 && IsAtomic(op) ? RunBufferAtomic(m, w, w1, OffsetOf(m, at))
+                                                       : RunBufferLoad(m, w, w1, top6 == 0b111010);
         } else if (m.compute && (top6 == 0b111110 || top6 == 0b111100)) {
             known = false; // exports and textures: not in what a compute check covers yet
         } else if (top6 == 0b111110) { // EXP

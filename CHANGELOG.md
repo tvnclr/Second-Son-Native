@@ -4,6 +4,19 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Atômicos na comparação, e a multiplicação-e-soma como a do PS4
+- O interpretador agora roda os atômicos de buffer do mesmo jeito que o tradutor: `buffer_atomic_add`, `sub`, `umin`, `umax`, `smin`, `smax`, `and`, `or`, `xor` e `swap`. Na placa as threads chegam em qualquer ordem. O valor final do contador (ou da caixa que envolve as partículas) não depende disso, mas o lugar que cada thread recebe depende. Então:
+  - o valor final de uma palavra atômica é comparado exato, quando o interpretador rodou todos os grupos;
+  - as gravações num lugar que veio da ordem das threads são comparadas como conjunto (os mesmos valores, em qualquer ordem), por instrução e por componente;
+  - fica de fora o que não tem uma resposta só: a gravação que só algumas threads fazem conforme a ordem (lugares limitados, por um teste do lugar recebido ou porque o buffer encheu), e o valor calculado a partir do próprio lugar.
+- O interpretador também passou a seguir desvios. Depois de um desvio decidido por um valor que depende de arredondamento ou da ordem, tudo o que vem depois herda isso.
+- **Achado da comparação:** no PS4, `v_mad_f32` e `v_mac_f32` (e `v_madak`/`v_madmk`) arredondam o produto antes de somar. O tradutor deixava o driver da NVIDIA fundir as duas contas numa só (FMA, um arredondamento só), e o resultado mudava no último bit. Nos geradores de números aleatórios das partículas, que repetem `fract(c × (x + 3)²)`, essa diferença cresce a cada volta, e os valores aleatórios das partículas saíam diferentes dos do PS4.
+  - Agora o tradutor proíbe a fusão (`NoContraction`).
+  - `v_fma_f32`, que no PS4 é fundida, virou uma FMA de verdade.
+  - O interpretador faz as duas contas do mesmo jeito.
+- Save 06, 70 s: 112 programas comparados (eram 7), 92 batem. Antes da correção da multiplicação-e-soma eram 68. Os 20 que ainda diferem são todos gravações em lugares dados pela ordem; a análise continua. Nenhuma entrada diferente, nada perdido na cópia de volta.
+- Conferência do tradutor: 495 programas de vértice batem (na rodada com `shader_dump`), `spirv-val` sem falha nos 1.107 módulos novos, e a camada de validação não deu nenhuma mensagem. Teste de unidade: 51 de 51.
+
 ### 16/11/2026 — Interpretador: `v_readfirstlane_b32` e `v_mbcnt`
 - Primeiro passo de crescimento da comparação de computação (`docs/compute-check.md`, seção 15). O interpretador agora roda duas instruções de onda, do mesmo jeito que o tradutor:
   - `v_readfirstlane_b32`: o valor da própria pista vai para um registrador escalar;

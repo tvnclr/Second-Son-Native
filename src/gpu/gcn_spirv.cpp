@@ -1072,6 +1072,18 @@ private:
     Id Bit(Id condition) { return Sel(condition, Cu(1), Cu(0)); }
     // A float computation on two register values, back as a register value.
     Id FloatOp(spv::Op op, Id a, Id b) { return AsU(FBin(op, AsF(a), AsF(b))); }
+    // The PS4's multiply-add (v_mad_f32, v_mac_f32, v_madak_f32, v_madmk_f32): the product is
+    // rounded before the sum, as a multiply then an add. NoContraction keeps the driver from
+    // fusing them into one fused multiply-add, which rounds once and leaves other low bits; float
+    // math that magnifies them (the particles' random numbers) then drifts apart from the PS4's.
+    // The compute check found it (docs/compute-check.md).
+    Id MulAdd(Id a, Id b, Id c) {
+        const Id product = FBin(spv::OpFMul, a, b);
+        m.Decorate(product, spv::DecorationNoContraction);
+        const Id sum = FBin(spv::OpFAdd, product, c);
+        m.Decorate(sum, spv::DecorationNoContraction);
+        return sum;
+    }
     Id FloatExt(GLSLstd450 op, Id a) { return m.Ext(op, t_float_, {a}); }
 
     // ---- registers ----------------------------------------------------------------------------
@@ -1449,15 +1461,9 @@ private:
         case kVBfmB32:
             SetV(d, Shl(Sub(Shl(Cu(1), And(a, Cu(31))), Cu(1)), And(b, Cu(31))));
             return true;
-        case kVMacF32:
-            SetV(d, AsU(FBin(spv::OpFAdd, FBin(spv::OpFMul, AsF(a), AsF(b)), AsF(V(d)))));
-            return true;
-        case kVMadmkF32:
-            SetV(d, AsU(FBin(spv::OpFAdd, FBin(spv::OpFMul, AsF(a), AsF(Cu(in.literal))), AsF(b))));
-            return true;
-        case kVMadakF32:
-            SetV(d, AsU(FBin(spv::OpFAdd, FBin(spv::OpFMul, AsF(a), AsF(b)), AsF(Cu(in.literal)))));
-            return true;
+        case kVMacF32: SetV(d, AsU(MulAdd(AsF(a), AsF(b), AsF(V(d))))); return true;
+        case kVMadmkF32: SetV(d, AsU(MulAdd(AsF(a), AsF(Cu(in.literal)), AsF(b)))); return true;
+        case kVMadakF32: SetV(d, AsU(MulAdd(AsF(a), AsF(b), AsF(Cu(in.literal))))); return true;
         case kVAddI32: {
             const Id sum = Add(a, b);
             const Id carry = MaskWord(Cmp(spv::OpULessThan, sum, a));
@@ -1671,9 +1677,7 @@ private:
             case Vop2::kVMulLegacyF32: float_result(FBin(spv::OpFMul, fa(), fb())); return true;
             case Vop2::kVMinF32: float_result(m.Ext(GLSLstd450NMin, t_float_, {fa(), fb()})); return true;
             case Vop2::kVMaxF32: float_result(m.Ext(GLSLstd450NMax, t_float_, {fa(), fb()})); return true;
-            case Vop2::kVMacF32:
-                float_result(FBin(spv::OpFAdd, FBin(spv::OpFMul, fa(), fb()), AsF(V(d))));
-                return true;
+            case Vop2::kVMacF32: float_result(MulAdd(fa(), fb(), AsF(V(d)))); return true;
             case Vop2::kVAddcU32: {
                 const Id sum = Add(Add(a_raw, b_raw), Bit(Mask((w1 >> 18) & 0x7F)));
                 SetV(d, sum);
@@ -1695,13 +1699,12 @@ private:
             }
             return EmitVop1(op1, d, a);
         }
-        const auto mad = [&] { return FBin(spv::OpFAdd, FBin(spv::OpFMul, fa(), fb()), fc()); };
         const auto minimum = [&](Id x, Id y) { return m.Ext(GLSLstd450NMin, t_float_, {x, y}); };
         const auto maximum = [&](Id x, Id y) { return m.Ext(GLSLstd450NMax, t_float_, {x, y}); };
         switch (op) {
         case kVMadF32:
-        case kVMadLegacyF32:
-        case kVFmaF32: float_result(mad()); return true;
+        case kVMadLegacyF32: float_result(MulAdd(fa(), fb(), fc())); return true;
+        case kVFmaF32: float_result(m.Ext(GLSLstd450Fma, t_float_, {fa(), fb(), fc()})); return true; // fused
         case kVMin3F32: float_result(minimum(fa(), minimum(fb(), fc()))); return true;
         case kVMax3F32: float_result(maximum(fa(), maximum(fb(), fc()))); return true;
         case kVMed3F32:

@@ -388,6 +388,12 @@ Give it the same address as `DumpCode` (R:2863-2885) so `tools\gcndis.py` can di
 
 ## 15. Growth steps (after step 1)
 
+**Status, 16/11/2026.** Done, in a different order than below: v_readfirstlane and v_mbcnt (from item 3), then the atomics of item 2.
+- Atomics run as read-modify-writes of the overlay; glc returns are Ordered, a fourth rounding state above Float. Atomics of several threads on one word are no conflict; a plain read or write of it by another thread is.
+- Comparison: an atomic word's final value is compared like any word, and Ordered stores as sets per (store instruction, word of the store), both only when all groups ran. Left out, since they have no single answer: a swap's word, an atomic fed by an Ordered operand, a store under a mask or a branch decided by an Ordered value (`decided_by_order`), a store whose instruction had an Ordered place fall outside its buffer (`cut_by_order`: limited places), and an Ordered store whose value is itself Ordered.
+- Control dependence (§4 item 6 said "not followed"): SCC has its own rounding, and a conditional branch raises `Machine::control`, which every later result takes. `s_and_saveexec`'s copy keeps the old EXEC's rounding.
+- Finding: the translator let the driver fuse v_mad/v_mac/v_madak/v_madmk into FMAs (§0: no NoContraction), while the PS4 rounds the product first. Chaotic float code (the particles' random numbers, `fract(c * (x + 3)^2)` repeated) magnified the last-bit difference. Fixed with NoContraction; v_fma_f32 became GLSL.std.450 Fma. Save 06: 112 programs compared, 92 agree (68 before the fix); the 20 left differ only in Ordered stores compared as sets, under study.
+
 Coverage numbers are Study 1's cumulative counts out of 582 distinct programs, in its order.
 
 1. **Step 1b: stray writes and formatted stores.**
