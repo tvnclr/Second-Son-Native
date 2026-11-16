@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — O jogo às vezes não abria: corrigido
+- Sintoma: em algumas partidas a janela ficava na tela de espera e o jogo não começava; uma vez levou 34 s, outra ficou parado até ser fechado à mão. O relatório de tela congelada de uma dessas partidas mostrou a thread principal do jogo parada dentro de `sceGnmDingDong`, a função que recebe o primeiro trabalho de cálculo.
+- Causa: nesse momento a placa é preparada e a janela passa da tela de espera para a imagem do jogo (`Host::Presenter::TakeOver`). A troca pegava primeiro a trava da fila da placa e só depois avisava a tela de espera. Só que a tela de espera desenhava num laço sem pausa (no modo de apresentação que não espera a tela), soltava a trava e pegava de novo em nanossegundos. As travas do Windows não são justas, então a thread do jogo esperava de milissegundos a dezenas de segundos, ou para sempre.
+- Correção: o aviso vem antes da trava (a tela de espera confere o aviso a cada volta e para depois de no máximo mais um desenho); a tela de espera desenha cerca de uma vez por atualização da tela, dormindo fora da trava; a espera pelo último desenho dela tem limite de 5 s e aviso no log.
+- Uma linha nova no log mede a troca em toda partida. Em 8 partidas seguidas: 0,0 ms de espera (antes, a mediana era 188 ms), a imagem do jogo em cerca de 0,65 s, nenhuma travada.
+- A causa foi achada lendo o código, a partir do relatório da partida travada (o ponto exato da espera no Windows indicava trava, não espera pela placa), sem rodar o jogo de novo.
+
 ### 16/11/2026 — Imagem do cais comparada com o build antigo; ferramentas de diagnóstico
 - O dono relatou pisca-pisca de texturas e luz (uma caixa de papelão numa carroça no fundo do cais) e uma luz estranha em geral. Comparação feita com o build antigo, primeiro pelo código dele, depois por medida:
   - Build antigo sem DLSS (rodado com o script de teste dele, que guarda e devolve os saves do dono; conferido arquivo por arquivo): continua mais suave e menos contrastado que o porte. Então o DLAA não explica tudo.

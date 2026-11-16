@@ -51,6 +51,7 @@ struct Context {
     // Held while a thread uses the queue or the swapchain.
     SRWLOCK queue_lock = SRWLOCK_INIT;
     std::atomic<bool> taken_over{false};
+    std::atomic<u64> test_pictures{0}; // test-screen pictures presented (TakeOver's log line)
     SRWLOCK status_lock = SRWLOCK_INIT;
     wchar_t status[96] = {};
 };
@@ -704,9 +705,14 @@ DWORD WINAPI PresentThread(void*) {
             if (!ok) {
                 return 1;
             }
+            c.test_pictures.fetch_add(1, std::memory_order_relaxed);
             if (++presented == 1) {
                 LOG_INFO(kLog, "first picture presented (test screen)");
             }
+            // About one picture per refresh, waiting outside the lock. With MAILBOX or IMMEDIATE
+            // nothing else paces this loop, and the lock was free only between two turns: the
+            // game's thread could wait seconds for it in TakeOver (Windows' locks are not fair).
+            Sleep(15);
         }
         const ULONGLONG now = GetTickCount64();
         if (now - last_title_time >= 500 && flips != last_title_flips) {
@@ -758,10 +764,29 @@ const Graphics* GetGraphics() {
 
 void TakeOver() {
     Context& c = g_context;
-    AcquireSRWLockExclusive(&c.queue_lock);
+    LARGE_INTEGER frequency, start, locked, done;
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&start);
+    const u64 pictures_before = c.test_pictures.load(std::memory_order_relaxed);
+    // The request first: the presenter looks at it before taking the lock and again under it,
+    // so it stops after the picture it may be drawing now. Taking the lock first, as before,
+    // left this thread waiting while the presenter took it again and again (a start that once
+    // never ended, once 34 s).
     c.taken_over.store(true, std::memory_order_release);
+    AcquireSRWLockExclusive(&c.queue_lock); // waits out a picture being drawn now, if any
     ReleaseSRWLockExclusive(&c.queue_lock);
-    Vk::vkWaitForFences(c.device, 1, &c.frame_done, VK_TRUE, UINT64_MAX);
+    QueryPerformanceCounter(&locked);
+    // The presenter's last picture has to be done with the queue's objects. Not for ever: if
+    // its submission failed, nothing signals the fence.
+    const VkResult finished = Vk::vkWaitForFences(c.device, 1, &c.frame_done, VK_TRUE, 5'000'000'000ull);
+    QueryPerformanceCounter(&done);
+    const auto ms = [&](const LARGE_INTEGER& from, const LARGE_INTEGER& to) {
+        return static_cast<double>(to.QuadPart - from.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart);
+    };
+    LOG_INFO(kLog, "the renderer takes the window over: %.1f ms waiting for the presenter (%llu test pictures "
+                   "meanwhile), %.1f ms for its last picture%s",
+             ms(start, locked), c.test_pictures.load(std::memory_order_relaxed) - pictures_before, ms(locked, done),
+             finished == VK_SUCCESS ? "" : " (gave up waiting: its submission may have failed)");
 }
 
 bool AcquireTarget(Target* out) {

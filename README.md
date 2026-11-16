@@ -125,7 +125,7 @@ O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado
    - (Marco 4.)
 3. Shaders antes de jogar (decisão do `docs/PROJETO.md`): feito para os programas de computação já vistos (cache) e, para os novos sem texturas, feitos em paralelo assim que o jogo entrega o lote (no pior caso, a espera caiu pela metade). Os programas de vértice e de pixel agora são traduzidos pelas threads auxiliares, e as texturas novas são desembaralhadas por elas: o pior quadro da carga do cais caiu de 849 para 144 ms. Falta: encurtar a compilação de cada programa de computação (ainda de 150 ms a 1 s na primeira vez), traduzir todos os arquivos de shader do jogo de uma vez, como o Castlesea, e guardar os pipelines de desenho entre execuções (não travam o jogo, mas deixam desenhos de fora alguns quadros na primeira vez).
 4. Saves: a cópia de segurança já existe (`local\user\savedata-backup`, as 10 mais novas de cada save); os textos já ficam no param.sfo, e a janela de saves do sistema responde OK/SIM na hora (falta desenhá-la e testar o menu de carregar). O som foi conferido pelos registros (toca sempre; o Ajm não é pedido); falta ouvir. (Marco 5.)
-5. Demora de 34 s antes do primeiro quadro: o relatório de tela congelada já está no porte; quando acontecer de novo, ler no log onde o jogo esperava. (Marco 5.)
+5. ~~Demora de 34 s antes do primeiro quadro, e às vezes o jogo não abria~~: resolvido em 16/11. Era a troca de dono da janela entre a tela de espera e a placa (detalhes no CHANGELOG). (Marco 5.)
 6. Controle (parado até o dono liberar): touchpad com dois dedos, deslizar e segurar; sensor de movimento; alto-falante do controle; vibração. (Marco 5.)
 
 Depois (marco 6): ordenação das partículas, passar de 60 quadros por segundo, idioma e DLC.
