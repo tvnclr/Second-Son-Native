@@ -272,6 +272,86 @@ bool RemoveTree(const std::wstring& path, int depth = 0) {
     return RemoveDirectoryW(path.c_str()) != 0 && ok;
 }
 
+// Copies a directory with everything in it to `to` (made here). Links are left out.
+bool CopyTree(const std::wstring& from, const std::wstring& to, int depth = 0) {
+    if (depth > 16 || !CreateDirectories(to)) {
+        return false;
+    }
+    WIN32_FIND_DATAW fd;
+    const HANDLE find = FindFirstFileW((from + L"\\*").c_str(), &fd);
+    bool ok = true;
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            const std::wstring name = fd.cFileName;
+            if (name == L"." || name == L".." || (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                continue;
+            }
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                ok &= CopyTree(from + L"\\" + name, to + L"\\" + name, depth + 1);
+            } else {
+                ok &= CopyFileW((from + L"\\" + name).c_str(), (to + L"\\" + name).c_str(), FALSE) != 0;
+            }
+        } while (FindNextFileW(find, &fd));
+        FindClose(find);
+    }
+    return ok;
+}
+
+// Before the game changes a save (mounted for writing, or deleted), a copy of it as it is goes to
+// <user_dir>\savedata-backup\<title id>\<save>\<date and time>, at most one every five minutes per
+// save; the newest `save_backups` copies are kept. A save the port spoils can be put back by hand.
+// These copies are the port's own: the game never sees them.
+void BackUp(const std::wstring& host_dir, const std::string& name) {
+    const u32 kept = Config::Get().save_backups;
+    const std::wstring& user_dir = Config::Get().user_dir;
+    if (kept == 0 || user_dir.empty()) {
+        return;
+    }
+    const std::wstring root = user_dir + L"\\savedata-backup\\" + Widen(kTitleId) + L"\\" + Widen(name);
+    // Earlier copies, oldest first (their names are dates).
+    std::vector<std::wstring> copies;
+    WIN32_FIND_DATAW fd;
+    const HANDLE find = FindFirstFileW((root + L"\\*").c_str(), &fd);
+    FILETIME newest{};
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            const std::wstring entry = fd.cFileName;
+            if (entry != L"." && entry != L".." && (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                copies.push_back(entry);
+                if (CompareFileTime(&fd.ftCreationTime, &newest) > 0) {
+                    newest = fd.ftCreationTime;
+                }
+            }
+        } while (FindNextFileW(find, &fd));
+        FindClose(find);
+    }
+    std::sort(copies.begin(), copies.end());
+    FILETIME now_time;
+    GetSystemTimeAsFileTime(&now_time);
+    const auto ticks = [](const FILETIME& t) { return (static_cast<u64>(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+    constexpr u64 kFiveMinutes = 5ull * 60 * 10000000; // in 100 ns
+    if (!copies.empty() && ticks(now_time) - ticks(newest) < kFiveMinutes) {
+        return;
+    }
+    SYSTEMTIME local;
+    GetLocalTime(&local);
+    wchar_t stamp[40];
+    std::swprintf(stamp, std::size(stamp), L"%04u-%02u-%02u_%02uh%02um%02us", local.wYear, local.wMonth, local.wDay,
+                  local.wHour, local.wMinute, local.wSecond);
+    if (!CopyTree(host_dir, root + L"\\" + stamp)) {
+        LOG_WARN(kChannel, "the copy of save \"%s\" before the game changes it could not be made", name.c_str());
+        return;
+    }
+    copies.push_back(stamp);
+    while (copies.size() > kept) {
+        RemoveTree(root + L"\\" + copies.front());
+        copies.erase(copies.begin());
+    }
+    LOG_INFO(kChannel, "save \"%s\" copied to savedata-backup\\%s\\%s\\%ls before the game changes it", name.c_str(),
+             kTitleId, name.c_str(), stamp);
+}
+
 // Case-insensitive match of a save directory name against a search pattern.
 bool MatchPattern(const char* text, const char* pattern) {
     if (*pattern == '\0') {
@@ -689,6 +769,9 @@ PS4_ABI s32 sceSaveDataMount2(const Mount2* mount, MountResult* result) {
                  name.c_str(), GetLastError());
         return kErrInternal;
     }
+    if (exists && !read_only) {
+        BackUp(host_dir, name); // the game is about to write it
+    }
     char mount_point[kMountPointSize];
     std::snprintf(mount_point, sizeof(mount_point), "/savedata%d", free_index);
     if (!AttachMountPoint(mount_point, host_dir, read_only)) {
@@ -777,6 +860,7 @@ PS4_ABI s32 sceSaveDataDelete(const Delete* del) {
         LOG_INFO(kChannel, "sceSaveDataDelete(\"%s\"): no such save, nothing to do", name.c_str());
         return 0;
     }
+    BackUp(host_dir, name);
     if (!RemoveTree(host_dir)) {
         LOG_WARN(kChannel, "sceSaveDataDelete(\"%s\"): could not remove the folder (error %lu)",
                  name.c_str(), GetLastError());

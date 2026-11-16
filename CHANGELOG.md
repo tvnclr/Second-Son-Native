@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Cópia de segurança dos saves
+- Antes de o jogo alterar um save (quando o monta para escrever, ou quando o apaga), o porte copia o save como ele está para `local\user\savedata-backup\CUSA00004\<save>\<data e hora>`.
+  - No máximo uma cópia a cada 5 minutos por save; ficam as 10 mais novas de cada um (`--save_backups=N` muda a quantidade; 0 desliga).
+  - O jogo nunca vê essas cópias. Se o porte estragar um save, dá para pôr a cópia de volta à mão.
+- Conferido numa rodada no cais: o jogo montou os dois saves automáticos para escrita, cada um foi copiado antes, e a cópia é idêntica ao save original (mesmos arquivos, mesmo conteúdo).
+
 ### 16/11/2026 — Programas de computação novos: vistos antes, feitos em paralelo
 - Quando o jogo entrega um lote de comandos, o porte agora o percorre uma vez antes de executá-lo. Ali acha os disparos de programas de computação que ninguém fez ainda e manda todos para as threads auxiliares de uma vez. Antes eles eram feitos um depois do outro, na thread do jogo, quando a execução chegava a cada um. Agora a espera passa a ser mais ou menos a do programa mais lento, não a soma de todos.
   - Vale para os programas sem texturas (os de partículas, a maioria), cuja tradução só depende dos registradores. Os outros continuam sendo feitos na hora.

@@ -75,6 +75,8 @@ struct Settings {
     u32 pad_cross_every = 0;        // test runs: from this second on, cross is pressed for a quarter of a
                                     // second every that many seconds (0 = never)
     bool sound = true;              // the game's sound goes to the PC's speakers (0: silent test runs)
+    u32 save_backups = 10;          // copies kept of each save from before the game changed it, in
+                                    // <user_dir>\savedata-backup (0: none)
     float mouse_sensitivity = 16.0f; // right-stick units per mouse count per controller read
     u32 pad_walk = 0;               // test runs: from this second on, the left stick is pushed forward
                                     // and the right one turns the camera slowly (0 = never)
