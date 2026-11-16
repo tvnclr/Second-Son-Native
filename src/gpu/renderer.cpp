@@ -5395,7 +5395,11 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
         u32 writer;
         Gcn::Rounding rounding; // the value's own
     };
-    std::map<std::pair<u32, u8>, std::pair<std::vector<Seen>, std::vector<Seen>>> sets;
+    struct SetOf {
+        std::vector<Seen> mine, card;
+        bool by_rounding = false; // which threads write depends on rounding: differences are classed so
+    };
+    std::map<std::pair<u32, u8>, SetOf> sets;
     for (const auto& [word_address, word] : check.memory.written) {
         const u64 offset = word_address - s.memory_base;
         while (offset >= check.outputs[range].second) {
@@ -5431,9 +5435,10 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
         }
         if (ordered) {
             ++ordered_words;
-            auto& set = sets[{word.offset, word.part}];
-            set.first.push_back({e, b, word_address, word.writer, word.value_rounding});
-            set.second.push_back({c, b, word_address, word.writer, word.value_rounding});
+            SetOf& set = sets[{word.offset, word.part}];
+            set.mine.push_back({e, b, word_address, word.writer, word.value_rounding});
+            set.card.push_back({c, b, word_address, word.writer, word.value_rounding});
+            set.by_rounding = set.by_rounding || word.decided_by_rounding;
             continue;
         }
         depend_on_rounding += word.rounding != Gcn::Rounding::Exact ? 1 : 0;
@@ -5444,7 +5449,8 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
         }
     }
     for (auto& [store, set] : sets) {
-        auto& [mine, card] = set;
+        std::vector<Seen>& mine = set.mine;
+        std::vector<Seen>& card = set.card;
         // Floats by their value (rounding near zero must not move a value to the other end of the
         // order, as sorting the bits would), anything else by its bits.
         const auto key = [](const Seen& x) {
@@ -5460,6 +5466,7 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
         for (size_t i = 0; i < mine.size(); ++i) {
             if (!agrees(mine[i].value, card[i].value, mine[i].rounding)) {
                 not_written += card[i].value == card[i].before ? 1 : 0;
+                rounding_differences += set.by_rounding || mine[i].rounding != Gcn::Rounding::Exact ? 1 : 0;
                 output_differences.push_back({mine[i].address, mine[i].value, card[i].value, card[i].before,
                                               Gcn::Rounding::Ordered, mine[i].writer, store.first});
             }

@@ -79,6 +79,8 @@ struct ComputeMemory {
         Rounding value_rounding = Rounding::Exact; // of the value alone, for Ordered words compared as sets
         bool decided_by_order = false; // written under a lane mask that depends on the threads' order:
                                        // which threads write at all is the order's choice
+        bool decided_by_rounding = false; // written under a lane mask or after a branch that depends
+                                          // on rounding: which threads write may differ on the card
     };
     std::map<u64, Word> written; // the run's writes, by word address
     // Threads that talked to each other through memory: on the card they run side by side, here

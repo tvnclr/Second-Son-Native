@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Comparação de computação: o que ainda difere é só arredondamento
+- Os programas que ainda diferiam eram todos de emissão de partículas. O grupo decide quem emite, e o que emite, com contas de float que passam por geradores de números aleatórios. A precisão de `v_rsq_f32` e de funções parecidas não é a mesma no PS4, na placa e no processador. Uma diferença de um bit, ampliada pelo gerador, muda qual thread emite ou o valor emitido, e isso não tem como bater bit a bit fora do próprio PS4.
+- A comparação agora marca a gravação cuja decisão (máscara de pistas ou desvio) depende de arredondamento. Essas diferenças, e as de valores float comparados como conjunto, contam como "de arredondamento".
+- Save 06, duas rodadas de 70 s: 112 programas comparados; de 88 a 98 batem, conforme o quadro. Todos os que diferem diferem só em valores que dependem de arredondamento; nenhuma diferença exata.
+- AGENTS: a regra para quem muda o tradutor fica assim: na linha `compute check:`, todo programa que difere tem que estar entre os "only in values that depend on rounding".
+
 ### 16/11/2026 — Atômicos na comparação, e a multiplicação-e-soma como a do PS4
 - O interpretador agora roda os atômicos de buffer do mesmo jeito que o tradutor: `buffer_atomic_add`, `sub`, `umin`, `umax`, `smin`, `smax`, `and`, `or`, `xor` e `swap`. Na placa as threads chegam em qualquer ordem. O valor final do contador (ou da caixa que envolve as partículas) não depende disso, mas o lugar que cada thread recebe depende. Então:
   - o valor final de uma palavra atômica é comparado exato, quando o interpretador rodou todos os grupos;

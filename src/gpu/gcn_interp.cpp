@@ -1277,6 +1277,7 @@ bool RunBufferStore(Machine& m, u32 w0, u32 w1, u32 words, u32 offset) {
         word.part = static_cast<u8>(i);
         word.value_rounding = m.v_rounding[(vdata + i) & 255];
         word.decided_by_order = m.s_rounding[kExec] == Rounding::Ordered || m.control == Rounding::Ordered;
+        word.decided_by_rounding = !word.decided_by_order && std::max(m.s_rounding[kExec], m.control) != Rounding::Exact;
         const auto found = memory.written.find(address);
         if (found == memory.written.end() && memory.written.size() >= memory.most_written) {
             m.fault = RunStatus::TooLarge;
@@ -1381,6 +1382,9 @@ bool RunBufferAtomic(Machine& m, u32 w0, u32 w1, u32 offset) {
     word.value_rounding = m.v_rounding[vdata];
     word.decided_by_order = m.s_rounding[kExec] == Rounding::Ordered || m.control == Rounding::Ordered ||
                             (found != memory.written.end() && found->second.decided_by_order);
+    word.decided_by_rounding = !word.decided_by_order &&
+                               (std::max(m.s_rounding[kExec], m.control) != Rounding::Exact ||
+                                (found != memory.written.end() && found->second.decided_by_rounding));
     memory.written.insert_or_assign(address, word);
     if (returns) {
         m.result = Rounding::Ordered;
