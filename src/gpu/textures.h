@@ -60,12 +60,16 @@ public:
     // Fills every slot with a stand-in (a white pixel, a plain sampler). Uses the queue.
     bool Start(const Setup& setup);
     // A new frame of the game begins: each texture is compared with the game's memory again
-    // the next time it is asked for.
-    void NewFrame() { ++frame_; }
+    // the next time it is asked for. The staging memory of copies the card has done is freed.
+    void NewFrame();
     // Whether Slot() can answer without sending the texture to the card (which uses the queue,
     // and replaces pixels that recorded commands may still read): false for a texture not seen
     // yet and for one whose bytes in the game's memory have changed.
     bool Known(const Gcn::TextureWords& texture);
+    // Whether Slot() would send new pixels into an image recorded draws may still read (a texture
+    // already sent whose bytes changed): those draws have to go to the card first. A texture not
+    // seen yet gets an image of its own, sent ahead of them on the queue (Flight).
+    bool Replaces(const Gcn::TextureWords& texture);
     // The texture's slot; 0, the stand-in, when it cannot be read.
     u32 Slot(const Gcn::TextureWords& texture);
     // Whether SamplerSlot would have to change the descriptor set.
@@ -120,9 +124,27 @@ private:
     bool Changed(Entry& entry);
     bool Submit();
 
+    // A texture on its way to the card: its copy is sent on the queue and nobody waits for it (the
+    // queue's order and the copy's barriers put it between the draws before and after); its
+    // staging buffer is freed once the card is done (Land).
+    struct Flight {
+        VkCommandBuffer commands = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        bool busy = false;
+        VkBuffer staging = VK_NULL_HANDLE;
+        VkDeviceMemory staging_memory = VK_NULL_HANDLE;
+        u64 bytes = 0;
+    };
+    static constexpr u32 kFlights = 32;
+    static constexpr u64 kMostFlyingBytes = 256ull << 20; // staging memory in flight at most
+    void Land(Flight& flight, bool wait);
+
     Setup setup_;
-    VkCommandBuffer commands_ = VK_NULL_HANDLE;
+    VkCommandBuffer commands_ = VK_NULL_HANDLE; // the start's stand-ins
     VkFence fence_ = VK_NULL_HANDLE;
+    std::array<Flight, kFlights> flights_{};
+    u32 next_flight_ = 0;
+    u64 flying_bytes_ = 0;
     std::map<Key, Entry> slots_;
     u64 frame_ = 1;
     u32 refreshed_ = 0;

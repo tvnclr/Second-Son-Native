@@ -3539,8 +3539,8 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             slot = TargetSlot(s, *source, f.shape, f.aspect, in_place);
             uses->push_back(TextureUse{f.target, drawn});
         } else {
-            if (setup.texture_kind[i] != Gcn::kTextureNone && !s.textures.Known(textures[i])) {
-                Flush(s, 2); // a new texture is sent to the card on the queue: recorded draws go first
+            if (setup.texture_kind[i] != Gcn::kTextureNone && s.textures.Replaces(textures[i])) {
+                Flush(s, 2); // new pixels for a texture recorded draws may read: those draws go first
             }
             slot = s.textures.Slot(textures[i]);
         }
@@ -5021,8 +5021,8 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         if (f.target != nullptr) {
             slot = TargetSlot(s, *f.target, f.shape, f.aspect);
         } else if (setup.texture_kind[i] != Gcn::kTextureNone) {
-            if (!s.textures.Known(textures[i])) {
-                Flush(s, 2);
+            if (s.textures.Replaces(textures[i])) {
+                Flush(s, 2); // new pixels for a texture recorded work may read: that work goes first
             }
             slot = s.textures.Slot(textures[i]);
         }

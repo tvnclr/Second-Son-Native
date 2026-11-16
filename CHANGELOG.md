@@ -4,6 +4,18 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Texturas enviadas sem esperar a placa
+- Cada textura nova fazia o porte mandar à placa o lote de desenhos em gravação, enviar a cópia da textura e esperar a placa terminar tudo antes de seguir. Numa carga de cena com mil texturas, eram mil esperas completas.
+- Agora a cópia vai na fila da placa e ninguém espera: a ordem da fila e as barreiras da cópia já a põem entre os desenhos de antes e os de depois. O buffer temporário de cada cópia é liberado quando a placa avisa que acabou (até 32 cópias e 256 MB em voo).
+- Textura nova ganha imagem própria, então não precisa mais mandar o lote antes. Isso continua só para textura já enviada que o jogo alterou (os desenhos de antes têm de ver os pixels antigos).
+- Medição no save 06 (túnel), 2 minutos, com o cache quente:
+  - quadros acima de 50 ms somando 4,4 s → 3,3 s;
+  - espera pela placa nesses quadros: 144 → 57 ms;
+  - pior quadro (a carga da cena): 1,87 → 1,58 s.
+  - O que sobra é trabalho do processador: desembaralhar cerca de mil texturas (cerca de 1 s nesse quadro).
+- Zero mensagens da camada de validação.
+- Efeito da mudança das texturas UBNORM: o jogo reescreve 6 delas a cada quadro, e agora elas são reenviadas (cerca de 50 por segundo). São pequenas (16 KB).
+
 ### 16/11/2026 — Cópia de segurança dos saves
 - Antes de o jogo alterar um save (quando o monta para escrever, ou quando o apaga), o porte copia o save como ele está para `local\user\savedata-backup\CUSA00004\<save>\<data e hora>`.
   - No máximo uma cópia a cada 5 minutos por save; ficam as 10 mais novas de cada um (`--save_backups=N` muda a quantidade; 0 desliga).

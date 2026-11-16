@@ -463,6 +463,37 @@ Cache::Key Cache::KeyOf(const Gcn::TextureWords& t) {
     return Key{t.w[0], t.w[1] & 0x3FF0003F, t.w[2] & 0x0FFFFFFF, t.w[3], t.w[4] & 0x07FFFFFF, t.w[5]};
 }
 
+// A copy's staging memory goes back once the card is done with it: waiting for that when `wait`,
+// else only when it is done already.
+void Cache::Land(Flight& flight, bool wait) {
+    const Host::Presenter::Graphics& g = *setup_.graphics;
+    if (flight.busy) {
+        const VkResult done = wait ? Vk::vkWaitForFences(g.device, 1, &flight.fence, VK_TRUE, UINT64_MAX)
+                                   : Vk::vkGetFenceStatus(g.device, flight.fence);
+        if (done != VK_SUCCESS) {
+            return;
+        }
+        flight.busy = false;
+    }
+    if (flight.staging != VK_NULL_HANDLE) {
+        Vk::vkDestroyBuffer(g.device, flight.staging, nullptr);
+        flight.staging = VK_NULL_HANDLE;
+    }
+    if (flight.staging_memory != VK_NULL_HANDLE) {
+        Vk::vkFreeMemory(g.device, flight.staging_memory, nullptr);
+        flight.staging_memory = VK_NULL_HANDLE;
+    }
+    flying_bytes_ -= flight.bytes;
+    flight.bytes = 0;
+}
+
+void Cache::NewFrame() {
+    ++frame_;
+    for (Flight& flight : flights_) {
+        Land(flight, false);
+    }
+}
+
 bool Cache::Submit() {
     const Host::Presenter::Graphics& g = *setup_.graphics;
     Vk::vkEndCommandBuffer(commands_);
@@ -486,6 +517,13 @@ bool Cache::Start(const Setup& setup) {
         Vk::vkCreateFence(g.device, &fence, nullptr, &fence_) != VK_SUCCESS) {
         LOG_ERROR(kLog, "the texture cache could not be set up");
         return false;
+    }
+    for (Flight& flight : flights_) {
+        if (Vk::vkAllocateCommandBuffers(g.device, &allocate, &flight.commands) != VK_SUCCESS ||
+            Vk::vkCreateFence(g.device, &fence, nullptr, &flight.fence) != VK_SUCCESS) {
+            LOG_ERROR(kLog, "the texture cache could not be set up");
+            return false;
+        }
     }
     // The stand-in: one white pixel.
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -648,6 +686,11 @@ constexpr u64 kTextureBudget = 2048ull << 20;
 bool Cache::Known(const Gcn::TextureWords& texture) {
     Entry* entry = Find(KeyOf(texture));
     return entry != nullptr && !Changed(*entry) && !(entry->no_room && frame_ >= entry->checked + kRetryFrames);
+}
+
+bool Cache::Replaces(const Gcn::TextureWords& texture) {
+    Entry* entry = Find(KeyOf(texture));
+    return entry != nullptr && Changed(*entry);
 }
 
 void Cache::Evict(bool volume) {
@@ -851,28 +894,41 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
         }
         bytes_ += pixels[n].bytes.size();
     }
+    // The next flight of the ring: waited for only when the ring comes round to one the card
+    // has not finished, or when too much staging memory is in flight.
+    for (u32 n = 0; n < kFlights && flying_bytes_ > kMostFlyingBytes; ++n) {
+        Land(flights_[(next_flight_ + n) % kFlights], true);
+    }
+    Flight& flight = flights_[next_flight_];
+    next_flight_ = (next_flight_ + 1) % kFlights;
+    Land(flight, true);
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    Vk::vkResetCommandBuffer(commands_, 0);
-    Vk::vkBeginCommandBuffer(commands_, &begin);
+    Vk::vkResetCommandBuffer(flight.commands, 0);
+    Vk::vkBeginCommandBuffer(flight.commands, &begin);
     const VkComponentMapping mapping{Component(d.select[0]), Component(d.select[1]),
                                      Component(d.select[2]), Component(d.select[3])};
     VkImageView view = VK_NULL_HANDLE;
-    VkBuffer staging = VK_NULL_HANDLE;
-    VkDeviceMemory staging_memory = VK_NULL_HANDLE;
     const bool again = entry->image != VK_NULL_HANDLE;
     const bool created =
-        again ? SendPixels(g, commands_, entry->image, pixels, volume ? 1 : d.stored_layers,
-                           volume ? d.depth : 0, true, &staging, &staging_memory)
-              : CreateImage(g, commands_, layout.format, pixels, volume ? 1 : d.stored_layers, d.first_level,
-                            volume ? 0 : d.first_layer, volume ? 1 : d.layers, mapping, &view, &staging,
-                            &staging_memory, volume ? d.depth : 0, &entry->image, &entry->memory);
-    const bool sent = Submit() && created;
-    if (staging != VK_NULL_HANDLE) {
-        Vk::vkDestroyBuffer(g.device, staging, nullptr);
+        again ? SendPixels(g, flight.commands, entry->image, pixels, volume ? 1 : d.stored_layers,
+                           volume ? d.depth : 0, true, &flight.staging, &flight.staging_memory)
+              : CreateImage(g, flight.commands, layout.format, pixels, volume ? 1 : d.stored_layers, d.first_level,
+                            volume ? 0 : d.first_layer, volume ? 1 : d.layers, mapping, &view, &flight.staging,
+                            &flight.staging_memory, volume ? d.depth : 0, &entry->image, &entry->memory);
+    Vk::vkEndCommandBuffer(flight.commands);
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &flight.commands;
+    Vk::vkResetFences(g.device, 1, &flight.fence);
+    flight.busy = Vk::vkQueueSubmit(g.queue, 1, &submit, flight.fence) == VK_SUCCESS;
+    for (const LevelPixels& level : pixels) {
+        flight.bytes += level.bytes.size();
     }
-    if (staging_memory != VK_NULL_HANDLE) {
-        Vk::vkFreeMemory(g.device, staging_memory, nullptr);
+    flying_bytes_ += flight.bytes;
+    const bool sent = flight.busy && created;
+    if (!flight.busy) {
+        Land(flight, false); // never sent: its staging memory goes back now
     }
     if (!sent) {
         LOG_WARN(kLog, "texture at %#llx (%ux%u, format %u): the card did not take it", d.address,
