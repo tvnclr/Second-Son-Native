@@ -10,10 +10,12 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <map>
 #include <set>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -95,9 +97,19 @@ constexpr u32 kCheckVertices = 255; // vertices compared per program by translat
 constexpr u64 kComputeCheckBytes = 64ull << 20;
 constexpr u32 kMaxTargets = 8;
 
+// A translated vertex or pixel program. With gpu_translate_ahead the helper threads translate it
+// (QueueTranslation) while the game goes on, as they make the pipelines: until it is ready, its
+// draws are left out, as while their pipeline is made. The game's thread notes the outcome
+// (counters, warnings) the first time it sees it (`noted`).
+enum : u8 { kTranslating, kTranslated, kNotTranslated };
+
 struct VertexVariant {
+    std::atomic<u8> state{kTranslating};
     std::vector<u32> spirv;
     u32 parameters = 0;
+    s32 call_register = -1;
+    std::string error, flow_fallback; // set by whoever translated it
+    bool noted = false;
 };
 
 struct VertexProgram {
@@ -110,9 +122,13 @@ struct VertexProgram {
 };
 
 struct PixelVariant {
-    bool ok = false;
+    std::atomic<u8> state{kTranslating};
     std::vector<u32> spirv;
     u32 targets = 0;
+    std::string error, flow_fallback; // set by whoever translated it
+    bool reads_textures = false;
+    u32 instructions = 0, blocks = 0;
+    bool noted = false;
 };
 
 struct PixelProgram {
@@ -393,6 +409,10 @@ struct State {
     SRWLOCK jobs_lock = SRWLOCK_INIT;
     CONDITION_VARIABLE jobs_wake = CONDITION_VARIABLE_INIT;
     std::deque<Job> jobs;
+    // Vertex and pixel programs to translate (gpu_translate_ahead), under jobs_lock: the helpers
+    // take them before the pipelines, which need them.
+    std::deque<std::function<void()>> translate_jobs;
+    std::atomic<u64> translate_microseconds{0}; // the helpers' time translating them
     u32 helpers = 0;
     std::atomic<u32> made{0}, refused{0};
     std::atomic<u64> driver_microseconds{0};
@@ -2770,8 +2790,22 @@ DWORD WINAPI PipelineHelper(void*) {
     QueryPerformanceFrequency(&frequency);
     for (;;) {
         AcquireSRWLockExclusive(&s.jobs_lock);
-        while (s.foresee_jobs.empty() && s.jobs.empty() && s.prepare_jobs.empty()) {
+        while (s.foresee_jobs.empty() && s.translate_jobs.empty() && s.jobs.empty() && s.prepare_jobs.empty()) {
             SleepConditionVariableSRW(&s.jobs_wake, &s.jobs_lock, INFINITE, 0);
+        }
+        if (s.foresee_jobs.empty() && !s.translate_jobs.empty()) {
+            // A program of a draw: its pipeline waits for it.
+            const std::function<void()> translate = std::move(s.translate_jobs.front());
+            s.translate_jobs.pop_front();
+            ReleaseSRWLockExclusive(&s.jobs_lock);
+            LARGE_INTEGER start, end;
+            QueryPerformanceCounter(&start);
+            translate();
+            QueryPerformanceCounter(&end);
+            s.translate_microseconds.fetch_add(
+                static_cast<u64>((end.QuadPart - start.QuadPart) * 1000000 / frequency.QuadPart),
+                std::memory_order_relaxed);
+            continue;
         }
         if (!s.foresee_jobs.empty() || s.jobs.empty()) {
             // A compute program the game is about to need, or, with nothing for the draws, one
@@ -2832,6 +2866,20 @@ void QueuePipeline(State& s, Job job) {
     StartHelpers(s);
     AcquireSRWLockExclusive(&s.jobs_lock);
     s.jobs.push_back(job);
+    ReleaseSRWLockExclusive(&s.jobs_lock);
+    WakeConditionVariable(&s.jobs_wake);
+}
+
+// Whether vertex and pixel programs are translated by the helpers (gpu_translate_ahead). Not
+// with translator_check or shader_dump, which need each translation where the draw asks for it.
+bool TranslateAhead() {
+    return Config::Get().gpu_translate_ahead && !Config::Get().translator_check && !Config::Get().shader_dump;
+}
+
+void QueueTranslation(State& s, std::function<void()> translate) {
+    StartHelpers(s);
+    AcquireSRWLockExclusive(&s.jobs_lock);
+    s.translate_jobs.push_back(std::move(translate));
     ReleaseSRWLockExclusive(&s.jobs_lock);
     WakeConditionVariable(&s.jobs_wake);
 }
@@ -3153,40 +3201,70 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, bool z_minus_w_to
     } else {
         key = Mix(key, ~0ull);
     }
+    // The outcome of a translation, noted once by the game's thread. While it is being translated,
+    // the variant comes back as it is: its draws wait (VertexVariant::state).
+    const auto note = [&](VertexVariant& variant) -> const VertexVariant* {
+        const u8 state = variant.state.load(std::memory_order_acquire);
+        if (state == kTranslating) {
+            return &variant;
+        }
+        if (!variant.noted) {
+            variant.noted = true;
+            NoteFlow(draw.program, variant.flow_fallback);
+            if (state == kNotTranslated) {
+                LOG_WARN(kLog, "vertex program at %#llx is not translated: %s; its draws are left out", draw.program,
+                         variant.error.c_str());
+                DumpRefused("vs", draw.program);
+                program.failed = true;
+                ++s.vertex_failed;
+            } else {
+                program.known = true;
+                program.call_register = variant.call_register;
+                ++s.vertex_translated;
+            }
+        }
+        return state == kTranslated ? &variant : nullptr;
+    };
     if (const auto found = program.variants.find(key); found != program.variants.end()) {
-        return &found->second;
+        return note(found->second);
+    }
+    VertexVariant& variant = program.variants[key];
+    const auto translate = [&variant](u64 address, const u32* user_data, const std::vector<Gcn::BufferWords>* known) {
+        Gcn::Translation translation = Gcn::TranslateVertexProgram(address, user_data, false, known);
+        variant.spirv = std::move(translation.spirv);
+        variant.parameters = translation.parameters;
+        variant.call_register = translation.call_register;
+        variant.error = std::move(translation.error);
+        variant.flow_fallback = std::move(translation.flow_fallback);
+        variant.state.store(translation.ok ? kTranslated : kNotTranslated, std::memory_order_release);
+    };
+    if (TranslateAhead()) {
+        std::array<u32, 16> user_data;
+        std::memcpy(user_data.data(), draw.user_data, sizeof(user_data));
+        std::optional<std::vector<Gcn::BufferWords>> known;
+        if (formats_known) {
+            known = words;
+        }
+        QueueTranslation(s, [translate, address = draw.program, user_data, known] {
+            translate(address, user_data.data(), known ? &*known : nullptr);
+        });
+        return &variant;
     }
     LARGE_INTEGER start;
     QueryPerformanceCounter(&start);
-    Gcn::Translation translation =
-        Gcn::TranslateVertexProgram(draw.program, draw.user_data, false, formats_known ? &words : nullptr);
+    translate(draw.program, draw.user_data, formats_known ? &words : nullptr);
     s.translate_ms += MillisecondsSince(start);
-    NoteFlow(draw.program, translation.flow_fallback);
-    if (!translation.ok) {
-        LOG_WARN(kLog, "vertex program at %#llx is not translated: %s; its draws are left out",
-                 draw.program, translation.error.c_str());
-        DumpRefused("vs", draw.program);
-        program.failed = true;
-        ++s.vertex_failed;
-        return nullptr;
+    const VertexVariant* result = note(variant);
+    if (result != nullptr) {
+        LOG_DEBUG(kLog, "vertex program %#llx: %zu words of SPIR-V", draw.program, variant.spirv.size());
+        if (Config::Get().shader_dump) {
+            DumpShader("vs", draw.program, key, variant.spirv);
+        }
+        if (Config::Get().translator_check) {
+            CompareWithInterpreter(s, draw, z_minus_w_to_w, formats_known ? &words : nullptr);
+        }
     }
-    program.known = true;
-    program.call_register = translation.call_register;
-    VertexVariant& variant = program.variants[key];
-    variant.spirv = std::move(translation.spirv);
-    variant.parameters = translation.parameters;
-    ++s.vertex_translated;
-    LOG_DEBUG(kLog, "vertex program %#llx (+ subroutine %#llx): %u instructions, %u block(s), %zu "
-                    "words of SPIR-V%s",
-              draw.program, translation.call_target, translation.instructions, translation.blocks,
-              variant.spirv.size(), translation.reads_textures ? ", reads textures (as zero)" : "");
-    if (Config::Get().shader_dump) {
-        DumpShader("vs", draw.program, key, variant.spirv);
-    }
-    if (Config::Get().translator_check) {
-        CompareWithInterpreter(s, draw, z_minus_w_to_w, formats_known ? &words : nullptr);
-    }
-    return &variant;
+    return result;
 }
 
 u64 Mix(u64 hash, u64 value) { return (hash ^ value) * 0x100000001B3ull; }
@@ -3540,35 +3618,56 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     part(1);
     auto found = program.variants.find(key);
     if (found == program.variants.end()) {
-        LARGE_INTEGER start;
-        QueryPerformanceCounter(&start);
-        Gcn::Translation translation = Gcn::TranslatePixelProgram(address, setup);
-        s.translate_ms += MillisecondsSince(start);
         found = program.variants.emplace(std::piecewise_construct, std::forward_as_tuple(key),
                                          std::forward_as_tuple()).first;
-        PixelVariant& variant = found->second;
-        variant.ok = translation.ok;
-        NoteFlow(address, translation.flow_fallback);
-        if (!translation.ok) {
-            LOG_WARN(kLog, "pixel program at %#llx is not translated: %s", address,
-                     translation.error.c_str());
+        PixelVariant& fresh = found->second;
+        const auto translate = [&fresh](u64 program_address, const Gcn::PixelSetup& program_setup) {
+            Gcn::Translation translation = Gcn::TranslatePixelProgram(program_address, program_setup);
+            fresh.spirv = std::move(translation.spirv);
+            fresh.targets = translation.targets;
+            fresh.error = std::move(translation.error);
+            fresh.flow_fallback = std::move(translation.flow_fallback);
+            fresh.reads_textures = translation.reads_textures;
+            fresh.instructions = translation.instructions;
+            fresh.blocks = translation.blocks;
+            fresh.state.store(translation.ok ? kTranslated : kNotTranslated, std::memory_order_release);
+        };
+        if (TranslateAhead()) {
+            QueueTranslation(s, [translate, address, setup] { translate(address, setup); });
+        } else {
+            LARGE_INTEGER start;
+            QueryPerformanceCounter(&start);
+            translate(address, setup);
+            s.translate_ms += MillisecondsSince(start);
+        }
+    }
+    // The outcome, noted once by the game's thread; while it is being translated, the variant
+    // comes back as it is and the draw waits (PixelVariant::state).
+    PixelVariant& variant = found->second;
+    const u8 state = variant.state.load(std::memory_order_acquire);
+    if (state == kTranslating) {
+        return &variant;
+    }
+    if (!variant.noted) {
+        variant.noted = true;
+        NoteFlow(address, variant.flow_fallback);
+        if (state == kNotTranslated) {
+            LOG_WARN(kLog, "pixel program at %#llx is not translated: %s", address, variant.error.c_str());
             DumpRefused("ps", address);
             ++s.pixel_failed;
         } else {
-            variant.spirv = std::move(translation.spirv);
-            variant.targets = translation.targets;
             ++s.pixel_translated;
             LOG_DEBUG(kLog, "pixel program %#llx: %u instructions, %u block(s), %zu words of SPIR-V, "
                             "%zu texture(s), %zu sampler(s), colour targets %#x%s",
-                      address, translation.instructions, translation.blocks, variant.spirv.size(),
-                      textures.size(), samplers.size(), translation.targets,
-                      translation.reads_textures ? ", some texture reads give zero" : "");
+                      address, variant.instructions, variant.blocks, variant.spirv.size(), textures.size(),
+                      samplers.size(), variant.targets,
+                      variant.reads_textures ? ", some texture reads give zero" : "");
             if (Config::Get().shader_dump) {
                 DumpShader("ps", address, key, variant.spirv);
             }
         }
     }
-    if (!found->second.ok) {
+    if (state != kTranslated) {
         return nullptr;
     }
     part(2);
@@ -4397,6 +4496,10 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         ++s.frame_no_vertex;
         return;
     }
+    if (vertex->state.load(std::memory_order_acquire) != kTranslated) {
+        ++s.frame_waiting; // a helper is translating it (gpu_translate_ahead)
+        return;
+    }
     Gcn::ShaderConstants constants{};
     std::memcpy(constants.vertex_user_data, draw.user_data, sizeof(constants.vertex_user_data));
     constants.memory_base = static_cast<u32>(s.memory_base);
@@ -4406,6 +4509,10 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     const PixelVariant* pixel = stand_in ? nullptr : PixelFor(s, *vertex, scope, &constants, &uses);
     part(3);
     if (s.broken) {
+        return;
+    }
+    if (pixel != nullptr && pixel->state.load(std::memory_order_acquire) != kTranslated) {
+        ++s.frame_waiting; // a helper is translating it (gpu_translate_ahead)
         return;
     }
     if (pixel == nullptr && any_colour && !stand_in) {
@@ -6400,9 +6507,10 @@ void LogReport() {
                    "%zu different queries, %llu counts lost",
              s.occlusion_queries, s.occlusion_draws, s.occlusion_visible, s.occlusion_count.size(),
              s.occlusion_lost);
-    LOG_INFO(kLog, "making the programs took %.0f ms of translation and %.0f ms of the graphics "
-                   "driver's time, spread over %u helper threads",
-             s.translate_ms, static_cast<double>(s.driver_microseconds.load()) / 1000.0, s.helpers);
+    LOG_INFO(kLog, "making the programs took %.0f ms of translation on the game's thread and %.0f ms on the "
+                   "helpers, and %.0f ms of the graphics driver's time, spread over %u helper threads",
+             s.translate_ms, static_cast<double>(s.translate_microseconds.load()) / 1000.0,
+             static_cast<double>(s.driver_microseconds.load()) / 1000.0, s.helpers);
     if (Config::Get().translator_check) {
         LOG_INFO(kLog, "translator check: %u programs compared with the interpreter over %llu "
                        "vertices: %u agree, %u differ; largest difference %.2g of the position's size",

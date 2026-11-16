@@ -69,6 +69,8 @@ struct Settings {
                                      // switch in a loop that picks the next block, the older form)
     bool gpu_shader_cache = true;   // compute programs the game ran before are kept in local\cache and
                                     // made ready by helper threads at start (renderer.cpp, Prepared)
+    bool gpu_translate_ahead = true; // vertex and pixel programs are translated by the helper threads
+                                     // while the game goes on (their draws wait, as for pipelines)
     u32 gpu_spirv_salt = 0;         // test runs: every translated program differs by an unused number, so
                                     // the driver makes every pipeline from scratch (Gcn::SetSalt)
     u64 gpu_trace_dispatch = 0;     // with gpu_trace: list the textures this compute program reads

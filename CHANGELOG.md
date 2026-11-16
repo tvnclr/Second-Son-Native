@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Carga de cena: a tradução dos programas gráficos saiu da thread do jogo
+- Antes, cada programa de vértice e de pixel novo era traduzido na hora, na thread do jogo. Na carga do cais eram 1.780 programas num quadro só: 481 ms de tradução num quadro de 849 ms.
+- Agora as threads auxiliares traduzem, como já faziam os pipelines. Enquanto um programa não fica pronto, os desenhos dele ficam de fora (como enquanto o pipeline é feito), e o jogo não espera.
+- Cais (save 03): o pior quadro da carga caiu de **849 ms para 255 ms**; o que sobrou é quase todo envio de texturas (222 ms). A tradução somou 800 ms nas 8 auxiliares. Todos os 980 programas de vértice e 1.005 de pixel foram traduzidos, e depois da carga nenhum desenho fica de fora.
+- Túnel (save 06), com a camada de validação: zero mensagens.
+- Com `translator_check` ou `shader_dump` a tradução continua na hora (eles precisam do resultado no momento). A opção `gpu_translate_ahead=0` volta ao jeito antigo, para comparar.
+
 ### 16/11/2026 — Interpretador: a memória do grupo; nenhum programa de computação fica de fora no save 06
 - O interpretador agora lê e grava na memória do grupo (`ds_write_b32`/`b64`, `ds_write2_b32`, `ds_read_b32`/`b64`, `ds_read2_b32`), como o tradutor. As threads de um grupo rodam uma depois da outra sobre a mesma memória, que começa de novo a cada grupo. Uma thread que lê ou sobrescreve o que outra gravou ali conta como conflito, porque as barreiras ainda não são seguidas.
 - Os 5 programas que faltavam usam essa memória sem barreira: cada pista guarda ali valores que não cabem nos registradores, no seu próprio lugar.

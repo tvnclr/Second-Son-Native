@@ -284,6 +284,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_structured_flow) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_shader_cache") {
         return ParseBool(value, &s.gpu_shader_cache) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_translate_ahead") {
+        return ParseBool(value, &s.gpu_translate_ahead) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_spirv_salt") {
         return ParseU32(value, &s.gpu_spirv_salt) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_trace_dispatch") {
