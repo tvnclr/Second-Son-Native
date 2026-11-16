@@ -4,6 +4,18 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Comparação dos programas de computação, passo 3: gravações e arredondamento
+- Terceiro passo do plano de `docs/compute-check.md`. O interpretador agora grava em buffer (palavras inteiras, de 1 a 4 por instrução) com as regras do tradutor: o mesmo endereço de uma leitura, e nada gravado fora do tamanho do buffer nem por uma pista desligada. As gravações vão para uma área à parte da rodada, nunca para a memória do jogo.
+- Cada valor carrega como depende de arredondamento de float:
+  - **exato:** tem que bater bit a bit com a placa;
+  - **inteiro vindo de float:** uma diferença ainda conta, mas marcada como de arredondamento;
+  - **float:** pode diferir nos últimos bits, então é comparado com tolerância.
+- O desenho original tinha uma marca só ("derivado"). Com ela, um índice ou uma chave de ordenação calculados a partir de um float passariam sempre na comparação, mesmo errados.
+- A rodada percebe quando threads conversam pela memória: uma lê o que outra gravou, grava o que outra leu, ou grava outro valor por cima do de outra. Na placa elas rodam juntas, aqui uma depois da outra, então nesse caso a comparação não vale.
+- Duas correções pequenas no interpretador, que valem também para a conferência dos programas de vértice: uma pista desligada não lê mais a memória (a placa não lê), e uma leitura com formato lê só os bytes do elemento, não 16.
+- Teste de unidade: 34 de 34 certos. Três defeitos postos de propósito numa cópia do interpretador (ignorar o tamanho do buffer, não marcar float, não registrar o segundo leitor) foram pegos pelos testes certos.
+- Programas de vértice: no save 06, 719 comparados com o interpretador, todos iguais.
+
 ### 16/11/2026 — Comparação dos programas de computação, passo 2: o interpretador roda uma thread de computação
 - Segundo passo do plano de `docs/compute-check.md` (seção 14). O interpretador ganhou `RunComputeThread`: roda uma thread de um programa de computação com os registros que a placa entrega (os dados do usuário, o número do grupo nos eixos pedidos, o lugar da thread no grupo).
 - A rodada lê de uma cópia própria da memória do jogo, feita página por página (4 KiB) na primeira leitura, e marca cada palavra lida e a thread que a leu primeiro. Nada do que ela faz chega ao jogo. Ler fora da faixa que a placa enxerga falha; passar de 16 MiB de páginas também (programa grande demais para conferir).

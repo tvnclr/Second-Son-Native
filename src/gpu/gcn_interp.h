@@ -40,27 +40,43 @@ struct RunReport {
 RunReport RunVertexProgram(u64 program, const u32 user_data[16], u32 vertex_id, u32 instance_id,
                            float position[4], float (*parameters)[4] = nullptr, u32* parameter_mask = nullptr);
 
+// How a value depends on float rounding, which the card and the CPU need not do alike: the
+// compute check compares such words more loosely (docs/compute-check.md, section 8).
+enum class Rounding : u8 {
+    Exact,   // raw data, or exact integer math on it: the card must give the same bits
+    Rounded, // integer math on rounded values, or written under a condition that depends on them:
+             // a difference is still reported, as one that may come from rounding
+    Float,   // a float result: it may differ in its last bits (compared with a tolerance)
+};
+
 // What a compute run sees of the game's memory (the compute check, docs/compute-check.md): its
 // reads come from a private copy of the game's pages, made one 4 KiB page at a time on first
 // read, and its writes go to an overlay. Nothing it does reaches the game.
 struct ComputeMemory {
-    u64 low = 0, high = 0;    // the range the card sees; reads outside it fail
-    size_t most_pages = 4096; // 16 MiB of inputs at most (TooLarge)
+    u64 low = 0, high = 0;           // the range the card sees; reads and writes outside it fail
+    size_t most_pages = 4096;        // 16 MiB of inputs at most (TooLarge)
+    size_t most_written = 1u << 20;  // words written at most (TooLarge)
+    static constexpr u32 kManyReaders = 0xFFFFFFFF;
     struct Page {
         u32 words[1024];
-        u64 read[16];            // a bit per word: the run read it
-        u32 first_reader[1024];  // the writer number + 1 of the thread that read it first; 0: none
+        u64 read[16];      // a bit per word: the run read it
+        u32 reader[1024];  // the writer number + 1 of the thread that read it, kManyReaders when
+                           // more than one did; 0: none
     };
     std::map<u64, std::unique_ptr<Page>> pages; // by page address
     struct Word {
         u32 value;
-        u32 writer;   // the thread that wrote it
-        u32 offset;   // the store's distance from the program's start, in bytes
-        bool derived; // the value came out of float arithmetic (rounding may differ)
+        u32 writer;        // the thread that wrote it
+        u32 offset;        // the store's distance from the program's start, in bytes
+        Rounding rounding; // of the value, of its address, and of the lane being on
     };
     std::map<u64, Word> written; // the run's writes, by word address
-    u32 cross_thread = 0;        // a thread read what another wrote, or wrote what another read
-    u64 cross_address = 0;       // the last such word
+    // Threads that talked to each other through memory: on the card they run side by side, here
+    // one after another, so the order is not the card's and the run proves nothing. Counted when
+    // a thread reads what another wrote, writes what another read, or writes another value over
+    // another thread's.
+    u32 cross_thread = 0;
+    u64 cross_address = 0; // the last such word
 };
 
 // One compute program and the registers its threads start from.
@@ -74,8 +90,9 @@ struct ComputeRun {
 };
 
 // Runs one thread of a compute program over `memory`: `group` is its group's number and `thread`
-// its place in the group; `writer` names it in the overlay. A barrier, a texture instruction or
-// an export is reported as not implemented: one thread run alone cannot do them right.
+// its place in the group; `writer` names it in the overlay. Whole-word buffer stores (dword to
+// dwordx4) go to the overlay, with their rounding. A barrier, a texture instruction or an export
+// is reported as not implemented: one thread run alone cannot do them right.
 RunReport RunComputeThread(const ComputeRun& run, const u32 group[3], const u32 thread[3], u32 writer,
                            ComputeMemory& memory);
 

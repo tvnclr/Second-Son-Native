@@ -139,11 +139,13 @@ enum class RunStatus : u8 { ..., TooLarge };   // the run read more pages than t
 struct ComputeMemory {                         // what a compute run sees; nothing reaches the game
     u64 low = 0, high = 0;                     // the card's range: memory_base, + memory_size
     size_t most_pages = 4096;                  // 16 MiB of inputs
-    struct Page { u32 words[1024]; u64 read[16]; u32 first_reader[1024]; };
+    size_t most_written = 1 << 20;             // words written (as built in step 3)
+    struct Page { u32 words[1024]; u64 read[16]; u32 reader[1024]; };  // reader: one thread, or kManyReaders
     std::map<u64, std::unique_ptr<Page>> pages;   // copied from the game's pages on first read
-    struct Word { u32 value; u32 writer; u32 offset; bool derived; };
+    struct Word { u32 value; u32 writer; u32 offset; Rounding rounding; };  // Exact, Rounded or Float (item 6)
     std::map<u64, Word> written;                  // the run's writes, by word address
-    u32 cross_thread = 0; u64 cross_address = 0;  // a thread read what another wrote, or wrote what another read
+    u32 cross_thread = 0; u64 cross_address = 0;  // a thread read what another wrote, wrote what another read,
+                                                  // or wrote another value over another thread's
 };
 struct ComputeRun { u64 program; u32 user_data[16]; u32 threads[3];
                     u32 group_number_axes, first_system_register; u32 step_limit = 200000; };
@@ -153,19 +155,21 @@ bool ReadComputeMemory(ComputeMemory&, u64 address, void* out, u32 bytes); // e.
 ```
 
 Inside I:
-1. **New Machine fields.** `ComputeMemory* memory`, `bool compute`, `u32 writer`, `u32 step_limit`, and one "derived" bit per VGPR and per SGPR.
+1. **New Machine fields.** `ComputeMemory* memory`, `bool compute`, `u32 writer`, `u32 step_limit`, and the rounding state of each VGPR and SGPR (item 6).
 2. **One read path.** A single `ReadData(m, address, out, bytes)` replaces the reads at I:783-788, I:835-840, I:858-866 and I:872-881. `ReadElement` (I:107) takes a byte pointer instead of an address.
    - When `m.memory == nullptr` it is today's path (`Readable` + memcpy). The vertex check is unchanged.
    - Otherwise it reads word by word:
      - the overlay first: a different writer counts as `cross_thread`;
      - else the shadow page, fetched on first touch with `Readable` + memcpy and only inside [low, high); outside that range it fails with BadMemory, while the card would clamp to the last word;
-     - the word is marked read, and `first_reader` is set if empty.
+     - the word is marked read, and its `reader` set: the thread, or kManyReaders once a second thread reads it.
    - Too many pages gives TooLarge.
 3. **`RunBufferStore`.** In `Run()`, MUBUF ops 28, 29, 31 and 30 (dword, x2, x3, x4; gcn_opcodes.h:793-796) go to a new `RunBufferStore` instead of `RunBufferLoad` (I:941-943). It follows T exactly:
    - the address is computed as at I:803-804, and the store is skipped when `!m.Active()`;
    - the in-range rule is the same as for loads (I:807-809, T:2078-2081): stride≠0 tests `index < count`, else `inside < count`;
-   - writes go to `(address & ~3) + 4*i`, i < N, recording value, writer, `offset = (at - m.start) * 4` and the derived bit of `vdata+i`;
-   - writing a word whose `first_reader` is another thread counts as `cross_thread`.
+   - writes go to `(address & ~3) + 4*i`, i < N, recording value, writer, `offset = (at - m.start) * 4` and the rounding of `vdata+i` raised by that of the address and of EXEC;
+   - writing a word another thread read counts as `cross_thread`, and so does writing a different value over another thread's write (which one stays depends on the order);
+   - more than `most_written` words gives TooLarge; a word outside [low, high) gives BadMemory.
+   - As built (step 3), loads also skip a lane that is off (the card does not read for it, and the read would mark words as read), and a formatted load reads only its element's bytes.
 4. **`RunComputeThread`.** Mirrors T:3642-3711:
    - copy the 16 user-data words into s0..s15;
    - write the group id of each enabled axis to `s[first_system_register + k]`, with k counting only enabled axes, x then y then z;
@@ -175,10 +179,13 @@ Inside I:
 5. **Compute-mode rules in `Run()`.**
    - `s_endpgm` returns Ok.
    - `s_barrier`, MIMG and EXP return UnknownInstruction until their steps exist. This stops the probe from accepting a program the sequential one-thread run would get wrong.
-6. **The "derived" bit**, set in one place in `Run()` after each VALU or SALU instruction:
-   - destination bit = OR of the source operands' bits, plus 1 when the opcode produces a float result: the float cases of RunVop2, RunVop1 and RunVop3 (I:354-379, I:416-444, I:477-489);
-   - loads clear the bit; formatted loads that convert (number formats 0-3 and 6, 16-bit float) set it;
-   - compares do not touch it.
+6. **Rounding, three states per register** (as built in step 3; the first sketch had one "derived" bit). One bit could not tell a float, which may differ in its last bits, from an integer computed from floats: compared as floats, small integers are denormals, so every difference in them would pass the tolerance (an index or a sort key from `u32(x * n)`, for one).
+   - **Exact:** raw data and exact integer math on it. **Rounded:** an integer computed from a value that is not exact, or written under a mask that is not. **Float:** a float result.
+   - `SourceRounding` works out, before each instruction, the state of what it writes: moves and selects (v_mov, v_cndmask, s_mov, s_cselect) pass on the largest state of what they move; anything else computed from a value that is not exact is Rounded; a deciding mask (EXEC for every vector instruction, the v_cndmask mask) turns an exact result Rounded. Every register write (`SetS`, `SetV`) takes it.
+   - Float results raise it to Float where they are computed (`SetF`, used by every float case of RunVop1, RunVop2 and RunVop3).
+   - Loads give Exact, Rounded when their address is not exact, Float when the format converts (number formats 0-3 and 6, 16-bit float).
+   - Compares follow the integer rule: exact inputs give an exact mask.
+   - Not followed: SCC and branches. A difference that comes from a branch decided by rounding shows up as an exact one.
 
    It marks words whose value depends on rounding (see §8).
 
@@ -266,19 +273,20 @@ The interpreter runs before recording, so its write set is known when the copies
 
 ## 8. Comparison rules
 
-For each overlay word (address a, expected e, derived d, writer, store offset), with c = after[a] and b = before[a]:
+For each overlay word (address a, expected e, rounding r, writer, store offset), with c = after[a] and b = before[a]:
 
 1. **Agree** if e == c bit for bit.
-2. **Else if d is set:**
+2. **Else if r is Float:**
    - agree if both are NaN, or if |F(e) − F(c)| ≤ 1e-3·max(1, |F(e)|), which is the vertex check's rule (R:2992-3009);
    - track the worst relative difference;
    - otherwise it is a mismatch classed "derived from rounded values". It is still a difference, but triage starts from rounding.
-3. **Else** it is a mismatch: raw data and exact integer math must be bit-exact.
-4. **Subclass:**
+3. **Else if r is Rounded:** a mismatch classed "derived from rounded values" (no tolerance: the word is an integer).
+4. **Else** it is a mismatch: raw data and exact integer math must be bit-exact.
+5. **Subclass:**
    - c == b: the card did not write the word (a dropped store, range check or exec);
    - otherwise: the card wrote another value.
-5. **Writes outside the copy back.** Any overlay word outside every `copied_back` range is reported: the card writes it, but nothing ever copies it back to the game.
-6. **Copy-back delivery.** For every word with c ≠ b, the game's page after the copy back must equal c. Otherwise copy_back_lost.
+6. **Writes outside the copy back.** Any overlay word outside every `copied_back` range is reported: the card writes it, but nothing ever copies it back to the game.
+7. **Copy-back delivery.** For every word with c ≠ b, the game's page after the copy back must equal c. Otherwise copy_back_lost.
 
 **Stray writes** (the card changed a word the interpreter did not write) are only visible inside coalescing gaps in step 1. Full stray detection is step 1b.
 
@@ -305,7 +313,7 @@ For each overlay word (address a, expected e, derived d, writer, store offset), 
 
 **Dump.** On any difference or input mismatch, write `local\captures\compute-check\cs_<address>_<HASH>.txt` with:
 - setup, user data, group counts, sampled groups, wave_votes;
-- every mismatching word (address, buffer/element/word, interpreter, card, before, derived bit, writer group and thread, store offset), capped at 10,000 lines;
+- every mismatching word (address, buffer/element/word, interpreter, card, before, rounding, writer group and thread, store offset), capped at 10,000 lines;
 - the input differences.
 
 Give it the same address as `DumpCode` (R:2863-2885) so `tools\gcndis.py` can disassemble the store offsets. The folder is under local\, as AGENTS rule 2 requires for game-derived data.
@@ -359,7 +367,7 @@ Give it the same address as `DumpCode` (R:2863-2885) so `tools\gcndis.py` can di
 
 1. **Interpreter: one read path.** Add the `ReadData` refactor and `ReadElement(const u8*)`, with no behavior change and `memory == nullptr`. Test: `--gpu_view=1 --translator_check=1` gives the same "N programs ... agree" as the last run on the same save, with 0 differences.
 2. **Interpreter: compute entry.** Add `ComputeMemory` (shadow, overlay, bounds, page cap, cross-thread), `RunComputeThread` and the prologue, `s_endpgm` Ok, barrier/MIMG/EXP as unknown in compute mode, and the step-limit field. Test: a new `src\tests\gcn_interp_test.cpp`, built with `tools\check.ps1 -Exe`, with a stand-in `Kernel::Memory::Find` like the other tests. Hand-assembled words check the registers after the prologue (s0..s15, group ids with axes 0b101 at `first_system_register`, v0..v2, EXEC) and that s_endpgm returns Ok.
-3. **Interpreter: stores and the derived bit.** Add `RunBufferStore` (x1..x4) and the derived bit. Test with the same unit test:
+3. **Interpreter: stores and the derived bit** (done: the bit became three rounding states, item 6 of §4). Add `RunBufferStore` (x1..x4) and the derived bit. Test with the same unit test:
    - in-range and out-of-range stores, strided and raw;
    - exec off after a false v_cmpx;
    - a dwordx3 that crosses a page;

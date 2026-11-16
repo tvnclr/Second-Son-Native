@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The compute side of the interpreter (gcn_interp.cpp, RunComputeThread), on hand-assembled
 // programs: the registers a thread starts with, the end of a program, what a lone thread cannot
-// do (a barrier), and the memory a compute run reads (its own copy of the game's pages).
+// do (a barrier), the memory a compute run reads (its own copy of the game's pages), the buffer
+// stores it keeps apart from the game, how its values depend on float rounding, and the threads
+// that talk to each other through memory.
 // Build: .\tools\check.ps1 -Exe out\t\gcn_interp_test.exe src\tests\gcn_interp_test.cpp src\gpu\gcn_interp.cpp
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <vector>
 
 #include <windows.h>
@@ -41,18 +44,48 @@ void Expect(bool ok, const char* what) {
     g_failures += ok ? 0 : 1;
 }
 
-// Encodings (GCN, as gcn_opcodes.h numbers them).
+using Code = std::vector<u32>;
+
+Code Join(std::initializer_list<Code> parts) {
+    Code all;
+    for (const Code& part : parts) {
+        all.insert(all.end(), part.begin(), part.end());
+    }
+    return all;
+}
+
+// Encodings (GCN, as gcn_opcodes.h numbers them). Operands: 0..103 scalar registers, 126 EXEC,
+// 128 + n the integer n, 193 the integer -1, 242 the float 1.0, 255 a constant in the next word,
+// 256 + n vector register n.
+constexpr u32 kZero = 128, kMinusOne = 193, kOneFloat = 242, kLiteral = 255, kExecReg = 126;
+constexpr u32 V(u32 n) { return 256 + n; }
+constexpr u32 Int(u32 n) { return 128 + n; }
+
 u32 Sopp(u32 op, s16 offset = 0) { return 0xBF800000u | (op << 16) | static_cast<u16>(offset); }
 u32 SopcLiteral(u32 op, u32 sreg) { return 0xBF000000u | (op << 16) | (255u << 8) | sreg; }
 u32 SopcInline(u32 op, u32 sreg, u32 small) { return 0xBF000000u | (op << 16) | ((128u + small) << 8) | sreg; }
-u32 SLoadDword(u32 sdst, u32 sbase_pair, u32 dword_offset) {
+u32 Sop1(u32 op, u32 sdst, u32 ssrc0) { return 0xBE800000u | (sdst << 16) | (op << 8) | ssrc0; }
+u32 SLoadDword(u32 sdst, u32 sbase_pair, u32 dword_offset) { // the offset field has 8 bits
     return (0b11000u << 27) | (Gcn::Smrd::kSLoadDword << 22) | (sdst << 15) | ((sbase_pair / 2) << 9) | (1u << 8) |
            dword_offset;
 }
-constexpr u32 kUnknown = 0xC8000000u; // an interpolation instruction: never in compute programs
+u32 Vop1(u32 op, u32 vdst, u32 src0) { return (0b0111111u << 25) | (vdst << 17) | (op << 9) | src0; }
+u32 Vop2(u32 op, u32 vdst, u32 src0, u32 vsrc1) { return (op << 25) | (vdst << 17) | (vsrc1 << 9) | src0; }
+u32 Vopc(u32 op, u32 src0, u32 vsrc1) { return (0b0111110u << 25) | (op << 17) | (vsrc1 << 9) | src0; }
+// A buffer instruction (MUBUF, two words), with its descriptor in s[4:7] and no scalar offset.
+Code Mubuf(u32 op, u32 vdata, u32 offset, u32 vaddr = 0, bool index = false, bool add_offset = false) {
+    const u32 w0 = (0b111000u << 26) | (op << 18) | (index ? 1u << 13 : 0) | (add_offset ? 1u << 12 : 0) |
+                   (offset & 0xFFF);
+    const u32 w1 = (kZero << 24) | (1u << 16) | (vdata << 8) | vaddr;
+    return {w0, w1};
+}
+constexpr u32 kUnknown = 0xC8000000u;    // an interpolation instruction: never in compute programs
+constexpr u32 kCmpxEqU32 = 0xD2;         // v_cmpx_eq_u32: the compare result goes to EXEC too
+const u32 kEnd = Sopp(Gcn::Sopp::kSEndpgm);
+const u32 kAllOn = Sop1(Gcn::Sop1::kSMovB64, kExecReg, kMinusOne); // the lane on again
 
 // Puts `code` at the start of the block and returns its address.
-u64 Place(const std::vector<u32>& code) {
+u64 Place(const Code& code) {
     std::memcpy(g_block, code.data(), code.size() * 4);
     return reinterpret_cast<u64>(g_block);
 }
@@ -64,19 +97,67 @@ Gcn::ComputeMemory MemoryOfBlock() {
     return memory;
 }
 
+// A buffer descriptor in s[4:7]: base address, stride, count (elements with a stride, else
+// bytes); formats and component selects stay zero.
+void Describe(Gcn::ComputeRun& run, u64 base, u32 stride, u32 count) {
+    run.user_data[4] = static_cast<u32>(base);
+    run.user_data[5] = static_cast<u32>((base >> 32) & 0xFFF) | (stride << 16);
+    run.user_data[6] = count;
+    run.user_data[7] = 0;
+}
+
+// Runs threads 0..count-1 of group 0, one after another (thread n is writer n); the first status
+// that is not Ok, else Ok.
+Gcn::RunStatus RunThreads(const Gcn::ComputeRun& run, Gcn::ComputeMemory& memory, u32 count) {
+    const u32 group[3] = {0, 0, 0};
+    for (u32 n = 0; n < count; ++n) {
+        const u32 thread[3] = {n, 0, 0};
+        const Gcn::RunReport report = Gcn::RunComputeThread(run, group, thread, n, memory);
+        if (report.status != Gcn::RunStatus::Ok) {
+            return report.status;
+        }
+    }
+    return Gcn::RunStatus::Ok;
+}
+
+// The run's write at `address`, or null.
+const Gcn::ComputeMemory::Word* Written(const Gcn::ComputeMemory& memory, u64 address) {
+    const auto found = memory.written.find(address);
+    return found == memory.written.end() ? nullptr : &found->second;
+}
+
+bool WordIs(const Gcn::ComputeMemory& memory, u64 address, u32 value, Gcn::Rounding rounding) {
+    const Gcn::ComputeMemory::Word* word = Written(memory, address);
+    return word != nullptr && word->value == value && word->rounding == rounding;
+}
+
 } // namespace
 
 int main() {
-    g_block = static_cast<u8*>(VirtualAlloc(nullptr, kBlockBytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    // Low in the address space: a buffer descriptor holds 44 bits of address.
+    g_block = static_cast<u8*>(VirtualAlloc(reinterpret_cast<void*>(0x200000000ull), kBlockBytes,
+                                            MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (g_block == nullptr) {
+        g_block = static_cast<u8*>(VirtualAlloc(nullptr, kBlockBytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    }
+    if (g_block == nullptr || (reinterpret_cast<u64>(g_block) >> 44) != 0) {
+        std::printf("FAIL: no test memory below 2^44\n");
+        return 1;
+    }
+    const u64 block = reinterpret_cast<u64>(g_block);
     const u32 group[3] = {7, 8, 9}, thread[3] = {3, 4, 5};
     const u32 none[3] = {0, 0, 0};
+    using Gcn::Rounding;
+    using Gcn::RunStatus;
+    namespace Mubufs = Gcn::Mubuf;
 
+    // ---- Step 2: entry, end, barrier, reads ----
     { // s_endpgm alone ends a compute thread well.
         Gcn::ComputeRun run;
-        run.program = Place({Sopp(Gcn::Sopp::kSEndpgm)});
+        run.program = Place({kEnd});
         Gcn::ComputeMemory memory = MemoryOfBlock();
         const Gcn::RunReport report = Gcn::RunComputeThread(run, none, none, 0, memory);
-        Expect(report.status == Gcn::RunStatus::Ok && report.steps == 1, "s_endpgm ends the thread");
+        Expect(report.status == RunStatus::Ok && report.steps == 1, "s_endpgm ends the thread");
     }
     { // The registers a thread starts with: user data in s0.., the group's number along the axes
       // asked for (x and z here) from the first system register on.
@@ -85,64 +166,246 @@ int main() {
         run.group_number_axes = 0b101;
         run.first_system_register = 2;
         // Each check jumps to the unknown instruction at the end when it fails.
-        std::vector<u32> code = {
+        const Code code = {
             SopcInline(Gcn::Sopc::kSCmpEqU32, 2, 7), Sopp(Gcn::Sopp::kSCbranchScc0, 7), // s2 == group x
             SopcInline(Gcn::Sopc::kSCmpEqU32, 3, 9), Sopp(Gcn::Sopp::kSCbranchScc0, 5), // s3 == group z
             SopcLiteral(Gcn::Sopc::kSCmpEqU32, 0), 0x12345678u,                         // s0 == user data
             Sopp(Gcn::Sopp::kSCbranchScc0, 2),
-            Sopp(Gcn::Sopp::kSEndpgm), Sopp(Gcn::Sopp::kSEndpgm), kUnknown};
+            kEnd, kEnd, kUnknown};
         run.program = Place(code);
         Gcn::ComputeMemory memory = MemoryOfBlock();
         const Gcn::RunReport report = Gcn::RunComputeThread(run, group, thread, 0, memory);
-        Expect(report.status == Gcn::RunStatus::Ok, "user data and the group's numbers are where the program looks");
+        Expect(report.status == RunStatus::Ok, "user data and the group's numbers are where the program looks");
     }
     { // A barrier: a lone thread cannot keep it, so the run says the instruction is not covered.
         Gcn::ComputeRun run;
-        run.program = Place({Sopp(Gcn::Sopp::kSBarrier), Sopp(Gcn::Sopp::kSEndpgm)});
+        run.program = Place({Sopp(Gcn::Sopp::kSBarrier), kEnd});
         Gcn::ComputeMemory memory = MemoryOfBlock();
         const Gcn::RunReport report = Gcn::RunComputeThread(run, none, none, 0, memory);
-        Expect(report.status == Gcn::RunStatus::UnknownInstruction, "s_barrier is not run by one thread");
+        Expect(report.status == RunStatus::UnknownInstruction, "s_barrier is not run by one thread");
     }
     { // A scalar load reads the run's own copy of the page, and the copy records the read.
-        const u64 data = reinterpret_cast<u64>(g_block) + 0x2000;
+        const u64 data = block + 0x2000;
         std::memcpy(reinterpret_cast<void*>(data + 8), "\x44\x33\x22\x11", 4);
         Gcn::ComputeRun run;
         run.user_data[0] = static_cast<u32>(data);
         run.user_data[1] = static_cast<u32>(data >> 32);
-        std::vector<u32> code = {SLoadDword(4, 0, 2), SopcLiteral(Gcn::Sopc::kSCmpEqU32, 4), 0x11223344u,
-                                 Sopp(Gcn::Sopp::kSCbranchScc0, 1), Sopp(Gcn::Sopp::kSEndpgm), kUnknown};
+        const Code code = {SLoadDword(4, 0, 2), SopcLiteral(Gcn::Sopc::kSCmpEqU32, 4), 0x11223344u,
+                           Sopp(Gcn::Sopp::kSCbranchScc0, 1), kEnd, kUnknown};
         run.program = Place(code);
         Gcn::ComputeMemory memory = MemoryOfBlock();
         const Gcn::RunReport report = Gcn::RunComputeThread(run, none, none, 5, memory);
-        Expect(report.status == Gcn::RunStatus::Ok, "a scalar load reads the game's word");
+        Expect(report.status == RunStatus::Ok, "a scalar load reads the game's word");
         const auto page = memory.pages.find(data & ~0xFFFull);
         const u32 index = static_cast<u32>((data + 8) & 0xFFF) / 4;
         Expect(page != memory.pages.end() && ((page->second->read[index / 64] >> (index % 64)) & 1) != 0 &&
-                   page->second->first_reader[index] == 6,
+                   page->second->reader[index] == 6,
                "the read is recorded with its thread");
         // The game changing its page afterwards does not change what the run sees.
         std::memcpy(reinterpret_cast<void*>(data + 8), "\0\0\0\0", 4);
         const Gcn::RunReport again = Gcn::RunComputeThread(run, none, none, 5, memory);
-        Expect(again.status == Gcn::RunStatus::Ok, "the run keeps its own copy of the page");
+        Expect(again.status == RunStatus::Ok, "the run keeps its own copy of the page");
+        // Another thread reading the word: more than one reader.
+        Expect(Gcn::RunComputeThread(run, none, none, 9, memory).status == RunStatus::Ok &&
+                   page->second->reader[index] == Gcn::ComputeMemory::kManyReaders,
+               "a second thread reading the word is recorded");
     }
     { // Reads outside the card's range fail; past the page budget too.
-        const u64 data = reinterpret_cast<u64>(g_block) + 0x3000;
+        const u64 data = block + 0x3000;
         Gcn::ComputeRun run;
         run.user_data[0] = static_cast<u32>(data);
         run.user_data[1] = static_cast<u32>(data >> 32);
-        run.program = Place({SLoadDword(4, 0, 0), Sopp(Gcn::Sopp::kSEndpgm)});
+        run.program = Place({SLoadDword(4, 0, 0), kEnd});
         Gcn::ComputeMemory narrow = MemoryOfBlock();
         narrow.high = data; // the page lies outside
-        Expect(Gcn::RunComputeThread(run, none, none, 0, narrow).status == Gcn::RunStatus::BadMemory,
+        Expect(Gcn::RunComputeThread(run, none, none, 0, narrow).status == RunStatus::BadMemory,
                "a read outside the card's range fails");
         Gcn::ComputeMemory small = MemoryOfBlock();
         small.most_pages = 1; // the code itself is read directly, not through the run's pages
         run.user_data[2] = static_cast<u32>(data + 4096); // the next page, through s[2:3]
         run.user_data[3] = static_cast<u32>((data + 4096) >> 32);
-        std::vector<u32> two = {SLoadDword(4, 0, 0), SLoadDword(5, 2, 0), Sopp(Gcn::Sopp::kSEndpgm)};
-        run.program = Place(two);
-        Expect(Gcn::RunComputeThread(run, none, none, 0, small).status == Gcn::RunStatus::TooLarge,
+        run.program = Place({SLoadDword(4, 0, 0), SLoadDword(5, 2, 0), kEnd});
+        Expect(Gcn::RunComputeThread(run, none, none, 0, small).status == RunStatus::TooLarge,
                "a second page past the budget is too large");
+    }
+
+    // ---- Step 3: buffer stores ----
+    const u64 data = block + 0x4000; // the buffer the stores below write
+    { // A raw store (no stride): its words go to the overlay, the game's memory stays as it was.
+        std::memset(reinterpret_cast<void*>(data), 0, 64);
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 64);
+        const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 1, kLiteral), 0x11111111u,
+                                 Vop1(Gcn::Vop1::kVMovB32, 2, kLiteral), 0x22222222u},
+                                Mubuf(Mubufs::kBufferStoreDwordx2, 1, 8), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 1) == RunStatus::Ok && memory.written.size() == 2 &&
+                   WordIs(memory, data + 8, 0x11111111u, Rounding::Exact) &&
+                   WordIs(memory, data + 12, 0x22222222u, Rounding::Exact),
+               "a raw dwordx2 store writes two words to the overlay");
+        const Gcn::ComputeMemory::Word* word = Written(memory, data + 8);
+        Expect(word != nullptr && word->writer == 0 && word->offset == 16, "the store's thread and place are kept");
+        u32 game = 1;
+        std::memcpy(&game, reinterpret_cast<const void*>(data + 8), 4);
+        Expect(game == 0, "the game's memory is not written");
+    }
+    { // Outside the buffer's size (raw: bytes), nothing is written.
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 64);
+        run.program = Place(Join({Mubuf(Mubufs::kBufferStoreDword, 0, 64), {kEnd}}));
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 1) == RunStatus::Ok && memory.written.empty(),
+               "a raw store past the buffer's size writes nothing");
+    }
+    { // With a stride the index is checked against the element count: threads 0 and 1 write
+      // their element, threads 2 and 3 are past the end.
+        Gcn::ComputeRun run;
+        Describe(run, data, 16, 2);
+        run.program = Place(Join({Mubuf(Mubufs::kBufferStoreDword, 0, 4, 0, true), {kEnd}}));
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 4) == RunStatus::Ok && memory.written.size() == 2 &&
+                   WordIs(memory, data + 4, 0, Rounding::Exact) && WordIs(memory, data + 20, 1, Rounding::Exact),
+               "a strided store writes the elements inside the count only");
+    }
+    { // A lane switched off by a false v_cmpx writes nothing.
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 64);
+        const Code code = Join({{Vop2(Gcn::Vop2::kVLshlrevB32, 2, Int(2), 0), // v2 = thread * 4
+                                 Vop1(Gcn::Vop1::kVMovB32, 1, Int(7)), Vopc(kCmpxEqU32, kZero, 0)},
+                                Mubuf(Mubufs::kBufferStoreDword, 1, 0, 2, false, true), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 2) == RunStatus::Ok && memory.written.size() == 1 &&
+                   WordIs(memory, data, 7, Rounding::Exact),
+               "a store with its lane off after v_cmpx writes nothing");
+    }
+    { // A dwordx3 across the end of a page: two words in one page, one in the next.
+        const u64 edge = block + 0x5000 - 8;
+        Gcn::ComputeRun run;
+        Describe(run, edge, 0, 64);
+        const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 1, Int(1)), Vop1(Gcn::Vop1::kVMovB32, 2, Int(2)),
+                                 Vop1(Gcn::Vop1::kVMovB32, 3, Int(3))},
+                                Mubuf(Mubufs::kBufferStoreDwordx3, 1, 0), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 1) == RunStatus::Ok && memory.written.size() == 3 &&
+                   WordIs(memory, edge, 1, Rounding::Exact) && WordIs(memory, edge + 4, 2, Rounding::Exact) &&
+                   WordIs(memory, edge + 8, 3, Rounding::Exact),
+               "a dwordx3 store across two pages writes its three words");
+    }
+    { // Stores outside the card's range fail; past the overlay's budget too.
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 64);
+        run.program = Place(Join({Mubuf(Mubufs::kBufferStoreDwordx3, 0, 0), {kEnd}}));
+        Gcn::ComputeMemory narrow = MemoryOfBlock();
+        narrow.high = data + 8; // the third word lies outside
+        Expect(RunThreads(run, narrow, 1) == RunStatus::BadMemory, "a store outside the card's range fails");
+        Gcn::ComputeMemory small = MemoryOfBlock();
+        small.most_written = 2;
+        Expect(RunThreads(run, small, 1) == RunStatus::TooLarge, "a third word past the overlay's budget is too large");
+    }
+
+    // ---- Step 3: rounding ----
+    { // What each value owes to float rounding: a float sum is Float; integer math on exact values
+      // stays Exact; an integer made from a float is Rounded; a move keeps what it moves; a load is
+      // Exact unless its address is not; a store's address counts too.
+        std::memset(reinterpret_cast<void*>(data), 0, 64);
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 64);
+        const Code code = Join({{Vop2(Gcn::Vop2::kVAddF32, 1, kOneFloat, 0),   // v1 = 1.0 + v0: Float
+                                 Vop2(Gcn::Vop2::kVAddI32, 2, Int(1), 0),      // v2 = 1 + v0: Exact
+                                 Vop1(Gcn::Vop1::kVCvtU32F32, 3, V(1)),        // v3 = u32(v1) = 1: Rounded
+                                 Vop1(Gcn::Vop1::kVMovB32, 4, V(1))},          // v4 = v1: Float
+                                Mubuf(Mubufs::kBufferLoadDword, 5, 32),        // v5 = a word read: Exact
+                                Mubuf(Mubufs::kBufferLoadDword, 6, 32, 3, false, true), // at a Rounded place
+                                Mubuf(Mubufs::kBufferStoreDword, 1, 0), Mubuf(Mubufs::kBufferStoreDword, 2, 4),
+                                Mubuf(Mubufs::kBufferStoreDword, 3, 8), Mubuf(Mubufs::kBufferStoreDword, 4, 12),
+                                Mubuf(Mubufs::kBufferStoreDword, 5, 16), Mubuf(Mubufs::kBufferStoreDword, 6, 20),
+                                Mubuf(Mubufs::kBufferStoreDword, 2, 24, 3, false, true), // Exact value, Rounded place
+                                {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        const u32 one = 0x3F800000u;
+        Expect(RunThreads(run, memory, 1) == RunStatus::Ok, "the rounding program runs");
+        Expect(WordIs(memory, data + 0, one, Rounding::Float), "a float result is Float");
+        Expect(WordIs(memory, data + 4, 1, Rounding::Exact), "integer math on exact values is Exact");
+        Expect(WordIs(memory, data + 8, 1, Rounding::Rounded), "an integer made from a float result is Rounded");
+        Expect(WordIs(memory, data + 12, one, Rounding::Float), "a move keeps the rounding of what it moves");
+        Expect(WordIs(memory, data + 16, 0, Rounding::Exact), "a loaded word is Exact");
+        Expect(WordIs(memory, data + 20, 0, Rounding::Rounded), "a word loaded from a Rounded place is Rounded");
+        Expect(WordIs(memory, data + 24, 1, Rounding::Rounded), "a store to a Rounded place is Rounded");
+    }
+    { // A store under a lane mask decided by a float compare: whether it happens may depend on
+      // rounding, so even an exact value is Rounded.
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 64);
+        const Code code = Join({{Vop2(Gcn::Vop2::kVAddF32, 1, kOneFloat, 0),     // v1 = 1.0: Float
+                                 Vopc(0x12, kOneFloat, 1)},                       // v_cmpx_eq_f32 1.0, v1
+                                Mubuf(Mubufs::kBufferStoreDword, 0, 0), {kAllOn},
+                                Mubuf(Mubufs::kBufferStoreDword, 0, 4), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 1) == RunStatus::Ok && WordIs(memory, data, 0, Rounding::Rounded),
+               "a store under a mask from a float compare is Rounded");
+        Expect(WordIs(memory, data + 4, 0, Rounding::Exact), "with the lane set on again by a constant, Exact");
+    }
+
+    // ---- Step 3: threads that talk through memory ----
+    { // Thread 0 writes a word, then both threads read it: thread 1 reads what thread 0 wrote.
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 64);
+        const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 1, Int(7)), Vopc(kCmpxEqU32, kZero, 0)},
+                                Mubuf(Mubufs::kBufferStoreDword, 1, 0), {kAllOn},
+                                Mubuf(Mubufs::kBufferLoadDword, 2, 0), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 2) == RunStatus::Ok && memory.cross_thread == 1 &&
+                   memory.cross_address == data,
+               "a thread reading another thread's write is counted");
+    }
+    { // Thread 0 reads a word, thread 1 writes it.
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 64);
+        const Code code = Join({{Vopc(kCmpxEqU32, kZero, 0)}, Mubuf(Mubufs::kBufferLoadDword, 2, 0),
+                                {kAllOn, Vopc(kCmpxEqU32, Int(1), 0)}, Mubuf(Mubufs::kBufferStoreDword, 0, 0),
+                                {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 2) == RunStatus::Ok && memory.cross_thread == 1,
+               "a thread writing what another read is counted");
+    }
+    { // Two threads writing the same word: counted when the values differ.
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 64);
+        run.program = Place(Join({Mubuf(Mubufs::kBufferStoreDword, 0, 0), {kEnd}})); // the thread's number
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 2) == RunStatus::Ok && memory.cross_thread == 1,
+               "two threads writing different values to a word are counted");
+        run.program = Place(Join({{Vop1(Gcn::Vop1::kVMovB32, 1, Int(7))}, Mubuf(Mubufs::kBufferStoreDword, 1, 0),
+                                  {kEnd}}));
+        Gcn::ComputeMemory same = MemoryOfBlock();
+        Expect(RunThreads(run, same, 2) == RunStatus::Ok && same.cross_thread == 0,
+               "two threads writing the same value are not");
+        run.program = Place(Join({{Vop1(Gcn::Vop1::kVMovB32, 1, Int(7))}, Mubuf(Mubufs::kBufferLoadDword, 2, 0),
+                                  Mubuf(Mubufs::kBufferStoreDword, 1, 0), Mubuf(Mubufs::kBufferLoadDword, 3, 0),
+                                  {kEnd}}));
+        Gcn::ComputeMemory alone = MemoryOfBlock();
+        Expect(RunThreads(run, alone, 1) == RunStatus::Ok && alone.cross_thread == 0,
+               "a thread reading and writing its own words is not");
+    }
+    { // A lane that is off reads nothing: thread 1 skips the load, so its later write is not a
+      // conflict with a read of its own.
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 64);
+        const Code code = Join({{Vopc(kCmpxEqU32, kZero, 0)}, Mubuf(Mubufs::kBufferLoadDword, 2, 0x20),
+                                {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        const auto page = [&] { return memory.pages.find((data + 0x20) & ~0xFFFull); };
+        Expect(RunThreads(run, memory, 2) == RunStatus::Ok && page() != memory.pages.end() &&
+                   page()->second->reader[((data + 0x20) & 0xFFF) / 4] == 1,
+               "a lane that is off does not read");
     }
     std::printf("%d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;
