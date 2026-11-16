@@ -34,6 +34,7 @@ namespace {
 
 constexpr u32 kStepLimit = 20000;
 constexpr u32 kVcc = 106;
+constexpr u32 kM0 = 124;
 constexpr u32 kExec = 126;
 constexpr u32 kExportPosition0 = 12;
 constexpr u32 kExportParameter0 = 32; // up to 63
@@ -1432,6 +1433,31 @@ bool RunBufferAtomic(Machine& m, u32 w0, u32 w1, u32 offset) {
     return true;
 }
 
+// The global store's append and consume (ds_append, ds_consume with the gds bit), as the
+// translator does (gcn_spirv.cpp, EmitShared): the counter at byte (M0 >> 16) + offset counts the
+// active lanes (one) in or out, and the lane gets back what it held before: a place handed out by
+// the threads' order, so Ordered. The counters are the run's own copy (ComputeMemory::global_store).
+bool RunGlobalCounter(Machine& m, u32 w0, u32 w1) {
+    const u32 op = (w0 >> 18) & 0xFF;
+    if (m.memory == nullptr || m.memory->global_store.empty() || (op != Ds::kDsAppend && op != Ds::kDsConsume)) {
+        return false;
+    }
+    std::vector<u32>& store = m.memory->global_store;
+    const u32 index = std::min<u32>(((m.s[kM0] >> 16) + (w0 & 0xFFFF)) >> 2, static_cast<u32>(store.size() - 1));
+    u32 before = 0;
+    if (m.Active()) {
+        before = store[index];
+        store[index] = op == Ds::kDsAppend ? before + 1 : before - 1;
+        m.memory->global_used.insert(index);
+        if (std::max(m.s_rounding[kExec], m.control) != Rounding::Exact) {
+            m.memory->global_by_rounding.insert(index); // whether this thread counts may differ on the card
+        }
+    }
+    m.result = Rounding::Ordered;
+    m.SetV(w1 >> 24, before);
+    return true;
+}
+
 // v_readlane_b32 and v_writelane_b32 (VOP2), as the translator models them (gcn_spirv.cpp,
 // EmitLane): programs park scalar registers in the lanes of a vector register; with one lane
 // modelled, each (register, lane) pair is a variable of its own, 0 until written. Only lanes given
@@ -1553,6 +1579,9 @@ RunReport Run(Machine& m) {
                     m.SetV(vdata + n++, 0);
                 }
             }
+        } else if (m.compute && top6 == 0b110110 && ((w >> 17) & 1) != 0) { // the global store
+            const u32 w1 = *m.pc++;
+            known = RunGlobalCounter(m, w, w1);
         } else if (top6 == 0b110010 || top6 == 0b110110) {
             known = false; // interpolation and local data share: not in vertex programs
         } else if ((w >> 25) == 0b0111111) {

@@ -4879,6 +4879,8 @@ bool ProbeCompute(State& s, u64 address, const ComputeProgram& program, const Gc
     Gcn::ComputeMemory memory;
     memory.low = s.memory_base;
     memory.high = s.memory_base + s.memory_size;
+    const u32* store = reinterpret_cast<const u32*>(s.global_store);
+    memory.global_store.assign(store, store + Gcn::kGlobalStoreWords); // as it is now: the probe only reads
     const u32 group[3] = {0, 0, 0};
     const u32 total = setup.threads[0] * setup.threads[1] * setup.threads[2];
     Gcn::RunReport stop; // of the first thread that did not end well
@@ -4999,6 +5001,9 @@ bool PrepareComputeCheck(State& s, u64 address, const ComputeProgram& program, c
     Gcn::ComputeMemory& memory = check->memory;
     memory.low = s.memory_base;
     memory.high = s.memory_base + s.memory_size;
+    // The global store's counters (ds_append): after the wait, what the dispatch will start from.
+    const u32* store = reinterpret_cast<const u32*>(s.global_store);
+    memory.global_store.assign(store, store + Gcn::kGlobalStoreWords);
     check->indirect = indirect_args != 0;
     if (!check->indirect) {
         std::memcpy(check->groups, direct_groups, sizeof(check->groups));
@@ -5174,8 +5179,10 @@ void RecordCheckInputs(State& s, const ComputeCheck& check) {
 // After the dispatch: what the card wrote at the words the interpreter wrote ("after", behind
 // "before"), and all the copies on their way to the processor once the batch is done.
 void RecordCheckOutputs(State& s, const ComputeCheck& check) {
-    CheckBarrier(s, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                 VK_ACCESS_TRANSFER_READ_BIT);
+    // Also the global store, which the processor reads in place after the wait.
+    CheckBarrier(s, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                 VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                 VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_HOST_READ_BIT);
     std::vector<VkBufferCopy> regions;
     u64 at = check.input_bytes + check.output_bytes;
     for (const auto& [from, to] : check.outputs) {
@@ -5472,6 +5479,29 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
             }
         }
     }
+    // The global store's counters the run counted in or out (ds_append, ds_consume): their final
+    // values, when every group ran. A counter some threads counted under a mask or a branch that
+    // is not exact may differ by rounding.
+    u32 counters = 0, counter_differences = 0, counter_rounding = 0;
+    for (const u32 index : check.memory.global_used) {
+        if (!all_groups) {
+            ++left_out;
+            continue;
+        }
+        ++counters;
+        u32 card = 0;
+        std::memcpy(&card, s.global_store + 4ull * index, 4);
+        if (card != check.memory.global_store[index]) {
+            const bool by_rounding = check.memory.global_by_rounding.count(index) != 0;
+            counter_rounding += by_rounding ? 1 : 0;
+            if (counter_differences++ < 4) {
+                LOG_WARN(kLog, "compute check: program %#llx (%08X): the global store's word %u counts %u on the card "
+                               "and %u in the interpreter%s",
+                         address, program.info.hash, index, card, check.memory.global_store[index],
+                         by_rounding ? " (counted under a condition that depends on rounding)" : "");
+            }
+        }
+    }
     const double ms = MillisecondsSince(start);
     totals.ms += ms;
     ++totals.checked;
@@ -5482,13 +5512,13 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
     totals.outside_copy_back += check.outside_copy_back != 0 ? 1 : 0;
     s.check_tries[check.tries_key] = kCheckDone;
     const double check_ms = check.wait_ms + check.interpreter_ms + ms;
-    if (output_differences.empty()) {
+    if (output_differences.empty() && counter_differences == 0) {
         ++totals.agreed;
-        char kinds[160] = "";
-        if (ordered_words != 0 || atomic_words != 0 || left_out != 0) {
+        char kinds[200] = "";
+        if (ordered_words != 0 || atomic_words != 0 || left_out != 0 || counters != 0) {
             std::snprintf(kinds, sizeof(kinds), "; %u placed by the threads' order, compared as sets; %u changed by "
-                                                "atomics; %u left out",
-                          ordered_words, atomic_words, left_out);
+                                                "atomics; %u counters of the global store; %u left out",
+                          ordered_words, atomic_words, counters, left_out);
         }
         LOG_INFO(kLog, "compute check: program %#llx (%08X) agrees with the interpreter: %zu of %llu groups, %llu "
                        "threads, %zu words written (%u depend on rounding, largest difference %.2g%s), %zu words read, "
@@ -5498,7 +5528,13 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
                  check.memory.written.size(), depend_on_rounding, worst, kinds, read, check_ms);
     } else {
         ++totals.differed;
-        totals.differed_rounding += rounding_differences == output_differences.size() ? 1 : 0;
+        totals.differed_rounding +=
+            rounding_differences == output_differences.size() && counter_rounding == counter_differences ? 1 : 0;
+        if (output_differences.empty()) {
+            LOG_WARN(kLog, "compute check: program %#llx (%08X) differs from the interpreter in %u of %u counters of "
+                           "the global store (%u counted under a condition that depends on rounding)",
+                     address, program.info.hash, counter_differences, counters, counter_rounding);
+        }
         for (size_t i = 0; i < output_differences.size() && i < 9; ++i) {
             const CheckWord& w = output_differences[i];
             const BufferPlace place = PlaceOf(check, w.address);
@@ -5522,10 +5558,12 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
                 LOG_WARN(kLog, "compute check:   also at %s", where);
             }
         }
-        DumpComputeCheck(s, address, program, check, {}, output_differences);
-        LOG_WARN(kLog, "compute check: details in local\\captures\\compute-check\\cs_%llx_%08X.txt (the code: "
-                       "cs_%llx.bin)",
-                 address, program.info.hash, address);
+        if (!output_differences.empty()) {
+            DumpComputeCheck(s, address, program, check, {}, output_differences);
+            LOG_WARN(kLog, "compute check: details in local\\captures\\compute-check\\cs_%llx_%08X.txt (the code: "
+                           "cs_%llx.bin)",
+                     address, program.info.hash, address);
+        }
     }
     if (lost != 0) {
         LOG_WARN(kLog, "compute check: program %#llx (%08X): %u words the card wrote are not in the game's pages after "

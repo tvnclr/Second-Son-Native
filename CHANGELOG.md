@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Comparação de computação: `ds_append` e os contadores da memória global
+- O interpretador agora roda `ds_append` e `ds_consume` na memória global da placa (onde o jogo guarda os contadores dos buffers em que os programas acrescentam coisas), como o tradutor: o contador no endereço que o M0 indica conta a thread e devolve o valor anterior, que depende da ordem das threads.
+- A conferência copia a memória global para o interpretador depois da primeira espera, e depois da segunda compara o valor final de cada contador usado, quando todos os grupos rodaram. Um contador que algumas threads contaram sob uma condição que depende de arredondamento fica na classe "arredondamento".
+- Save 06, 70 s: **181 programas comparados**, 134 batem; os 47 que diferem diferem só em valores que dependem de arredondamento (partículas com números aleatórios em float). Só 6 programas ainda param numa instrução que falta: `ds_write_b32` (5, memória do grupo) e `buffer_store_format_x` (1). Os 720 programas de vértice batem, e a camada de validação não deu nenhuma mensagem. Teste de unidade: 55 de 55.
+
 ### 16/11/2026 — Interpretador: `v_cmp_class_f32`, `v_mad_u64_u32`, `v_readlane` e `v_writelane`
 - Mais quatro instruções no interpretador, do mesmo jeito que o tradutor:
   - `v_cmp_class_f32`: testa o tipo de um float (infinito, zero, número muito pequeno, normal, "não é número") contra uma máscara;

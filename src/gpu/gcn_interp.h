@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <vector>
 
 #include "base/types.h"
 
@@ -94,6 +95,11 @@ struct ComputeMemory {
     // fell outside its buffer: the buffer is full, and which threads' stores land in it is then
     // the order's choice (a limited number of places handed out by an atomic counter).
     std::set<u32> cut_by_order;
+    // The run's own copy of the GPU's global store (the counters of ds_append and ds_consume),
+    // empty when the caller gives none; and the words the run counted in or out.
+    std::vector<u32> global_store;
+    std::set<u32> global_used;
+    std::set<u32> global_by_rounding; // counted under a lane mask or branch that is not exact
 };
 
 // One compute program and the registers its threads start from.

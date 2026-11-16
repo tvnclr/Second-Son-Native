@@ -651,6 +651,24 @@ int main() {
         Expect(Gcn::RunComputeThread(run, none, none, 0, memory).status == RunStatus::Ok,
                "v_readlane_b32 gets back what v_writelane_b32 parked");
     }
+    { // ds_append on the global store: the counter at byte (M0 >> 16) = 8 (word 2) starts at 5;
+      // four threads get 5..8 back (Ordered) and leave 9.
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024);
+        const u32 append = (0b110110u << 26) | (Gcn::Ds::kDsAppend << 18) | (1u << 17); // gds
+        const Code code = Join({{Sop1(Gcn::Sop1::kSMovB32, 124, kLiteral), 0x00080000u, // M0
+                                 append, 1u << 24,                                     // v1 = old counter
+                                 Vop2(Gcn::Vop2::kVLshlrevB32, 2, Int(2), 0)},         // v2 = thread * 4
+                                Mubuf(Mubufs::kBufferStoreDword, 1, 0, 2, false, true), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        memory.global_store.assign(16, 0);
+        memory.global_store[2] = 5;
+        const bool ran = RunThreads(run, memory, 4) == RunStatus::Ok;
+        Expect(ran && memory.global_store[2] == 9 && memory.global_used.count(2) == 1 &&
+                   WordIs(memory, data, 5, Rounding::Ordered) && WordIs(memory, data + 12, 8, Rounding::Ordered),
+               "ds_append counts the threads in the global store and hands back the old count");
+    }
     std::printf("%d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;
 }
