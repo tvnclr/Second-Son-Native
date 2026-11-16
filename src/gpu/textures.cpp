@@ -1000,6 +1000,13 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
     LARGE_INTEGER ticks, from, to;
     QueryPerformanceFrequency(&ticks);
     QueryPerformanceCounter(&from);
+    // What the bytes look like, taken before they are read: if the card's writes reach these
+    // pages in between (nothing waits for them before a texture never seen), the marks are the
+    // older ones, and the next frame's comparison sends the texture again.
+    u64 marks[kMarkPhases];
+    for (u32 phase = 0; phase < kMarkPhases; ++phase) {
+        marks[phase] = Fingerprint(d.address, total, phase);
+    }
     std::vector<LevelPixels> pixels(levels.size());
     for (size_t n = 0; n < levels.size(); ++n) {
         const u64 layer_bytes = static_cast<u64>(levels[n].columns) * levels[n].rows * layout.element_bytes;
@@ -1071,9 +1078,7 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
     }
     entry->address = d.address;
     entry->bytes = total;
-    for (u32 phase = 0; phase < kMarkPhases; ++phase) {
-        entry->marks[phase] = Fingerprint(d.address, total, phase);
-    }
+    std::copy(std::begin(marks), std::end(marks), std::begin(entry->marks));
     if (again) {
         LOG_DEBUG(kLog, "texture %u: %#llx, %ux%u, sent again: the game changed it", slot, d.address, d.width,
                   d.height);

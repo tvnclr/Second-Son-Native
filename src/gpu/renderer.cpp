@@ -2603,6 +2603,16 @@ u64 RecordHash(const std::vector<u8>& record) {
     return hash;
 }
 
+// All of the record, the address too: the name of the record of a program that reads its own
+// address (Gcn::Translation::uses_address), which is kept once per place it runs at.
+u64 RecordHashAt(const std::vector<u8>& record) {
+    u64 hash = 0xCBF29CE484222325ull ^ 0x5A17;
+    for (const u8 byte : record) {
+        hash = (hash ^ byte) * 0x100000001B3ull;
+    }
+    return hash;
+}
+
 std::wstring CacheFolder() { return Config::Get().root_dir + L"\\local\\cache\\compute"; }
 
 // Keeps a record for the next runs: written under another name first, so that a run stopped
@@ -2651,7 +2661,7 @@ void RunPrepared(State& s, Prepared& p) {
     u64 address = 0;
     Gcn::ComputeSetup setup{};
     VkPipeline pipeline = VK_NULL_HANDLE;
-    if (ParseRecord(record, &address, &setup) && RecordHash(record) == p.hash) {
+    if (ParseRecord(record, &address, &setup) && (RecordHash(record) == p.hash || RecordHashAt(record) == p.hash)) {
         const Gcn::CodeImage image{address, record.data() + kRecordHeader, record.size() - kRecordHeader};
         Gcn::SetCodeImage(&image);
         Gcn::Translation translation = Gcn::TranslateComputeProgram(address, setup);
@@ -3384,6 +3394,13 @@ u32 TargetSlot(State& s, Target& target, const Textures::Shape& shape, u32 aspec
     return view.slot;
 }
 
+// Whether the batch being recorded has to go to the card before Slot() is asked for `texture`:
+// when new pixels replace ones its draws may read (Textures::Cache::Replaces), and, on a card
+// without slot arrays (where a bound texture set may not change), before any texture is added.
+bool TextureNeedsFlush(State& s, const Gcn::TextureWords& texture) {
+    return s.textures.Replaces(texture) || (!s.g->slot_arrays && !s.textures.Known(texture));
+}
+
 // A picture of the game's that a draw reads as a texture.
 struct TextureUse {
     Target* target;
@@ -3546,8 +3563,8 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             slot = TargetSlot(s, *source, f.shape, f.aspect, in_place);
             uses->push_back(TextureUse{f.target, drawn});
         } else {
-            if (setup.texture_kind[i] != Gcn::kTextureNone && s.textures.Replaces(textures[i])) {
-                Flush(s, 2); // new pixels for a texture recorded draws may read: those draws go first
+            if (setup.texture_kind[i] != Gcn::kTextureNone && TextureNeedsFlush(s, textures[i])) {
+                Flush(s, 2); // recorded draws go first (TextureNeedsFlush)
             }
             slot = s.textures.Slot(textures[i]);
         }
@@ -4879,15 +4896,22 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         // The cache of compute programs (Prepared): the record this program and state make, and
         // the pipeline the helpers prepared from it when an earlier run kept it.
         std::vector<u8> record;
-        u64 record_hash = 0;
+        u64 record_hash = 0, record_hash_at = 0; // RecordHash, RecordHashAt
         if (Config::Get().gpu_shader_cache) {
             if (const u32 code_bytes = CodeBytes(address); code_bytes != 0) {
                 record = RecordOf(address, setup, reinterpret_cast<const u8*>(address), code_bytes);
                 record_hash = RecordHash(record);
+                record_hash_at = RecordHashAt(record);
             }
         }
+        // A program that reads its own address has a record of its own for this place; any
+        // other is found by the record that leaves the address out.
+        auto at = s.prepared.find(record_hash_at);
+        if (at == s.prepared.end()) {
+            at = s.prepared.find(record_hash);
+        }
         Prepared* prepared = nullptr;
-        if (const auto at = s.prepared.find(record_hash); !record.empty() && at != s.prepared.end()) {
+        if (!record.empty() && at != s.prepared.end()) {
             LARGE_INTEGER taken_from;
             QueryPerformanceCounter(&taken_from);
             s.prepared_waited += TakePrepared(s, *at->second) ? 1 : 0;
@@ -4906,7 +4930,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             ++(ahead ? s.foreseen_used : prepared->file.empty() ? s.copies_used : s.prepared_used);
             if (ahead && !prepared->kept) {
                 prepared->kept = true; // the next runs prepare it at start
-                s.records_kept += KeepRecord(record_hash, record) ? 1 : 0;
+                s.records_kept += KeepRecord(prepared->uses_address ? record_hash_at : record_hash, record) ? 1 : 0;
             }
             NoteFlow(address, prepared->flow_fallback);
             LOG_INFO(kLog, "compute program %#llx (%08X): %u instructions, %u block(s), %zu words of SPIR-V, "
@@ -4970,9 +4994,11 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             s.compute_translated += variant.ok ? 1 : 0;
             if (variant.ok && !record.empty()) {
                 // Copies of the program elsewhere take this pipeline (unless it reads its own
-                // address), and the next runs prepare it at start.
+                // address: then its record is this place's alone), and the next runs prepare it
+                // at start.
+                const u64 kept_hash = translation.uses_address ? record_hash_at : record_hash;
                 auto made = std::make_unique<Prepared>();
-                made->hash = record_hash;
+                made->hash = kept_hash;
                 made->pipeline = variant.pipeline;
                 made->address = address;
                 made->uses_address = translation.uses_address;
@@ -4984,8 +5010,8 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                 made->flow_fallback = translation.flow_fallback;
                 made->driver_ms = driver_ms;
                 made->state.store(Prepared::kDone, std::memory_order_relaxed);
-                s.prepared.emplace(record_hash, std::move(made));
-                if (KeepRecord(record_hash, record)) {
+                s.prepared.emplace(kept_hash, std::move(made));
+                if (KeepRecord(kept_hash, record)) {
                     ++s.records_kept;
                 }
             }
@@ -5028,8 +5054,8 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         if (f.target != nullptr) {
             slot = TargetSlot(s, *f.target, f.shape, f.aspect);
         } else if (setup.texture_kind[i] != Gcn::kTextureNone) {
-            if (s.textures.Replaces(textures[i])) {
-                Flush(s, 2); // new pixels for a texture recorded work may read: that work goes first
+            if (TextureNeedsFlush(s, textures[i])) {
+                Flush(s, 2); // recorded work goes first (TextureNeedsFlush)
             }
             slot = s.textures.Slot(textures[i]);
         }

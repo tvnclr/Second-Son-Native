@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Revisão independente das mudanças do dia: três correções
+- Quatro revisores (só leitura) examinaram as mudanças desde o relatório de engasgos, cada um numa área: cache e threads auxiliares, registros e varredura antecipada, envio de texturas, tradutor e saves. Cada problema apontado passou por um segundo revisor encarregado de derrubá-lo. Resultado: 3 confirmados, todos de gravidade baixa; 1 descartado.
+- Corrigidos:
+  - **Textura nova numa placa sem "descriptor indexing".** Pular o envio do lote para textura nova só é válido quando o conjunto de texturas pode mudar enquanto está em uso, o que a RTX 4060 permite. Numa placa sem esse recurso, o lote volta a ir antes de qualquer textura nova, como era.
+  - **Textura cujos bytes a placa acabou de escrever.** Sem o envio do lote, a cópia pode ler os bytes antigos, e a "impressão digital" tirada depois pode esconder a diferença para sempre. Agora a impressão é tirada antes da leitura: no pior caso, a textura fica um quadro velha e é reenviada sozinha.
+  - **Programa de computação que lê o próprio endereço, rodando em dois endereços.** O cache guardava um registro só por programa e ele trocava de endereço a cada rodada, o que podia dobrar a espera. Agora esse tipo de programa tem um registro por endereço. Era latente: nenhum dos 841 programas capturados lê o próprio endereço.
+- Conferência no túnel com a validação ligada: os 428 registros antigos continuam valendo e zero mensagens da camada de validação.
+
 ### 16/11/2026 — Rodada longa na cidade; fotos de teste sem travar o jogo
 - Rodada de 10 minutos no save 10 (cidade, andando sozinho) com todas as mudanças do dia: memória de vídeo com pico de 6,08 GB e estável até o fim (igual à de antes), quadros quase sempre entre 16,7 e 18 ms.
 - As travadas reais foram a carga inicial (764 ms) e três de 120 a 190 ms perto dos 100 s, de programas de computação que nunca tinham aparecido (na próxima vez já vêm do cache).
