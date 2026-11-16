@@ -4040,6 +4040,15 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
         setup.shared_words = 8192;
     }
     key = Mix(Mix(Mix(key, setup.group_number_axes), setup.first_system_register), setup.shared_words);
+    // Programs whose 64 threads read what the others stored with no barrier, counting on the
+    // PS4's wave running them in one step (ComputeSetup::lockstep): A16FA93A sorts the particles
+    // of a group, pass after pass between two buffers (shadPS4 PR #5310: flickering particles on
+    // cards whose subgroups are narrower than 64).
+    constexpr u32 kLockstepPrograms[] = {0xA16FA93Au};
+    setup.lockstep = setup.threads[0] * setup.threads[1] * setup.threads[2] == 64 &&
+                     std::find(std::begin(kLockstepPrograms), std::end(kLockstepPrograms), program.info.hash) !=
+                         std::end(kLockstepPrograms);
+    key = Mix(key, setup.lockstep ? 1 : 0);
     struct Found {
         Target* target;
         u32 aspect;

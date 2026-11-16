@@ -106,16 +106,15 @@ O programa é `tools\save-capture\save_capture.cpp`, compilado junto com o porte
 
 ## Próximo passo
 
-O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado). Feitos: traduzir os programas que faltavam; as operações entre threads (o número da thread nas partículas da cidade); a oclusão (o brilho das luzes conforme o que está à vista); as leituras da placa pela CPU (exposição e partículas conferidas; barreira antes do consumidor conhecido). Detalhes no CHANGELOG.
+O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado). Feitos: traduzir os programas que faltavam; as operações entre threads (o número da thread nas partículas da cidade); a oclusão (o brilho das luzes conforme o que está à vista); as leituras da placa pela CPU (exposição e partículas conferidas; barreira antes do consumidor conhecido); a ordenação das partículas sem atropelo (programa A16FA93A). Detalhes no CHANGELOG.
 
-1. Ordenação das partículas (programa A16FA93A): as 64 threads de um grupo se atropelam numa placa NVIDIA (PR #5310 do shadPS4). Corrigir. (Marco 4.)
-2. Rodar os saves 01 a 10 por 10 minutos ou mais, medindo memória de vídeo, lugares de textura e variantes de programa, e comparar com as fotos: túnel (06), água (07), sombras de dia (08), cidade (09 e 10). (Marco 4.)
-3. Reciclar os lugares de textura e a memória de vídeo. (Marco 4.)
-4. Comparação automática também dos programas de pixel e de computação (hoje só os de vértice; 4 de vértice ainda ficam de fora porque o interpretador não conhece uma instrução deles). (Marco 4.)
-5. Shaders antes de jogar (decisão do `docs/PROJETO.md`): acaba com as travadas de primeira vez de cada efeito.
-6. Saves (textos, janela "salvar antes?", backup) e conferir o som. (Marco 5.)
-7. Relatório de tela congelada, pra achar a demora de 34 s que às vezes acontece antes do primeiro quadro. (Marco 5.)
-8. Controle (parado até o dono liberar): touchpad com dois dedos, deslizar e segurar; sensor de movimento; alto-falante do controle; vibração. (Marco 5.)
+1. Rodar os saves 01 a 10 por 10 minutos ou mais, medindo memória de vídeo, lugares de textura e variantes de programa, e comparar com as fotos: túnel (06), água (07), sombras de dia (08), cidade (09 e 10). (Marco 4.)
+2. Reciclar os lugares de textura e a memória de vídeo. (Marco 4.)
+3. Comparação automática também dos programas de pixel e de computação (hoje só os de vértice; 4 de vértice ainda ficam de fora porque o interpretador não conhece uma instrução deles). (Marco 4.)
+4. Shaders antes de jogar (decisão do `docs/PROJETO.md`): acaba com as travadas de primeira vez de cada efeito.
+5. Saves (textos, janela "salvar antes?", backup) e conferir o som. (Marco 5.)
+6. Relatório de tela congelada, pra achar a demora de 34 s que às vezes acontece antes do primeiro quadro. (Marco 5.)
+7. Controle (parado até o dono liberar): touchpad com dois dedos, deslizar e segurar; sensor de movimento; alto-falante do controle; vibração. (Marco 5.)
 
 Depois (marco 6): ordenação das partículas, passar de 60 quadros por segundo, idioma e DLC.
 

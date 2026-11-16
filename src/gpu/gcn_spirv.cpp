@@ -1150,6 +1150,9 @@ private:
     // flow the same for the four, as on the GPU. A vertex has no neighbours: its lane is all.
     Id AnyLane(Id mask) {
         const Id mine = And(mask, Cu(1));
+        if (stage_ == Stage::Compute && compute_ != nullptr && compute_->lockstep) {
+            return GroupAny(NotZero(mine));
+        }
         if (stage_ == Stage::Compute && compute_ != nullptr && compute_->wave_votes) {
             // The threads of a compute group run in subgroups on the card (32 on NVIDIA, a half
             // of the PS4's wave of 64): "some lane" is asked of the subgroup's threads that are
@@ -1173,6 +1176,37 @@ private:
             GLSLstd450FMax, t_float_,
             {column, FloatExt(GLSLstd450FAbs, m.Op(spv::OpDPdxFine, t_float_, {column}))});
         return Cmp(spv::OpFOrdGreaterThan, quad, Cf(0.5f));
+    }
+    // "Some thread of the group has this", for a program run in lockstep (ComputeSetup::lockstep):
+    // every thread ORs its answer into one of three words of the group's memory, all wait, all
+    // read the word. Meanwhile each clears the word two votes ahead: the barrier of the next vote
+    // keeps that clearing apart from both the reads of the vote before and the next use of the
+    // word. The words start cleared (WritePrologue). Called only where every thread of the group
+    // is, which holds because every branch of such a program is decided here.
+    Id GroupAny(Id condition) {
+        const Id word_pointer = m.Pointer(spv::StorageClassWorkgroup, t_uint_);
+        if (group_votes_ == 0) {
+            group_votes_ = m.Global(m.Array(t_uint_, 3), spv::StorageClassWorkgroup);
+            vote_turn_ = m.Local(t_uint_, Cu(0));
+        }
+        const Id turn = m.Load(t_uint_, vote_turn_);
+        const Id word = m.Op(spv::OpAccessChain, word_pointer, {group_votes_, m.Op(spv::OpUMod, t_uint_, {turn, Cu(3)})});
+        m.Op(spv::OpAtomicOr, t_uint_, {word, Cu(2), Cu(0), Bit(condition)}); // scope: workgroup
+        m.Do(spv::OpControlBarrier, {Cu(2), Cu(2), Cu(0x108)}); // acquire-release, workgroup memory
+        const Id any = NotZero(m.Op(spv::OpAtomicLoad, t_uint_, {word, Cu(2), Cu(0)}));
+        const Id ahead = m.Op(spv::OpAccessChain, word_pointer,
+                              {group_votes_, m.Op(spv::OpUMod, t_uint_, {Add(turn, Cu(2)), Cu(3)})});
+        m.Do(spv::OpAtomicStore, {ahead, Cu(2), Cu(0), Cu(0)});
+        m.Store(vote_turn_, Add(turn, Cu(1)));
+        return any;
+    }
+    // After a buffer store of a program run in lockstep: the stores of all the group's threads
+    // are done and seen before any of them reads on (the wave on the PS4 runs them in one step).
+    void LockstepBarrier() {
+        if (stage_ == Stage::Compute && compute_ != nullptr && compute_->lockstep) {
+            // acquire-release; storage buffers and the group's memory
+            m.Do(spv::OpControlBarrier, {Cu(2), Cu(2), Cu(0x148)});
+        }
     }
     // A 64-bit value that is a lane mask (bit 0 = this lane) or, rarely, plain data.
     Id MaskNotZero(Id low, Id high) {
@@ -2808,6 +2842,7 @@ private:
         guarded(BoolAnd(is16, NotZero(high_mask)),
                 [&] { MergeBits(Add(index, Cu(1)), high_bits, high_mask); });
         also_needed_ = range;
+        LockstepBarrier();
         return true;
     }
 
@@ -2851,6 +2886,7 @@ private:
                     }
                 }
             });
+            LockstepBarrier();
             return true;
         }
         if (op == kBufferStoreByte || op == kBufferStoreShort) {
@@ -2858,6 +2894,7 @@ private:
             const Id field = Shl(Cu(op == kBufferStoreByte ? 0xFF : 0xFFFF), shift);
             const Id bits = Shl(V(vdata), shift);
             WhenActive([&] { MergeBits(index, bits, field); });
+            LockstepBarrier();
             return true;
         }
         spv::Op atomic;
@@ -2887,6 +2924,7 @@ private:
         if (((in.w0 >> 14) & 1) != 0) { // the instruction asks for the value that was there
             SetV(vdata, m.Load(t_uint_, before));
         }
+        LockstepBarrier();
         return true;
     }
 
@@ -3594,6 +3632,12 @@ private:
                 }
                 ++reg;
             }
+            if (group_votes_ != 0) { // GroupAny: the three vote words start cleared, before anyone votes
+                const Id word_pointer = m.Pointer(spv::StorageClassWorkgroup, t_uint_);
+                const Id slot = m.Ext(GLSLstd450UMin, t_uint_, {LaneId(), Cu(2)});
+                m.Do(spv::OpAtomicStore, {m.Op(spv::OpAccessChain, word_pointer, {group_votes_, slot}), Cu(2), Cu(0), Cu(0)});
+                m.Do(spv::OpControlBarrier, {Cu(2), Cu(2), Cu(0x108)});
+            }
         }
         m.SelectPrologue(false);
     }
@@ -3678,6 +3722,7 @@ private:
     Id also_needed_ = 0; // a second condition for the writes WhenActive guards (0 = none)
     bool reads_textures_ = false;
     bool stores_formatted_ = false;
+    Id group_votes_ = 0, vote_turn_ = 0; // GroupAny
     Id lane_input_ = 0; // LocalInvocationIndex (LaneId)
     std::string error_;
     std::string flow_note_; // EmitStructured: why it could not lay the flow out (EmitDispatch then)

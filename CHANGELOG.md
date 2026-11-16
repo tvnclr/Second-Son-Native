@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Ordenação das partículas sem atropelo entre as metades do grupo
+- O programa A16FA93A (roda em todos os saves testados, a partir dos ~13 s) ordena as partículas de cada grupo de 64. É um "merge sort": cada passada lê os itens que todas as 64 threads gravaram na passada anterior, alternando entre dois buffers, sem nenhuma barreira. No PS4 as 64 threads de um grupo andam num passo só, e isso funciona. Numa placa NVIDIA o grupo anda em duas metades de 32, e uma metade pode ler antes de a outra gravar: a ordem sai errada e as partículas piscam. É o mesmo programa do PR #5310 do shadPS4 ("partículas piscando em placas que não são AMD").
+- Correção, só para esse programa (reconhecido pelo nome, com grupo de 64):
+  - uma barreira depois de cada escrita em buffer;
+  - para todas as threads chegarem juntas a essas barreiras, cada desvio do programa passa a ser decidido pelo grupo inteiro, como a "onda" de 64 do PS4 decide, e não por metade. Cada thread põe sua resposta numa palavra da memória do grupo, todas esperam e todas leem; são três palavras em rodízio, uma barreira por decisão.
+- Conferência: o módulo passa no `spirv-val` (17 decisões do grupo, 3 barreiras de escrita, 1 de início), a camada de validação não dá nenhuma mensagem, 971 programas de vértice batem com o interpretador, e o jogo segue sem travar. Velocidade no cais: 17,1 ms por quadro com e sem a correção.
+
 ### 16/11/2026 — Conferência: o que a CPU do jogo lê de volta da placa
 - Exposição (função 0x171610 do executável): a cada quadro ela soma a luminância medida pela placa, bloco a bloco da tela (625 blocos, num buffer descrito por um descritor da placa), do quadro anterior e sem esperar, e calcula a exposição. Medido no porte, no cais: o buffer chega com 225 valores diferentes de zero, que mudam de um quadro para o outro. A escrita dos programas de computação volta certa para a memória do jogo.
 - Blocos de controle das partículas (0x3f3ed0) e "encaixe" de malhas das colisões (0x3fed00): leem a área de partículas, escrita pelos programas de computação, pelo mesmo caminho.

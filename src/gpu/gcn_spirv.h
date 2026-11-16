@@ -225,6 +225,11 @@ struct ComputeSetup {
     // subgroup together (a vote), as the GPU decides them for its whole wave; off: every thread
     // decides alone. Threads that decide alone drift apart in loops whose body some skip.
     bool wave_votes = true;
+    // The group is one PS4 wave (64 threads) whose threads read what the others stored, counting
+    // on the wave running them in lockstep: a barrier follows every buffer store, and every
+    // branch is decided by the whole group (GroupAny), as the wave decides it, so that all threads
+    // reach those barriers together. The card's subgroups are only 32 threads on NVIDIA.
+    bool lockstep = false;
 };
 // A compute program: it reads and writes the game's memory and textures. One invocation is one
 // thread of a group; its memory writes are word-sized and aligned.
