@@ -334,6 +334,119 @@ s64 FileTimeToUnix(u64 filetime) {
     return filetime < kUnixEpoch ? 0 : static_cast<s64>((filetime - kUnixEpoch) / 10'000'000);
 }
 
+// A save's sce_sys\param.sfo, in the PS4's PSF format, as the system and the legacy build keep it:
+// the texts the save list shows (MAINTITLE, SUBTITLE, DETAIL) and the game's number
+// (SAVEDATA_LIST_PARAM). A 20-byte header ("\0PSF", version 1.1, where the key table and the data
+// table start, the number of values), then per value 16 bytes (key offset u16, format u16:
+// 0x0204 text, 0x0404 32-bit number, 0x0004 bytes; length used, length kept, data offset), the
+// keys (each ending with a zero), the data (each value takes the length kept).
+struct PsfValue {
+    u16 format = 0;
+    u32 kept = 0;
+    std::string bytes;
+};
+using Psf = std::vector<std::pair<std::string, PsfValue>>;
+constexpr u16 kPsfText = 0x0204, kPsfNumber = 0x0404;
+
+std::wstring ParamPath(const std::wstring& save_dir) { return save_dir + L"\\sce_sys\\param.sfo"; }
+
+Psf ReadPsf(const std::wstring& path) {
+    Psf psf;
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return psf;
+    }
+    std::string data(64 * 1024, '\0');
+    DWORD got = 0;
+    ReadFile(file, data.data(), static_cast<DWORD>(data.size()), &got, nullptr);
+    CloseHandle(file);
+    data.resize(got);
+    const auto u32_at = [&](size_t at) { u32 v = 0; std::memcpy(&v, data.data() + at, 4); return v; };
+    const auto u16_at = [&](size_t at) { u16 v = 0; std::memcpy(&v, data.data() + at, 2); return v; };
+    if (data.size() < 20 || u32_at(0) != 0x46535000u) {
+        return psf;
+    }
+    const u32 keys = u32_at(8), values = u32_at(12), count = u32_at(16);
+    for (u32 i = 0; i < count && 20 + 16ull * (i + 1) <= data.size(); ++i) {
+        const size_t entry = 20 + 16ull * i;
+        const size_t key_at = keys + u16_at(entry);
+        const u32 used = u32_at(entry + 4), kept = u32_at(entry + 8), value_at = values + u32_at(entry + 12);
+        if (key_at >= data.size() || value_at + used > data.size()) {
+            break;
+        }
+        PsfValue value{u16_at(entry + 2), kept, data.substr(value_at, used)};
+        psf.emplace_back(std::string(data.c_str() + key_at), std::move(value));
+    }
+    return psf;
+}
+
+bool WritePsf(const std::wstring& path, const Psf& psf) {
+    std::string keys, values, entries;
+    for (const auto& [key, value] : psf) {
+        const u32 header[4] = {static_cast<u32>(keys.size()) | (static_cast<u32>(value.format) << 16),
+                               static_cast<u32>(std::min<size_t>(value.bytes.size(), value.kept)), value.kept,
+                               static_cast<u32>(values.size())};
+        entries.append(reinterpret_cast<const char*>(header), sizeof(header));
+        keys.append(key).push_back('\0');
+        std::string kept = value.bytes.substr(0, value.kept);
+        kept.resize(value.kept, '\0');
+        values += kept;
+    }
+    while (keys.size() % 4 != 0) {
+        keys.push_back('\0');
+    }
+    const u32 head[5] = {0x46535000u, 0x0101u, static_cast<u32>(20 + entries.size()),
+                         static_cast<u32>(20 + entries.size() + keys.size()), static_cast<u32>(psf.size())};
+    std::string file_data(reinterpret_cast<const char*>(head), sizeof(head));
+    file_data += entries + keys + values;
+    const std::wstring folder = path.substr(0, path.find_last_of(L'\\'));
+    CreateDirectoryW(folder.c_str(), nullptr);
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    DWORD written = 0;
+    const bool ok = WriteFile(file, file_data.data(), static_cast<DWORD>(file_data.size()), &written, nullptr) &&
+                    written == file_data.size();
+    CloseHandle(file);
+    return ok;
+}
+
+// Sets one value (a text keeps its ending zero within `kept`), keeping the others.
+void SetPsf(Psf& psf, const char* key, u16 format, u32 kept, std::string bytes) {
+    if (format == kPsfText) {
+        bytes = bytes.substr(0, kept - 1);
+        bytes.push_back('\0');
+    }
+    for (auto& [name, value] : psf) {
+        if (name == key) {
+            value = PsfValue{format, kept, std::move(bytes)};
+            return;
+        }
+    }
+    psf.emplace_back(key, PsfValue{format, kept, std::move(bytes)});
+}
+
+std::string PsfText(const Psf& psf, const char* key) {
+    for (const auto& [name, value] : psf) {
+        if (name == key) {
+            return std::string(value.bytes.c_str());
+        }
+    }
+    return {};
+}
+
+u32 PsfNumber(const Psf& psf, const char* key) {
+    for (const auto& [name, value] : psf) {
+        if (name == key && value.bytes.size() >= 4) {
+            u32 number = 0;
+            std::memcpy(&number, value.bytes.data(), 4);
+            return number;
+        }
+    }
+    return 0;
+}
+
 // Every save directory of a title whose name matches the pattern (empty pattern = all).
 std::vector<FoundSave> ListSaves(const std::string& title_id, const std::string& pattern) {
     std::vector<FoundSave> saves;
@@ -484,14 +597,24 @@ PS4_ABI s32 sceSaveDataDirNameSearch(const DirNameSearchCond* cond, DirNameSearc
         if (result->params) {
             std::memset(&result->params[i], 0, sizeof(Param));
             result->params[i].mtime = FileTimeToUnix(saves[i].mtime_filetime);
+            // The texts the game stored with sceSaveDataSetParam (or the legacy build, or the PS4).
+            const Psf psf = ReadPsf(ParamPath(TitleRoot(title) + L"\\" + std::wstring(saves[i].name.begin(),
+                                                                                         saves[i].name.end())));
+            const auto copy = [](char* to, size_t room, const std::string& text) {
+                std::memcpy(to, text.data(), std::min(text.size(), room - 1));
+            };
+            copy(result->params[i].title, sizeof(Param::title), PsfText(psf, "MAINTITLE"));
+            copy(result->params[i].sub_title, sizeof(Param::sub_title), PsfText(psf, "SUBTITLE"));
+            copy(result->params[i].detail, sizeof(Param::detail), PsfText(psf, "DETAIL"));
+            result->params[i].user_param = PsfNumber(psf, "SAVEDATA_LIST_PARAM");
         }
         if (result->infos) {
             std::memset(&result->infos[i], 0, sizeof(SearchInfo));
         }
     }
-    if (written && (result->params || result->infos)) {
-        SYSLIB_WARN_ONCE(kChannel, "sceSaveDataDirNameSearch: save texts and sizes requested; only "
-                                   "the modification time is filled in");
+    if (written && result->infos) {
+        SYSLIB_WARN_ONCE(kChannel, "sceSaveDataDirNameSearch: save sizes requested; they are left at zero "
+                                   "(the texts come from each save's param.sfo)");
     }
     result->hit_num = hits;
     result->set_num = written;
@@ -687,15 +810,38 @@ PS4_ABI s32 sceSaveDataSetParam(const MountPoint* mount_point, u32 param_type, c
         LOG_WARN(kChannel, "sceSaveDataSetParam: \"%s\" is mounted read-only", slot->dir_name.c_str());
         return kErrBadMounted;
     }
+    // Into the save's param.sfo, keeping what else is there (account, blocks, title id).
+    const std::wstring path = ParamPath(slot->host_dir);
+    Psf psf = ReadPsf(path);
+    const auto text = [&](const char* from, size_t room) { return std::string(from, strnlen(from, room)); };
+    const char* bytes = static_cast<const char*>(buffer);
     if (param_type == kParamAll && buffer_size >= sizeof(Param)) {
         const Param* p = static_cast<const Param*>(buffer);
-        LOG_WARN(kChannel, "sceSaveDataSetParam(\"%s\"): title \"%.127s\", subtitle \"%.127s\" "
-                           "accepted but not stored",
-                 slot->dir_name.c_str(), p->title, p->sub_title);
+        SetPsf(psf, "MAINTITLE", kPsfText, 128, text(p->title, sizeof(p->title)));
+        SetPsf(psf, "SUBTITLE", kPsfText, 128, text(p->sub_title, sizeof(p->sub_title)));
+        SetPsf(psf, "DETAIL", kPsfText, 1024, text(p->detail, sizeof(p->detail)));
+        SetPsf(psf, "SAVEDATA_LIST_PARAM", kPsfNumber, 4, std::string(reinterpret_cast<const char*>(&p->user_param), 4));
+    } else if (param_type == kParamTitle || param_type == kParamSubTitle || param_type == kParamDetail) {
+        const u32 room = param_type == kParamDetail ? 1024 : 128;
+        SetPsf(psf, param_type == kParamTitle ? "MAINTITLE" : param_type == kParamSubTitle ? "SUBTITLE" : "DETAIL",
+               kPsfText, room, text(bytes, std::min<size_t>(buffer_size, room)));
+    } else if (param_type == kParamUserParam && buffer_size >= 4) {
+        SetPsf(psf, "SAVEDATA_LIST_PARAM", kPsfNumber, 4, std::string(bytes, 4));
     } else {
-        LOG_WARN(kChannel, "sceSaveDataSetParam(\"%s\", type=%u, size=%llu) accepted but not stored",
+        LOG_WARN(kChannel, "sceSaveDataSetParam(\"%s\", type=%u, size=%llu): too small, not stored",
                  slot->dir_name.c_str(), param_type, static_cast<unsigned long long>(buffer_size));
+        return kErrParameter;
     }
+    if (PsfText(psf, "SAVEDATA_DIRECTORY").empty()) {
+        SetPsf(psf, "SAVEDATA_DIRECTORY", kPsfText, 32, slot->dir_name);
+    }
+    if (!WritePsf(path, psf)) {
+        LOG_WARN(kChannel, "sceSaveDataSetParam(\"%s\"): the save's param.sfo could not be written",
+                 slot->dir_name.c_str());
+        return kErrInternal;
+    }
+    SYSLIB_CALL(kChannel, "sceSaveDataSetParam(\"%s\", type=%u): stored (\"%s\")", slot->dir_name.c_str(), param_type,
+                PsfText(psf, "SUBTITLE").c_str());
     return 0;
 }
 HLE_FUNCTION("libSceSaveData", "sceSaveDataSetParam", sceSaveDataSetParam);

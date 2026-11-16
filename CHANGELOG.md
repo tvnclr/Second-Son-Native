@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Textos dos saves guardados (param.sfo)
+- O jogo grava, a cada save, os textos que a lista de saves mostra: título ("inFAMOUS™ Second Son"), subtítulo (por exemplo "(Autosave) Aftermath (Protector) - 4%"), detalhe e um número seu. O porte aceitava e jogava fora.
+- Agora eles vão para o `sce_sys\param.sfo` de cada save, no formato do PS4 (PSF), o mesmo arquivo que o build antigo grava. Os outros campos que já existem no arquivo (conta, tamanho, título do jogo) são mantidos. E a busca de saves do jogo (`sceSaveDataDirNameSearch`) devolve esses textos, que é de onde o menu "Carregar" lê. Os saves do F7, que vêm do build antigo, já trazem os seus.
+- Conferido: os saves automáticos de uma rodada ganharam `param.sfo` com título, subtítulo, detalhe e pasta; o save manual antigo ficou com o arquivo do build antigo, intacto.
+- Ainda falta: a janela de saves do sistema (`sceSaveDataDialog*`, o "salvar antes?" em que o carregamento do build antigo parava) e o tamanho dos saves na busca.
+
 ### 16/11/2026 — Relatório de tela congelada
 - Um vigia confere a cada segundo quantos quadros o jogo já mandou para a tela. Se o número fica 10 s parado, inclusive antes do primeiro quadro, o log ganha "no picture to the screen for 10 s" e onde cada thread do jogo está naquele momento (o mesmo retrato do fim por tempo-limite), uma vez por parada. Quando os quadros voltam, o log diz depois de quanto tempo.
 - Serve para achar a demora de 34 s que às vezes acontece antes do primeiro quadro: na próxima vez, o log mostra onde o jogo estava esperando.
