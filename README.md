@@ -106,9 +106,9 @@ O programa é `tools\save-capture\save_capture.cpp`, compilado junto com o porte
 
 ## Próximo passo
 
-O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado). Feitos: traduzir os programas que faltavam; as operações entre threads (o número da thread nas partículas da cidade); a oclusão (o brilho das luzes conforme o que está à vista); as leituras da placa pela CPU (exposição e partículas conferidas; barreira antes do consumidor conhecido); a ordenação das partículas sem atropelo (programa A16FA93A); as rodadas longas dos saves 01 a 10; os desenhos e disparos indiretos (de 120 a 310 por quadro, antes jogados fora); os lugares de textura (8.192, devolvidos quando sobra pouco); os programas de pixel que guardam valores na memória do grupo. Detalhes no CHANGELOG.
+O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado). Feitos: traduzir os programas que faltavam; as operações entre threads (o número da thread nas partículas da cidade); a oclusão (o brilho das luzes conforme o que está à vista); as leituras da placa pela CPU (exposição e partículas conferidas; barreira antes do consumidor conhecido); a ordenação das partículas sem atropelo (programa A16FA93A); as rodadas longas dos saves 01 a 10; os desenhos e disparos indiretos (de 120 a 310 por quadro, antes jogados fora); os lugares de textura (8.192, devolvidos quando sobra pouco); os programas de pixel que guardam valores na memória do grupo; os desenhos indiretos de "quads" (partículas). Detalhes no CHANGELOG.
 
-1. Desenhos indiretos que ainda ficam de fora (uns 24 por quadro na cidade): a quantidade de desenhos vinda da memória (DRAW_INDEX_INDIRECT_COUNT_MULTI) e os indiretos de "quads". (Marco 4.)
+1. Desenho indireto com a quantidade de desenhos vinda da memória (DRAW_INDEX_INDIRECT_COUNT_MULTI): ainda não visto nas cenas; contado no log se aparecer. Conferir partículas e explosões numa luta (save da cidade). (Marco 4.)
 2. Comparação automática também dos programas de pixel e de computação (hoje só os de vértice; 4 de vértice ainda ficam de fora porque o interpretador não conhece uma instrução deles). (Marco 4.)
 3. Shaders antes de jogar (decisão do `docs/PROJETO.md`): acaba com as travadas de primeira vez de cada efeito.
 4. Saves (textos, janela "salvar antes?", backup) e conferir o som. (Marco 5.)

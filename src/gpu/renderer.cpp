@@ -71,6 +71,9 @@ constexpr u32 kMostProbes = 16384;        // gpu_probe: pixels looked at in one 
 constexpr u32 kTimeMarks = 512;           // gpu_times: readings of the card's clock in one batch
 constexpr u32 kBatches = 128;             // batches of commands: one recorded, the others may be ahead
 constexpr u32 kOcclusionSlots = 32;       // occlusion query slots of each batch (OcclusionDump)
+constexpr u32 kQuadArgsWords = 5 * 4096;  // BuildQuadProgram: room for 4096 draws' arguments
+constexpr u32 kQuadScratchIndices = 8u << 20; // and for 8M triangle indices
+constexpr u32 kQuadPatternQuads = 1u << 18; // quads the fixed pattern covers
                                           // (the game has runs of a dozen one-dispatch batches)
 constexpr u64 kStageBytes = 64ull << 20;  // room for the written pages on their way into the card
 constexpr u64 kSyncChunk = 256ull << 10;  // the grain of the "hot" parts of the game's memory
@@ -217,6 +220,15 @@ struct State {
     u32 indirect_count = 1, indirect_stride = 0;
     bool indirect_indexed = false;
     u32 frame_indirect = 0, frame_indirect_left = 0; // for the log
+    // Indirect draws of quads (BuildQuadProgram): its pipeline; the scratch buffer it writes
+    // (arguments from word 0, indices from kQuadArgsWords on) and how much of it the batches
+    // recorded since nothing was on its way use; the fixed index pattern of quads without an
+    // index buffer; and, for the draw being recorded, where its new arguments are.
+    VkPipeline quad_pipeline = VK_NULL_HANDLE;
+    VkBuffer quad_scratch = VK_NULL_HANDLE, quad_pattern = VK_NULL_HANDLE;
+    u32 quad_args_used = 0, quad_scratch_indices_used = 0;
+    std::vector<u32> quad_draw_args; // words of the scratch buffer
+    bool quad_draw_indexed = false;
     VkBuffer quad_indices = VK_NULL_HANDLE; // quad lists as triangle lists: indices made per draw
     u32* quad_index_data = nullptr;
     u32 quad_index_used = 0;
@@ -684,6 +696,108 @@ std::vector<u32> BuildStandInProgram() {
     return m.Assemble();
 }
 
+// Indirect draws of quads (DrawOne): the card has no quads, and only it knows how many there are.
+// This program, run just before such a draw, writes the arguments of an indexed draw of triangles
+// into the scratch buffer (set 0, binding 5) and, for a draw with an index buffer, the triangle
+// indices too: quad q's indices a b c d become a b c, a c d. Without an index buffer the draw uses
+// the fixed pattern of State::quad_pattern. Push constants, in words:
+//   0 where the game's arguments are (a word of the card's copy of the memory, binding 0)
+//   1 0: no index buffer; 2 or 4: bytes per index
+//   2 where the game's indices are (a byte of the copy)
+//   3 where the new arguments go, 4 where the new indices go (words of the scratch buffer)
+//   5 the most quads that fit
+// One thread per quad, 64 a group; thread 0 writes the arguments.
+std::vector<u32> BuildQuadProgram() {
+    using Spirv::Id;
+    Spirv::Module m;
+    const Id t_void = m.Void(), t_uint = m.Uint(), t_bool = m.Bool();
+    const Id t_uvec3 = m.Vector(t_uint, 3);
+    const Id words = m.RuntimeArray(t_uint);
+    m.Decorate(words, spv::DecorationArrayStride, {4});
+    const Id block = m.Struct({words});
+    m.Decorate(block, spv::DecorationBlock);
+    m.MemberDecorate(block, 0, spv::DecorationOffset, {0});
+    const auto buffer = [&](u32 binding) {
+        const Id id = m.Global(block, spv::StorageClassStorageBuffer);
+        m.Decorate(id, spv::DecorationDescriptorSet, {0});
+        m.Decorate(id, spv::DecorationBinding, {binding});
+        return id;
+    };
+    const Id card = buffer(0), scratch = buffer(5);
+    const Id constants_type = m.Struct({t_uint, t_uint, t_uint, t_uint, t_uint, t_uint});
+    m.Decorate(constants_type, spv::DecorationBlock);
+    for (u32 n = 0; n < 6; ++n) {
+        m.MemberDecorate(constants_type, n, spv::DecorationOffset, {4 * n});
+    }
+    const Id constants = m.Global(constants_type, spv::StorageClassPushConstant);
+    const Id id_in = m.Global(t_uvec3, spv::StorageClassInput);
+    m.Decorate(id_in, spv::DecorationBuiltIn, {spv::BuiltInGlobalInvocationId});
+    const Id word_pointer = m.Pointer(spv::StorageClassStorageBuffer, t_uint);
+    const Id constant_pointer = m.Pointer(spv::StorageClassPushConstant, t_uint);
+
+    const Id main = m.BeginFunction(t_void);
+    Id c[6];
+    for (u32 n = 0; n < 6; ++n) {
+        c[n] = m.Load(t_uint, m.Op(spv::OpAccessChain, constant_pointer, {constants, m.ConstU(n)}));
+    }
+    const auto u = [&](spv::Op op, Id a, Id b) { return m.Op(op, t_uint, {a, b}); };
+    const auto card_word = [&](Id index) {
+        return m.Load(t_uint, m.Op(spv::OpAccessChain, word_pointer, {card, m.ConstU(0), index}));
+    };
+    const auto put = [&](Id index, Id value) {
+        m.Store(m.Op(spv::OpAccessChain, word_pointer, {scratch, m.ConstU(0), index}), value);
+    };
+    const Id q = m.Op(spv::OpCompositeExtract, t_uint, {m.Load(t_uvec3, id_in), 0});
+    const Id indexed = m.Op(spv::OpINotEqual, t_bool, {c[1], m.ConstU(0)});
+    // The game's arguments: vertex (or index) count, instances, first index, base vertex (with an
+    // index buffer) or first vertex, and first instance.
+    Id arg[5];
+    for (u32 n = 0; n < 5; ++n) {
+        arg[n] = card_word(u(spv::OpIAdd, c[0], m.ConstU(n)));
+    }
+    const Id quads = m.Ext(GLSLstd450UMin, t_uint, {u(spv::OpShiftRightLogical, arg[0], m.ConstU(2)), c[5]});
+    const Id first_done = m.NewId(), first_write = m.NewId();
+    const Id is_first = m.Op(spv::OpIEqual, t_bool, {q, m.ConstU(0)});
+    m.Do(spv::OpSelectionMerge, {first_done, 0});
+    m.Do(spv::OpBranchConditional, {is_first, first_write, first_done});
+    m.Label(first_write);
+    // VkDrawIndexedIndirectCommand: index count, instances, first index, vertex offset, first instance.
+    put(c[3], u(spv::OpIMul, quads, m.ConstU(6)));
+    put(u(spv::OpIAdd, c[3], m.ConstU(1)), arg[1]);
+    put(u(spv::OpIAdd, c[3], m.ConstU(2)), m.Op(spv::OpSelect, t_uint, {indexed, c[4], m.ConstU(0)}));
+    put(u(spv::OpIAdd, c[3], m.ConstU(3)), m.Op(spv::OpSelect, t_uint, {indexed, arg[3], arg[2]}));
+    put(u(spv::OpIAdd, c[3], m.ConstU(4)), m.Op(spv::OpSelect, t_uint, {indexed, arg[4], arg[3]}));
+    m.Do(spv::OpBranch, {first_done});
+    m.Label(first_done);
+    const Id expand = m.NewId(), done = m.NewId();
+    const Id mine = m.Op(spv::OpLogicalAnd, t_bool, {indexed, m.Op(spv::OpULessThan, t_bool, {q, quads})});
+    m.Do(spv::OpSelectionMerge, {done, 0});
+    m.Do(spv::OpBranchConditional, {mine, expand, done});
+    m.Label(expand);
+    Id corner[4];
+    for (u32 k = 0; k < 4; ++k) {
+        // Index number first + 4q + k, at its byte in the copy; a 16-bit one is half a word.
+        const Id number = u(spv::OpIAdd, arg[2], u(spv::OpIAdd, u(spv::OpIMul, q, m.ConstU(4)), m.ConstU(k)));
+        const Id byte = u(spv::OpIAdd, c[2], u(spv::OpIMul, number, c[1]));
+        const Id word = card_word(u(spv::OpShiftRightLogical, byte, m.ConstU(2)));
+        const Id half = u(spv::OpBitwiseAnd, u(spv::OpShiftRightLogical, word, u(spv::OpShiftLeftLogical,
+                          u(spv::OpBitwiseAnd, byte, m.ConstU(2)), m.ConstU(3))), m.ConstU(0xFFFF));
+        corner[k] = m.Op(spv::OpSelect, t_uint, {m.Op(spv::OpIEqual, t_bool, {c[1], m.ConstU(2)}), half, word});
+    }
+    const Id out = u(spv::OpIAdd, c[4], u(spv::OpIMul, q, m.ConstU(6)));
+    const u32 order[6] = {0, 1, 2, 0, 2, 3};
+    for (u32 n = 0; n < 6; ++n) {
+        put(u(spv::OpIAdd, out, m.ConstU(n)), corner[order[n]]);
+    }
+    m.Do(spv::OpBranch, {done});
+    m.Label(done);
+    m.Do(spv::OpReturn, {});
+    m.EndFunction();
+    m.EntryPoint(spv::ExecutionModelGLCompute, main, "main");
+    m.ExecutionMode(main, spv::ExecutionModeLocalSize, {64, 1, 1});
+    return m.Assemble();
+}
+
 // The card's own copy back (gpu_copy_back_on_card): one group of 256 threads per 16 KiB piece of
 // the game's memory, from `first` on (push constants: first piece, pieces). In a piece whose
 // flag a compute program set (binding 3), the 64-byte lines whose byte it set
@@ -935,8 +1049,9 @@ bool Init(State& s) {
     const VkShaderStageFlags texture_stages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
     // The game's memory as programs read it; the global store; the game's own pages, for
     // writes; the flags of the pieces of the memory programs wrote.
-    VkDescriptorSetLayoutBinding memory_bindings[5] = {};
-    for (u32 n = 0; n < 5; ++n) {
+    // (Binding 5: the scratch buffer of indirect draws of quads, BuildQuadProgram.)
+    VkDescriptorSetLayoutBinding memory_bindings[6] = {};
+    for (u32 n = 0; n < 6; ++n) {
         memory_bindings[n].binding = n;
         memory_bindings[n].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         memory_bindings[n].descriptorCount = 1;
@@ -985,7 +1100,7 @@ bool Init(State& s) {
         texture_layout.pNext = &slot_info;
         texture_layout.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
     }
-    const VkDescriptorPoolSize pool_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5},
+    const VkDescriptorPoolSize pool_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6},
                                                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
                                                 Gcn::kTextureSlots + Gcn::kIntegerTextureSlots +
                                                     Gcn::kVolumeTextureSlots},
@@ -1323,6 +1438,109 @@ bool EnsureMemory(State& s) {
                                                        : "after each batch");
     }
     Gcn::SetLineFlags(s.copy_back_pipeline != VK_NULL_HANDLE);
+    // Indirect draws of quads: the scratch buffer (on the card), the fixed pattern (written once)
+    // and the program. Without them such draws are left out.
+    VkBufferCreateInfo scratch_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    scratch_info.size = 4ull * (kQuadArgsWords + kQuadScratchIndices);
+    scratch_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                         VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+    scratch_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkDeviceMemory scratch_block = VK_NULL_HANDLE;
+    bool quads_made = Vk::vkCreateBuffer(g.device, &scratch_info, nullptr, &s.quad_scratch) == VK_SUCCESS;
+    if (quads_made) {
+        VkMemoryRequirements scratch_needs{};
+        Vk::vkGetBufferMemoryRequirements(g.device, s.quad_scratch, &scratch_needs);
+        VkMemoryAllocateInfo scratch_memory{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        scratch_memory.allocationSize = scratch_needs.size;
+        scratch_memory.memoryTypeIndex =
+            MemoryType(g, scratch_needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        quads_made = scratch_memory.memoryTypeIndex != ~0u &&
+                     Vk::vkAllocateMemory(g.device, &scratch_memory, nullptr, &scratch_block) == VK_SUCCESS &&
+                     Vk::vkBindBufferMemory(g.device, s.quad_scratch, scratch_block, 0) == VK_SUCCESS;
+    }
+    void* pattern_data = nullptr;
+    quads_made = quads_made && CreateHostBuffer(s, 24ull * kQuadPatternQuads, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                                                &s.quad_pattern, &pattern_data);
+    if (quads_made) {
+        u32* pattern = static_cast<u32*>(pattern_data);
+        const u32 order[6] = {0, 1, 2, 0, 2, 3};
+        for (u32 q = 0; q < kQuadPatternQuads; ++q) {
+            for (u32 k = 0; k < 6; ++k) {
+                pattern[6 * q + k] = 4 * q + order[k];
+            }
+        }
+        const VkDescriptorBufferInfo scratch_range{s.quad_scratch, 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet scratch_write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        scratch_write.dstSet = s.memory_set;
+        scratch_write.dstBinding = 5;
+        scratch_write.descriptorCount = 1;
+        scratch_write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        scratch_write.pBufferInfo = &scratch_range;
+        Vk::vkUpdateDescriptorSets(g.device, 1, &scratch_write, 0, nullptr);
+        const VkShaderModule module = CreateModule(s, BuildQuadProgram());
+        if (module != VK_NULL_HANDLE) {
+            VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            info.stage.module = module;
+            info.stage.pName = "main";
+            info.layout = s.layout;
+            if (Vk::vkCreateComputePipelines(g.device, VK_NULL_HANDLE, 1, &info, nullptr, &s.quad_pipeline) !=
+                VK_SUCCESS) {
+                s.quad_pipeline = VK_NULL_HANDLE;
+            }
+            Vk::vkDestroyShaderModule(g.device, module, nullptr);
+        }
+    }
+    if (s.quad_pipeline == VK_NULL_HANDLE) {
+        LOG_WARN(kLog, "indirect draws of quads cannot be made into triangles on the card: they are left out");
+    }
+    return true;
+}
+
+void BeginRecording(State& s);
+void EndScope(State& s);
+void ComputeBarrier(State& s);
+
+// An indirect draw of quads (DrawOne): BuildQuadProgram turns each of its draws into an indexed
+// draw of triangles, on the card, just before it (outside the draw's scope). The new arguments'
+// places go to State::quad_draw_args. False when there is no room or no program.
+bool ExpandIndirectQuads(State& s, u64 index_address, u32 index_bytes) {
+    s.quad_draw_args.clear();
+    const bool indexed = s.indirect_indexed;
+    const u32 most = indexed ? s.index_max / 4 : kQuadPatternQuads;
+    if (s.quad_pipeline == VK_NULL_HANDLE || most == 0 || s.quad_args_used + 5 * s.indirect_count > kQuadArgsWords ||
+        (indexed && s.quad_scratch_indices_used + 6ull * most * s.indirect_count > kQuadScratchIndices)) {
+        return false;
+    }
+    if (!s.recording) {
+        BeginRecording(s);
+    }
+    EndScope(s);
+    ComputeBarrier(s); // the arguments may come from a dispatch just before
+    Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, s.quad_pipeline);
+    Vk::vkCmdBindDescriptorSets(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.memory_set, 0,
+                                nullptr);
+    for (u32 n = 0; n < s.indirect_count; ++n) {
+        const u64 args = s.indirect_args + static_cast<u64>(n) * s.indirect_stride;
+        const u32 constants[6] = {static_cast<u32>((args - s.memory_base) / 4), indexed ? index_bytes : 0,
+                                  indexed ? static_cast<u32>(index_address - s.memory_base) : 0, s.quad_args_used,
+                                  kQuadArgsWords + s.quad_scratch_indices_used, most};
+        Vk::vkCmdPushConstants(s.commands, s.layout, kAllStages, 0, sizeof(constants), constants);
+        Vk::vkCmdDispatch(s.commands, indexed ? (most + 63) / 64 : 1, 1, 1);
+        s.quad_draw_args.push_back(s.quad_args_used);
+        s.quad_args_used += 5;
+        if (indexed) {
+            s.quad_scratch_indices_used += 6 * most;
+        }
+    }
+    VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
+    Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &barrier,
+                             0, nullptr, 0, nullptr);
+    s.quad_draw_indexed = indexed;
     return true;
 }
 
@@ -1998,6 +2216,7 @@ void BeginRecording(State& s) {
     s.recorded_draws = 0;
     if (s.flying.empty()) {
         s.quad_index_used = 0; // nothing recorded or on its way reads the quad indices any more
+        s.quad_args_used = s.quad_scratch_indices_used = 0; // nor the scratch of indirect quads
     }
     s.batch_must_finish = false;
     s.batch_writes = false;
@@ -3572,6 +3791,14 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     s.trace_vertex = (static_cast<u64>(s.sh[0x048]) << 8) | (static_cast<u64>(s.sh[0x049] & 0xFF) << 40);
 }
 
+// The first indirect draw of each kind that is not drawn, noted once.
+void NoteIndirectLeft(const char* what) {
+    static std::set<std::string> noted;
+    if (noted.insert(what).second) {
+        LOG_WARN(kLog, "not drawn: %s", what);
+    }
+}
+
 // DRAW_INDIRECT and DRAW_INDEX_INDIRECT, and their multi forms: the card reads the counts from the
 // game's memory at `args`, in its copy, so whatever a compute program wrote there just before is
 // used (VkDrawIndirectCommand and VkDrawIndexedIndirectCommand have the PS4's layouts; the first
@@ -3692,15 +3919,23 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         return;
     }
     bool quads = false;
+    bool expanded_quads = false; // an indirect draw of quads made into triangles (ExpandIndirectQuads)
     switch (s.uconfig[0x242]) {
     case 4: key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; break;
     case 5: key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN; break;
     case 6: key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; break;
     case 0x13: // quads: one quad without an index buffer is a fan; a list becomes two triangles each
-        if (s.indirect_args != 0) { // their indices are made here, from counts only the card knows
-            ++s.frame_indirect_left;
-            ++s.frame_other;
-            return;
+        if (s.indirect_args != 0) { // the card makes the triangles from counts only it knows
+            if (!ExpandIndirectQuads(s, index_address, s.index_type == 1 ? 4 : 2)) {
+                ++s.frame_indirect_left;
+                NoteIndirectLeft(s.indirect_indexed ? "an indirect draw of quads with an index buffer"
+                                                    : "an indirect draw of quads without an index buffer");
+                ++s.frame_other;
+                return;
+            }
+            key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            expanded_quads = true;
+            break;
         }
         if (index_count == 4 && index_address == 0) {
             key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
@@ -3758,6 +3993,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
                                  (s.indirect_indexed && index_address == 0) || s.indirect_args < s.memory_base ||
                                  s.indirect_args + indirect_bytes > s.memory_base + s.memory_size)) {
         ++s.frame_indirect_left;
+        NoteIndirectLeft("an indirect draw whose arguments or indices are outside the memory the card sees");
         ++s.frame_other;
         return;
     }
@@ -3937,7 +4173,15 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
                                : scope.depth != nullptr    ? scope.depth->address
                                                            : 0;
     const u32 occlusion_slot = BeginOcclusion(s, draw.program, pixel_program, target_address);
-    if (s.indirect_args != 0) {
+    if (expanded_quads) {
+        // The triangles BuildQuadProgram made: from its indices, or from the fixed pattern.
+        Vk::vkCmdBindIndexBuffer(s.commands, s.quad_draw_indexed ? s.quad_scratch : s.quad_pattern, 0,
+                                 VK_INDEX_TYPE_UINT32);
+        for (const u32 word : s.quad_draw_args) {
+            Vk::vkCmdDrawIndexedIndirect(s.commands, s.quad_scratch, 4ull * word, 1, 20);
+        }
+        ++s.frame_indirect;
+    } else if (s.indirect_args != 0) {
         const VkDeviceSize at = s.indirect_args - s.memory_base;
         // Several draws in one call only when the card can; else one call each.
         const u32 calls = s.g->multi_draw_indirect ? 1 : s.indirect_count;
@@ -4838,6 +5082,7 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
     default:
         if (op == Pm4::kOpDrawIndexIndirectCountMulti) {
             ++s.frame_indirect_left; // the number of draws comes from memory too: not drawn yet
+            NoteIndirectLeft("DRAW_INDEX_INDIRECT_COUNT_MULTI (the number of draws in memory)");
         }
         break;
     }

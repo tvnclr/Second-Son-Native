@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Desenhos indiretos de "quads" (quadrados de partícula)
+- Os ~24 desenhos indiretos por quadro que ainda ficavam de fora na cidade eram todos de "quads" (4 vértices por quadrado, o formato típico de partícula), com e sem lista de índices. A placa do PC não tem "quads", e só a placa sabe quantos são.
+- Agora, logo antes de um desenho desses, um programinha de computação do próprio porte roda na placa e reescreve os argumentos como um desenho de triângulos (6 índices por quadrado):
+  - sem lista de índices, o desenho usa uma lista fixa (0,1,2, 0,2,3, 4,5,6...);
+  - com lista, o programinha também expande os índices do jogo em triângulos, num buffer de rascunho de 32 MB.
+- Resultado: na cidade, 150 desenhos e disparos indiretos por quadro e nenhum de fora; no save 05, 284. Zero mensagens da camada de validação (cidade, 120 s).
+
 ### 16/11/2026 — Programas de pixel que guardam valores na memória do grupo
 - Os dois programas de pixel recusados nas rodadas longas (saves 04, 05, 06) fazem o mesmo que os programas de partículas da cidade. Guardam valores que não cabem nos registradores na memória do grupo, cada thread na sua vaga, escolhida pelo número da thread (`v_mbcnt` com máscara -1, endereços 0, 0x100, 0x200 e 0x300 a mais), e leem de volta depois.
 - Num programa de vértice ou de pixel, o porte modela uma thread por invocação. Então essa vaga vira memória privada da própria invocação (1.024 palavras). A memória do grupo dos programas de computação continua sendo a do grupo. Operações atômicas e o armazenamento global (GDS) fora dos programas de computação continuam recusados: ainda não apareceram.
