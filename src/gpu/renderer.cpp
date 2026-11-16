@@ -2899,8 +2899,8 @@ void DumpShader(const char* stage, u64 program, u64 variant, const std::vector<u
 
 // The machine code of a program, kept for study (with shader_dump): the code and its 28-byte
 // description (CodeBytes), as tools/gcndis.py reads them, in local/captures/<folder>.
-void DumpCode(const char* folder_name, const char* stage, u64 program, const char* suffix = "") {
-    if (!Config::Get().shader_dump) {
+void DumpCode(const char* folder_name, const char* stage, u64 program, const char* suffix = "", bool always = false) {
+    if (!always && !Config::Get().shader_dump) {
         return;
     }
     const u32 bytes = CodeBytes(program);
@@ -4949,6 +4949,9 @@ std::vector<std::pair<u64, u64>> WrittenRanges(const State& s, const std::vector
 // One comparison of a dispatch with the interpreter, from PrepareComputeCheck on.
 struct ComputeCheck {
     u64 tries_key = 0;          // in State::check_tries
+    Gcn::ComputeRun run;        // the program, its user data and its groups' shape
+    bool wave_votes = false;    // ComputeSetup::wave_votes of the translation that ran
+    std::vector<std::array<u32, 4>> written_buffers; // the descriptors it writes through
     Gcn::ComputeMemory memory;  // what the interpreter read and wrote
     u32 groups[3] = {};         // the dispatch's group counts
     bool indirect = false;      // read from memory, as the card reads them
@@ -4959,7 +4962,8 @@ struct ComputeCheck {
     // words written (outputs, gaps of 64 bytes or less filled), and what goes back to the game.
     std::vector<std::pair<u64, u64>> inputs, outputs, copied_back;
     u64 input_bytes = 0, output_bytes = 0;
-    u64 outside_copy_back = 0; // words written outside every copied_back range
+    u64 outside_copy_back = 0;  // words written outside every copied_back range
+    u64 first_outside = 0;      // the first of them
     double wait_ms = 0, interpreter_ms = 0;
 };
 
@@ -5022,7 +5026,7 @@ bool PrepareComputeCheck(State& s, u64 address, const ComputeProgram& program, c
             order.push_back(g);
         }
     }
-    Gcn::ComputeRun run;
+    Gcn::ComputeRun& run = check->run;
     run.program = address;
     std::memcpy(run.user_data, &sh[0x240], sizeof(run.user_data));
     for (u32 k = 0; k < 3; ++k) {
@@ -5031,6 +5035,8 @@ bool PrepareComputeCheck(State& s, u64 address, const ComputeProgram& program, c
     run.group_number_axes = setup.group_number_axes;
     run.first_system_register = setup.first_system_register;
     run.step_limit = kCheckSteps;
+    check->wave_votes = setup.wave_votes;
+    check->written_buffers = written_buffers;
     for (size_t i = 0; i < order.size() && check->steps < kCheckBudget; ++i) {
         const u64 linear = order[i];
         const u32 group[3] = {static_cast<u32>(linear % check->groups[0]),
@@ -5104,7 +5110,9 @@ bool PrepareComputeCheck(State& s, u64 address, const ComputeProgram& program, c
         for (const auto& [from, to] : check->copied_back) {
             inside = inside || (at >= from && at + 4 <= to);
         }
-        check->outside_copy_back += inside ? 0 : 1;
+        if (!inside && check->outside_copy_back++ == 0) {
+            check->first_outside = word;
+        }
     }
     // Registers the GPU hands a thread that neither the translator nor the interpreter provides.
     const u32 rsrc2 = sh[Pm4::kShComputeRsrc1 + 1];
@@ -5163,23 +5171,142 @@ void RecordCheckInputs(State& s, const ComputeCheck& check) {
     CheckBarrier(s, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0);
 }
 
-// After the dispatch: the copies reach the processor once the batch is done.
-void RecordCheckOutputs(State& s) {
+// After the dispatch: what the card wrote at the words the interpreter wrote ("after", behind
+// "before"), and all the copies on their way to the processor once the batch is done.
+void RecordCheckOutputs(State& s, const ComputeCheck& check) {
+    CheckBarrier(s, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                 VK_ACCESS_TRANSFER_READ_BIT);
+    std::vector<VkBufferCopy> regions;
+    u64 at = check.input_bytes + check.output_bytes;
+    for (const auto& [from, to] : check.outputs) {
+        regions.push_back(VkBufferCopy{from, at, to - from});
+        at += to - from;
+    }
+    Vk::vkCmdCopyBuffer(s.commands, s.memory, s.check_buffer, static_cast<u32>(regions.size()), regions.data());
     CheckBarrier(s, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
                  VK_ACCESS_HOST_READ_BIT);
 }
 
-// After the second wait: the inputs. Every word the interpreter read must be what the card's copy
-// held right before the dispatch; otherwise the card ran on other data, and the comparison would
-// prove nothing (it is itself a finding about how the card's copy is kept up to date).
+// One word of a comparison, for the report and the dump.
+struct CheckWord {
+    u64 address;
+    u32 interpreter, card, before;
+    Gcn::Rounding rounding;
+    u32 writer, offset;
+};
+
+// Where a word lies among the buffers the program writes: buffer, element, word in the element
+// (buffer -1: in none of them).
+struct BufferPlace {
+    int buffer = -1;
+    u64 element = 0;
+    u32 word = 0;
+};
+
+BufferPlace PlaceOf(const ComputeCheck& check, u64 address) {
+    BufferPlace place;
+    for (size_t i = 0; i < check.written_buffers.size(); ++i) {
+        const std::array<u32, 4>& w = check.written_buffers[i];
+        const u64 base = w[0] | (static_cast<u64>(w[1] & 0xFF) << 32);
+        const u32 stride = (w[1] >> 16) & 0x3FFF;
+        const u64 bytes = stride != 0 ? static_cast<u64>(stride) * w[2] : w[2];
+        if (address >= base && address < base + bytes) {
+            place.buffer = static_cast<int>(i);
+            place.element = stride != 0 ? (address - base) / stride : 0;
+            place.word = static_cast<u32>((stride != 0 ? (address - base) % stride : address - base) / 4);
+            break;
+        }
+    }
+    return place;
+}
+
+// The group and the thread in it of a writer number (PrepareComputeCheck: the n-th group run times
+// the threads per group, plus the thread's number in the group).
+void ThreadOf(const ComputeCheck& check, u32 writer, u32 group[3], u32 thread[3]) {
+    const u64 linear = check.sampled[writer / check.threads_per_group];
+    const u32 t = writer % check.threads_per_group;
+    group[0] = static_cast<u32>(linear % check.groups[0]);
+    group[1] = static_cast<u32>((linear / check.groups[0]) % check.groups[1]);
+    group[2] = static_cast<u32>(linear / (static_cast<u64>(check.groups[0]) * check.groups[1]));
+    thread[0] = t % check.run.threads[0];
+    thread[1] = (t / check.run.threads[0]) % check.run.threads[1];
+    thread[2] = t / (check.run.threads[0] * check.run.threads[1]);
+}
+
+const char* RoundingName(Gcn::Rounding rounding) {
+    return rounding == Gcn::Rounding::Float ? "float" : rounding == Gcn::Rounding::Rounded ? "rounded" : "exact";
+}
+
+// local\captures\compute-check\cs_<address>_<hash>.txt, next to the program's code (cs_<address>.bin,
+// as tools\gcndis.py reads it): what the check ran and every word that differed.
+void DumpComputeCheck(const State& s, u64 address, const ComputeProgram& program, const ComputeCheck& check,
+                      const std::vector<CheckWord>& inputs, const std::vector<CheckWord>& outputs) {
+    std::error_code ignored;
+    std::filesystem::create_directories(Config::Get().root_dir + L"\\local\\captures\\compute-check", ignored);
+    DumpCode("compute-check", "cs", address, "", true);
+    wchar_t name[128];
+    std::swprintf(name, std::size(name), L"\\local\\captures\\compute-check\\cs_%llx_%08X.txt", address,
+                  program.info.hash);
+    FILE* file = _wfopen((Config::Get().root_dir + name).c_str(), L"w");
+    if (file == nullptr) {
+        return;
+    }
+    const Gcn::ComputeRun& run = check.run;
+    std::fprintf(file, "program %#llx (%08X)\n%s groups %ux%ux%u, threads per group %ux%ux%u, group number axes %u, "
+                       "first system register %u, wave votes %s\nuser data:",
+                 address, program.info.hash, check.indirect ? "indirect" : "direct", check.groups[0], check.groups[1],
+                 check.groups[2], run.threads[0], run.threads[1], run.threads[2], run.group_number_axes,
+                 run.first_system_register, check.wave_votes ? "on" : "off");
+    for (const u32 word : run.user_data) {
+        std::fprintf(file, " %08x", word);
+    }
+    std::fprintf(file, "\ngroups run (%zu, linear numbers, x fastest):", check.sampled.size());
+    for (size_t i = 0; i < check.sampled.size() && i < 64; ++i) {
+        std::fprintf(file, " %llu", static_cast<unsigned long long>(check.sampled[i]));
+    }
+    std::fprintf(file, "%s\n\n", check.sampled.size() > 64 ? " ..." : "");
+    u32 lines = 0;
+    if (!inputs.empty()) {
+        std::fprintf(file, "words read that differ (address: game's pages, card's copy):\n");
+        for (const CheckWord& w : inputs) {
+            if (++lines > 10000) {
+                break;
+            }
+            std::fprintf(file, "%#llx: %08x %08x\n", static_cast<unsigned long long>(w.address), w.interpreter, w.card);
+        }
+    }
+    if (!outputs.empty()) {
+        std::fprintf(file, "words written that differ (address buffer/element/word: interpreter card before "
+                           "rounding; group; thread; store at):\n");
+        for (const CheckWord& w : outputs) {
+            if (++lines > 10000) {
+                break;
+            }
+            const BufferPlace place = PlaceOf(check, w.address);
+            u32 group[3], thread[3];
+            ThreadOf(check, w.writer, group, thread);
+            std::fprintf(file, "%#llx %d/%llu/%u: %08x %08x %08x %s; %u,%u,%u; %u,%u,%u; +%#x\n",
+                         static_cast<unsigned long long>(w.address), place.buffer,
+                         static_cast<unsigned long long>(place.element), place.word, w.interpreter, w.card, w.before,
+                         RoundingName(w.rounding), group[0], group[1], group[2], thread[0], thread[1], thread[2],
+                         w.offset);
+        }
+    }
+    std::fclose(file);
+}
+
+// After the second wait. First the inputs: every word the interpreter read must be what the card's
+// copy held right before the dispatch, or the card ran on other data and the comparison would prove
+// nothing (that is itself a finding about how the card's copy is kept up to date). Then every word
+// the interpreter wrote against the card's (docs/compute-check.md, section 8), and whether what the
+// card wrote reached the game's pages.
 void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, ComputeCheck& check) {
     LARGE_INTEGER start;
     QueryPerformanceCounter(&start);
     State::ComputeCheckTotals& totals = s.compute_check;
+    std::vector<CheckWord> input_differences, output_differences;
     u64 at = 0; // where each page's bytes start in the check's buffer
     size_t read = 0;
-    u32 differ = 0, first_page = 0, first_card = 0;
-    u64 first_address = 0;
     for (const auto& [page_address, page] : check.memory.pages) {
         const u64 from = std::max(page_address, s.memory_base) - s.memory_base;
         const u64 to = std::min(page_address + 4096, s.memory_base + s.memory_size) - s.memory_base;
@@ -5192,29 +5319,133 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
             u32 card = 0;
             std::memcpy(&card, s.check_data + at + (word - from), 4);
             if (card != page->words[index]) {
-                if (differ++ == 0) {
-                    first_address = page_address + 4ull * index;
-                    first_page = page->words[index];
-                    first_card = card;
-                }
+                input_differences.push_back(
+                    {page_address + 4ull * index, page->words[index], card, 0, Gcn::Rounding::Exact, 0, 0});
             }
         }
         at += to - from;
     }
-    const double ms = MillisecondsSince(start);
-    totals.ms += ms;
-    if (differ != 0) {
+    if (!input_differences.empty()) {
+        totals.ms += MillisecondsSince(start);
         ++totals.inputs_differed;
-        LOG_WARN(kLog, "compute check: program %#llx (%08X) not compared: %u of the %zu words it read differ between "
+        const CheckWord& first = input_differences.front();
+        LOG_WARN(kLog, "compute check: program %#llx (%08X) not compared: %zu of the %zu words it read differ between "
                        "the game's pages and the card's copy (first at %#llx: pages %08x, card %08x)",
-                 address, program.info.hash, differ, read, static_cast<unsigned long long>(first_address), first_page,
-                 first_card);
+                 address, program.info.hash, input_differences.size(), read,
+                 static_cast<unsigned long long>(first.address), first.interpreter, first.card);
+        DumpComputeCheck(s, address, program, check, input_differences, {});
         return; // tried again, up to kCheckTries times
     }
-    // The outputs are compared from step 8 of the plan on; until then the variant is done here.
+
+    const u8* before = s.check_data + check.input_bytes;
+    const u8* after = before + check.output_bytes;
+    size_t range = 0;
+    u64 range_at = 0; // where the current output range starts in "before" and "after"
+    u32 not_written = 0, rounding_differences = 0, depend_on_rounding = 0, lost = 0;
+    u64 first_lost = 0;
+    double worst = 0;
+    for (const auto& [word_address, word] : check.memory.written) {
+        const u64 offset = word_address - s.memory_base;
+        while (offset >= check.outputs[range].second) {
+            range_at += check.outputs[range].second - check.outputs[range].first;
+            ++range;
+        }
+        const u64 position = range_at + (offset - check.outputs[range].first);
+        u32 b = 0, c = 0;
+        std::memcpy(&b, before + position, 4);
+        std::memcpy(&c, after + position, 4);
+        const u32 e = word.value;
+        depend_on_rounding += word.rounding != Gcn::Rounding::Exact ? 1 : 0;
+        bool agree = e == c;
+        if (!agree && word.rounding == Gcn::Rounding::Float) {
+            const float fe = std::bit_cast<float>(e), fc = std::bit_cast<float>(c);
+            const double difference = std::fabs(static_cast<double>(fe) - static_cast<double>(fc));
+            const double scale = std::max(1.0, std::fabs(static_cast<double>(fe)));
+            agree = (std::isnan(fe) && std::isnan(fc)) || difference <= 1e-3 * scale;
+            if (agree) {
+                worst = std::max(worst, difference / scale);
+            }
+        }
+        if (!agree) {
+            not_written += c == b ? 1 : 0;
+            rounding_differences += word.rounding != Gcn::Rounding::Exact ? 1 : 0;
+            output_differences.push_back({word_address, e, c, b, word.rounding, word.writer, word.offset});
+        }
+        // What the card wrote must be in the game's pages now (the copy back after the batch).
+        Kernel::Memory::Mapping mapping;
+        if (c != b && Kernel::Memory::Find(word_address, &mapping) && !mapping.reserved_only &&
+            word_address + 4 <= mapping.address + mapping.size) {
+            u32 page = 0;
+            std::memcpy(&page, reinterpret_cast<const void*>(word_address), 4);
+            if (page != c && lost++ == 0) {
+                first_lost = word_address;
+            }
+        }
+    }
+    const double ms = MillisecondsSince(start);
+    totals.ms += ms;
+    ++totals.checked;
+    totals.threads += static_cast<u64>(check.sampled.size()) * check.threads_per_group;
+    totals.words += check.memory.written.size();
+    totals.worst = std::max(totals.worst, worst);
+    totals.copy_back_lost += lost != 0 ? 1 : 0;
+    totals.outside_copy_back += check.outside_copy_back != 0 ? 1 : 0;
     s.check_tries[check.tries_key] = kCheckDone;
-    LOG_INFO(kLog, "compute check: program %#llx (%08X): the card read the same %zu words as the interpreter",
-             address, program.info.hash, read);
+    const double check_ms = check.wait_ms + check.interpreter_ms + ms;
+    if (output_differences.empty()) {
+        ++totals.agreed;
+        LOG_INFO(kLog, "compute check: program %#llx (%08X) agrees with the interpreter: %zu of %llu groups, %llu "
+                       "threads, %zu words written (%u depend on rounding, largest difference %.2g), %zu words read, "
+                       "%.0f ms",
+                 address, program.info.hash, check.sampled.size(),
+                 static_cast<unsigned long long>(static_cast<u64>(check.groups[0]) * check.groups[1] * check.groups[2]),
+                 static_cast<unsigned long long>(check.sampled.size()) * check.threads_per_group,
+                 check.memory.written.size(), depend_on_rounding, worst, read, check_ms);
+    } else {
+        ++totals.differed;
+        totals.differed_rounding += rounding_differences == output_differences.size() ? 1 : 0;
+        for (size_t i = 0; i < output_differences.size() && i < 9; ++i) {
+            const CheckWord& w = output_differences[i];
+            const BufferPlace place = PlaceOf(check, w.address);
+            u32 group[3], thread[3];
+            ThreadOf(check, w.writer, group, thread);
+            char where[256];
+            std::snprintf(where, sizeof(where), "%#llx (buffer %d, element %llu, word %u): interpreter %08x (%g), card "
+                                                "%08x (%g), before %08x, %s; thread %u,%u,%u of group %u,%u,%u, store "
+                                                "at +%#x",
+                          static_cast<unsigned long long>(w.address), place.buffer,
+                          static_cast<unsigned long long>(place.element), place.word, w.interpreter,
+                          std::bit_cast<float>(w.interpreter), w.card, std::bit_cast<float>(w.card), w.before,
+                          RoundingName(w.rounding), thread[0], thread[1], thread[2], group[0], group[1], group[2],
+                          w.offset);
+            if (i == 0) {
+                LOG_WARN(kLog, "compute check: program %#llx (%08X) differs from the interpreter in %zu of %zu words "
+                               "written (%u not written by the card, %u depend on rounding); first at %s%s",
+                         address, program.info.hash, output_differences.size(), check.memory.written.size(),
+                         not_written, rounding_differences, where,
+                         check.wave_votes ? "; subgroup votes on: retry with --gpu_wave_votes=0 to tell the one-lane "
+                                            "model from a translation error"
+                                          : "");
+            } else {
+                LOG_WARN(kLog, "compute check:   also at %s", where);
+            }
+        }
+        DumpComputeCheck(s, address, program, check, {}, output_differences);
+        LOG_WARN(kLog, "compute check: details in local\\captures\\compute-check\\cs_%llx_%08X.txt (the code: "
+                       "cs_%llx.bin)",
+                 address, program.info.hash, address);
+    }
+    if (lost != 0) {
+        LOG_WARN(kLog, "compute check: program %#llx (%08X): %u words the card wrote are not in the game's pages after "
+                       "the copy back (first at %#llx)",
+                 address, program.info.hash, lost, static_cast<unsigned long long>(first_lost));
+    }
+    if (check.outside_copy_back != 0) {
+        LOG_WARN(kLog, "compute check: program %#llx (%08X) writes %llu words outside the buffers copied back to the "
+                       "game (first at %#llx)",
+                 address, program.info.hash, static_cast<unsigned long long>(check.outside_copy_back),
+                 static_cast<unsigned long long>(check.first_outside));
+    }
 }
 
 // The census of what kept programs from being compared, most programs first.
@@ -5632,7 +5863,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                  groups_z);
     }
     if (check) {
-        RecordCheckOutputs(s);
+        RecordCheckOutputs(s, *check);
         LARGE_INTEGER start;
         QueryPerformanceCounter(&start);
         Flush(s); // wait 2: the copies, the dispatch, and what it wrote back in the game's pages
@@ -5977,8 +6208,8 @@ void LogReport() {
         const State::ComputeCheckTotals& c = s.compute_check;
         LOG_INFO(kLog, "compute check: %u programs compared over %llu threads and %llu words written: %u agree, "
                        "%u differ (%u only in values that depend on rounding), %u had different inputs on the card, "
-                       "%u inconclusive; %u lost writes, %u written outside what goes back to the game; largest "
-                       "float difference %.2g; %.0f ms in all",
+                       "%u inconclusive; %u lost writes in the copy back, %u wrote outside what goes back to the "
+                       "game; largest float difference %.2g; %.0f ms in all",
                  c.checked, static_cast<unsigned long long>(c.threads), static_cast<unsigned long long>(c.words),
                  c.agreed, c.differed, c.differed_rounding, c.inputs_differed, c.inconclusive, c.copy_back_lost,
                  c.outside_copy_back, c.worst, c.ms);

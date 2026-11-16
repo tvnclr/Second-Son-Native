@@ -4,6 +4,16 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Comparação dos programas de computação, passo 8: a comparação
+- Oitavo passo do plano de `docs/compute-check.md`. Depois do despacho, a placa copia o que gravou nas palavras que o interpretador gravou (o "depois"). Cada palavra é comparada pelas regras do desenho:
+  - palavra exata tem que bater bit a bit;
+  - float pode diferir até 0,1% do valor;
+  - inteiro vindo de float, se difere, conta como diferença marcada "de arredondamento".
+- A conferência também vê se o que a placa gravou chegou à memória do jogo depois da cópia de volta, e avisa se o programa grava fora do que volta para o jogo.
+- Quando há diferença: um aviso com as 9 primeiras palavras (buffer, elemento e palavra; valor do interpretador e da placa; thread e grupo; o lugar da instrução de gravação no programa) e um arquivo com todas em `local\captures\compute-check\`, junto do código do programa para o `tools\gcndis.py`.
+- Save 06, 70 s: **os 7 candidatos batem com o interpretador**. São 200.102 palavras gravadas por 24.704 threads, nenhuma diferença, maior diferença de float 4,7e-07. Nada se perdeu na volta para a memória do jogo, e a camada de validação não deu nenhuma mensagem. A conferência levou 154 ms na rodada inteira.
+- Teste de mutação: numa compilação temporária, o tradutor trocou as duas primeiras palavras de `buffer_store_dwordx3`. A conferência acusou exatamente os 4 programas que usam essa instrução (os outros 3 continuaram batendo), mostrou as palavras trocadas e apontou o lugar certo da instrução nos 4, conferido no código desmontado. Mutação revertida; de volta, os 7 batem.
+
 ### 16/11/2026 — Comparação dos programas de computação, passo 7: a placa leu o mesmo que o interpretador
 - Sétimo passo do plano de `docs/compute-check.md`. No lote do despacho, logo antes dele, a placa copia para a área da conferência o que a cópia dela da memória tem nas páginas que o interpretador leu e nas palavras que ele gravou (o "antes"). Depois do despacho vem uma segunda espera, e cada palavra lida pelo interpretador é comparada com a da placa.
 - Se alguma difere, a placa rodou sobre outros dados e a comparação não provaria nada. O aviso diz onde, e isso já é um achado sobre como a cópia da placa se mantém em dia. A conferência tenta de novo, até 4 vezes.
