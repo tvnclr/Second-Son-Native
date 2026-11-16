@@ -8,7 +8,7 @@ O código original do jogo roda direto no processador do PC. Este projeto fornec
 - **Branches:** `dev` (trabalho em andamento).
 - **Licença:** GPL-3.0 (arquivo `LICENSE`).
 
-## Estado atual (15/11/2026)
+## Estado atual (16/11/2026)
 
 **Marcos 1, 2 e 3 concluídos; marcos 4 e 5 em andamento. O porte passa a abertura (com o vídeo), começa um jogo novo ou continua um save, e mostra o jogo: o cais de Salmon Bay e a enfermaria batem com o build antigo. Uns 55 quadros por segundo no cais (17–19 ms) e 60 na enfermaria (o limite do próprio jogo). Já tem som, vídeos, e controle (DualSense, controle de Xbox, ou teclado e mouse).**
 
@@ -33,7 +33,7 @@ O que já sai certo: a geometria, os personagens, a profundidade, as cores do ma
 
 Sem save o jogo começa um jogo novo: tela de título (aperte X), texto de abertura e a introdução. Com um save em `local\user\savedata\CUSA00004` ele continua de onde parou. Controle: DualSense (cabo ou Bluetooth), controle de Xbox, ou o teclado com a janela em primeiro plano (W A S D anda, setas ou mouse olham (clique na janela pra prender o mouse, Alt solta), botão esquerdo atira, direito mira, Enter = X, Backspace = bolinha, Esc = Options; a lista completa está no CHANGELOG).
 
-A tradução é conferida de três jeitos: os shaders de vértice contra um interpretador que roda os mesmos shaders no processador (`--translator_check=1`, 394 de 394 batem), todos os shaders no verificador oficial (`spirv-val`, 808 módulos), e a execução com a camada de validação do Vulkan. Na primeira execução as etapas aparecem aos poucos, enquanto o driver da placa prepara os shaders em segundo plano; o jogo não espera.
+A tradução é conferida de três jeitos: os shaders de vértice contra um interpretador que roda os mesmos shaders no processador (`--translator_check=1`, 394 de 394 batem), todos os shaders no verificador oficial (`spirv-val`, 808 módulos), e a execução com a camada de validação do Vulkan. Na primeira execução as etapas aparecem aos poucos, enquanto o driver da placa prepara os shaders em segundo plano; o jogo não espera. Nos testes de 16/11 todos os programas que o jogo usou foram traduzidos; se algum for recusado, com `--shader_dump=1` o código dele fica guardado em `local\captures\refused\` (lido por `python tools\gcndis.py`).
 
 ## Pastas
 
@@ -106,12 +106,19 @@ O programa é `tools\save-capture\save_capture.cpp`, compilado junto com o porte
 
 ## Próximo passo
 
-1. Travadas: quando aparece um efeito novo, o porte monta o programa de computação dele na hora, na thread do jogo (uns 0,4 s cada; vários seguidos dão 1–2 s). Medir quanto é tradução e quanto é o driver, guardar no disco os programas já montados (a travada só na primeira vez) e depois montar adiantado.
-2. Saves que o dono guardar com o F7: abrir cada um no porte e comparar com a foto.
-3. Velocidade: o quadro leva 17–19 ms no cais. O porte prepara os desenhos na CPU (uns 9 ms) e a placa trabalha uns 11–12 ms (3,4 na geometria principal, 1,8 na iluminação). Atacar: o custo de cada desenho no porte, a geometria principal (passo 8), as 177 trocas de modo de imagem, e as leituras de textura da iluminação que voltam zero (correção, não velocidade).
-4. "Às vezes não abre": numa das rodadas de hoje o jogo levou 34 s até o primeiro quadro (o normal é menos de 3 s), sem nada no registro nesse meio tempo. Achar onde ele fica parado. (A cópia do jogo mudou pro disco D em 15/11: `D:\Games\inFAMOUS-Dev-legado`.)
-5. Conferência das outras cenas: andar pelo mundo com um save e comparar com o build antigo.
-6. Controle (parado por enquanto, a pedido do dono): o sensor de movimento (um jogo novo para no tutorial do grafite, que pede o controle de lado); testar o DualSense ligado; DualShock 4; luz. Som: surround de verdade e o alto-falante do controle.
-7. Conferência: comparar também os outros dados que o shader de vértice entrega (não só a posição) e olhar as outras cenas de teste. Na cena 02 (perto das cenas) um programa de computação ainda tem uma instrução sem tradução (0xe0182000).
+O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado). O passo 1, traduzir os programas que faltavam, está feito.
+
+1. Operações entre threads: o tradutor modela uma thread de cada vez, e as instruções que trocam dados entre as 64 threads de um grupo saem erradas (partículas, luzes, névoa, água). Ver como o shadPS4 e o iss_pc resolvem isso em placas de 32 threads e corrigir. (Marco 4.)
+2. Oclusão: o jogo pergunta à placa quantos pixels de um objeto ficaram visíveis (faróis, brilho das luzes) e hoje a pergunta é ignorada. Primeiro responder "zero", depois a contagem de verdade. (Marco 4.)
+3. Leituras da placa: conferir os três lugares onde o jogo lê de volta o que a placa desenhou (exposição, malha, bloco de controle) e o par de programas de computação em que um usa o resultado do outro sem aviso. (Marco 4.)
+4. Rodar os saves 01 a 10 por 10 minutos ou mais, medindo memória de vídeo, lugares de textura e variantes de programa, e comparar com as fotos: túnel (06), água (07), sombras de dia (08), cidade (09 e 10). (Marco 4.)
+5. Reciclar os lugares de textura e a memória de vídeo. (Marco 4.)
+6. Comparação automática também dos programas de pixel e de computação (hoje só os de vértice; 4 de vértice ainda ficam de fora porque o interpretador não conhece uma instrução deles). (Marco 4.)
+7. Shaders antes de jogar (decisão do `docs/PROJETO.md`): acaba com as travadas de primeira vez de cada efeito.
+8. Saves (textos, janela "salvar antes?", backup) e conferir o som. (Marco 5.)
+9. Relatório de tela congelada, pra achar a demora de 34 s que às vezes acontece antes do primeiro quadro. (Marco 5.)
+10. Controle (parado até o dono liberar): touchpad com dois dedos, deslizar e segurar; sensor de movimento; alto-falante do controle; vibração. (Marco 5.)
+
+Depois (marco 6): ordenação das partículas, passar de 60 quadros por segundo, idioma e DLC.
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).

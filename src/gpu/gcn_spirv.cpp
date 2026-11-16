@@ -760,6 +760,7 @@ public:
         out->parameters = parameters_;
         out->targets = targets_;
         out->reads_textures = reads_textures_;
+        out->stores_formatted = stores_formatted_;
         out->stored = stored_;
         out->flow_fallback = flow_note_;
         return true;
@@ -1971,7 +1972,7 @@ private:
         if (!typed && ((op >= Mubuf::kBufferStoreFormatX && op <= Mubuf::kBufferStoreFormatXyzw) ||
                        op >= Mubuf::kBufferStoreByte)) {
             also_needed_ = in_range;
-            const bool known = EmitBufferStore(in, op, offset);
+            const bool known = EmitBufferStore(in, op, offset, d3);
             also_needed_ = 0;
             return known;
         }
@@ -2672,19 +2673,132 @@ private:
         }
     }
 
+    // Sets the bits `mask` of the word at `index` to `bits` and leaves the others, in two atomic
+    // steps: threads that write other parts of the same word at the same time lose nothing.
+    // Called inside WhenActive.
+    void MergeBits(Id index, Id bits, Id mask) {
+        const Id keep = Not(mask), put = And(bits, mask);
+        Atomic(spv::OpAtomicAnd, MemoryPointer(index), keep);
+        Atomic(spv::OpAtomicOr, MemoryPointer(index), put);
+        if (p_.resources.written_unknown) {
+            Atomic(spv::OpAtomicAnd, HostPointer(index), keep);
+            Atomic(spv::OpAtomicOr, HostPointer(index), put);
+        } else {
+            FlagWritten(index);
+        }
+    }
+
+    // BUFFER_STORE_FORMAT_X..XYZW: `given` components from register `vdata` written through the
+    // buffer's format (data format in bits 15..18 of the descriptor's fourth word, number format
+    // in bits 12..14). The GPU converts each component to the format and writes those the format
+    // has. 32-bit components are the words themselves; 8- and 16-bit ones are converted (UNORM,
+    // SNORM, USCALED, SSCALED, UINT, SINT, 16-bit FLOAT) and merged into their words. The packed
+    // formats (10-11-11, 11-11-10, 10-10-10-2, 2-10-10-10) are not written: the renderer warns.
+    // An element sits at a multiple of its size, as the formats ask.
+    bool EmitFormattedStore(u32 given, u32 vdata, Id offset, Id format_word) {
+        stores_formatted_ = true;
+        const Id index = Shr(offset, Cu(2));
+        const Id data_format = And(Shr(format_word, Cu(15)), Cu(0xF));
+        const Id number_format = And(Shr(format_word, Cu(12)), Cu(7));
+        // The table of LoadElement: per data format, four bits each, how many components and
+        // their width (1 = 8 bits, 2 = 16, 3 = 32, 4 = packed).
+        const Id nibble = Shl(And(data_format, Cu(7)), Cu(2));
+        const Id low_half = Cmp(spv::OpULessThan, data_format, Cu(8));
+        const Id components = And(Shr(Sel(low_half, Cu(0x00212110), Cu(0x04342444)), nibble), Cu(0xF));
+        const Id width = And(Shr(Sel(low_half, Cu(0x00231210), Cu(0x03323144)), nibble), Cu(0xF));
+        const Id is8 = Cmp(spv::OpIEqual, width, Cu(1));
+        const Id is16 = Cmp(spv::OpIEqual, width, Cu(2));
+        const Id is32 = Cmp(spv::OpIEqual, width, Cu(3));
+        const Id written = m.Ext(GLSLstd450UMin, t_uint_, {components, Cu(given)});
+        const auto format_is = [&](u32 n) { return Cmp(spv::OpIEqual, number_format, Cu(n)); };
+        const Id maximum = Sel(is8, Cu(0xFF), Cu(0xFFFF));
+        const Id maximum_f = m.Op(spv::OpConvertUToF, t_float_, {maximum});
+        const Id half_f = m.Op(spv::OpConvertUToF, t_float_, {Shr(maximum, Cu(1))});
+        const Id lowest_f = FBin(spv::OpFSub, m.Op(spv::OpFNegate, t_float_, {half_f}), Cf(1.0f));
+        const Id t_vec2 = m.Vector(t_float_, 2);
+        // NMax/NMin: a NaN becomes the low end.
+        const auto clamp = [&](Id x, Id low, Id high) {
+            return m.Ext(GLSLstd450NMin, t_float_, {m.Ext(GLSLstd450NMax, t_float_, {x, low}), high});
+        };
+        const auto nearest = [&](Id x) { return m.Ext(GLSLstd450RoundEven, t_float_, {x}); };
+
+        Id values[4];
+        Id low_bits = Cu(0), low_mask = Cu(0), high_bits = Cu(0), high_mask = Cu(0);
+        for (u32 i = 0; i < given; ++i) {
+            values[i] = V(vdata + i);
+            const Id f = AsF(values[i]);
+            const Id unorm = m.Op(spv::OpConvertFToU, t_uint_,
+                                  {nearest(FBin(spv::OpFMul, clamp(f, Cf(0.0f), Cf(1.0f)), maximum_f))});
+            const Id snorm = AsU(m.Op(spv::OpConvertFToS, t_int_,
+                                      {nearest(FBin(spv::OpFMul, clamp(f, Cf(-1.0f), Cf(1.0f)), half_f))}));
+            const Id uscaled = m.Op(spv::OpConvertFToU, t_uint_, {clamp(f, Cf(0.0f), maximum_f)});
+            const Id sscaled = AsU(m.Op(spv::OpConvertFToS, t_int_, {clamp(f, lowest_f, half_f)}));
+            const Id half_float = m.Ext(GLSLstd450PackHalf2x16, t_uint_,
+                                        {m.Op(spv::OpCompositeConstruct, t_vec2, {f, Cf(0.0f)})});
+            const Id converted =
+                Sel(format_is(0), unorm,
+                Sel(BoolOr(format_is(1), format_is(6)), snorm,
+                Sel(format_is(2), uscaled,
+                Sel(format_is(3), sscaled,
+                Sel(BoolAnd(format_is(7), is16), half_float, values[i])))));
+            // 8-bit components all go to the first word; 16-bit ones two to a word.
+            const Id shift = Sel(is8, Cu(8 * i), Cu(16 * (i & 1)));
+            const Id mask = Sel(Cmp(spv::OpULessThan, Cu(i), written), Shl(maximum, shift), Cu(0));
+            const Id bits = And(Shl(And(converted, maximum), shift), mask);
+            if (i < 2) {
+                low_bits = Or(low_bits, bits);
+                low_mask = Or(low_mask, mask);
+            } else {
+                low_bits = Or(low_bits, Sel(is8, bits, Cu(0)));
+                low_mask = Or(low_mask, Sel(is8, mask, Cu(0)));
+                high_bits = Or(high_bits, Sel(is16, bits, Cu(0)));
+                high_mask = Or(high_mask, Sel(is16, mask, Cu(0)));
+            }
+        }
+        const Id place = Shl(And(offset, Cu(3)), Cu(3)); // a 1- or 2-byte element inside its word
+        low_bits = Shl(low_bits, place);
+        low_mask = Shl(low_mask, place);
+        high_bits = Shl(high_bits, place);
+        high_mask = Shl(high_mask, place);
+
+        const Id range = also_needed_;
+        const auto guarded = [&](Id condition, auto body) {
+            also_needed_ = range != 0 ? BoolAnd(range, condition) : condition;
+            WhenActive(body);
+        };
+        for (u32 i = 0; i < given; ++i) {
+            guarded(BoolAnd(is32, Cmp(spv::OpULessThan, Cu(i), written)), [&] {
+                m.Store(MemoryPointer(Add(index, Cu(i))), values[i]);
+                if (p_.resources.written_unknown) {
+                    m.Store(HostPointer(Add(index, Cu(i))), values[i]);
+                } else {
+                    FlagWritten(Add(index, Cu(i)));
+                }
+            });
+        }
+        guarded(BoolAnd(BoolOr(is8, is16), NotZero(low_mask)), [&] { MergeBits(index, low_bits, low_mask); });
+        guarded(BoolAnd(is16, NotZero(high_mask)),
+                [&] { MergeBits(Add(index, Cu(1)), high_bits, high_mask); });
+        also_needed_ = range;
+        return true;
+    }
+
     // A write to memory through a buffer descriptor, or an atomic operation on it. Writes are
-    // whole aligned words; a byte or a 16-bit write changes its part of the word.
-    bool EmitBufferStore(const Inst& in, u32 op, Id offset) {
+    // whole aligned words; a byte or a 16-bit write changes its part of the word. `format_word`
+    // is the descriptor's fourth word, for the writes through the buffer's format.
+    bool EmitBufferStore(const Inst& in, u32 op, Id offset, Id format_word) {
         using namespace Mubuf;
         if (stage_ != Stage::Compute) {
             return false;
         }
         const u32 vdata = (in.w1 >> 8) & 0xFF;
         const Id index = Shr(offset, Cu(2));
+        if (op >= kBufferStoreFormatX && op <= kBufferStoreFormatXyzw) {
+            return EmitFormattedStore(op - kBufferStoreFormatX + 1, vdata, offset, format_word);
+        }
         u32 words = 0;
         switch (op) {
-        case kBufferStoreDword:
-        case kBufferStoreFormatX: words = 1; break; // the formats the game stores are one 32-bit value
+        case kBufferStoreDword: words = 1; break;
         case kBufferStoreDwordx2: words = 2; break;
         case kBufferStoreDwordx3: words = 3; break;
         case kBufferStoreDwordx4: words = 4; break;
@@ -2712,20 +2826,10 @@ private:
             return true;
         }
         if (op == kBufferStoreByte || op == kBufferStoreShort) {
-            const Id value = V(vdata);
             const Id shift = Shl(And(offset, Cu(3)), Cu(3));
             const Id field = Shl(Cu(op == kBufferStoreByte ? 0xFF : 0xFFFF), shift);
-            WhenActive([&] {
-                const Id pointer = MemoryPointer(index);
-                const Id old = m.Load(t_uint_, pointer);
-                const Id merged = Or(And(old, Not(field)), And(Shl(value, shift), field));
-                m.Store(pointer, merged);
-                if (p_.resources.written_unknown) {
-                    m.Store(HostPointer(index), merged);
-                } else {
-                    FlagWritten(index);
-                }
-            });
+            const Id bits = Shl(V(vdata), shift);
+            WhenActive([&] { MergeBits(index, bits, field); });
             return true;
         }
         spv::Op atomic;
@@ -3545,6 +3649,7 @@ private:
     bool exec_dynamic_ = false;
     Id also_needed_ = 0; // a second condition for the writes WhenActive guards (0 = none)
     bool reads_textures_ = false;
+    bool stores_formatted_ = false;
     std::string error_;
     std::string flow_note_; // EmitStructured: why it could not lay the flow out (EmitDispatch then)
 };

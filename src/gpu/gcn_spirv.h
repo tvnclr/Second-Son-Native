@@ -76,6 +76,9 @@ struct Translation {
     u32 instructions = 0;
     u32 blocks = 0;         // 1 = straight-line code
     bool reads_textures = false; // a texture read that is not translated yet: it gives zero
+    // Compute: a buffer write through the buffer's format (BUFFER_STORE_FORMAT_*). The packed
+    // formats (10-11-11 and the like) are not converted; the caller checks the buffers it hands over.
+    bool stores_formatted = false;
     // Compute: the textures the program writes (indices into ProgramResources::textures); the
     // n-th one is written through element n of the `written` array.
     std::vector<u8> stored;

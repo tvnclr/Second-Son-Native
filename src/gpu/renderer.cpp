@@ -115,12 +115,14 @@ struct PixelProgram {
 
 struct ComputeVariant {
     bool ok = false;
+    bool stores_formatted = false; // writes a buffer through its format (Gcn::Translation)
     std::vector<u8> stored; // the textures it writes
     VkPipeline pipeline = VK_NULL_HANDLE;
 };
 
 struct ComputeProgram {
     bool analysed = false;
+    bool format_warned = false; // a buffer it writes through a format the translator does not convert
     Gcn::ProgramInfo info;
     std::map<u64, ComputeVariant> variants;
 };
@@ -2209,6 +2211,41 @@ void DumpShader(const char* stage, u64 program, u64 variant, const std::vector<u
     }
 }
 
+// The machine code of a program the translator refused, kept for study: the code and its 28-byte
+// description, as tools/gcndis.py reads them. The second word of a program's code says how far
+// away the description is, in 8-byte steps.
+void DumpRefused(const char* stage, u64 program) {
+    if (!Config::Get().shader_dump) {
+        return;
+    }
+    const auto readable = [](u64 address, u64 size) {
+        Kernel::Memory::Mapping mapping;
+        return Kernel::Memory::Find(address, &mapping) && !mapping.reserved_only &&
+               address + size <= mapping.address + mapping.size;
+    };
+    if (!readable(program, 8)) {
+        return;
+    }
+    const u32* code = reinterpret_cast<const u32*>(program);
+    const u64 description = program + (static_cast<u64>(code[1]) + 1) * 8;
+    if (code[1] >= (1u << 20) || !readable(description, 28) ||
+        std::memcmp(reinterpret_cast<const void*>(description), "OrbShdr", 7) != 0) {
+        return;
+    }
+    const std::wstring folder = Config::Get().root_dir + L"\\local\\captures\\refused";
+    std::error_code ignored;
+    std::filesystem::create_directories(folder, ignored);
+    wchar_t name[96];
+    std::swprintf(name, std::size(name), L"\\%hs_%llx.bin", stage, program);
+    const HANDLE file = CreateFileW((folder + name).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteFile(file, code, static_cast<DWORD>(description + 28 - program), &written, nullptr);
+        CloseHandle(file);
+    }
+}
+
 struct DrawCall {
     u64 program;
     const u32* user_data;
@@ -2448,6 +2485,7 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, bool z_minus_w_to
     if (!translation.ok) {
         LOG_WARN(kLog, "vertex program at %#llx is not translated: %s; its draws are left out",
                  draw.program, translation.error.c_str());
+        DumpRefused("vs", draw.program);
         program.failed = true;
         ++s.vertex_failed;
         return nullptr;
@@ -2743,6 +2781,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         if (!program.info.ok) {
             LOG_WARN(kLog, "pixel program at %#llx is not translated: %s", address,
                      program.info.error.c_str());
+            DumpRefused("ps", address);
             ++s.pixel_failed;
         }
     }
@@ -2818,6 +2857,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         if (!translation.ok) {
             LOG_WARN(kLog, "pixel program at %#llx is not translated: %s", address,
                      translation.error.c_str());
+            DumpRefused("ps", address);
             ++s.pixel_failed;
         } else {
             variant.spirv = std::move(translation.spirv);
@@ -3872,6 +3912,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
         if (!program.info.ok) {
             LOG_WARN(kLog, "compute program at %#llx is not translated: %s", address,
                      program.info.error.c_str());
+            DumpRefused("cs", address);
             ++s.compute_failed;
         }
     }
@@ -3971,6 +4012,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
         if (!translation.ok) {
             LOG_WARN(kLog, "compute program at %#llx is not translated: %s", address,
                      translation.error.c_str());
+            DumpRefused("cs", address);
             ++s.compute_failed;
         } else {
             if (Config::Get().shader_dump) {
@@ -3994,6 +4036,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
                 }
             }
             variant.ok = variant.pipeline != VK_NULL_HANDLE;
+            variant.stores_formatted = translation.stores_formatted;
             variant.stored = translation.stored;
             s.compute_translated += variant.ok ? 1 : 0;
             LOG_INFO(kLog, "compute program %#llx: %u instructions, %u block(s), %zu words of SPIR-V, "
@@ -4009,6 +4052,20 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
     if (!variant.ok) {
         leave("not translated");
         return;
+    }
+    if (variant.stores_formatted && !program.format_warned) {
+        for (const std::array<u32, 4>& w : written_buffers) {
+            const u32 data_format = (w[3] >> 15) & 0xF;
+            if (data_format >= 6 && data_format <= 9) {
+                // Gcn::Translation::stores_formatted: the packed formats are not converted.
+                program.format_warned = true;
+                LOG_WARN(kLog, "compute program at %#llx writes through a buffer format, and one of its buffers "
+                               "has the packed format %u/%u, which is not converted: nothing is written to it",
+                         address, data_format, (w[3] >> 12) & 7);
+                DumpRefused("cs", address);
+                break;
+            }
+        }
     }
     Gcn::ShaderConstants constants{};
     std::memcpy(constants.vertex_user_data, user_data, sizeof(constants.vertex_user_data));
@@ -4199,13 +4256,16 @@ void Present(State& s) {
     Flush(s, 6);
     if (s.traced_written != 0) { // gpu_trace_dispatch: what the program wrote, once it is back in the game's pages
         const float* values = reinterpret_cast<const float*>(s.traced_written);
-        std::string text;
+        std::string text, bits;
         for (u32 i = 0; i < 32; ++i) {
             char part[24];
             std::snprintf(part, sizeof(part), " %g", values[i]);
             text += part;
+            std::snprintf(part, sizeof(part), " %08x", std::bit_cast<u32>(values[i]));
+            bits += part;
         }
         LOG_INFO(kLog, "trace dispatch: the first words it wrote at %#llx:%s", s.traced_written, text.c_str());
+        LOG_INFO(kLog, "trace dispatch: the same words as bits:%s", bits.c_str());
         s.traced_written = 0;
     }
     s.textures.NewFrame();

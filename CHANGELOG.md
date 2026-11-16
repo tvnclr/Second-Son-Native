@@ -4,6 +4,17 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Escritas pelo formato do buffer; programas recusados guardados
+- A lista de "programas sem tradução" da conferência de 16/11 estava velha. DS_APPEND, V_WRITELANE e a operação 374 já eram traduzidos desde 15/11 01:36. As instruções "estranhas" (0xff800000, 0xdc833c89 e outras) só apareceram nas rodadas com a memória corrompida, que já foi corrigida. Nos testes de agora sobrava uma só: `buffer_store_format_xyz` (0xe0182000).
+- Ela fica num programa de computação da enfermaria (o save manual de outubro): lê a cor de cada item de uma lista, multiplica pela cor de uma textura e grava de volta em três floats. Agora é traduzida.
+- A escrita pelo formato do buffer (`buffer_store_format_x/xy/xyz/xyzw`) agora converte para o formato que o buffer declara: 32 bits copiados direto; 8 e 16 bits convertidos (normalizado, escalado, inteiro, float de 16 bits) e gravados só na parte da palavra que é deles. Antes, a forma `_x` gravava sempre uma palavra de 32 bits. Dois programas da enfermaria gravam números de 16 bits assim: metade dos itens caía no lugar errado e apagava o vizinho. Conferido: agora cada palavra sai com os dois números (`023e023e`).
+- Escritas de 8 e 16 bits (`buffer_store_byte/short` e as convertidas) agora usam duas operações atômicas: duas threads que escrevem partes da mesma palavra ao mesmo tempo não se apagam mais.
+- Os formatos compactados (10-11-11, 10-10-10-2...) não são convertidos: se um programa escrever num buffer assim, o log avisa.
+- Com `--shader_dump=1`, o código de todo programa que o tradutor recusar (ou que escreva num formato não convertido) fica em `local\captures\refused\`, pronto pro `tools\gcndis.py`.
+- `gpu_trace_dispatch` também mostra as palavras escritas em hexadecimal.
+- Save de teste novo: `01b-enfermaria-outubro` (só o save manual de outubro, onde esse programa aparece).
+- Conferência: 187 programas de vértice batem com o interpretador, 419 módulos passam no `spirv-val`, zero mensagens da camada de validação.
+
 ### 16/11/2026 — Correção: "Continuar" abria um save velho
 - O jogo pede a lista de saves do mais novo para o mais velho e continua do primeiro. O porte datava cada save pela pasta, mas o Windows só muda a data da pasta quando um arquivo é criado ou apagado, não quando o jogo regrava o save; e uma pasta copiada fica com a hora da cópia. Assim o porte podia mandar o jogo continuar de um save antigo.
 - Agora a data de um save é a do arquivo mais recente dentro dele (o save em si muda a cada gravação; uma cópia mantém as datas dos arquivos).
