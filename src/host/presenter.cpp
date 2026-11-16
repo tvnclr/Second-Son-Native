@@ -281,6 +281,9 @@ bool CreateDevice(Context& c, std::string* error) {
                     offered12.descriptorBindingUpdateUnusedWhilePending == VK_TRUE &&
                     offered12.runtimeDescriptorArray == VK_TRUE;
     g.timeline = offered12.timelineSemaphore == VK_TRUE;
+    g.byte_stores = offered12.shaderInt8 == VK_TRUE && offered12.storageBuffer8BitAccess == VK_TRUE;
+    features12.shaderInt8 = offered12.shaderInt8;
+    features12.storageBuffer8BitAccess = offered12.storageBuffer8BitAccess;
     features12.timelineSemaphore = offered12.timelineSemaphore;
     if (g.slot_arrays) {
         features12.descriptorIndexing = VK_TRUE;

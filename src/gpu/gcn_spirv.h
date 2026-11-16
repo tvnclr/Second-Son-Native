@@ -30,6 +30,7 @@ inline constexpr u32 kMaxProgramTextures = 32;
 inline constexpr u32 kMaxProgramSamplers = 16;
 inline constexpr u32 kGlobalStoreWords = 16384; // the GPU's global store, in 32-bit words
 inline constexpr u32 kWrittenPieceWords = 4096; // words of memory one "written" flag stands for (16 KiB)
+inline constexpr u32 kWrittenLineWords = 16;    // words of memory one "written" byte stands for (64 bytes)
 
 // What a translated program expects around it; the renderer provides it.
 //   descriptor set 0, binding 0   the memory array (a storage buffer)
@@ -40,6 +41,9 @@ inline constexpr u32 kWrittenPieceWords = 4096; // words of memory one "written"
 //   descriptor set 0, binding 3   "written" flags, one word per kWrittenPieceWords words of the
 //                                 memory: the other programs set them where they write, and the
 //                                 renderer copies those pieces back to the game's pages
+//   descriptor set 0, binding 4   "written" lines: one byte per kWrittenLineWords words, set with
+//                                 the flag (SetLineFlags), so that only the lines a program wrote
+//                                 are copied back
 //   descriptor set 1, binding 0   texture2DArray textures[kTextureSlots]
 //   descriptor set 1, binding 1   sampler samplers[kSamplerSlots]
 //   descriptor set 1, binding 2   utexture2DArray integer_textures[kIntegerTextureSlots]
@@ -83,6 +87,9 @@ struct Translation {
 // Programs with loops: structured SPIR-V loops (true, the default) or one switch in a loop that
 // picks the next block (false: the older form, kept to compare against). For all later translations.
 void SetStructuredFlow(bool structured);
+// Programs that write memory also mark the 64-byte lines they write (binding 4, one byte each:
+// needs 8-bit integers in storage buffers). For all later translations.
+void SetLineFlags(bool on);
 
 // A vertex program. Outputs: the position (built-in) and one vec4 per parameter written.
 // `capture_position` also marks the position for capture into buffer 0 (16 bytes a vertex),

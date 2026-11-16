@@ -10,6 +10,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <future>
 #include <map>
 #include <set>
 #include <memory>
@@ -232,6 +233,8 @@ struct State {
     VkCommandBuffer sync = VK_NULL_HANDLE; // the commands that bring the copy up to date
     std::vector<VkBufferCopy> sync_regions;
     std::vector<u64> sync_pages;
+    std::future<std::vector<u64>> whole_pages; // gpu_early_whole_look: the look on its way
+    bool whole_pending = false;
     VkSemaphore timeline = VK_NULL_HANDLE; // raised by every batch sent ahead (gpu_deliver_late)
     u64 timeline_sent = 0;                 // the value the last of them raises it to
     std::vector<u16> chunk_heat;                // per kSyncChunk of the memory: frames it stays hot
@@ -242,6 +245,7 @@ struct State {
     u64 frame_copied_back = 0;                  // bytes this frame
     u32 frame_write_conflicts = 0;              // copied-back pieces the game wrote too, this frame
     VkBuffer written_flags = VK_NULL_HANDLE;    // one word per piece of the memory programs wrote
+    VkBuffer written_lines = VK_NULL_HANDLE;    // one byte per 64-byte line they wrote (binding 4)
     VkBuffer written_flags_read = VK_NULL_HANDLE; // where the renderer reads them from
     const u32* written_flags_data = nullptr;
     u64 written_pieces = 0;
@@ -648,9 +652,10 @@ std::vector<u32> BuildStandInProgram() {
 }
 
 // The card's own copy back (gpu_copy_back_on_card): one group of 256 threads per 16 KiB piece of
-// the game's memory, from `first` on (push constants: first piece, pieces). A piece whose flag a
-// compute program set is copied from the card's copy (set 0, binding 0) to the game's pages
-// (binding 2); the flags (binding 3) are cleared afterwards by the batch itself.
+// the game's memory, from `first` on (push constants: first piece, pieces). In a piece whose
+// flag a compute program set (binding 3), the 64-byte lines whose byte it set
+// (binding 4) are copied from the card's copy (set 0, binding 0) to the game's pages (binding 2);
+// the flags and bytes are cleared afterwards by the batch itself.
 std::vector<u32> BuildCopyBackProgram() {
     using Spirv::Id;
     Spirv::Module m;
@@ -667,7 +672,7 @@ std::vector<u32> BuildCopyBackProgram() {
         m.Decorate(id, spv::DecorationBinding, {binding});
         return id;
     };
-    const Id card = buffer(0), game = buffer(2), flags = buffer(3);
+    const Id card = buffer(0), game = buffer(2), flags = buffer(3), lines = buffer(4); // lines read as words
     const Id constants_type = m.Struct({t_uint, t_uint});
     m.Decorate(constants_type, spv::DecorationBlock);
     m.MemberDecorate(constants_type, 0, spv::DecorationOffset, {0});
@@ -697,12 +702,36 @@ std::vector<u32> BuildCopyBackProgram() {
     m.Do(spv::OpSelectionMerge, {inner_done, 0});
     m.Do(spv::OpBranchConditional, {flagged, copy, inner_done});
     m.Label(copy);
+    // Thread t takes the words t, t + 256, ... of the piece, so that neighbouring threads touch
+    // neighbouring words (the writes cross the bus to the game's pages: they have to come in
+    // whole runs); each word goes if the byte of its line is set.
+    static_assert(Gcn::kWrittenPieceWords == 16 * 256 && Gcn::kWrittenLineWords == 16);
     const Id base = m.Op(spv::OpIAdd, t_uint,
                          {m.Op(spv::OpIMul, t_uint, {piece, m.ConstU(Gcn::kWrittenPieceWords)}), thread});
+    // The line of word t + 256k is 16k + t / 16; its byte is in word (piece * 64 + 4k + t / 64)
+    // of the line bytes, at bit 8 * (t / 16 % 4).
+    const Id lines_base = m.Op(spv::OpIAdd, t_uint,
+                               {m.Op(spv::OpIMul, t_uint, {piece, m.ConstU(64)}),
+                                m.Op(spv::OpShiftRightLogical, t_uint, {thread, m.ConstU(6)})});
+    const Id shift = m.Op(spv::OpShiftLeftLogical, t_uint,
+                          {m.Op(spv::OpBitwiseAnd, t_uint,
+                                {m.Op(spv::OpShiftRightLogical, t_uint, {thread, m.ConstU(4)}), m.ConstU(3)}),
+                           m.ConstU(3)});
     for (u32 k = 0; k < Gcn::kWrittenPieceWords / 256; ++k) {
+        const Id four = m.Load(t_uint, m.Op(spv::OpAccessChain, word_pointer,
+                                            {lines, m.ConstU(0), m.Op(spv::OpIAdd, t_uint, {lines_base, m.ConstU(4 * k)})}));
+        const Id byte = m.Op(spv::OpBitwiseAnd, t_uint,
+                             {m.Op(spv::OpShiftRightLogical, t_uint, {four, shift}), m.ConstU(0xFF)});
+        const Id line_written = m.Op(spv::OpINotEqual, t_bool, {byte, m.ConstU(0)});
+        const Id word_copy = m.NewId(), word_done = m.NewId();
+        m.Do(spv::OpSelectionMerge, {word_done, 0});
+        m.Do(spv::OpBranchConditional, {line_written, word_copy, word_done});
+        m.Label(word_copy);
         const Id index = m.Op(spv::OpIAdd, t_uint, {base, m.ConstU(256 * k)});
         const Id word = m.Load(t_uint, m.Op(spv::OpAccessChain, word_pointer, {card, m.ConstU(0), index}));
         m.Store(m.Op(spv::OpAccessChain, word_pointer, {game, m.ConstU(0), index}), word);
+        m.Do(spv::OpBranch, {word_done});
+        m.Label(word_done);
     }
     m.Do(spv::OpBranch, {inner_done});
     m.Label(inner_done);
@@ -713,6 +742,12 @@ std::vector<u32> BuildCopyBackProgram() {
     m.EntryPoint(spv::ExecutionModelGLCompute, main, "main");
     m.ExecutionMode(main, spv::ExecutionModeLocalSize, {256, 1, 1});
     return m.Assemble();
+}
+
+// Where the line bytes of the pieces whose flags start at this byte of the flags are: a piece
+// (one flag word) has 256 lines, one byte each.
+u64 LineBytesAt(u64 flag_byte) {
+    return 64 * flag_byte;
 }
 
 void ImageBarrier(VkCommandBuffer commands, VkImage image, VkImageAspectFlags aspect,
@@ -867,8 +902,8 @@ bool Init(State& s) {
     const VkShaderStageFlags texture_stages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
     // The game's memory as programs read it; the global store; the game's own pages, for
     // writes; the flags of the pieces of the memory programs wrote.
-    VkDescriptorSetLayoutBinding memory_bindings[4] = {};
-    for (u32 n = 0; n < 4; ++n) {
+    VkDescriptorSetLayoutBinding memory_bindings[5] = {};
+    for (u32 n = 0; n < 5; ++n) {
         memory_bindings[n].binding = n;
         memory_bindings[n].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         memory_bindings[n].descriptorCount = 1;
@@ -892,7 +927,7 @@ bool Init(State& s) {
     texture_bindings[1].descriptorCount = Gcn::kSamplerSlots;
     texture_bindings[1].stageFlags = texture_stages;
     VkDescriptorSetLayoutCreateInfo memory_layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    memory_layout.bindingCount = 4;
+    memory_layout.bindingCount = static_cast<u32>(std::size(memory_bindings));
     memory_layout.pBindings = memory_bindings;
     VkDescriptorSetLayoutCreateInfo texture_layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     texture_layout.bindingCount = 4;
@@ -917,7 +952,7 @@ bool Init(State& s) {
         texture_layout.pNext = &slot_info;
         texture_layout.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
     }
-    const VkDescriptorPoolSize pool_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4},
+    const VkDescriptorPoolSize pool_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5},
                                                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
                                                 Gcn::kTextureSlots + Gcn::kIntegerTextureSlots +
                                                     Gcn::kVolumeTextureSlots},
@@ -1187,6 +1222,24 @@ bool EnsureMemory(State& s) {
                      CreateHostBuffer(s, flags_info.size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.written_flags_read,
                                       &flags_data);
     }
+    if (flags_made) { // the line bytes, one per 64 bytes of the memory
+        VkBufferCreateInfo lines_info = flags_info;
+        lines_info.size = ((size / 64 + 3) & ~3ull) + 4 * 64; // whole words, and a piece's worth spare
+        lines_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        VkDeviceMemory lines_block = VK_NULL_HANDLE;
+        flags_made = Vk::vkCreateBuffer(g.device, &lines_info, nullptr, &s.written_lines) == VK_SUCCESS;
+        if (flags_made) {
+            VkMemoryRequirements lines_needs{};
+            Vk::vkGetBufferMemoryRequirements(g.device, s.written_lines, &lines_needs);
+            VkMemoryAllocateInfo lines_memory{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            lines_memory.allocationSize = lines_needs.size;
+            lines_memory.memoryTypeIndex =
+                MemoryType(g, lines_needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            flags_made = lines_memory.memoryTypeIndex != ~0u &&
+                         Vk::vkAllocateMemory(g.device, &lines_memory, nullptr, &lines_block) == VK_SUCCESS &&
+                         Vk::vkBindBufferMemory(g.device, s.written_lines, lines_block, 0) == VK_SUCCESS;
+        }
+    }
     if (flags_made) {
         s.written_flags_data = static_cast<const u32*>(flags_data);
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -1194,16 +1247,19 @@ bool EnsureMemory(State& s) {
         Vk::vkResetCommandBuffer(s.sync, 0);
         Vk::vkBeginCommandBuffer(s.sync, &begin);
         Vk::vkCmdFillBuffer(s.sync, s.written_flags, 0, VK_WHOLE_SIZE, 0);
+        Vk::vkCmdFillBuffer(s.sync, s.written_lines, 0, VK_WHOLE_SIZE, 0);
         Vk::vkEndCommandBuffer(s.sync);
         flags_made = SubmitAndWait(s, s.sync, nullptr);
     }
     if (!flags_made) {
         return fail("the flags of written memory", VK_ERROR_OUT_OF_DEVICE_MEMORY);
     }
-    const VkDescriptorBufferInfo ranges[3] = {
-        {s.memory, 0, VK_WHOLE_SIZE}, {s.host_memory, 0, VK_WHOLE_SIZE}, {s.written_flags, 0, VK_WHOLE_SIZE}};
-    VkWriteDescriptorSet writes[3] = {};
-    for (u32 n = 0; n < 3; ++n) {
+    const VkDescriptorBufferInfo ranges[4] = {{s.memory, 0, VK_WHOLE_SIZE},
+                                              {s.host_memory, 0, VK_WHOLE_SIZE},
+                                              {s.written_flags, 0, VK_WHOLE_SIZE},
+                                              {s.written_lines, 0, VK_WHOLE_SIZE}};
+    VkWriteDescriptorSet writes[4] = {};
+    for (u32 n = 0; n < 4; ++n) {
         writes[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[n].dstSet = s.memory_set;
         writes[n].dstBinding = n == 0 ? 0 : n + 1;
@@ -1211,8 +1267,10 @@ bool EnsureMemory(State& s) {
         writes[n].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[n].pBufferInfo = &ranges[n];
     }
-    Vk::vkUpdateDescriptorSets(g.device, 3, writes, 0, nullptr);
-    if (s.memory != s.host_memory && Config::Get().gpu_copy_back_on_card) {
+    Vk::vkUpdateDescriptorSets(g.device, 4, writes, 0, nullptr);
+    // The card copies back only the lines programs wrote, which needs the line bytes (8-bit
+    // stores); without them the copy back is the older one, after each batch.
+    if (s.memory != s.host_memory && Config::Get().gpu_copy_back_on_card && g.byte_stores) {
         const VkShaderModule module = CreateModule(s, BuildCopyBackProgram());
         if (module != VK_NULL_HANDLE) {
             VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -1228,8 +1286,10 @@ bool EnsureMemory(State& s) {
             Vk::vkDestroyShaderModule(g.device, module, nullptr);
         }
         LOG_INFO(kLog, "what compute programs write is copied back to the game's pages %s",
-                 s.copy_back_pipeline != VK_NULL_HANDLE ? "by the card, inside each batch" : "after each batch");
+                 s.copy_back_pipeline != VK_NULL_HANDLE ? "by the card, inside each batch, line by line"
+                                                       : "after each batch");
     }
+    Gcn::SetLineFlags(s.copy_back_pipeline != VK_NULL_HANDLE);
     return true;
 }
 
@@ -1299,6 +1359,7 @@ void TouchFrom(State& s, const u32* data) {
 }
 
 void FinishAll(State& s);
+void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions);
 
 // Brings the card's copy of the game's memory up to date: records into `into` the copies of the
 // pages the game wrote since the last time; that batch of commands has to run before the one
@@ -1366,6 +1427,8 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     // point at that nothing earlier in the submission did are asked about, and the memo of what
     // was asked (chunk_asked, touched) carries on.
     (void)piece;
+    TakeEarlyWholeLook(s, regions); // what the look at the last frame's end found
+    lap(0);
     const bool same = !s.sync_whole_due && s.hot_looked == s.submission;
     if (s.sync_whole_due) {
         s.sync_whole_due = false;
@@ -1629,6 +1692,7 @@ void CopyBack(State& s) {
         Vk::vkCmdCopyBuffer(s.side, s.memory, s.host_memory, static_cast<u32>(back.size()), back.data());
         for (const VkBufferCopy& range : ranges) {
             Vk::vkCmdFillBuffer(s.side, s.written_flags, range.srcOffset, range.size, 0);
+            Vk::vkCmdFillBuffer(s.side, s.written_lines, LineBytesAt(range.srcOffset), 64 * range.size, 0);
         }
         Vk::vkEndCommandBuffer(s.side);
         const u32 outer = s.wait_site; // counted apart, whoever asked for the wait
@@ -1657,6 +1721,9 @@ void FinishAll(State& s) {
         s.flying.clear();
     }
     s.stage_used = 0;
+    if (!s.recording) {
+        s.quad_index_used = 0;
+    }
     CopyBack(s);
 }
 
@@ -1719,6 +1786,7 @@ void Flush(State& s, u32 reason = 0) {
                     VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT);
             for (const VkBufferCopy& range : flag_ranges) {
                 Vk::vkCmdFillBuffer(s.commands, s.written_flags, range.srcOffset, range.size, 0);
+                Vk::vkCmdFillBuffer(s.commands, s.written_lines, LineBytesAt(range.srcOffset), 64 * range.size, 0);
             }
             barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                     VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
@@ -1831,7 +1899,9 @@ void BeginRecording(State& s) {
     s.recording = true;
     s.in_scope = false;
     s.recorded_draws = 0;
-    s.quad_index_used = 0; // nothing recorded reads the quad indices any more
+    if (s.flying.empty()) {
+        s.quad_index_used = 0; // nothing recorded or on its way reads the quad indices any more
+    }
     s.batch_must_finish = false;
     s.batch_writes = false;
     s.state_is_set = s.view_is_set = false; // a new command buffer starts with nothing set
@@ -3448,8 +3518,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         if (index_count == 4 && index_address == 0) {
             key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
         } else if (index_count >= 4 && index_count % 4 == 0 && index_count / 4 * 6 <= kQuadIndexWords) {
-            quads = true;
-            s.batch_must_finish = true; // the next batch reuses the quad index buffer
+            quads = true; // indices made into the quad buffer, freed when nothing reads them (FinishAll)
             key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         } else {
             ++s.frame_other;
@@ -4066,6 +4135,66 @@ void Blit(VkCommandBuffer commands, VkImage from, VkExtent2D from_size, VkImage 
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
 }
 
+// gpu_early_whole_look: the look at all of the game's memory for the next frame is asked on a
+// helper thread as soon as the frame is handed to the window, while the game prepares the next
+// one; the next frame's first batch waits for it (so no batch misses a page it found) and copies
+// its pages. Pages written after the look went past them are found by the looks every batch makes
+// (the parts written often, the parts its programs point at) or by the next frame's look.
+bool EarlyWholeLook(State& s) {
+    if (!Config::Get().gpu_early_whole_look || s.broken || s.memory == s.host_memory || s.memory == VK_NULL_HANDLE) {
+        return false;
+    }
+    const u64 base = s.memory_base, size = s.memory_size;
+    s.whole_pages = std::async(std::launch::async, [base, size] {
+        std::vector<u64> found, pages(1u << 16);
+        for (;;) {
+            const size_t count = AddrSpace::TakeWrittenPages(base, size, pages.data(), pages.size());
+            for (size_t i = 0; i < count; ++i) {
+                found.push_back(pages[i] - base);
+            }
+            if (count < pages.size()) {
+                return found;
+            }
+        }
+    });
+    s.whole_pending = true;
+    return true;
+}
+
+// The pages the look at the last frame's end found: into the copies, and the parts written often
+// worked out again (as the look at the frame's start does).
+void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions) {
+    if (!s.whole_pending) {
+        return;
+    }
+    s.whole_pending = false;
+    const std::vector<u64> pages = s.whole_pages.get();
+    for (const u64 offset : pages) {
+        s.chunk_heat[offset / kSyncChunk] = kSyncHeat;
+        if (!regions.empty() && regions.back().srcOffset + regions.back().size == offset) {
+            regions.back().size += 0x1000;
+        } else {
+            regions.push_back(VkBufferCopy{offset, offset, 0x1000});
+        }
+    }
+    s.frame_synced_pages += static_cast<u32>(pages.size());
+    s.hot_runs.clear();
+    const u64 chunks = s.chunk_heat.size();
+    for (u64 n = 0; n < chunks; ++n) {
+        if (s.chunk_heat[n] == 0) {
+            continue;
+        }
+        --s.chunk_heat[n];
+        const u64 start = n * kSyncChunk;
+        const u64 end = start + kSyncChunk < s.memory_size ? start + kSyncChunk : s.memory_size;
+        if (!s.hot_runs.empty() && start - s.hot_runs.back().second <= kSyncGap * kSyncChunk) {
+            s.hot_runs.back().second = end;
+        } else {
+            s.hot_runs.push_back({start, end});
+        }
+    }
+}
+
 void Present(State& s) {
     Flush(s, 6);
     if (s.traced_written != 0) { // gpu_trace_dispatch: what the program wrote, once it is back in the game's pages
@@ -4080,7 +4209,7 @@ void Present(State& s) {
         s.traced_written = 0;
     }
     s.textures.NewFrame();
-    s.sync_whole_due = true;
+    s.sync_whole_due = !EarlyWholeLook(s);
     if (s.broken) {
         return;
     }

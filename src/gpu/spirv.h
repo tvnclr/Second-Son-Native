@@ -51,6 +51,7 @@ public:
     Id ConstF(float value);
     Id ConstBool(bool value);
     Id ConstComposite(Id type, std::initializer_list<Id> parts);
+    Id Const(Id type, u32 value) { return Declared(spv::OpConstant, {type, value}, true); } // any scalar type
 
     // Module-level variables; all of them are listed as the entry point's interface.
     Id Global(Id type, spv::StorageClass storage);

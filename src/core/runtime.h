@@ -74,6 +74,8 @@ struct Settings {
     float mouse_sensitivity = 16.0f; // right-stick units per mouse count per controller read
     u32 pad_walk = 0;               // test runs: from this second on, the left stick is pushed forward
                                     // and the right one turns the camera slowly (0 = never)
+    bool gpu_early_whole_look = true; // the look at all of the game's memory for the next frame is
+                                      // taken at the frame's end, while the card finishes it
     bool gpu_deliver_late = true;  // the end of the game's call does not wait for the card: a helper
                                    // thread delivers the held-back writes once the card is done
     bool gpu_flush_submits = false; // send the recorded commands to the card at the end of every

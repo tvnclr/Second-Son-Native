@@ -10,7 +10,7 @@ O código original do jogo roda direto no processador do PC. Este projeto fornec
 
 ## Estado atual (15/11/2026)
 
-**Marcos 1, 2 e 3 concluídos; marcos 4 e 5 em andamento. O porte passa a abertura (com o vídeo), começa um jogo novo ou continua um save, e mostra o jogo: o cais de Salmon Bay e a enfermaria batem com o build antigo. Uns 53 quadros por segundo no cais e 56 na enfermaria. Já tem som, vídeos, e controle (DualSense, controle de Xbox, ou teclado e mouse).**
+**Marcos 1, 2 e 3 concluídos; marcos 4 e 5 em andamento. O porte passa a abertura (com o vídeo), começa um jogo novo ou continua um save, e mostra o jogo: o cais de Salmon Bay e a enfermaria batem com o build antigo. Uns 55 quadros por segundo no cais (17–19 ms) e 60 na enfermaria (o limite do próprio jogo). Já tem som, vídeos, e controle (DualSense, controle de Xbox, ou teclado e mouse).**
 
 Num teste de 60 segundos o jogo:
 
@@ -92,10 +92,12 @@ Opções úteis:
 
 ## Próximo passo
 
-1. Velocidade: o quadro leva uns 19 ms no cais (53 quadros por segundo). Os primeiros ~5 ms são do porte (a olhada na memória toda, 2,2 ms, e as chamadas de computação do começo); dali em diante quem segura é a placa (uns 12 ms, 3,4 deles na geometria principal). Atacar, nesta ordem: (a) o trabalho da placa na geometria principal (passo 8) e na iluminação; (b) a olhada na memória toda no começo do quadro; (c) as 177 trocas de modo de imagem que sobraram; (d) as leituras de textura da iluminação que voltam zero (correção, não velocidade).
-2. "Às vezes não abre": numa das rodadas de hoje o jogo levou 34 s até o primeiro quadro (o normal é menos de 3 s), sem nada no registro nesse meio tempo. Achar onde ele fica parado (o jogo está num HD, o disco F).
-3. Conferência das outras cenas: andar pelo mundo com um save e comparar com o build antigo.
-4. Controle (parado por enquanto, a pedido do dono): o sensor de movimento (um jogo novo para no tutorial do grafite, que pede o controle de lado); testar o DualSense ligado; DualShock 4; luz. Som: surround de verdade e o alto-falante do controle.
-5. Conferência: comparar também os outros dados que o shader de vértice entrega (não só a posição) e olhar as outras cenas de teste. Na cena 02 (perto das cenas) um programa de computação ainda tem uma instrução sem tradução (0xe0182000).
+1. Travadas: quando aparece um efeito novo, o porte monta o programa de computação dele na hora, na thread do jogo (uns 0,4 s cada; vários seguidos dão 1–2 s). Medir quanto é tradução e quanto é o driver, guardar no disco os programas já montados (a travada só na primeira vez) e depois montar adiantado.
+2. Tecla F7 no build antigo: foto da tela e cópia do save para `local\test-saves`, pro dono juntar saves com poderes e cenas variadas.
+3. Velocidade: o quadro leva 17–19 ms no cais. O porte prepara os desenhos na CPU (uns 9 ms) e a placa trabalha uns 11–12 ms (3,4 na geometria principal, 1,8 na iluminação). Atacar: o custo de cada desenho no porte, a geometria principal (passo 8), as 177 trocas de modo de imagem, e as leituras de textura da iluminação que voltam zero (correção, não velocidade).
+4. "Às vezes não abre": numa das rodadas de hoje o jogo levou 34 s até o primeiro quadro (o normal é menos de 3 s), sem nada no registro nesse meio tempo. Achar onde ele fica parado (o jogo está num HD, o disco F).
+5. Conferência das outras cenas: andar pelo mundo com um save e comparar com o build antigo.
+6. Controle (parado por enquanto, a pedido do dono): o sensor de movimento (um jogo novo para no tutorial do grafite, que pede o controle de lado); testar o DualSense ligado; DualShock 4; luz. Som: surround de verdade e o alto-falante do controle.
+7. Conferência: comparar também os outros dados que o shader de vértice entrega (não só a posição) e olhar as outras cenas de teste. Na cena 02 (perto das cenas) um programa de computação ainda tem uma instrução sem tradução (0xe0182000).
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).

@@ -48,6 +48,7 @@ constexpr size_t kMaxInstructions = 16384;
 constexpr u32 kMostTurns = 8192; // blocks a program with a loop may run through (EmitDispatch)
 constexpr u32 kMostLoopTurns = 65536; // turns all loops of a program may make together (EmitStructured)
 bool g_structured_flow = true;        // SetStructuredFlow
+bool g_line_flags = false;            // SetLineFlags
 
 enum class Format : u8 {
     Unknown, Sopp, Sopc, Sop1, Sopk, Sop2, Smrd, Vop3, Mubuf, Mtbuf, Exp, Mimg, Vintrp, Vop1, Vopc, Vop2,
@@ -873,6 +874,28 @@ private:
         const Id clamped = m.Ext(GLSLstd450UMin, t_uint_, {index, Constant(2)});
         const Id piece = Shr(clamped, Cu(std::countr_zero(kWrittenPieceWords)));
         m.Store(m.Op(spv::OpAccessChain, memory_word_pointer_, {written_flags_, Cu(0), piece}), Cu(1));
+        if (!g_line_flags) {
+            return;
+        }
+        // And the line's byte (a plain store: no atomic needed, many threads store the same 1):
+        // the copy back takes only the lines written, not the bytes the game may have written
+        // next to them meanwhile.
+        if (written_lines_ == 0) {
+            m.Capability(spv::CapabilityInt8);
+            m.Capability(spv::CapabilityStorageBuffer8BitAccess);
+            t_byte_ = m.Type(spv::OpTypeInt, {8, 0});
+            const Id bytes = m.RuntimeArray(t_byte_);
+            m.Decorate(bytes, spv::DecorationArrayStride, {1});
+            const Id block = m.Struct({bytes});
+            m.Decorate(block, spv::DecorationBlock);
+            m.MemberDecorate(block, 0, spv::DecorationOffset, {0});
+            written_lines_ = m.Global(block, spv::StorageClassStorageBuffer);
+            m.Decorate(written_lines_, spv::DecorationDescriptorSet, {0});
+            m.Decorate(written_lines_, spv::DecorationBinding, {4});
+            byte_pointer_ = m.Pointer(spv::StorageClassStorageBuffer, t_byte_);
+        }
+        const Id line = Shr(clamped, Cu(std::countr_zero(kWrittenLineWords)));
+        m.Store(m.Op(spv::OpAccessChain, byte_pointer_, {written_lines_, Cu(0), line}), m.Const(t_byte_, 1));
     }
     Id HostPointer(Id index) {
         if (host_memory_ == 0) {
@@ -3507,7 +3530,7 @@ private:
     Id input_[32] = {}, target_[8][4] = {}, discarded_ = 0, depth_ = 0;
     u32 targets_ = 0;
     Id memory_ = 0, memory_word_pointer_ = 0, constants_ = 0, constant_pointer_ = 0;
-    Id memory_type_ = 0, host_memory_ = 0, written_flags_ = 0;
+    Id memory_type_ = 0, host_memory_ = 0, written_flags_ = 0, written_lines_ = 0, t_byte_ = 0, byte_pointer_ = 0;
     const std::vector<BufferWords>* known_buffers_ = nullptr;
     Id global_store_ = 0;
     std::map<u32, Id> lane_slots_; // (vector register << 8 | lane) -> the variable standing for it
@@ -3639,6 +3662,10 @@ bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
 
 void SetStructuredFlow(bool structured) {
     g_structured_flow = structured;
+}
+
+void SetLineFlags(bool on) {
+    g_line_flags = on;
 }
 
 Translation TranslateComputeProgram(u64 program, const ComputeSetup& setup) {
