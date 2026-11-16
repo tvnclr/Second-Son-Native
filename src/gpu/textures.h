@@ -79,6 +79,14 @@ public:
     // Puts another view into a slot AddView gave out.
     void ReplaceView(u32 slot, VkImageView view, VkImageLayout layout, bool integer);
     void LogReport() const;
+    // For the periodic log: the slots given out so far (flat ones, textures and views together;
+    // three-dimensional ones), the textures that could not get one, and the bytes sent.
+    struct Use {
+        u32 flat, volume, refused;
+        u64 bytes;
+        size_t seen;
+    };
+    Use Usage() const { return Use{next_slot_ - 1, next_volume_slot_ - 1, refused_, bytes_, slots_.size()}; }
 
 private:
     using Key = std::array<u32, 6>;

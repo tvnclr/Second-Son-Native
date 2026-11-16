@@ -3730,6 +3730,13 @@ ProgramInfo AnalyzeProgram(u64 program) {
     info.writes_memory = discovered.writes_memory;
     info.attributes = discovered.attributes;
     info.instructions = discovered.instructions;
+    // The description follows the code: the code's second word says how far, in 8-byte steps.
+    const u32* code = reinterpret_cast<const u32*>(program);
+    const u64 description = program + (static_cast<u64>(code[1]) + 1) * 8;
+    if (code[1] < (1u << 20) && Readable(description, 28) &&
+        std::memcmp(reinterpret_cast<const void*>(description), "OrbShdr", 7) == 0) {
+        info.hash = reinterpret_cast<const u32*>(description)[4];
+    }
     return info;
 }
 

@@ -4137,9 +4137,9 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
             variant.stores_formatted = translation.stores_formatted;
             variant.stored = translation.stored;
             s.compute_translated += variant.ok ? 1 : 0;
-            LOG_INFO(kLog, "compute program %#llx: %u instructions, %u block(s), %zu words of SPIR-V, "
+            LOG_INFO(kLog, "compute program %#llx (%08X): %u instructions, %u block(s), %zu words of SPIR-V, "
                            "groups of %ux%ux%u, %zu texture(s), %zu written, %zu buffer(s) written%s, %s",
-                     address, translation.instructions, translation.blocks, translation.spirv.size(),
+                     address, program.info.hash, translation.instructions, translation.blocks, translation.spirv.size(),
                      setup.threads[0], setup.threads[1], setup.threads[2], textures.size(),
                      translation.stored.size(), program.info.resources.written_buffers.size(),
                      program.info.resources.written_unknown ? " and one whose place is not known (slow writes)" : "",
@@ -4206,7 +4206,17 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
         BeginRecording(s);
     }
     EndScope(s);
-    if (s.sync_asked) {
+    // Compute programs that read what the dispatch before them wrote, with no packet between
+    // them asking to wait: 03E4B72E reads what E902349D wrote (names as in the game's shader
+    // files; found by Castlesea, which keeps a barrier there). On the card, dispatches without
+    // a barrier between them may run at the same time, so these wait. A barrier before every
+    // dispatch that follows a write would cost about 5 ms a frame at the dock (600 barriers,
+    // 16/11 measurement), and comparing the buffers dispatches use does not tell them apart:
+    // the particle programs all write one large buffer, each its own part.
+    constexpr u32 kWaitForDispatchesBefore[] = {0x03E4B72Eu};
+    const bool consumer = std::find(std::begin(kWaitForDispatchesBefore), std::end(kWaitForDispatchesBefore),
+                                    program.info.hash) != std::end(kWaitForDispatchesBefore);
+    if (s.sync_asked || consumer) {
         ComputeBarrier(s);
     }
     MarkTime(s, true);
@@ -4840,6 +4850,13 @@ void OnFlip() {
                  s.frame, s.frame_draws, s.frame_clears, s.frame_dispatches, s.frame_nothing,
                  s.frame_waiting, s.frame_no_vertex, s.frame_no_pixel, s.frame_other,
                  s.frame_dispatches_left);
+        // What piles up over a long run: texture slots (never given back), pipelines, pictures.
+        const Textures::Cache::Use use = s.textures.Usage();
+        LOG_INFO(kLog, "frame %llu: texture slots in use %u of %u flat and %u of %u volume; %zu textures seen, "
+                       "%llu MiB sent, %u without a slot or not readable; %u pipelines made; %zu pictures drawn "
+                       "into; %zu compute programs",
+                 s.frame, use.flat, Gcn::kTextureSlots - 1, use.volume, Gcn::kVolumeTextureSlots - 1, use.seen,
+                 use.bytes >> 20, use.refused, s.made.load(), s.targets.size(), s.compute_programs.size());
         LARGE_INTEGER end, frequency;
         QueryPerformanceCounter(&end);
         QueryPerformanceFrequency(&frequency);

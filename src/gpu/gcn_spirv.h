@@ -166,6 +166,9 @@ struct ProgramInfo {
     u32 attributes = 0; // pixel programs, bit n: the program reads interpolated attribute n
     u32 instructions = 0;
     bool writes_memory = false; // stores through buffer descriptors
+    // The program's name in the game's shader files: the first hash of its description (the
+    // 28 bytes starting "OrbShdr" after its code), as other ports name programs. 0: none found.
+    u32 hash = 0;
 };
 // What can be known about a pixel or compute program from its code alone.
 ProgramInfo AnalyzeProgram(u64 program);
