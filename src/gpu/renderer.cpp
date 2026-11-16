@@ -5132,6 +5132,91 @@ bool PrepareComputeCheck(State& s, u64 address, const ComputeProgram& program, c
     return true;
 }
 
+// A memory barrier in the batch being recorded, for the check's copies.
+void CheckBarrier(State& s, VkPipelineStageFlags from, VkAccessFlags written, VkPipelineStageFlags to,
+                  VkAccessFlags used) {
+    VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    barrier.srcAccessMask = written;
+    barrier.dstAccessMask = used;
+    Vk::vkCmdPipelineBarrier(s.commands, from, to, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+}
+
+// In the dispatch's batch, right before it: what the card's copy of the memory holds of the pages
+// the interpreter read (the inputs, from offset 0 of the check's buffer) and of the words it wrote
+// ("before", after the inputs). The first barrier also covers the copies that bring the card's
+// copy up to date, submitted in front of the batch.
+void RecordCheckInputs(State& s, const ComputeCheck& check) {
+    CheckBarrier(s, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                 VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                 VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                 VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    std::vector<VkBufferCopy> regions;
+    u64 at = 0;
+    for (const auto* list : {&check.inputs, &check.outputs}) {
+        for (const auto& [from, to] : *list) {
+            regions.push_back(VkBufferCopy{from, at, to - from});
+            at += to - from;
+        }
+    }
+    Vk::vkCmdCopyBuffer(s.commands, s.memory, s.check_buffer, static_cast<u32>(regions.size()), regions.data());
+    // The dispatch writes what was just read: it waits for the copies.
+    CheckBarrier(s, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0);
+}
+
+// After the dispatch: the copies reach the processor once the batch is done.
+void RecordCheckOutputs(State& s) {
+    CheckBarrier(s, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                 VK_ACCESS_HOST_READ_BIT);
+}
+
+// After the second wait: the inputs. Every word the interpreter read must be what the card's copy
+// held right before the dispatch; otherwise the card ran on other data, and the comparison would
+// prove nothing (it is itself a finding about how the card's copy is kept up to date).
+void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, ComputeCheck& check) {
+    LARGE_INTEGER start;
+    QueryPerformanceCounter(&start);
+    State::ComputeCheckTotals& totals = s.compute_check;
+    u64 at = 0; // where each page's bytes start in the check's buffer
+    size_t read = 0;
+    u32 differ = 0, first_page = 0, first_card = 0;
+    u64 first_address = 0;
+    for (const auto& [page_address, page] : check.memory.pages) {
+        const u64 from = std::max(page_address, s.memory_base) - s.memory_base;
+        const u64 to = std::min(page_address + 4096, s.memory_base + s.memory_size) - s.memory_base;
+        for (u32 index = 0; index < 1024; ++index) {
+            const u64 word = page_address + 4ull * index - s.memory_base;
+            if (((page->read[index / 64] >> (index % 64)) & 1) == 0 || word < from || word + 4 > to) {
+                continue;
+            }
+            ++read;
+            u32 card = 0;
+            std::memcpy(&card, s.check_data + at + (word - from), 4);
+            if (card != page->words[index]) {
+                if (differ++ == 0) {
+                    first_address = page_address + 4ull * index;
+                    first_page = page->words[index];
+                    first_card = card;
+                }
+            }
+        }
+        at += to - from;
+    }
+    const double ms = MillisecondsSince(start);
+    totals.ms += ms;
+    if (differ != 0) {
+        ++totals.inputs_differed;
+        LOG_WARN(kLog, "compute check: program %#llx (%08X) not compared: %u of the %zu words it read differ between "
+                       "the game's pages and the card's copy (first at %#llx: pages %08x, card %08x)",
+                 address, program.info.hash, differ, read, static_cast<unsigned long long>(first_address), first_page,
+                 first_card);
+        return; // tried again, up to kCheckTries times
+    }
+    // The outputs are compared from step 8 of the plan on; until then the variant is done here.
+    s.check_tries[check.tries_key] = kCheckDone;
+    LOG_INFO(kLog, "compute check: program %#llx (%08X): the card read the same %zu words as the interpreter",
+             address, program.info.hash, read);
+}
+
 // The census of what kept programs from being compared, most programs first.
 std::string MissingInstructions(const State& s) {
     std::vector<std::pair<u32, u32>> list; // programs, instruction class
@@ -5478,16 +5563,13 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             return;
         }
     }
-    if (check) {
-        // The copies of the card's words around the dispatch, and the comparison, come with steps 7
-        // and 8 of the plan; until then a prepared check only reports its sizes.
-        s.check_tries[check->tries_key] = kCheckDone;
-        check.reset();
-    }
     if (!s.recording) {
         BeginRecording(s);
     }
     EndScope(s);
+    if (check) {
+        RecordCheckInputs(s, *check);
+    }
     // Compute programs that read what the dispatch before them wrote, with no packet between
     // them asking to wait: 03E4B72E reads what E902349D wrote (names as in the game's shader
     // files; found by Castlesea, which keeps a barrier there). On the card, dispatches without
@@ -5548,6 +5630,16 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     if (tracing) {
         LOG_INFO(kLog, "trace     dispatch of %#llx over %ux%ux%u groups: run", address, groups_x, groups_y,
                  groups_z);
+    }
+    if (check) {
+        RecordCheckOutputs(s);
+        LARGE_INTEGER start;
+        QueryPerformanceCounter(&start);
+        Flush(s); // wait 2: the copies, the dispatch, and what it wrote back in the game's pages
+        s.compute_check.ms += MillisecondsSince(start);
+        if (!s.broken) {
+            FinishComputeCheck(s, address, program, *check);
+        }
     }
 }
 

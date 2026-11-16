@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Comparação dos programas de computação, passo 7: a placa leu o mesmo que o interpretador
+- Sétimo passo do plano de `docs/compute-check.md`. No lote do despacho, logo antes dele, a placa copia para a área da conferência o que a cópia dela da memória tem nas páginas que o interpretador leu e nas palavras que ele gravou (o "antes"). Depois do despacho vem uma segunda espera, e cada palavra lida pelo interpretador é comparada com a da placa.
+- Se alguma difere, a placa rodou sobre outros dados e a comparação não provaria nada. O aviso diz onde, e isso já é um achado sobre como a cópia da placa se mantém em dia. A conferência tenta de novo, até 4 vezes.
+- Save 06: nos 7 candidatos, a placa leu exatamente o que o interpretador leu (de 65 a 139.703 palavras). Zero mensagens da camada de validação do Vulkan. Sem o espelho da memória (`gpu_mirror=0`), o mesmo resultado.
+- Tempo total da conferência: 177 ms em 70 s.
+
 ### 16/11/2026 — Comparação dos programas de computação, passo 6: preparar a comparação
 - Sexto passo do plano de `docs/compute-check.md`. Quando um programa passa pelo filtro e pela sonda, o despacho agora:
   1. espera a placa terminar tudo o que veio antes, e o que ela gravou voltar para a memória do jogo;
