@@ -15,6 +15,12 @@ Um passo por entrada, com data.
   - uma textura pendente que nunca mais é pedida ficava com a vaga e a cópia dos pixels para sempre; agora as duas são liberadas depois de 300 quadros;
   - as primeiras 32 texturas novas de cada quadro voltam a ser enviadas na hora, e só o pico de uma carga de cena vai para as auxiliares. Uma textura com descritor novo a cada uso (gravada de novo a cada quadro) não seria desenhada nunca.
   - Cais: a carga continua em dois quadros, de 143 e 131 ms, e depois dela nenhum desenho fica de fora.
+- Corrigidos na comparação:
+  - um valor infinito só bate com o mesmo infinito (a tolerância relativa deixava passar qualquer valor);
+  - uma conferência em que todas as palavras ficaram de fora conta como inconclusiva, não como "bate";
+  - um conjunto que mistura floats e inteiros é ordenado e comparado pelos bits, dos dois lados;
+  - `compute_check_program` lê o número como o log imprime (hexadecimal, com ou sem `0x`); o exemplo do README era recusado.
+  - Save 06: 162 comparados, 129 batem, os 33 que diferem só em valores que dependem de arredondamento, 1 inconclusivo (antes contado como "bate").
 
 ### 16/11/2026 — Carga de cena: texturas novas desembaralhadas pelas threads auxiliares
 - O envio de uma textura nova tinha duas partes na thread do jogo: pôr os pixels em ordem de linhas (desembaralhar o arranjo em blocos do PS4) e entregar à placa. Agora a primeira parte vai para as threads auxiliares. O desenho que usa a textura espera, como espera um pipeline, e a entrega à placa acontece quando os pixels ficam prontos.

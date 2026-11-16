@@ -327,7 +327,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.compute_check_threads) && s.compute_check_threads != 0 ? SetResult::Ok
                                                                                           : SetResult::BadValue;
     } else if (key == L"compute_check_program") {
-        return ParseU64(value, &s.compute_check_program) ? SetResult::Ok : SetResult::BadValue;
+        // The program's hash as the log prints it: hexadecimal, with or without "0x".
+        const bool prefixed = value.size() > 2 && value[0] == L'0' && (value[1] == L'x' || value[1] == L'X');
+        return ParseU64(prefixed ? value : L"0x" + value, &s.compute_check_program) ? SetResult::Ok
+                                                                                     : SetResult::BadValue;
     } else if (key == L"shader_dump") {
         return ParseBool(value, &s.shader_dump) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"vk_validation") {

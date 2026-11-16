@@ -5534,6 +5534,9 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
             return false;
         }
         const float fe = std::bit_cast<float>(e), fc = std::bit_cast<float>(c);
+        if (std::isinf(fe) || std::isinf(fc)) {
+            return fe == fc; // a tolerance relative to infinity would let any value pass
+        }
         const double difference = std::fabs(static_cast<double>(fe) - static_cast<double>(fc));
         const double scale = std::max(1.0, std::fabs(static_cast<double>(fe)));
         const bool agree = (std::isnan(fe) && std::isnan(fc)) || difference <= 1e-3 * scale;
@@ -5606,10 +5609,13 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
     for (auto& [store, set] : sets) {
         std::vector<Seen>& mine = set.mine;
         std::vector<Seen>& card = set.card;
-        // Floats by their value (rounding near zero must not move a value to the other end of the
-        // order, as sorting the bits would), anything else by its bits.
-        const auto key = [](const Seen& x) {
-            if (x.rounding == Gcn::Rounding::Float) {
+        // A set of floats by their value (rounding near zero must not move a value to the other end
+        // of the order, as sorting the bits would) and with the float rule; any other set, mixed
+        // ones too, by its bits and exactly (both sides must be ordered by the same key).
+        const bool all_float = std::all_of(mine.begin(), mine.end(),
+                                           [](const Seen& x) { return x.rounding == Gcn::Rounding::Float; });
+        const auto key = [all_float](const Seen& x) {
+            if (all_float) {
                 const float f = std::bit_cast<float>(x.value);
                 return std::pair<int, double>{std::isnan(f) ? 2 : 0, std::isnan(f) ? 0.0 : static_cast<double>(f)};
             }
@@ -5619,7 +5625,7 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
         std::sort(mine.begin(), mine.end(), by_value);
         std::sort(card.begin(), card.end(), by_value);
         for (size_t i = 0; i < mine.size(); ++i) {
-            if (!agrees(mine[i].value, card[i].value, mine[i].rounding)) {
+            if (!agrees(mine[i].value, card[i].value, all_float ? Gcn::Rounding::Float : Gcn::Rounding::Exact)) {
                 not_written += card[i].value == card[i].before ? 1 : 0;
                 rounding_differences += set.by_rounding || mine[i].rounding != Gcn::Rounding::Exact ? 1 : 0;
                 output_differences.push_back({mine[i].address, mine[i].value, card[i].value, card[i].before,
@@ -5690,6 +5696,16 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
     }
     const double ms = MillisecondsSince(start);
     totals.ms += ms;
+    if (left_out == check.memory.written.size() && counters == 0 && strays == 0 && output_differences.empty()) {
+        // Every word it wrote depends on the threads' order or on groups not run: nothing was
+        // compared, which is no agreement. Trying again would leave out the same words.
+        ++totals.inconclusive;
+        s.check_tries[check.tries_key] = kCheckDone;
+        LOG_INFO(kLog, "compute check: program %#llx (%08X) not compared: all %zu words it wrote depend on the "
+                       "threads' order or on groups not run",
+                 address, program.info.hash, check.memory.written.size());
+        return;
+    }
     ++totals.checked;
     totals.threads += static_cast<u64>(check.sampled.size()) * check.threads_per_group;
     totals.words += check.memory.written.size();
