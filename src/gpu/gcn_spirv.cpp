@@ -2087,9 +2087,17 @@ private:
             also_needed_ = 0;
             return known;
         }
+        // A byte or a 16-bit value lies at any byte offset: its word is read wherever it starts.
         const auto word_at = [&](u32 n) {
             return Sel(in_range, m.Op(spv::OpFunctionCall, t_uint_, {read_word_, Add(offset, Cu(4 * n))}),
                        Cu(0));
+        };
+        // Whole words: the GPU ignores the address's two low bits (dword reads are aligned, as
+        // the ISA documents say; the legacy build reads them the same way). One load each, much
+        // shorter than an unaligned read, which matters: the driver's time to make a pipeline
+        // grows faster than the program's size.
+        const auto aligned_word = [&](u32 n) {
+            return Sel(in_range, Memory(Add(Shr(offset, Cu(2)), Cu(n))), Cu(0));
         };
 
         u32 formatted = 0, raw_words = 0;
@@ -2127,7 +2135,7 @@ private:
         Id values[4];
         if (raw_words != 0) {
             for (u32 i = 0; i < raw_words; ++i) {
-                values[i] = word_at(i);
+                values[i] = aligned_word(i);
             }
             for (u32 i = 0; i < raw_words; ++i) {
                 SetV(vdata + i, values[i]);

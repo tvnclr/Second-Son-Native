@@ -856,12 +856,14 @@ bool RunBufferLoad(Machine& m, u32 w0, u32 w1, bool typed) {
         return true;
     }
     if (raw_words != 0) {
-        if (!Readable(address, 4ull * raw_words)) {
+        // Whole words: the GPU ignores the address's two low bits (dword reads are aligned).
+        const u64 aligned = address & ~3ull;
+        if (!Readable(aligned, 4ull * raw_words)) {
             m.fault = RunStatus::BadMemory;
             return true;
         }
         u32 values[4];
-        std::memcpy(values, reinterpret_cast<const void*>(address), 4ull * raw_words);
+        std::memcpy(values, reinterpret_cast<const void*>(aligned), 4ull * raw_words);
         for (u32 i = 0; i < raw_words; ++i) {
             m.SetV(vdata + i, values[i]);
         }

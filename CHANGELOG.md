@@ -4,6 +4,18 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Programas de computação 26% mais rápidos de compilar (leitura alinhada)
+- Cada programa agora registra no log quanto tempo o driver levou para criar o pipeline. Numa rodada com tudo novo para o driver, o tempo cresce mais rápido que o tamanho do programa: 10 mil palavras de SPIR-V levam uns 50 a 80 ms; 30 mil, 330 ms; 60 mil, 880 ms; 84 mil, 1,3 s.
+- O que mais pesava: toda leitura de palavra inteira pelos buffers (`buffer_load_dword`) usava uma rotina que aceita endereço desalinhado (duas leituras, deslocamentos e uma escolha), e o driver copia essa rotina em cada lugar que a chama, até umas 460 vezes num programa grande.
+- Segundo os manuais da AMD para essa geração de GPU, numa leitura de palavra inteira os dois bits mais baixos do endereço são ignorados: a leitura é sempre alinhada. O build antigo lê assim, e o nosso interpretador já fazia isso nas leituras escalares. Agora as leituras de palavras pelos buffers são uma leitura só, alinhada, no tradutor e no interpretador. Bytes e meias-palavras continuam lidos em qualquer endereço.
+- Resultado (as mesmas 254 tarefas preparadas do zero pelo driver, save 06): média de 247 para 183 ms por programa, e de 1.332 para 829 ms no maior. Tempo total das auxiliares: 76,6 s para 53,5 s.
+- Conferência:
+  - 502 programas de vértice batem com o interpretador;
+  - `spirv-val` sem falha em 1.048 módulos novos;
+  - zero mensagens da camada de validação;
+  - o cais aparece igual a antes.
+- Achado nas fotos, que já existia antes desta mudança: comparada com a foto do build antigo, a imagem do porte tem faixas de cor fortes (céu e superfícies "posterizados"). Fica para o próximo passo.
+
 ### 16/11/2026 — Cache dos programas de computação (shaders antes de jogar)
 - O porte guarda cada programa de computação que o jogo usa em `local\cache\compute\` (fora do git, porque é código do jogo). Cada arquivo tem uma cópia do código e do estado de que a tradução depende, e o nome vem de um resumo (hash) disso tudo.
 - Na abertura seguinte, assim que a placa recebe a memória do jogo, as threads auxiliares traduzem essas cópias e criam os pipelines enquanto o jogo carrega. São as mesmas threads dos pipelines de desenho, e os de desenho continuam tendo a vez primeiro.

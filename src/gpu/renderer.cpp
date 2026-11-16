@@ -184,6 +184,7 @@ struct Prepared {
     u32 instructions = 0, blocks = 0;
     size_t words = 0;
     std::string flow_fallback;
+    double driver_ms = 0; // the driver's time making the pipeline
 };
 
 // A view of a picture for reading it as a texture, and its slot in the texture array.
@@ -2645,10 +2646,16 @@ void RunPrepared(State& s, Prepared& p) {
                 info.stage.module = module;
                 info.stage.pName = "main";
                 info.layout = s.layout;
+                LARGE_INTEGER made_from, made_to;
+                QueryPerformanceCounter(&made_from);
                 if (Vk::vkCreateComputePipelines(s.g->device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline) !=
                     VK_SUCCESS) {
                     pipeline = VK_NULL_HANDLE;
                 }
+                QueryPerformanceCounter(&made_to);
+                LARGE_INTEGER ticks;
+                QueryPerformanceFrequency(&ticks);
+                p.driver_ms = static_cast<double>(made_to.QuadPart - made_from.QuadPart) * 1000.0 / ticks.QuadPart;
                 Vk::vkDestroyShaderModule(s.g->device, module, nullptr);
             }
             p.address = address;
@@ -4774,12 +4781,14 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             ++(prepared->file.empty() ? s.copies_used : s.prepared_used);
             NoteFlow(address, prepared->flow_fallback);
             LOG_INFO(kLog, "compute program %#llx (%08X): %u instructions, %u block(s), %zu words of SPIR-V, "
-                           "groups of %ux%ux%u, %zu texture(s), %zu written, %zu buffer(s) written%s, ready (%s)",
+                           "groups of %ux%ux%u, %zu texture(s), %zu written, %zu buffer(s) written%s, ready (%s; "
+                           "the driver took %.0f ms)",
                      address, program.info.hash, prepared->instructions, prepared->blocks, prepared->words,
                      setup.threads[0], setup.threads[1], setup.threads[2], textures.size(), prepared->stored.size(),
                      program.info.resources.written_buffers.size(),
                      program.info.resources.written_unknown ? " and one whose place is not known (slow writes)" : "",
-                     prepared->file.empty() ? "the same program elsewhere, made before" : "prepared from the cache");
+                     prepared->file.empty() ? "the same program elsewhere, made before" : "prepared from the cache",
+                     prepared->driver_ms);
         } else {
             LARGE_INTEGER start;
             QueryPerformanceCounter(&start);
@@ -4803,6 +4812,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                 DumpCode("gcn", "cs", address, setup_text);
             }
             // Made here and now: the game waits for the driver once per program.
+            double driver_ms = 0;
             const VkShaderModule module = CreateModule(s, translation.spirv);
             if (module != VK_NULL_HANDLE) {
                 VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -4815,7 +4825,8 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                 QueryPerformanceCounter(&made_from);
                 const VkResult result = Vk::vkCreateComputePipelines(s.g->device, VK_NULL_HANDLE, 1, &info,
                                                                      nullptr, &variant.pipeline);
-                s.compute_create_ms += MillisecondsSince(made_from);
+                driver_ms = MillisecondsSince(made_from);
+                s.compute_create_ms += driver_ms;
                 Vk::vkDestroyShaderModule(s.g->device, module, nullptr);
                 if (result != VK_SUCCESS) {
                     LOG_WARN(kLog, "vkCreateComputePipelines for %#llx: %s", address, Vk::ResultName(result));
@@ -4840,6 +4851,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                 made->blocks = translation.blocks;
                 made->words = translation.spirv.size();
                 made->flow_fallback = translation.flow_fallback;
+                made->driver_ms = driver_ms;
                 made->state.store(Prepared::kDone, std::memory_order_relaxed);
                 s.prepared.emplace(record_hash, std::move(made));
                 if (KeepRecord(record_hash, record)) {
@@ -4847,12 +4859,13 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                 }
             }
             LOG_INFO(kLog, "compute program %#llx (%08X): %u instructions, %u block(s), %zu words of SPIR-V, "
-                           "groups of %ux%ux%u, %zu texture(s), %zu written, %zu buffer(s) written%s, %s",
+                           "groups of %ux%ux%u, %zu texture(s), %zu written, %zu buffer(s) written%s, %s (the driver "
+                           "took %.0f ms)",
                      address, program.info.hash, translation.instructions, translation.blocks, translation.spirv.size(),
                      setup.threads[0], setup.threads[1], setup.threads[2], textures.size(),
                      translation.stored.size(), program.info.resources.written_buffers.size(),
                      program.info.resources.written_unknown ? " and one whose place is not known (slow writes)" : "",
-                     variant.ok ? "ready" : "refused by the card");
+                     variant.ok ? "ready" : "refused by the card", driver_ms);
         }
     }
     const ComputeVariant& variant = found->second;
