@@ -131,13 +131,23 @@ private:
         VkCommandBuffer commands = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
         bool busy = false;
-        VkBuffer staging = VK_NULL_HANDLE;
+        VkBuffer staging = VK_NULL_HANDLE; // a staging buffer of its own (too big for the ring)
         VkDeviceMemory staging_memory = VK_NULL_HANDLE;
-        u64 bytes = 0;
+        u64 bytes = 0;                     // of that buffer
+        u64 ring_offset = 0, ring_bytes = 0; // or the piece of the staging ring it uses
     };
     static constexpr u32 kFlights = 32;
-    static constexpr u64 kMostFlyingBytes = 256ull << 20; // staging memory in flight at most
+    static constexpr u64 kMostFlyingBytes = 256ull << 20; // own staging memory in flight at most
     void Land(Flight& flight, bool wait);
+    // The staging ring: one host buffer, mapped once, that the copies take pieces of in turn (a
+    // staging buffer made for each copy cost about as much as everything else together). A
+    // piece is taken back when the copy that used it is done. ~0: no room (the copy makes its own).
+    static constexpr u64 kRingBytes = 256ull << 20;
+    u64 Reserve(u64 bytes);
+    VkBuffer ring_ = VK_NULL_HANDLE;
+    VkDeviceMemory ring_memory_ = VK_NULL_HANDLE;
+    u8* ring_data_ = nullptr;
+    u64 ring_head_ = 0;
 
     Setup setup_;
     VkCommandBuffer commands_ = VK_NULL_HANDLE; // the start's stand-ins
@@ -172,6 +182,7 @@ private:
     u64 bytes_ = 0;
     u32 uploaded_ = 0, refused_ = 0;
     double milliseconds_ = 0;
+    double straighten_ms_ = 0, prepare_ms_ = 0; // parts of it: putting pixels in row order; images and staging
 };
 
 } // namespace Gpu::Textures

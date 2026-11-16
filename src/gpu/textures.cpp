@@ -349,33 +349,63 @@ struct LevelPixels {
 // Puts the pixels of a texture's levels (plain row order) into `image`, through a staging buffer
 // that has to live until `commands` have run. `shown` says the image is in use as a texture (its
 // old pixels are replaced); otherwise it is new. `depth` as for CreateImage.
-bool SendPixels(const Host::Presenter::Graphics& g, VkCommandBuffer commands, VkImage image,
-                const std::vector<LevelPixels>& levels, u32 layers, u32 depth, bool shown, VkBuffer* staging,
-                VkDeviceMemory* staging_memory) {
+double g_staging_ms = 0, g_fill_ms = 0; // measurement: staging buffers made; pixels copied into them
+
+// The bytes a copy's pixels take in a staging buffer: each level 16-byte aligned.
+u64 StagingBytes(const std::vector<LevelPixels>& levels) {
     u64 total = 0;
     for (const LevelPixels& level : levels) {
         total += (level.bytes.size() + 15) & ~15ull;
     }
-    VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    buffer.size = total;
-    buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-    buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    VkMemoryRequirements needs{};
-    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    void* mapped = nullptr;
-    if (Vk::vkCreateBuffer(g.device, &buffer, nullptr, staging) != VK_SUCCESS) {
-        return false;
+    return total;
+}
+
+// Where a copy's pixels wait for the card: a piece of the cache's staging ring (`ring` set, its
+// mapping at `mapped`), or a buffer of the copy's own, made here into `own` and `own_memory`.
+struct Staging {
+    VkBuffer ring = VK_NULL_HANDLE;
+    u64 offset = 0;
+    u8* mapped = nullptr;
+    VkBuffer* own = nullptr;
+    VkDeviceMemory* own_memory = nullptr;
+};
+
+bool SendPixels(const Host::Presenter::Graphics& g, VkCommandBuffer commands, VkImage image,
+                const std::vector<LevelPixels>& levels, u32 layers, u32 depth, bool shown, const Staging& place) {
+    LARGE_INTEGER ticks, from, to;
+    QueryPerformanceFrequency(&ticks);
+    QueryPerformanceCounter(&from);
+    VkBuffer staging = place.ring;
+    u64 base = place.offset;
+    u8* mapped = place.mapped;
+    if (staging == VK_NULL_HANDLE) {
+        VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        buffer.size = StagingBytes(levels);
+        buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VkMemoryRequirements needs{};
+        VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        void* own_mapped = nullptr;
+        if (Vk::vkCreateBuffer(g.device, &buffer, nullptr, place.own) != VK_SUCCESS) {
+            return false;
+        }
+        Vk::vkGetBufferMemoryRequirements(g.device, *place.own, &needs);
+        allocate.allocationSize = needs.size;
+        allocate.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits,
+                                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                  VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (Vk::vkAllocateMemory(g.device, &allocate, nullptr, place.own_memory) != VK_SUCCESS ||
+            Vk::vkBindBufferMemory(g.device, *place.own, *place.own_memory, 0) != VK_SUCCESS ||
+            Vk::vkMapMemory(g.device, *place.own_memory, 0, VK_WHOLE_SIZE, 0, &own_mapped) != VK_SUCCESS) {
+            return false;
+        }
+        staging = *place.own;
+        base = 0;
+        mapped = static_cast<u8*>(own_mapped);
     }
-    Vk::vkGetBufferMemoryRequirements(g.device, *staging, &needs);
-    allocate.allocationSize = needs.size;
-    allocate.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits,
-                                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (Vk::vkAllocateMemory(g.device, &allocate, nullptr, staging_memory) != VK_SUCCESS ||
-        Vk::vkBindBufferMemory(g.device, *staging, *staging_memory, 0) != VK_SUCCESS ||
-        Vk::vkMapMemory(g.device, *staging_memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) {
-        return false;
-    }
+    QueryPerformanceCounter(&to);
+    g_staging_ms += static_cast<double>(to.QuadPart - from.QuadPart) * 1000.0 / ticks.QuadPart;
+    from = to;
     const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, static_cast<u32>(levels.size()), 0, layers};
     VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     barrier.srcAccessMask = shown ? VK_ACCESS_SHADER_READ_BIT : 0;
@@ -392,15 +422,17 @@ bool SendPixels(const Host::Presenter::Graphics& g, VkCommandBuffer commands, Vk
     std::vector<VkBufferImageCopy> regions(levels.size());
     u64 offset = 0;
     for (size_t n = 0; n < levels.size(); ++n) {
-        std::memcpy(static_cast<u8*>(mapped) + offset, levels[n].bytes.data(), levels[n].bytes.size());
-        regions[n].bufferOffset = offset;
+        std::memcpy(mapped + offset, levels[n].bytes.data(), levels[n].bytes.size());
+        regions[n].bufferOffset = base + offset;
         regions[n].imageSubresource =
             VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, static_cast<u32>(n), 0, layers};
         const u32 slices = depth >> n != 0 ? depth >> n : 1;
         regions[n].imageExtent = VkExtent3D{levels[n].width, levels[n].height, depth != 0 ? slices : 1};
         offset += (levels[n].bytes.size() + 15) & ~15ull;
     }
-    Vk::vkCmdCopyBufferToImage(commands, *staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    QueryPerformanceCounter(&to);
+    g_fill_ms += static_cast<double>(to.QuadPart - from.QuadPart) * 1000.0 / ticks.QuadPart;
+    Vk::vkCmdCopyBufferToImage(commands, staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                static_cast<u32>(regions.size()), regions.data());
     barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -416,9 +448,8 @@ bool SendPixels(const Host::Presenter::Graphics& g, VkCommandBuffer commands, Vk
 // `depth` other than 0 makes a volume of that many slices (each level has half the one before).
 bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, VkFormat format,
                  const std::vector<LevelPixels>& levels, u32 layers, u32 first_level, u32 first_layer,
-                 u32 shown_layers, VkComponentMapping mapping, VkImageView* view, VkBuffer* staging,
-                 VkDeviceMemory* staging_memory, u32 depth = 0, VkImage* made = nullptr,
-                 VkDeviceMemory* made_memory = nullptr) {
+                 u32 shown_layers, VkComponentMapping mapping, VkImageView* view, const Staging& staging,
+                 u32 depth = 0, VkImage* made = nullptr, VkDeviceMemory* made_memory = nullptr) {
     VkMemoryRequirements needs{};
     VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -448,7 +479,7 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
     if (made_memory != nullptr) {
         *made_memory = memory;
     }
-    if (!SendPixels(g, commands, image, levels, layers, depth, false, staging, staging_memory)) {
+    if (!SendPixels(g, commands, image, levels, layers, depth, false, staging)) {
         return false;
     }
     VkImageViewCreateInfo view_info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -528,6 +559,25 @@ void Cache::Land(Flight& flight, bool wait) {
     }
     flying_bytes_ -= flight.bytes;
     flight.bytes = 0;
+    flight.ring_bytes = 0; // its piece of the ring is free again
+}
+
+u64 Cache::Reserve(u64 bytes) {
+    bytes = (bytes + 255) & ~255ull;
+    if (ring_data_ == nullptr || bytes > kRingBytes / 4) {
+        return ~0ull;
+    }
+    if (ring_head_ + bytes > kRingBytes) {
+        ring_head_ = 0;
+    }
+    const u64 start = ring_head_, end = start + bytes;
+    for (Flight& flight : flights_) { // copies still reading the piece: waited for
+        if (flight.ring_bytes != 0 && flight.ring_offset < end && start < flight.ring_offset + flight.ring_bytes) {
+            Land(flight, true);
+        }
+    }
+    ring_head_ = end;
+    return start;
 }
 
 void Cache::NewFrame() {
@@ -568,6 +618,30 @@ bool Cache::Start(const Setup& setup) {
             return false;
         }
     }
+    // The staging ring (Reserve); without it every copy makes a staging buffer of its own.
+    VkBufferCreateInfo ring{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    ring.size = kRingBytes;
+    ring.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    ring.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (Vk::vkCreateBuffer(g.device, &ring, nullptr, &ring_) == VK_SUCCESS) {
+        VkMemoryRequirements needs{};
+        Vk::vkGetBufferMemoryRequirements(g.device, ring_, &needs);
+        VkMemoryAllocateInfo memory{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        memory.allocationSize = needs.size;
+        memory.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits,
+                                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        void* data = nullptr;
+        if (memory.memoryTypeIndex != ~0u &&
+            Vk::vkAllocateMemory(g.device, &memory, nullptr, &ring_memory_) == VK_SUCCESS &&
+            Vk::vkBindBufferMemory(g.device, ring_, ring_memory_, 0) == VK_SUCCESS &&
+            Vk::vkMapMemory(g.device, ring_memory_, 0, VK_WHOLE_SIZE, 0, &data) == VK_SUCCESS) {
+            ring_data_ = static_cast<u8*>(data);
+        } else {
+            LOG_WARN(kLog, "no staging ring: every texture copy makes a staging buffer of its own");
+            Vk::vkDestroyBuffer(g.device, ring_, nullptr);
+            ring_ = VK_NULL_HANDLE;
+        }
+    }
     // The stand-in: one white pixel.
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -587,11 +661,11 @@ bool Cache::Start(const Setup& setup) {
     VkDeviceMemory volume_staging_memory = VK_NULL_HANDLE;
     const bool created =
         CreateImage(g, commands_, VK_FORMAT_R8G8B8A8_UNORM, white, 1, 0, 0, 1, VkComponentMapping{}, &view,
-                    &staging, &staging_memory) &&
+                    Staging{VK_NULL_HANDLE, 0, nullptr, &staging, &staging_memory}) &&
         CreateImage(g, commands_, VK_FORMAT_R8G8B8A8_UNORM, white, 1, 0, 0, 1, VkComponentMapping{},
-                    &volume_view, &volume_staging, &volume_staging_memory, 1) &&
+                    &volume_view, Staging{VK_NULL_HANDLE, 0, nullptr, &volume_staging, &volume_staging_memory}, 1) &&
         CreateImage(g, commands_, VK_FORMAT_R8_UINT, zero, 1, 0, 0, 1, VkComponentMapping{}, &integer_view,
-                    &integer_staging, &integer_staging_memory);
+                    Staging{VK_NULL_HANDLE, 0, nullptr, &integer_staging, &integer_staging_memory});
     if (!created || !Submit()) {
         LOG_ERROR(kLog, "the stand-in textures could not be made");
         return false;
@@ -923,6 +997,9 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
                  d.address, d.width, d.height, d.data_format, d.levels, total);
         return false;
     }
+    LARGE_INTEGER ticks, from, to;
+    QueryPerformanceFrequency(&ticks);
+    QueryPerformanceCounter(&from);
     std::vector<LevelPixels> pixels(levels.size());
     for (size_t n = 0; n < levels.size(); ++n) {
         const u64 layer_bytes = static_cast<u64>(levels[n].columns) * levels[n].rows * layout.element_bytes;
@@ -937,6 +1014,9 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
         }
         bytes_ += pixels[n].bytes.size();
     }
+    QueryPerformanceCounter(&to);
+    straighten_ms_ += static_cast<double>(to.QuadPart - from.QuadPart) * 1000.0 / ticks.QuadPart;
+    from = to;
     // The next flight of the ring: waited for only when the ring comes round to one the card
     // has not finished, or when too much staging memory is in flight.
     for (u32 n = 0; n < kFlights && flying_bytes_ > kMostFlyingBytes; ++n) {
@@ -945,6 +1025,15 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
     Flight& flight = flights_[next_flight_];
     next_flight_ = (next_flight_ + 1) % kFlights;
     Land(flight, true);
+    // Its pixels wait for the card in a piece of the staging ring, or in a buffer of their own.
+    const u64 staging_bytes = StagingBytes(pixels);
+    const u64 piece = Reserve(staging_bytes);
+    Staging place{VK_NULL_HANDLE, 0, nullptr, &flight.staging, &flight.staging_memory};
+    if (piece != ~0ull) {
+        place = Staging{ring_, piece, ring_data_ + piece, nullptr, nullptr};
+        flight.ring_offset = piece;
+        flight.ring_bytes = (staging_bytes + 255) & ~255ull;
+    }
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Vk::vkResetCommandBuffer(flight.commands, 0);
@@ -955,20 +1044,22 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
     const bool again = entry->image != VK_NULL_HANDLE;
     const bool created =
         again ? SendPixels(g, flight.commands, entry->image, pixels, volume ? 1 : d.stored_layers,
-                           volume ? d.depth : 0, true, &flight.staging, &flight.staging_memory)
+                           volume ? d.depth : 0, true, place)
               : CreateImage(g, flight.commands, layout.format, pixels, volume ? 1 : d.stored_layers, d.first_level,
-                            volume ? 0 : d.first_layer, volume ? 1 : d.layers, mapping, &view, &flight.staging,
-                            &flight.staging_memory, volume ? d.depth : 0, &entry->image, &entry->memory);
+                            volume ? 0 : d.first_layer, volume ? 1 : d.layers, mapping, &view, place,
+                            volume ? d.depth : 0, &entry->image, &entry->memory);
+    QueryPerformanceCounter(&to);
+    prepare_ms_ += static_cast<double>(to.QuadPart - from.QuadPart) * 1000.0 / ticks.QuadPart;
     Vk::vkEndCommandBuffer(flight.commands);
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &flight.commands;
     Vk::vkResetFences(g.device, 1, &flight.fence);
     flight.busy = Vk::vkQueueSubmit(g.queue, 1, &submit, flight.fence) == VK_SUCCESS;
-    for (const LevelPixels& level : pixels) {
-        flight.bytes += level.bytes.size();
+    if (flight.staging != VK_NULL_HANDLE) { // its own staging buffer counts against kMostFlyingBytes
+        flight.bytes = staging_bytes;
+        flying_bytes_ += flight.bytes;
     }
-    flying_bytes_ += flight.bytes;
     const bool sent = flight.busy && created;
     if (!flight.busy) {
         Land(flight, false); // never sent: its staging memory goes back now
@@ -1085,6 +1176,10 @@ void Cache::LogReport() const {
                    "(%llu MiB, %.0f ms), %u not usable; %zu samplers",
              slots_.size(), uploaded_, refreshed_, bytes_ >> 20, milliseconds_, refused_,
              sampler_slots_.size());
+    LOG_INFO(kLog, "  of those ms: %.0f putting pixels in row order, %.0f making images and staging buffers (with "
+                   "waits for copies in flight) and copying the pixels there: %.0f making staging buffers, %.0f "
+                   "copying pixels into them",
+             straighten_ms_, prepare_ms_, g_staging_ms, g_fill_ms);
     for (const auto& [kind, count] : kinds_) {
         LOG_INFO(kLog, "  %u texture(s) of data format %u, number format %u, arrangement %u, type %u",
                  count, kind[0], kind[1], kind[2], kind[3]);

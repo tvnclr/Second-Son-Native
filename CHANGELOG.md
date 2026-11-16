@@ -4,6 +4,15 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Um buffer temporário só para as texturas
+- Medindo as partes do envio de texturas no túnel (60 s): de 1.518 ms, 478 iam só em criar o buffer temporário de cada textura (pedir memória ao sistema e mapeá-la), mais que desembaralhar (312 ms) e copiar os pixels (87 ms).
+- Agora há um buffer temporário único de 256 MB, mapeado uma vez, usado em anel: cada cópia pega o próximo pedaço, e só espera se o anel der a volta num pedaço que a placa ainda está lendo. Texturas acima de 64 MB (nenhuma até agora) ainda criam o seu.
+- Resultado, mesmo save e duração, sem validação:
+  - envio de texturas: 1.518 → 731 ms (criar buffers: 478 → 1 ms; e criar as imagens também ficou mais rápido);
+  - o quadro da carga da cena do túnel: 882 → 577 ms (era 1.870 ms no começo do dia).
+- O relatório do fim da execução agora divide o tempo das texturas: desembaralhar, criar imagens e buffers, copiar.
+- Zero mensagens da camada de validação; uma cena de perto (Delsin) aparece com todas as texturas certas.
+
 ### 16/11/2026 — Texturas desembaralhadas duas vezes mais rápido
 - A maior parte das texturas do jogo fica na memória em blocos de 8×8 elementos, numa ordem embaralhada; o porte as põe em ordem de linhas antes de enviar. Isso era feito elemento por elemento, com uma cópia pequena e o cálculo da posição a cada vez.
 - Agora cada bloco é percorrido na ordem em que está na memória, com uma tabela das 64 posições e cópias de tamanho fixo (1, 2, 4, 8 ou 16 bytes), que o compilador faz numa instrução só. Um teste comparou as duas versões em 150 casos (todos os tamanhos de elemento e medidas que não são múltiplos de 8): resultado idêntico.
