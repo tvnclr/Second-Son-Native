@@ -160,6 +160,32 @@ struct Job {
     PipelineKey key;
 };
 
+// The cache of compute programs. The driver needs from a few tenths of a second to over a second
+// to make a compute pipeline it has not seen (its own disk cache then makes the same one in
+// about a millisecond), and the game waits for it: unlike a draw, a dispatch is never left out
+// while its pipeline is made, because what it writes may be needed for good (a particle system
+// that sets up its lists once). So every compute program the game runs is kept in
+// local\cache\compute: a copy of its code and of the GPU state its translation depends on, one
+// file each, named by a hash of all that (KeepRecord). When the card gets the game's memory,
+// the helper threads translate those copies and make their pipelines while the game goes on; a
+// dispatch whose program and state match one takes its pipeline, makes it itself when no helper
+// has begun it yet, or waits for the helper that has (TakePrepared).
+struct Prepared {
+    enum : u8 { kQueued, kRunning, kDone };
+    std::atomic<u8> state{kQueued};
+    u64 hash = 0;
+    std::wstring file;      // empty: made in this run by the game's thread, for copies elsewhere
+    // Set by whoever ran it, before the state becomes kDone.
+    VkPipeline pipeline = VK_NULL_HANDLE; // null: the copy could not be read, translated or made
+    u64 address = 0;                      // where the copy was taken
+    bool uses_address = false;            // Gcn::Translation::uses_address: only for a program there
+    bool stores_formatted = false;
+    std::vector<u8> stored;
+    u32 instructions = 0, blocks = 0;
+    size_t words = 0;
+    std::string flow_fallback;
+};
+
 // A view of a picture for reading it as a texture, and its slot in the texture array.
 struct TextureView {
     VkImageView view = VK_NULL_HANDLE;
@@ -363,6 +389,15 @@ struct State {
     u32 helpers = 0;
     std::atomic<u32> made{0}, refused{0};
     std::atomic<u64> driver_microseconds{0};
+    // The cache of compute programs (Prepared), by RecordHash: the records of earlier runs, added
+    // when the card gets the memory, and the programs made since (the game's thread adds them;
+    // the helpers only hold pointers to entries). Its jobs wait behind the pipelines of draws.
+    std::map<u64, std::unique_ptr<Prepared>> prepared;
+    std::deque<Prepared*> prepare_jobs; // under jobs_lock
+    std::atomic<u32> prepared_made{0}, prepared_failed{0};
+    std::atomic<u64> prepare_microseconds{0};
+    u32 prepared_listed = 0; // records of earlier runs
+    u32 prepared_used = 0, prepared_waited = 0, copies_used = 0, records_kept = 0;
     // Hitches (frames over 50 ms): compute pipelines made on the game's thread, and the totals at
     // the start of the frame, to tell what the frame spent.
     double compute_create_ms = 0;
@@ -648,11 +683,10 @@ VkShaderModule CreateModule(State& s, const std::vector<u32>& words) {
 // surface's direction comes from how the view-space position changes from pixel to pixel, so it
 // needs nothing from the vertex program but the position.
 // A program with loops whose flow could not be laid out as structured loops: logged once.
-void NoteFlow(u64 address, const Gcn::Translation& translation) {
+void NoteFlow(u64 address, const std::string& flow_fallback) {
     static std::set<u64> logged;
-    if (!translation.flow_fallback.empty() && logged.insert(address).second) {
-        LOG_WARN(kLog, "program %#llx: its flow stays one switch in a loop (%s)", address,
-                 translation.flow_fallback.c_str());
+    if (!flow_fallback.empty() && logged.insert(address).second) {
+        LOG_WARN(kLog, "program %#llx: its flow stays one switch in a loop (%s)", address, flow_fallback.c_str());
     }
 }
 
@@ -1222,6 +1256,8 @@ bool Init(State& s) {
     return true;
 }
 
+void StartPrepare(State& s);
+
 // Hands the card the part of the game's memory the game marked as visible to the GPU.
 bool EnsureMemory(State& s) {
     if (s.memory != VK_NULL_HANDLE) {
@@ -1500,6 +1536,7 @@ bool EnsureMemory(State& s) {
     if (s.quad_pipeline == VK_NULL_HANDLE) {
         LOG_WARN(kLog, "indirect draws of quads cannot be made into triangles on the card: they are left out");
     }
+    StartPrepare(s); // the translator's settings are final now (SetLineFlags above)
     return true;
 }
 
@@ -2460,6 +2497,197 @@ VkPipeline MakePipeline(State& s, const PipelineKey& key) {
     return pipeline;
 }
 
+// The size of a program's code with the 28-byte description after it ("OrbShdr"): the code's
+// second word says how far away the description is, in 8-byte steps. 0 when there is none.
+u32 CodeBytes(u64 program) {
+    const auto readable = [](u64 address, u64 size) {
+        Kernel::Memory::Mapping mapping;
+        return Kernel::Memory::Find(address, &mapping) && !mapping.reserved_only &&
+               address + size <= mapping.address + mapping.size;
+    };
+    if (!readable(program, 8)) {
+        return 0;
+    }
+    const u32* code = reinterpret_cast<const u32*>(program);
+    const u64 description = program + (static_cast<u64>(code[1]) + 1) * 8;
+    if (code[1] >= (1u << 20) || !readable(description, 28) ||
+        std::memcmp(reinterpret_cast<const void*>(description), "OrbShdr", 7) != 0) {
+        return 0;
+    }
+    return static_cast<u32>(description + 28 - program);
+}
+
+// A record of the cache of compute programs (Prepared): everything a compute program's
+// translation depends on. The game loads the same program at several places, and its name (the
+// hash, RecordHash) leaves the address out; the address is kept for the few programs that read
+// their own (Gcn::Translation::uses_address), whose translation is only good there.
+//   0  "SSNC", version   8  address   16  ComputeSetup: threads x, y, z, group number axes,
+//   first system register, shared words, 32 texture kinds, wave votes, lockstep, two spare bytes
+//   76 code bytes   80 the code and its description
+constexpr u32 kRecordMagic = 0x434E5353; // "SSNC"
+constexpr u32 kRecordVersion = 1;
+constexpr size_t kRecordHeader = 80;
+
+std::vector<u8> RecordOf(u64 address, const Gcn::ComputeSetup& setup, const u8* code, u32 code_bytes) {
+    std::vector<u8> record(kRecordHeader + code_bytes, 0);
+    const auto put = [&record](size_t at, u32 value) { std::memcpy(record.data() + at, &value, 4); };
+    put(0, kRecordMagic);
+    put(4, kRecordVersion);
+    put(8, static_cast<u32>(address));
+    put(12, static_cast<u32>(address >> 32));
+    for (u32 k = 0; k < 3; ++k) {
+        put(16 + 4 * k, setup.threads[k]);
+    }
+    put(28, setup.group_number_axes);
+    put(32, setup.first_system_register);
+    put(36, setup.shared_words);
+    std::memcpy(record.data() + 40, setup.texture_kind, Gcn::kMaxProgramTextures);
+    record[72] = setup.wave_votes ? 1 : 0;
+    record[73] = setup.lockstep ? 1 : 0;
+    put(76, code_bytes);
+    std::memcpy(record.data() + kRecordHeader, code, code_bytes);
+    return record;
+}
+
+bool ParseRecord(const std::vector<u8>& record, u64* address, Gcn::ComputeSetup* setup) {
+    const auto get = [&record](size_t at) {
+        u32 value;
+        std::memcpy(&value, record.data() + at, 4);
+        return value;
+    };
+    if (record.size() < kRecordHeader || get(0) != kRecordMagic || get(4) != kRecordVersion ||
+        get(76) != record.size() - kRecordHeader) {
+        return false;
+    }
+    *address = get(8) | (static_cast<u64>(get(12)) << 32);
+    *setup = Gcn::ComputeSetup{};
+    for (u32 k = 0; k < 3; ++k) {
+        setup->threads[k] = get(16 + 4 * k);
+    }
+    setup->group_number_axes = get(28);
+    setup->first_system_register = get(32);
+    setup->shared_words = get(36);
+    std::memcpy(setup->texture_kind, record.data() + 40, Gcn::kMaxProgramTextures);
+    setup->wave_votes = record[72] != 0;
+    setup->lockstep = record[73] != 0;
+    return true;
+}
+
+// All of the record but the address.
+u64 RecordHash(const std::vector<u8>& record) {
+    u64 hash = 0xCBF29CE484222325ull;
+    for (size_t i = 0; i < record.size(); ++i) {
+        if (i < 8 || i >= 16) {
+            hash = (hash ^ record[i]) * 0x100000001B3ull;
+        }
+    }
+    return hash;
+}
+
+std::wstring CacheFolder() { return Config::Get().root_dir + L"\\local\\cache\\compute"; }
+
+// Keeps a record for the next runs: written under another name first, so that a run stopped
+// halfway never leaves a file whose name does not match what is in it.
+bool KeepRecord(u64 hash, const std::vector<u8>& record) {
+    const std::wstring folder = CacheFolder();
+    std::error_code ignored;
+    std::filesystem::create_directories(folder, ignored);
+    wchar_t name[40];
+    std::swprintf(name, std::size(name), L"\\%016llx.bin", hash);
+    const std::wstring path = folder + name, partial = path + L".part";
+    const HANDLE file = CreateFileW(partial.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                                    nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    DWORD written = 0;
+    const bool whole = WriteFile(file, record.data(), static_cast<DWORD>(record.size()), &written, nullptr) &&
+                       written == record.size();
+    CloseHandle(file);
+    return whole && MoveFileExW(partial.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
+// Translates a record and makes its pipeline, on whichever thread took it (TakePrepared or a
+// helper).
+void RunPrepared(State& s, Prepared& p) {
+    LARGE_INTEGER start, end, frequency;
+    QueryPerformanceCounter(&start);
+    std::vector<u8> record;
+    const HANDLE file = CreateFileW(p.file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+        LARGE_INTEGER size{};
+        if (GetFileSizeEx(file, &size) && size.QuadPart >= static_cast<LONGLONG>(kRecordHeader) &&
+            size.QuadPart < (16 << 20)) {
+            record.resize(static_cast<size_t>(size.QuadPart));
+            DWORD read = 0;
+            if (!ReadFile(file, record.data(), static_cast<DWORD>(record.size()), &read, nullptr) ||
+                read != record.size()) {
+                record.clear();
+            }
+        }
+        CloseHandle(file);
+    }
+    u64 address = 0;
+    Gcn::ComputeSetup setup{};
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    if (ParseRecord(record, &address, &setup) && RecordHash(record) == p.hash) {
+        const Gcn::CodeImage image{address, record.data() + kRecordHeader, record.size() - kRecordHeader};
+        Gcn::SetCodeImage(&image);
+        Gcn::Translation translation = Gcn::TranslateComputeProgram(address, setup);
+        Gcn::SetCodeImage(nullptr);
+        if (translation.ok) {
+            const VkShaderModule module = CreateModule(s, translation.spirv);
+            if (module != VK_NULL_HANDLE) {
+                VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+                info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+                info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+                info.stage.module = module;
+                info.stage.pName = "main";
+                info.layout = s.layout;
+                if (Vk::vkCreateComputePipelines(s.g->device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline) !=
+                    VK_SUCCESS) {
+                    pipeline = VK_NULL_HANDLE;
+                }
+                Vk::vkDestroyShaderModule(s.g->device, module, nullptr);
+            }
+            p.address = address;
+            p.uses_address = translation.uses_address;
+            p.stores_formatted = translation.stores_formatted;
+            p.stored = std::move(translation.stored);
+            p.instructions = translation.instructions;
+            p.blocks = translation.blocks;
+            p.words = translation.spirv.size();
+            p.flow_fallback = std::move(translation.flow_fallback);
+        }
+    }
+    p.pipeline = pipeline;
+    (pipeline != VK_NULL_HANDLE ? s.prepared_made : s.prepared_failed).fetch_add(1, std::memory_order_relaxed);
+    QueryPerformanceCounter(&end);
+    QueryPerformanceFrequency(&frequency);
+    s.prepare_microseconds.fetch_add(static_cast<u64>((end.QuadPart - start.QuadPart) * 1000000 / frequency.QuadPart),
+                                     std::memory_order_relaxed);
+    p.state.store(Prepared::kDone, std::memory_order_release);
+    p.state.notify_all();
+}
+
+// The game's thread needs a prepared pipeline now: it makes it itself when no helper has begun
+// it, else waits for that helper. Never later than making it from the start.
+// Returns true when it had to wait for a helper.
+bool TakePrepared(State& s, Prepared& p) {
+    u8 state = Prepared::kQueued;
+    if (p.state.compare_exchange_strong(state, Prepared::kRunning, std::memory_order_acq_rel)) {
+        RunPrepared(s, p);
+        return false;
+    }
+    const bool waited = state != Prepared::kDone;
+    while (state != Prepared::kDone) {
+        p.state.wait(state, std::memory_order_acquire);
+        state = p.state.load(std::memory_order_acquire);
+    }
+    return waited;
+}
+
 DWORD WINAPI PipelineHelper(void*) {
     SetThreadDescription(GetCurrentThread(), L"pipeline helper");
     State& s = GetState();
@@ -2467,8 +2695,19 @@ DWORD WINAPI PipelineHelper(void*) {
     QueryPerformanceFrequency(&frequency);
     for (;;) {
         AcquireSRWLockExclusive(&s.jobs_lock);
-        while (s.jobs.empty()) {
+        while (s.jobs.empty() && s.prepare_jobs.empty()) {
             SleepConditionVariableSRW(&s.jobs_wake, &s.jobs_lock, INFINITE, 0);
+        }
+        if (s.jobs.empty()) {
+            // Nothing for the draws: one of the cache's compute programs.
+            Prepared* const prepared = s.prepare_jobs.front();
+            s.prepare_jobs.pop_front();
+            ReleaseSRWLockExclusive(&s.jobs_lock);
+            u8 queued = Prepared::kQueued;
+            if (prepared->state.compare_exchange_strong(queued, Prepared::kRunning, std::memory_order_acq_rel)) {
+                RunPrepared(s, *prepared);
+            }
+            continue;
         }
         const Job job = s.jobs.front();
         s.jobs.pop_front();
@@ -2494,25 +2733,76 @@ DWORD WINAPI PipelineHelper(void*) {
     }
 }
 
-void QueuePipeline(State& s, Job job) {
-    if (s.helpers == 0) {
-        SYSTEM_INFO system;
-        GetSystemInfo(&system);
-        const u32 half = system.dwNumberOfProcessors / 2;
-        s.helpers = half < 1 ? 1 : half > 8 ? 8 : half; // the game's own threads need the rest
-        for (u32 i = 0; i < s.helpers; ++i) {
-            const HANDLE thread = CreateThread(nullptr, 0, &PipelineHelper, nullptr, 0, nullptr);
-            if (thread != nullptr) {
-                SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
-                CloseHandle(thread);
-            }
-        }
-        LOG_INFO(kLog, "%u helper threads make the pipelines", s.helpers);
+void StartHelpers(State& s) {
+    if (s.helpers != 0) {
+        return;
     }
+    SYSTEM_INFO system;
+    GetSystemInfo(&system);
+    const u32 half = system.dwNumberOfProcessors / 2;
+    s.helpers = half < 1 ? 1 : half > 8 ? 8 : half; // the game's own threads need the rest
+    for (u32 i = 0; i < s.helpers; ++i) {
+        const HANDLE thread = CreateThread(nullptr, 0, &PipelineHelper, nullptr, 0, nullptr);
+        if (thread != nullptr) {
+            SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
+            CloseHandle(thread);
+        }
+    }
+    LOG_INFO(kLog, "%u helper threads make the pipelines", s.helpers);
+}
+
+void QueuePipeline(State& s, Job job) {
+    StartHelpers(s);
     AcquireSRWLockExclusive(&s.jobs_lock);
     s.jobs.push_back(job);
     ReleaseSRWLockExclusive(&s.jobs_lock);
     WakeConditionVariable(&s.jobs_wake);
+}
+
+// The cache of compute programs (Prepared): every record kept by earlier runs goes to the
+// helper threads, the oldest first (the programs the game runs early were kept early). Called
+// once the translator's settings are final, when the card gets the game's memory: with
+// shader_dump every program is translated where the game asks for it, so that it is dumped.
+void StartPrepare(State& s) {
+    if (!Config::Get().gpu_shader_cache || Config::Get().shader_dump) {
+        return;
+    }
+    std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
+    std::error_code error;
+    for (const auto& entry : std::filesystem::directory_iterator(CacheFolder(), error)) {
+        const std::filesystem::path& path = entry.path();
+        if (entry.is_regular_file(error) && path.extension() == L".bin" && path.stem().native().size() == 16) {
+            files.emplace_back(entry.last_write_time(error), path);
+        }
+    }
+    std::sort(files.begin(), files.end());
+    std::vector<Prepared*> queued;
+    for (const auto& [time, path] : files) {
+        const std::wstring stem = path.stem().native();
+        wchar_t* end = nullptr;
+        const u64 hash = std::wcstoull(stem.c_str(), &end, 16);
+        if (end != stem.c_str() + stem.size()) {
+            continue;
+        }
+        auto p = std::make_unique<Prepared>();
+        p->hash = hash;
+        p->file = path.native();
+        const auto [at, added] = s.prepared.emplace(hash, std::move(p));
+        if (added) {
+            queued.push_back(at->second.get());
+        }
+    }
+    s.prepared_listed = static_cast<u32>(queued.size());
+    if (queued.empty()) {
+        return;
+    }
+    StartHelpers(s);
+    AcquireSRWLockExclusive(&s.jobs_lock);
+    s.prepare_jobs.insert(s.prepare_jobs.end(), queued.begin(), queued.end());
+    ReleaseSRWLockExclusive(&s.jobs_lock);
+    WakeAllConditionVariable(&s.jobs_wake);
+    LOG_INFO(kLog, "the helper threads prepare %zu compute programs kept by earlier runs (local\\cache\\compute)",
+             s.prepared.size());
 }
 
 void DumpShader(const char* stage, u64 program, u64 variant, const std::vector<u32>& words) {
@@ -2531,24 +2821,13 @@ void DumpShader(const char* stage, u64 program, u64 variant, const std::vector<u
 }
 
 // The machine code of a program, kept for study (with shader_dump): the code and its 28-byte
-// description, as tools/gcndis.py reads them, in local/captures/<folder>. The second word of a
-// program's code says how far away the description is, in 8-byte steps.
+// description (CodeBytes), as tools/gcndis.py reads them, in local/captures/<folder>.
 void DumpCode(const char* folder_name, const char* stage, u64 program, const char* suffix = "") {
     if (!Config::Get().shader_dump) {
         return;
     }
-    const auto readable = [](u64 address, u64 size) {
-        Kernel::Memory::Mapping mapping;
-        return Kernel::Memory::Find(address, &mapping) && !mapping.reserved_only &&
-               address + size <= mapping.address + mapping.size;
-    };
-    if (!readable(program, 8)) {
-        return;
-    }
-    const u32* code = reinterpret_cast<const u32*>(program);
-    const u64 description = program + (static_cast<u64>(code[1]) + 1) * 8;
-    if (code[1] >= (1u << 20) || !readable(description, 28) ||
-        std::memcmp(reinterpret_cast<const void*>(description), "OrbShdr", 7) != 0) {
+    const u32 bytes = CodeBytes(program);
+    if (bytes == 0) {
         return;
     }
     wchar_t sub[64];
@@ -2562,7 +2841,7 @@ void DumpCode(const char* folder_name, const char* stage, u64 program, const cha
                                     FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file != INVALID_HANDLE_VALUE) {
         DWORD written = 0;
-        WriteFile(file, code, static_cast<DWORD>(description + 28 - program), &written, nullptr);
+        WriteFile(file, reinterpret_cast<const void*>(program), bytes, &written, nullptr);
         CloseHandle(file);
     }
 }
@@ -2805,7 +3084,7 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, bool z_minus_w_to
     Gcn::Translation translation =
         Gcn::TranslateVertexProgram(draw.program, draw.user_data, false, formats_known ? &words : nullptr);
     s.translate_ms += MillisecondsSince(start);
-    NoteFlow(draw.program, translation);
+    NoteFlow(draw.program, translation.flow_fallback);
     if (!translation.ok) {
         LOG_WARN(kLog, "vertex program at %#llx is not translated: %s; its draws are left out",
                  draw.program, translation.error.c_str());
@@ -3177,7 +3456,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
                                          std::forward_as_tuple()).first;
         PixelVariant& variant = found->second;
         variant.ok = translation.ok;
-        NoteFlow(address, translation);
+        NoteFlow(address, translation.flow_fallback);
         if (!translation.ok) {
             LOG_WARN(kLog, "pixel program at %#llx is not translated: %s", address,
                      translation.error.c_str());
@@ -4463,15 +4742,54 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     }
     auto found = program.variants.find(key);
     if (found == program.variants.end()) {
-        LARGE_INTEGER start;
-        QueryPerformanceCounter(&start);
-        Gcn::Translation translation = Gcn::TranslateComputeProgram(address, setup);
-        s.translate_ms += MillisecondsSince(start);
         found = program.variants.emplace(std::piecewise_construct, std::forward_as_tuple(key),
                                          std::forward_as_tuple()).first;
         ComputeVariant& variant = found->second;
-        NoteFlow(address, translation);
-        if (!translation.ok) {
+        // The cache of compute programs (Prepared): the record this program and state make, and
+        // the pipeline the helpers prepared from it when an earlier run kept it.
+        std::vector<u8> record;
+        u64 record_hash = 0;
+        if (Config::Get().gpu_shader_cache) {
+            if (const u32 code_bytes = CodeBytes(address); code_bytes != 0) {
+                record = RecordOf(address, setup, reinterpret_cast<const u8*>(address), code_bytes);
+                record_hash = RecordHash(record);
+            }
+        }
+        const Prepared* prepared = nullptr;
+        if (const auto at = s.prepared.find(record_hash); !record.empty() && at != s.prepared.end()) {
+            LARGE_INTEGER taken_from;
+            QueryPerformanceCounter(&taken_from);
+            s.prepared_waited += TakePrepared(s, *at->second) ? 1 : 0;
+            s.compute_create_ms += MillisecondsSince(taken_from);
+            const Prepared& p = *at->second;
+            prepared = p.pipeline != VK_NULL_HANDLE && (!p.uses_address || p.address == address) ? &p : nullptr;
+        }
+        Gcn::Translation translation; // when none was prepared
+        if (prepared != nullptr) {
+            variant.pipeline = prepared->pipeline;
+            variant.ok = true;
+            variant.stores_formatted = prepared->stores_formatted;
+            variant.stored = prepared->stored;
+            ++s.compute_translated;
+            ++(prepared->file.empty() ? s.copies_used : s.prepared_used);
+            NoteFlow(address, prepared->flow_fallback);
+            LOG_INFO(kLog, "compute program %#llx (%08X): %u instructions, %u block(s), %zu words of SPIR-V, "
+                           "groups of %ux%ux%u, %zu texture(s), %zu written, %zu buffer(s) written%s, ready (%s)",
+                     address, program.info.hash, prepared->instructions, prepared->blocks, prepared->words,
+                     setup.threads[0], setup.threads[1], setup.threads[2], textures.size(), prepared->stored.size(),
+                     program.info.resources.written_buffers.size(),
+                     program.info.resources.written_unknown ? " and one whose place is not known (slow writes)" : "",
+                     prepared->file.empty() ? "the same program elsewhere, made before" : "prepared from the cache");
+        } else {
+            LARGE_INTEGER start;
+            QueryPerformanceCounter(&start);
+            translation = Gcn::TranslateComputeProgram(address, setup);
+            s.translate_ms += MillisecondsSince(start);
+            NoteFlow(address, translation.flow_fallback);
+        }
+        if (prepared != nullptr) {
+            // Taken from the cache above.
+        } else if (!translation.ok) {
             LOG_WARN(kLog, "compute program at %#llx is not translated: %s", address,
                      translation.error.c_str());
             DumpRefused("cs", address);
@@ -4508,6 +4826,26 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             variant.stores_formatted = translation.stores_formatted;
             variant.stored = translation.stored;
             s.compute_translated += variant.ok ? 1 : 0;
+            if (variant.ok && !record.empty()) {
+                // Copies of the program elsewhere take this pipeline (unless it reads its own
+                // address), and the next runs prepare it at start.
+                auto made = std::make_unique<Prepared>();
+                made->hash = record_hash;
+                made->pipeline = variant.pipeline;
+                made->address = address;
+                made->uses_address = translation.uses_address;
+                made->stores_formatted = translation.stores_formatted;
+                made->stored = translation.stored;
+                made->instructions = translation.instructions;
+                made->blocks = translation.blocks;
+                made->words = translation.spirv.size();
+                made->flow_fallback = translation.flow_fallback;
+                made->state.store(Prepared::kDone, std::memory_order_relaxed);
+                s.prepared.emplace(record_hash, std::move(made));
+                if (KeepRecord(record_hash, record)) {
+                    ++s.records_kept;
+                }
+            }
             LOG_INFO(kLog, "compute program %#llx (%08X): %u instructions, %u block(s), %zu words of SPIR-V, "
                            "groups of %ux%ux%u, %zu texture(s), %zu written, %zu buffer(s) written%s, %s",
                      address, program.info.hash, translation.instructions, translation.blocks, translation.spirv.size(),
@@ -4923,8 +5261,15 @@ void LogReport() {
              s.total_frames != 0 ? static_cast<double>(s.total_draws) / s.total_frames : 0.0,
              s.vertex_translated, s.pixel_translated, s.vertex_failed, s.pixel_failed, s.made.load(),
              s.refused.load(), s.targets.size());
-    LOG_INFO(kLog, "compute: %llu dispatches run; %u programs translated, %u not", s.total_dispatches,
-             s.compute_translated, s.compute_failed);
+    LOG_INFO(kLog, "compute: %llu dispatches run; %u programs translated, %u not; %.0f ms of the game's "
+                   "thread spent making their pipelines",
+             s.total_dispatches, s.compute_translated, s.compute_failed, s.compute_create_ms);
+    LOG_INFO(kLog, "cache of compute programs: %u kept by earlier runs, %u prepared (%u could not be), %.0f ms of "
+                   "the helpers' time; %u taken by the game (%u still being made by a helper), %u copies of "
+                   "programs made before; %u new ones kept",
+             s.prepared_listed, s.prepared_made.load(), s.prepared_failed.load(),
+             static_cast<double>(s.prepare_microseconds.load()) / 1000.0, s.prepared_used, s.prepared_waited,
+             s.copies_used, s.records_kept);
     LOG_INFO(kLog, "occlusion: %llu queries of the game, %llu draws counted, %llu results seen visible, "
                    "%zu different queries, %llu counts lost",
              s.occlusion_queries, s.occlusion_draws, s.occlusion_visible, s.occlusion_count.size(),
@@ -4947,6 +5292,7 @@ bool Enabled() {
     static const bool configured = [] {
         State& s = GetState();
         Gcn::SetStructuredFlow(Config::Get().gpu_structured_flow);
+        Gcn::SetSalt(Config::Get().gpu_spirv_salt);
         s.enabled = Config::Get().gpu_view && Init(s);
         return s.enabled;
     }();

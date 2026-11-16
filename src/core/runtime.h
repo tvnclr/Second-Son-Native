@@ -67,6 +67,10 @@ struct Settings {
                                        // a program of the batch itself (off: a copy after it)
     bool gpu_structured_flow = true; // programs with loops become structured SPIR-V loops (off: one
                                      // switch in a loop that picks the next block, the older form)
+    bool gpu_shader_cache = true;   // compute programs the game ran before are kept in local\cache and
+                                    // made ready by helper threads at start (renderer.cpp, Prepared)
+    u32 gpu_spirv_salt = 0;         // test runs: every translated program differs by an unused number, so
+                                    // the driver makes every pipeline from scratch (Gcn::SetSalt)
     u64 gpu_trace_dispatch = 0;     // with gpu_trace: list the textures this compute program reads
     u32 pad_cross_every = 0;        // test runs: from this second on, cross is pressed for a quarter of a
                                     // second every that many seconds (0 = never)

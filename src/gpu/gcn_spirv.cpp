@@ -49,6 +49,7 @@ constexpr u32 kMostTurns = 8192; // blocks a program with a loop may run through
 constexpr u32 kMostLoopTurns = 65536; // turns all loops of a program may make together (EmitStructured)
 bool g_structured_flow = true;        // SetStructuredFlow
 bool g_line_flags = false;            // SetLineFlags
+u32 g_salt = 0;                       // SetSalt
 
 enum class Format : u8 {
     Unknown, Sopp, Sopc, Sop1, Sopk, Sop2, Smrd, Vop3, Mubuf, Mtbuf, Exp, Mimg, Vintrp, Vop1, Vopc, Vop2,
@@ -64,15 +65,55 @@ struct Inst {
     Format format = Format::Unknown;
 };
 
+// The code being translated on this thread, when it is a copy (SetCodeImage).
+thread_local const CodeImage* t_code_image = nullptr;
+
 bool Readable(u64 address, u64 size) {
+    if (const CodeImage* image = t_code_image) {
+        return address >= image->address && size <= image->size && address - image->address <= image->size - size;
+    }
     Kernel::Memory::Mapping mapping;
     return Kernel::Memory::Find(address, &mapping) && !mapping.reserved_only &&
            address + size <= mapping.address + mapping.size;
 }
 
+bool ReadBytes(u64 address, void* out, u64 size) {
+    if (!Readable(address, size)) {
+        return false;
+    }
+    const CodeImage* image = t_code_image;
+    std::memcpy(out,
+                image != nullptr ? image->bytes + (address - image->address) : reinterpret_cast<const u8*>(address),
+                size);
+    return true;
+}
+
+// The program's name in the game's shader files (ProgramInfo::hash): the first hash of the
+// 28-byte description ("OrbShdr") after its code, which the code's second word says is that
+// many 8-byte steps away, less one. 0 when there is none.
+u32 DescriptionHash(u64 program) {
+    u32 head[2];
+    if (!ReadBytes(program, head, sizeof(head)) || head[1] >= (1u << 20)) {
+        return 0;
+    }
+    u8 description[28];
+    if (!ReadBytes(program + (static_cast<u64>(head[1]) + 1) * 8, description, sizeof(description)) ||
+        std::memcmp(description, "OrbShdr", 7) != 0) {
+        return 0;
+    }
+    u32 hash;
+    std::memcpy(&hash, description + 16, sizeof(hash));
+    return hash;
+}
+
 // The caller has checked that three words can be read at `address`.
 Inst Decode(u64 address) {
+    u32 copied[3];
     const u32* p = reinterpret_cast<const u32*>(address);
+    if (const CodeImage* image = t_code_image) {
+        std::memcpy(copied, image->bytes + (address - image->address), sizeof(copied));
+        p = copied;
+    }
     Inst in;
     in.address = address;
     const u32 w = in.w0 = p[0];
@@ -706,10 +747,16 @@ public:
 
         const bool vertex = stage_ == Stage::Vertex, pixel = stage_ == Stage::Pixel;
         const Id main = m.BeginFunction(t_void_);
-        char name[40]; // shows up in SPIR-V tools and graphics debuggers
-        std::snprintf(name, sizeof(name), "%s_%llx", vertex ? "vs" : pixel ? "ps" : "cs",
-                      p_.blocks[p_.entry].address);
+        // Shows up in SPIR-V tools and graphics debuggers. The program's name, not its address:
+        // the game loads the same program at several places, and the driver makes a pipeline it
+        // has seen (its disk cache) only when the SPIR-V is the same to the byte.
+        char name[40];
+        std::snprintf(name, sizeof(name), "%s_%08X", vertex ? "vs" : pixel ? "ps" : "cs",
+                      DescriptionHash(p_.blocks[p_.entry].address));
         m.Name(main, name);
+        if (g_salt != 0) {
+            Cu(0x5A170000u ^ g_salt); // SetSalt: test runs
+        }
         if (vertex) {
             for (u32 i = 0; i < 4; ++i) {
                 position_[i] = m.Local(t_uint_, Cu(i == 3 ? std::bit_cast<u32>(1.0f) : 0));
@@ -763,6 +810,7 @@ public:
         out->stores_formatted = stores_formatted_;
         out->stored = stored_;
         out->flow_fallback = flow_note_;
+        out->uses_address = uses_address_;
         return true;
     }
 
@@ -1870,6 +1918,7 @@ private:
         case kSSwappcB64:
         case kSGetpcB64:
             SetPair(d, Cu(static_cast<u32>(next)), Cu(static_cast<u32>(next >> 32)));
+            uses_address_ = true;
             return true;
         case kSSetpcB64: return true;
         case kSAndSaveexecB64:
@@ -3733,6 +3782,7 @@ private:
     Id also_needed_ = 0; // a second condition for the writes WhenActive guards (0 = none)
     bool reads_textures_ = false;
     bool stores_formatted_ = false;
+    bool uses_address_ = false; // Translation::uses_address
     Id group_votes_ = 0, vote_turn_ = 0; // GroupAny
     Id lane_input_ = 0; // LocalInvocationIndex (LaneId)
     std::string error_;
@@ -3786,13 +3836,7 @@ ProgramInfo AnalyzeProgram(u64 program) {
     info.writes_memory = discovered.writes_memory;
     info.attributes = discovered.attributes;
     info.instructions = discovered.instructions;
-    // The description follows the code: the code's second word says how far, in 8-byte steps.
-    const u32* code = reinterpret_cast<const u32*>(program);
-    const u64 description = program + (static_cast<u64>(code[1]) + 1) * 8;
-    if (code[1] < (1u << 20) && Readable(description, 28) &&
-        std::memcmp(reinterpret_cast<const void*>(description), "OrbShdr", 7) == 0) {
-        info.hash = reinterpret_cast<const u32*>(description)[4];
-    }
+    info.hash = DescriptionHash(program);
     return info;
 }
 
@@ -3863,6 +3907,14 @@ void SetStructuredFlow(bool structured) {
 
 void SetLineFlags(bool on) {
     g_line_flags = on;
+}
+
+void SetCodeImage(const CodeImage* image) {
+    t_code_image = image;
+}
+
+void SetSalt(u32 salt) {
+    g_salt = salt;
 }
 
 Translation TranslateComputeProgram(u64 program, const ComputeSetup& setup) {

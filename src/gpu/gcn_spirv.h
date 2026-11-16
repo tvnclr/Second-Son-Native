@@ -87,6 +87,9 @@ struct Translation {
     // How the program's flow was laid out when it has more than one block: empty for structured
     // (or guarded) code, else why it fell back to one switch in a loop (SetStructuredFlow).
     std::string flow_fallback;
+    // The program reads its own address (s_getpc): the translation holds it, and is only valid
+    // for the program at that place. Else the same code anywhere translates to the same SPIR-V.
+    bool uses_address = false;
 };
 
 // Programs with loops: structured SPIR-V loops (true, the default) or one switch in a loop that
@@ -95,6 +98,10 @@ void SetStructuredFlow(bool structured);
 // Programs that write memory also mark the 64-byte lines they write (binding 4, one byte each:
 // needs 8-bit integers in storage buffers). For all later translations.
 void SetLineFlags(bool on);
+// Test runs: a number that changes nothing but the SPIR-V's bytes (an unused constant), so that
+// the driver has to make every pipeline as if it had never seen it, as after a change of the
+// translator. 0: none. For all later translations.
+void SetSalt(u32 salt);
 
 // A vertex program. Outputs: the position (built-in) and one vec4 per parameter written.
 // `capture_position` also marks the position for capture into buffer 0 (16 bytes a vertex),
@@ -236,5 +243,16 @@ struct ComputeSetup {
 // A compute program: it reads and writes the game's memory and textures. One invocation is one
 // thread of a group; its memory writes are word-sized and aligned.
 Translation TranslateComputeProgram(u64 program, const ComputeSetup& setup);
+
+// A copy of a program's code (with the description after it), taken from the game's memory in
+// an earlier run, to translate the program again before the game has loaded it (the renderer's
+// cache of compute programs). While one is set on a thread, the translations on that thread
+// read the code from `bytes` as if it lay at `address`, and no other memory.
+struct CodeImage {
+    u64 address = 0;
+    const u8* bytes = nullptr;
+    u64 size = 0;
+};
+void SetCodeImage(const CodeImage* image); // null: the game's memory again
 
 } // namespace Gcn

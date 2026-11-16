@@ -4,6 +4,31 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Cache dos programas de computação (shaders antes de jogar)
+- O porte guarda cada programa de computação que o jogo usa em `local\cache\compute\` (fora do git, porque é código do jogo). Cada arquivo tem uma cópia do código e do estado de que a tradução depende, e o nome vem de um resumo (hash) disso tudo.
+- Na abertura seguinte, assim que a placa recebe a memória do jogo, as threads auxiliares traduzem essas cópias e criam os pipelines enquanto o jogo carrega. São as mesmas threads dos pipelines de desenho, e os de desenho continuam tendo a vez primeiro.
+- Quando o jogo pede um desses programas, o pipeline já está pronto. Se nenhuma auxiliar começou ainda, a thread do jogo faz na hora; se uma está fazendo, espera por ela. Nunca demora mais que antes.
+- Um disparo de computação nunca é pulado enquanto o pipeline não fica pronto, ao contrário dos desenhos. O que ele grava pode ser necessário para sempre (por exemplo, uma lista de partículas montada uma vez só). O build antigo e os outros emuladores também esperam.
+- O nome de cada programa traduzido levava o endereço onde o jogo o carregou. Só que o jogo carrega o mesmo programa em vários lugares (um programa de partícula apareceu em 6 endereços numa rodada), e cada cópia virava um programa novo para o driver, compilado do zero.
+  - Agora o nome é o identificador do próprio programa (por exemplo "cs_5B1E2375").
+  - Uma cópia em outro lugar usa o mesmo pipeline já feito, sem chamar o driver: 49 cópias numa rodada de 2 minutos.
+  - Só os programas que leem o próprio endereço (`s_getpc`) continuam valendo só para aquele lugar.
+- Medição no save 06 (túnel), 2 minutos cada. Nas duas primeiras rodadas o driver foi obrigado a compilar tudo do zero (opção de teste `gpu_spirv_salt`), como depois de uma mudança no tradutor:
+  - sem o cache: 37,5 s do jogo parado esperando pipelines de computação, e a carga da cena travou de 2 a 5 s várias vezes;
+  - com o cache: 12,8 s, todos de 41 programas que nunca tinham aparecido. A carga da cena ficou sem espera de pipeline nenhuma (246 programas prontos do cache, nenhuma espera por uma auxiliar);
+  - com o cache e o driver já conhecendo tudo (o uso normal): 0,6 s, de 7 programas novos.
+- Conferência:
+  - 457 programas de vértice batem com o interpretador;
+  - `spirv-val` sem falha em 957 módulos novos;
+  - zero mensagens da camada de validação, também na rodada com o cache.
+- Opções:
+  - `--gpu_shader_cache=0` desliga o cache;
+  - `--gpu_spirv_salt=N` (testes) faz o driver compilar tudo de novo;
+  - com `--shader_dump=1` o cache não prepara nada, para que todo programa seja traduzido (e gravado) onde o jogo pede.
+- Ainda falta:
+  - os programas que aparecem pela primeira vez ainda travam, de 150 ms a 1 s cada;
+  - os pipelines de desenho, que já são feitos fora da thread do jogo, não entram no cache. Na primeira vez, os desenhos ficam de fora alguns quadros.
+
 ### 16/11/2026 — Relatório de engasgos: a causa é a criação de pipelines de computação
 - Todo quadro acima de 50 ms agora aparece no log com o que o tomou: tradução de programas novos, criação de pipelines de computação (feita na hora, na thread do jogo), envio de texturas e espera pela placa.
 - Rodada de 4,5 minutos no save 06 (túnel, andando sozinho): quase todo o tempo dos engasgos é a criação de pipelines de computação. Exemplos: 5.097 ms de 5.136 ms (14 programas novos), 4.916 de 4.955, 3.381 de 3.412, e dezenas de 150 a 1.100 ms. Tradução (1 a 36 ms), texturas e espera pela placa somam pouco.
