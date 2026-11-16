@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Correção: "Continuar" abria um save velho
+- O jogo pede a lista de saves do mais novo para o mais velho e continua do primeiro. O porte datava cada save pela pasta, mas o Windows só muda a data da pasta quando um arquivo é criado ou apagado, não quando o jogo regrava o save; e uma pasta copiada fica com a hora da cópia. Assim o porte podia mandar o jogo continuar de um save antigo.
+- Agora a data de um save é a do arquivo mais recente dentro dele (o save em si muda a cada gravação; uma cópia mantém as datas dos arquivos).
+- Achado com o save de teste novo `04-carro-com-reggie` (o save do dono no build antigo, antes da cena do carro com o Reggie): o porte abria o save manual de outubro, na enfermaria; com a correção, abre o save automático mais recente, como o build antigo.
+- A cópia do jogo e o build antigo mudaram para `D:\Games\inFAMOUS-Dev-legado` (feito por outra sessão); o `local\ssn.cfg` já aponta pra lá.
+
 ### 15/11/2026 — Tecla F7 no build antigo: foto + save para os testes do porte
 - Novo programinha `save-capture` (`tools\save-capture\`): abre o build antigo pelo atalho de sempre e, com o jogo na frente, a tecla **F7** grava uma foto da tela e uma cópia das três vagas de save em `local\test-saves\NN-f7-<data>_<hora>\`, com um `LEIA.txt`. Dois bipes agudos = deu certo; um grave = falhou (motivo em `local\test-saves\save-capture.log`).
 - A foto vem da duplicação de tela do Windows (o que o monitor mostra), recortada na área do jogo; se não der, da cópia de tela comum. Se o jogo estiver gravando um save na hora, a cópia é refeita até sair igual.

@@ -299,8 +299,35 @@ bool MatchPattern(const char* text, const char* pattern) {
 
 struct FoundSave {
     std::string name;
-    u64 mtime_filetime = 0; // last write of the directory, 100 ns units since 1601
+    u64 mtime_filetime = 0; // when the save was last written, 100 ns units since 1601 (NewestWrite)
 };
+
+// When a save was last written: the newest last-write time of the files in its directory (its
+// sub-directories too). Not the directory's own time: Windows changes that only when entries are
+// added or removed, not when the game writes over its save file, and a copied save directory gets
+// the time of the copy while its files keep theirs. 0 if it holds no file.
+u64 NewestWrite(const std::wstring& folder) {
+    u64 newest = 0;
+    WIN32_FIND_DATAW fd;
+    const HANDLE find = FindFirstFileW((folder + L"\\*").c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    do {
+        if (std::wcscmp(fd.cFileName, L".") == 0 || std::wcscmp(fd.cFileName, L"..") == 0) {
+            continue;
+        }
+        u64 time = 0;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            time = NewestWrite(folder + L"\\" + fd.cFileName);
+        } else {
+            time = (static_cast<u64>(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
+        }
+        newest = time > newest ? time : newest;
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+    return newest;
+}
 
 s64 FileTimeToUnix(u64 filetime) {
     constexpr u64 kUnixEpoch = 116444736000000000ull;
@@ -338,8 +365,11 @@ std::vector<FoundSave> ListSaves(const std::string& title_id, const std::string&
         }
         FoundSave save;
         save.name = name;
-        save.mtime_filetime = (static_cast<u64>(fd.ftLastWriteTime.dwHighDateTime) << 32) |
-                              fd.ftLastWriteTime.dwLowDateTime;
+        save.mtime_filetime = NewestWrite(root + L"\\" + fd.cFileName);
+        if (save.mtime_filetime == 0) { // an empty save directory: its own time
+            save.mtime_filetime = (static_cast<u64>(fd.ftLastWriteTime.dwHighDateTime) << 32) |
+                                  fd.ftLastWriteTime.dwLowDateTime;
+        }
         saves.push_back(save);
     } while (FindNextFileW(find, &fd));
     FindClose(find);
