@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Conferência do som (sem mudança no código)
+- Nas rodadas longas (10 saves, 10 minutos cada), o som tocou o tempo todo, sem nenhum quadro de áudio perdido. O volume mais alto a cada 10 s acompanha a cena:
+  - picos de 0,78 e 0,93 na cena do carro com o Reggie (sirene e falas);
+  - até 0,73 no túnel;
+  - de 0,05 a 0,3 nas cenas calmas.
+- A biblioteca de decodificação de áudio do PS4 (Ajm), que no porte ainda não decodifica nada, não faz falta nessas cenas: em todas as rodadas o jogo só a inicia e registra o módulo, sem nunca pedir uma decodificação. Ele decodifica o próprio áudio.
+- Não verificado: a qualidade (só ouvindo) e se alguma cena mais adiante pede decodificação ao Ajm. Se pedir, o log mostra a chamada.
+
 ### 16/11/2026 — Textos dos saves guardados (param.sfo)
 - O jogo grava, a cada save, os textos que a lista de saves mostra: título ("inFAMOUS™ Second Son"), subtítulo (por exemplo "(Autosave) Aftermath (Protector) - 4%"), detalhe e um número seu. O porte aceitava e jogava fora.
 - Agora eles vão para o `sce_sys\param.sfo` de cada save, no formato do PS4 (PSF), o mesmo arquivo que o build antigo grava. Os outros campos que já existem no arquivo (conta, tamanho, título do jogo) são mantidos. E a busca de saves do jogo (`sceSaveDataDirNameSearch`) devolve esses textos, que é de onde o menu "Carregar" lê. Os saves do F7, que vêm do build antigo, já trazem os seus.
