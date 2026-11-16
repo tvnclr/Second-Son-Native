@@ -4,6 +4,15 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Comparação dos programas de computação, passo 4: as opções
+- Quarto passo do plano de `docs/compute-check.md`. Três opções novas:
+  - `compute_check`: liga a comparação;
+  - `compute_check_threads`: quantas threads, no máximo, o interpretador roda por programa (16.384);
+  - `compute_check_program`: só o programa com esse número, como o log mostra (0 = todos).
+- Com a opção ligada, o renderer reserva 64 MiB de memória que a CPU lê, para as cópias das palavras da placa, e no fim da rodada escreve a linha de totais. Ainda não compara nada: isso vem nos passos 5 a 8.
+- A comparação precisa dos programas de computação na placa (`gpu_compute`); sem eles, só um aviso.
+- Conferido no save 06: desligada, o log não tem nenhuma linha nova e nada é reservado; ligada, aparece "compute check on" no começo e os totais (zerados) no fim.
+
 ### 16/11/2026 — Comparação dos programas de computação, passo 3: gravações e arredondamento
 - Terceiro passo do plano de `docs/compute-check.md`. O interpretador agora grava em buffer (palavras inteiras, de 1 a 4 por instrução) com as regras do tradutor: o mesmo endereço de uma leitura, e nada gravado fora do tamanho do buffer nem por uma pista desligada. As gravações vão para uma área à parte da rodada, nunca para a memória do jogo.
 - Cada valor carrega como depende de arredondamento de float:

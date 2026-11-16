@@ -90,6 +90,9 @@ constexpr u32 kAspectColour = 0, kAspectDepth = 1, kAspectStencil = 2;
 constexpr VkShaderStageFlags kAllStages =
     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 constexpr u32 kCheckVertices = 255; // vertices compared per program by translator_check
+// compute_check (docs/compute-check.md): the card's words copied for one check (the inputs the
+// interpreter read, and the words it wrote before and after the dispatch).
+constexpr u64 kComputeCheckBytes = 64ull << 20;
 constexpr u32 kMaxTargets = 8;
 
 struct VertexVariant {
@@ -420,6 +423,22 @@ struct State {
     u32 checked = 0, agreed = 0;
     u64 checked_vertices = 0;
     double worst = 0;
+
+    // compute_check (docs/compute-check.md): where the card's words are copied, what was tried per
+    // program, the instructions that kept programs out, and the totals.
+    VkBuffer check_buffer = VK_NULL_HANDLE;
+    u8* check_data = nullptr;
+    std::map<u64, u8> check_tries; // per program and variant: attempts made, or "cannot be checked"
+    std::map<u32, std::pair<u32, u32>> check_missing; // instruction class -> programs, an example word
+    struct ComputeCheckTotals {
+        u32 checked = 0, agreed = 0, differed = 0, differed_rounding = 0; // differed only in Rounded or
+                                                                          // Float words
+        u32 inputs_differed = 0, copy_back_lost = 0, outside_copy_back = 0, inconclusive = 0;
+        u32 unsupported = 0; // programs with an instruction the interpreter lacks
+        u64 threads = 0, words = 0;
+        double worst = 0; // largest relative difference of a Float word that agreed
+        double ms = 0;    // all the time the checks took
+    } compute_check;
 
     VkBuffer readback = VK_NULL_HANDLE;
     const u8* readback_data = nullptr;
@@ -1269,6 +1288,21 @@ bool Init(State& s) {
                 return false;
             }
             s.capture_data = static_cast<const float*>(data);
+        }
+    }
+    if (Config::Get().compute_check) {
+        if (!Config::Get().gpu_compute) {
+            LOG_WARN(kLog, "compute_check needs the game's compute programs on the card (gpu_compute)");
+        } else {
+            void* data = nullptr;
+            if (!CreateHostBuffer(s, kComputeCheckBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.check_buffer, &data,
+                                  true)) {
+                return false;
+            }
+            s.check_data = static_cast<u8*>(data);
+            LOG_INFO(kLog, "compute check on: compute programs are compared with the interpreter at their first "
+                           "dispatches (at most %u threads each, %llu MiB for the copies)",
+                     Config::Get().compute_check_threads, static_cast<unsigned long long>(kComputeCheckBytes >> 20));
         }
     }
     LOG_INFO(kLog, "GPU view on: the game's frame is drawn by the graphics card");
@@ -5487,6 +5521,16 @@ void LogReport() {
         LOG_INFO(kLog, "translator check: %u programs compared with the interpreter over %llu "
                        "vertices: %u agree, %u differ; largest difference %.2g of the position's size",
                  s.checked, s.checked_vertices, s.agreed, s.checked - s.agreed, s.worst);
+    }
+    if (s.check_buffer != VK_NULL_HANDLE) {
+        const State::ComputeCheckTotals& c = s.compute_check;
+        LOG_INFO(kLog, "compute check: %u programs compared over %llu threads and %llu words written: %u agree, "
+                       "%u differ (%u only in values that depend on rounding), %u had different inputs on the card, "
+                       "%u inconclusive; %u lost writes, %u written outside what goes back to the game; %u programs "
+                       "not checkable; largest float difference %.2g; %.0f ms in all",
+                 c.checked, static_cast<unsigned long long>(c.threads), static_cast<unsigned long long>(c.words),
+                 c.agreed, c.differed, c.differed_rounding, c.inputs_differed, c.inconclusive, c.copy_back_lost,
+                 c.outside_copy_back, c.unsupported, c.worst, c.ms);
     }
     s.textures.LogReport();
 }

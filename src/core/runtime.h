@@ -91,6 +91,11 @@ struct Settings {
     bool gpu_stand_in = false;   // draw with the stand-in pixel program instead of the game's
     bool gpu_compute = true;     // run the game's compute programs on the card
     bool translator_check = false; // compare each translated vertex program with the interpreter
+    bool compute_check = false;    // compare compute programs with the interpreter at their first
+                                   // dispatches (docs/compute-check.md)
+    u32 compute_check_threads = 16384; // the most threads interpreted per compute check
+    u64 compute_check_program = 0;     // only the compute program with this hash, as the log prints
+                                       // it (0: all)
     bool shader_dump = false;    // write every translated shader to local/captures/spirv
     bool vk_validation = false;  // run Vulkan's validation layer and log what it reports
     std::wstring vulkan_sdk_dir; // where the Vulkan SDK is, for the validation layer (may be empty)

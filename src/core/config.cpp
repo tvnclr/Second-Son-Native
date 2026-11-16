@@ -317,6 +317,13 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_stand_in) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"translator_check") {
         return ParseBool(value, &s.translator_check) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"compute_check") {
+        return ParseBool(value, &s.compute_check) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"compute_check_threads") {
+        return ParseU32(value, &s.compute_check_threads) && s.compute_check_threads != 0 ? SetResult::Ok
+                                                                                          : SetResult::BadValue;
+    } else if (key == L"compute_check_program") {
+        return ParseU64(value, &s.compute_check_program) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"shader_dump") {
         return ParseBool(value, &s.shader_dump) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"vk_validation") {
