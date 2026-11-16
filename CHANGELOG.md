@@ -9,6 +9,7 @@ Um passo por entrada, com data.
 - Os 5 programas que faltavam usam essa memória sem barreira: cada pista guarda ali valores que não cabem nos registradores, no seu próprio lugar.
 - Save 06, 70 s: **nenhum programa que passa pelo filtro fica de fora por instrução que falta**. 161 programas comparados, 127 batem, os 34 que diferem só em valores que dependem de arredondamento, nenhum inconclusivo. Dois dos programas novos gravam 850 mil palavras cada e batem. Os 687 programas de vértice batem, e a validação não deu nenhuma mensagem. Teste de unidade: 60 de 60.
 - Ainda fora da comparação: os 7 programas que leem texturas, o de passo travado (A16FA93A), e, em outras cenas, os que usam barreiras e os atômicos da memória do grupo.
+- Conferido em mais duas cenas, 80 s cada, com o mesmo resultado (nenhum programa sem instrução, toda diferença da classe arredondamento, nenhum inconclusivo): cidade (save 10), 106 comparados, 96 batem; cais (save 03), 77 comparados, 66 batem.
 
 ### 16/11/2026 — Interpretador: gravação pelo formato do buffer
 - O interpretador agora roda `buffer_store_format_x` a `_xyzw` como o tradutor: cada componente é convertido pelo formato do buffer (inteiro normalizado, com sinal, escalado, float de 16 bits) e as partes de 8 e 16 bits são mescladas na palavra, mantendo os outros bytes.
