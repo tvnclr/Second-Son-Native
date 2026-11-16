@@ -10,6 +10,7 @@ Um passo por entrada, com data.
 - Cais (save 03): a carga de cena virou dois quadros de 144 e 126 ms, contra um de 255 ms antes. Somando com a tradução nas auxiliares, o pior quadro da carga do cais foi de 849 para 144 ms. Túnel (save 06): nenhum quadro passou de 108 ms. As 1.582 texturas foram enviadas como antes, e depois da carga nenhum desenho fica de fora.
 - Com a camada de validação ligada, a entrega à placa fica bem mais lenta e a carga piora; a medida que vale é sem ela.
 - A opção `gpu_textures_ahead=0` volta ao jeito antigo, para comparar.
+- Rodada longa de estabilidade, 8 minutos andando sozinho pela cidade (save 10): 4.538 texturas vistas, sem nenhuma falha. A memória da placa chegou a 6.092 MiB e ficou estável até o fim, como nas rodadas longas anteriores; os quadros, de 16,7 a 17 ms depois da carga.
 
 ### 16/11/2026 — Carga de cena: a tradução dos programas gráficos saiu da thread do jogo
 - Antes, cada programa de vértice e de pixel novo era traduzido na hora, na thread do jogo. Na carga do cais eram 1.780 programas num quadro só: 481 ms de tradução num quadro de 849 ms.
