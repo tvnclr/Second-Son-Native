@@ -111,7 +111,7 @@ O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado
 1. Desenho indireto com a quantidade de desenhos vinda da memória (DRAW_INDEX_INDIRECT_COUNT_MULTI): ainda não visto nas cenas; contado no log se aparecer. Conferir partículas e explosões numa luta (save da cidade). (Marco 4.)
 2. Comparação automática também dos programas de pixel e de computação (hoje só os de vértice; 4 de vértice ainda ficam de fora porque o interpretador não conhece uma instrução deles). (Marco 4.)
 3. Shaders antes de jogar (decisão do `docs/PROJETO.md`): acaba com as travadas de primeira vez de cada efeito.
-4. Saves: a janela de saves do sistema (sceSaveDataDialog, o "salvar antes?") e backup; os textos já ficam no param.sfo. Conferir o som (falas, cenas, efeitos). (Marco 5.)
+4. Saves: cópia de segurança; os textos já ficam no param.sfo, e a janela de saves do sistema responde OK/SIM na hora (falta desenhá-la e testar o menu de carregar). Conferir o som (falas, cenas, efeitos). (Marco 5.)
 5. Demora de 34 s antes do primeiro quadro: o relatório de tela congelada já está no porte; quando acontecer de novo, ler no log onde o jogo esperava. (Marco 5.)
 6. Controle (parado até o dono liberar): touchpad com dois dedos, deslizar e segurar; sensor de movimento; alto-falante do controle; vibração. (Marco 5.)
 
