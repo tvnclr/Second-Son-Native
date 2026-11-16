@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Comparação de computação: gravações fora do lugar
+- Quando o interpretador roda todos os grupos de um despacho, a conferência agora copia inteiros os buffers que o programa grava (até 8 MiB). Assim aparece qualquer palavra que a placa mudou e o interpretador não gravou: uma gravação que a tradução manda para o lugar errado.
+- Quando quais threads gravam depende de arredondamento ou da ordem, a placa pode gravar outros lugares legitimamente; esses casos ficam na classe "arredondamento".
+- Save 06, 70 s: 78 programas conferidos com os buffers inteiros, sem nenhuma gravação fora do lugar; só um emissor de partículas da classe arredondamento mudou palavras a mais. 162 programas comparados, 130 batem, os 32 que diferem só em valores que dependem de arredondamento; zero mensagens de validação.
+- Teste de mutação: numa compilação temporária, `buffer_store_dword` gravava uma palavra adiante. A conferência acusou o programa que usa essa gravação em todas as 141 palavras, e vários outros com palavras mudadas fora do lugar. Revertido.
+
 ### 16/11/2026 — Comparação de computação: `ds_append` e os contadores da memória global
 - O interpretador agora roda `ds_append` e `ds_consume` na memória global da placa (onde o jogo guarda os contadores dos buffers em que os programas acrescentam coisas), como o tradutor: o contador no endereço que o M0 indica conta a thread e devolve o valor anterior, que depende da ordem das threads.
 - A conferência copia a memória global para o interpretador depois da primeira espera, e depois da segunda compara o valor final de cada contador usado, quando todos os grupos rodaram. Um contador que algumas threads contaram sob uma condição que depende de arredondamento fica na classe "arredondamento".

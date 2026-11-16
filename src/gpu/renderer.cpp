@@ -4966,12 +4966,14 @@ struct ComputeCheck {
     u64 input_bytes = 0, output_bytes = 0;
     u64 outside_copy_back = 0;  // words written outside every copied_back range
     u64 first_outside = 0;      // the first of them
+    bool whole = false;         // the outputs hold the whole buffers it writes: stray writes show
     double wait_ms = 0, interpreter_ms = 0;
 };
 
 constexpr u32 kCheckSteps = 200000;           // per thread
 constexpr u64 kCheckBudget = 50000000;        // steps per check, looked at between groups
 constexpr u64 kCheckInputBytes = 16ull << 20; // pages read; the words written take the rest, twice
+constexpr u64 kCheckWholeBytes = 8ull << 20;  // whole written buffers copied to find stray writes
 
 // Before the dispatch is recorded: waits for the card (everything before the dispatch has run and
 // what it wrote is back in the game's pages), runs the sampled groups (docs/compute-check.md,
@@ -5118,6 +5120,31 @@ bool PrepareComputeCheck(State& s, u64 address, const ComputeProgram& program, c
         if (!inside && check->outside_copy_back++ == 0) {
             check->first_outside = word;
         }
+    }
+    // Every group ran: the whole buffers it writes are copied too (up to kCheckWholeBytes), so the
+    // words the card changes and the interpreter does not write show (stray writes: a store the
+    // translation sends to the wrong place).
+    u64 whole_bytes = 0;
+    for (const auto& [from, to] : check->copied_back) {
+        whole_bytes += to - from;
+    }
+    if (check->sampled.size() == groups && !check->copied_back.empty() && whole_bytes <= kCheckWholeBytes) {
+        std::vector<std::pair<u64, u64>> all = check->outputs;
+        all.insert(all.end(), check->copied_back.begin(), check->copied_back.end());
+        std::sort(all.begin(), all.end());
+        check->outputs.clear();
+        for (const auto& [from, to] : all) {
+            if (!check->outputs.empty() && from <= check->outputs.back().second + 64) {
+                check->outputs.back().second = std::max(check->outputs.back().second, to);
+            } else {
+                check->outputs.push_back({from, to});
+            }
+        }
+        check->output_bytes = 0;
+        for (const auto& [from, to] : check->outputs) {
+            check->output_bytes += to - from;
+        }
+        check->whole = true;
     }
     // Registers the GPU hands a thread that neither the translator nor the interpreter provides.
     const u32 rsrc2 = sh[Pm4::kShComputeRsrc1 + 1];
@@ -5502,6 +5529,44 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
             }
         }
     }
+    // Stray writes: words of the whole written buffers the card changed and the interpreter did not
+    // write. When which threads write depends on rounding or on the order, the card may write other
+    // places of its own: those are classed as rounding.
+    u32 strays = 0, stray_before = 0, stray_card = 0;
+    u64 first_stray = 0;
+    bool strays_by_rounding = false;
+    if (check.whole) {
+        for (const auto& [word_address, word] : check.memory.written) {
+            strays_by_rounding = strays_by_rounding || word.decided_by_rounding || word.decided_by_order;
+        }
+        auto next = check.memory.written.begin();
+        u64 at = 0; // the word's place in "before" and "after"
+        for (const auto& [from, to] : check.outputs) {
+            for (u64 offset = from; offset < to; offset += 4, at += 4) {
+                const u64 word_address = s.memory_base + offset;
+                while (next != check.memory.written.end() && next->first < word_address) {
+                    ++next;
+                }
+                if (next != check.memory.written.end() && next->first == word_address) {
+                    continue; // the interpreter wrote it: compared above
+                }
+                u32 b = 0, c = 0;
+                std::memcpy(&b, before + at, 4);
+                std::memcpy(&c, after + at, 4);
+                if (b != c && strays++ == 0) {
+                    first_stray = word_address;
+                    stray_before = b;
+                    stray_card = c;
+                }
+            }
+        }
+        if (strays != 0) {
+            LOG_WARN(kLog, "compute check: program %#llx (%08X) changed %u words the interpreter did not write (first at "
+                           "%#llx: before %08x, card %08x)%s",
+                     address, program.info.hash, strays, static_cast<unsigned long long>(first_stray), stray_before,
+                     stray_card, strays_by_rounding ? "; which threads write depends on rounding or on the order" : "");
+        }
+    }
     const double ms = MillisecondsSince(start);
     totals.ms += ms;
     ++totals.checked;
@@ -5512,13 +5577,17 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
     totals.outside_copy_back += check.outside_copy_back != 0 ? 1 : 0;
     s.check_tries[check.tries_key] = kCheckDone;
     const double check_ms = check.wait_ms + check.interpreter_ms + ms;
-    if (output_differences.empty() && counter_differences == 0) {
+    if (output_differences.empty() && counter_differences == 0 && strays == 0) {
         ++totals.agreed;
-        char kinds[200] = "";
+        char kinds[240] = "";
         if (ordered_words != 0 || atomic_words != 0 || left_out != 0 || counters != 0) {
             std::snprintf(kinds, sizeof(kinds), "; %u placed by the threads' order, compared as sets; %u changed by "
                                                 "atomics; %u counters of the global store; %u left out",
                           ordered_words, atomic_words, counters, left_out);
+        }
+        if (check.whole) {
+            std::snprintf(kinds + std::strlen(kinds), sizeof(kinds) - std::strlen(kinds),
+                          "; whole buffers: no stray write");
         }
         LOG_INFO(kLog, "compute check: program %#llx (%08X) agrees with the interpreter: %zu of %llu groups, %llu "
                        "threads, %zu words written (%u depend on rounding, largest difference %.2g%s), %zu words read, "
@@ -5528,9 +5597,12 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
                  check.memory.written.size(), depend_on_rounding, worst, kinds, read, check_ms);
     } else {
         ++totals.differed;
-        totals.differed_rounding +=
-            rounding_differences == output_differences.size() && counter_rounding == counter_differences ? 1 : 0;
-        if (output_differences.empty()) {
+        totals.differed_rounding += rounding_differences == output_differences.size() &&
+                                            counter_rounding == counter_differences &&
+                                            (strays == 0 || strays_by_rounding)
+                                        ? 1
+                                        : 0;
+        if (output_differences.empty() && counter_differences != 0) {
             LOG_WARN(kLog, "compute check: program %#llx (%08X) differs from the interpreter in %u of %u counters of "
                            "the global store (%u counted under a condition that depends on rounding)",
                      address, program.info.hash, counter_differences, counters, counter_rounding);
