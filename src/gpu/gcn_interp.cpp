@@ -222,6 +222,11 @@ struct Machine {
     Rounding s_rounding[128] = {};
     Rounding v_rounding[256] = {};
     Rounding result = Rounding::Exact;
+    // A compute thread's lane in its wave of 64 (its flat index in the group, as the GPU cuts a
+    // group into waves), and the code of the first operand of the VOP2 or VOP3 instruction being
+    // run (v_mbcnt tells a constant mask from one in a register).
+    u32 lane = 0;
+    u32 source0 = 0;
 
     // The constant that follows the instruction, fetched once however many operands name it.
     bool literal_read = false;
@@ -661,6 +666,23 @@ bool RunVop2(Machine& m, u32 op, u32 d, u32 a, u32 b) {
         m.SetV(d, static_cast<u32>(x * y));
         return true;
     }
+    // Adds the number of lanes below this one set in the mask `a` (_lo: lanes 0..31, _hi: 32..63),
+    // as the translator does (gcn_spirv.cpp, EmitVop2): a mask in a register is the one modelled
+    // lane's, with none below it, so `b` comes back; a constant mask (-1: every lane) counts with
+    // the thread's real lane, in compute programs.
+    case kVMbcntLoU32B32:
+    case kVMbcntHiU32B32: {
+        const u32 code = m.source0;
+        const bool constant = (code >= 128 && code <= 208) || (code >= 240 && code <= 247) || code == 255;
+        if (!constant || !m.compute) {
+            m.SetV(d, b);
+            return true;
+        }
+        const u32 under = (1u << (m.lane & 31)) - 1; // the lanes below, in its half
+        const u32 below = op == kVMbcntLoU32B32 ? (m.lane < 32 ? under : 0xFFFFFFFFu) : (m.lane < 32 ? 0 : under);
+        m.SetV(d, static_cast<u32>(std::popcount(a & below)) + b);
+        return true;
+    }
     default: return false;
     }
 }
@@ -672,6 +694,9 @@ bool RunVop1(Machine& m, u32 op, u32 d, u32 a) {
     switch (op) {
     case kVNop: return true;
     case kVMovB32: m.SetV(d, a); return true;
+    // The value of the wave's first lane, into a scalar register: one lane is modelled, its own
+    // value (as the translator does).
+    case kVReadfirstlaneB32: m.SetS(d & 127, a); return true;
     case kVCvtF32I32: m.SetF(d, static_cast<float>(static_cast<s32>(a))); return true;
     case kVCvtF32U32: m.SetF(d, static_cast<float>(a)); return true;
     case kVCvtU32F32:
@@ -724,6 +749,7 @@ bool RunVop3(Machine& m, u32 w0, u32 w1) {
     const bool clamp = ((w0 >> 11) & 1) != 0;
     const u32 neg_bits = w1 >> 29;
     const u32 omod = (w1 >> 27) & 3;
+    m.source0 = w1 & 0x1FF;
     const u32 a_raw = m.Operand(w1 & 0x1FF);
     const u32 b_raw = m.Operand((w1 >> 9) & 0x1FF);
     const u32 c_raw = m.Operand((w1 >> 18) & 0x1FF);
@@ -1327,6 +1353,7 @@ RunReport Run(Machine& m) {
         } else if ((w >> 25) == 0b0111110) {
             known = RunCompare(m, (w >> 17) & 0xFF, m.Operand(w & 0x1FF), m.v[(w >> 9) & 0xFF], kVcc);
         } else if ((w >> 31) == 0) {
+            m.source0 = w & 0x1FF;
             known = RunVop2(m, (w >> 25) & 0x3F, (w >> 17) & 0xFF, m.Operand(w & 0x1FF),
                             m.v[(w >> 9) & 0xFF]);
         } else {
@@ -1412,6 +1439,7 @@ RunReport RunComputeThread(const ComputeRun& run, const u32 group[3], const u32 
     m.v[0] = thread[0];
     m.v[1] = thread[1];
     m.v[2] = thread[2];
+    m.lane = (thread[0] + run.threads[0] * (thread[1] + run.threads[1] * thread[2])) & 63;
     m.pc = m.start = reinterpret_cast<const u32*>(run.program);
     return Run(m);
 }

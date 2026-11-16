@@ -407,6 +407,42 @@ int main() {
                    page()->second->reader[((data + 0x20) & 0xFFF) / 4] == 1,
                "a lane that is off does not read");
     }
+    // ---- Growth: wave instructions with one lane ----
+    { // v_readfirstlane_b32: the lane's own value, into a scalar register.
+        Gcn::ComputeRun run;
+        const Code code = {Vop1(Gcn::Vop1::kVMovB32, 1, kLiteral), 0x1234u,
+                           Vop1(Gcn::Vop1::kVReadfirstlaneB32, 20, V(1)), // s20 = v1
+                           SopcLiteral(Gcn::Sopc::kSCmpEqU32, 20), 0x1234u, Sopp(Gcn::Sopp::kSCbranchScc0, 1), kEnd,
+                           kUnknown};
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(Gcn::RunComputeThread(run, none, none, 0, memory).status == RunStatus::Ok,
+               "v_readfirstlane_b32 gives the lane's own value");
+    }
+    { // v_mbcnt_lo/hi with the constant mask -1: the thread's lane (its flat index in the group,
+      // modulo 64); with a mask in a register: b.
+        Gcn::ComputeRun run;
+        run.threads[0] = 64;
+        Describe(run, data, 0, 1024);
+        run.user_data[8] = 0xFFFFFFFFu; // s8: a lane mask in a register
+        const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 4, Int(0)),
+                                 Vop2(Gcn::Vop2::kVMbcntLoU32B32, 2, kMinusOne, 4), // v2 = lanes below, 0..31
+                                 Vop2(Gcn::Vop2::kVMbcntHiU32B32, 3, kMinusOne, 2), // v3 = v2 + lanes below, 32..63
+                                 Vop2(Gcn::Vop2::kVMbcntLoU32B32, 6, 8, 4),         // a register mask: v6 = v4
+                                 Vop2(Gcn::Vop2::kVLshlrevB32, 5, Int(2), 0)},      // v5 = thread * 4
+                                Mubuf(Mubufs::kBufferStoreDword, 3, 0, 5, false, true),
+                                Mubuf(Mubufs::kBufferStoreDword, 6, 256, 5, false, true), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        const u32 lane5[3] = {5, 0, 0}, lane40[3] = {40, 0, 0};
+        const bool ran = Gcn::RunComputeThread(run, none, lane5, 5, memory).status == RunStatus::Ok &&
+                         Gcn::RunComputeThread(run, none, lane40, 40, memory).status == RunStatus::Ok;
+        Expect(ran && WordIs(memory, data + 20, 5, Rounding::Exact) && WordIs(memory, data + 160, 40, Rounding::Exact),
+               "v_mbcnt with the mask -1 counts the lanes below the thread's");
+        Expect(ran && WordIs(memory, data + 256 + 20, 0, Rounding::Exact) &&
+                   WordIs(memory, data + 256 + 160, 0, Rounding::Exact),
+               "v_mbcnt with a mask in a register gives b");
+    }
     std::printf("%d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

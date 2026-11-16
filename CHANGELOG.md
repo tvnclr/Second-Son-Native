@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Interpretador: `v_readfirstlane_b32` e `v_mbcnt`
+- Primeiro passo de crescimento da comparação de computação (`docs/compute-check.md`, seção 15). O interpretador agora roda duas instruções de onda, do mesmo jeito que o tradutor:
+  - `v_readfirstlane_b32`: o valor da própria pista vai para um registrador escalar;
+  - `v_mbcnt_lo/hi_u32_b32`: com máscara constante, conta as pistas abaixo da thread (o índice dela no grupo, módulo 64); com máscara num registrador, devolve o segundo valor.
+- Teste de unidade: 37 de 37.
+- Save 06: os 7 programas de antes continuam batendo, e 21 já rodam o grupo 0 no interpretador (eram 14). O bloqueio agora é quase todo de atômicos: `buffer_atomic_add` em 78 programas e `buffer_atomic_umin` em 66. Os 719 programas de vértice continuam batendo.
+
 ### 16/11/2026 — Comparação dos programas de computação, passo 9: documentação
 - Último passo do plano de `docs/compute-check.md`.
   - README: as opções `--compute_check`, `--compute_check_threads` e `--compute_check_program` na lista, a conferência no resumo do estado, e o "Próximo passo" com as instruções que mais faltam ao interpretador, pela ordem do censo.
