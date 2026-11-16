@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Textura trocada pelo jogo não faz mais a thread do jogo esperar a placa
+- Onde ia o tempo da cidade parada (save 10, começo, 18,4 ms por quadro). A opção `gpu_times` mostrou que só 2,6 ms são do próprio jogo; o resto é do porte. Uma medida do tempo de CPU de cada thread confirmou: a thread principal do jogo, que também manda o trabalho para a placa, usa 73% de um núcleo, e as outras ficam abaixo de 10%. O maior item eram as texturas: 4,0 ms por quadro, dos quais 2,5 ms parado esperando a placa.
+- A causa: quando o jogo muda os pixels de uma textura que a placa já tem (2 a 3 vezes por quadro nessa cena), o porte mandava os desenhos já gravados e esperava a placa terminá-los antes de enviar os pixels novos. A espera não era necessária: a cópia dos pixels novos vai na mesma fila, depois desses desenhos, com uma barreira que já faz a placa esperar todas as leituras anteriores. Agora o lote vai sem espera, como nos outros pontos onde isso já era seguro. Numa placa sem a lista de texturas por vaga, a espera continua para texturas novas.
+- Cidade parada: texturas de 4,0 para 1,3 ms por quadro, nenhuma espera por textura; o quadro médio de 18,4 para 17,6 ms. Parte do ganho virou espera no fim do quadro (de 1,4 para 3,2 ms): agora a CPU chega antes e espera a placa terminar o quadro. Esse é o próximo ganho grande: não esperar a placa no fim de cada quadro.
+- Conferido com a camada de validação e a conferência de sincronização dela ligada (save 10, 90 s): nenhum aviso sobre texturas. Ela acusa três avisos antigos (a versão anterior dá os mesmos): cópias da memória do jogo para a placa sem barreira entre lotes, desenhos indiretos lendo dados copiados sem a barreira certa, e uma limpeza de imagem no começo. Eles são o primeiro ponto da investigação do pisca-pisca.
+
 ### 16/11/2026 — Revisão independente das mudanças do dia
 - Quatro revisores (só leitura), um por área: o trabalho levado às threads auxiliares, o interpretador, a conferência no renderer, e o tradutor com as opções. Os 5 achados mais graves passaram por um verificador encarregado de derrubá-los: 4 confirmados, 1 derrubado. Outros 23, menores e não verificados, ficaram na lista.
 - Corrigidos no interpretador:

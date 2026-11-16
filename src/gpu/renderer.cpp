@@ -2117,10 +2117,16 @@ void FinishAll(State& s) {
 // that way too (gpu_late_writes): what it wrote comes back with the next wait (CopyBack), and
 // until then the command stream's writes wait as well (WritesLate), so the game is told "the
 // GPU got this far" only once the memory is as the GPU left it, as on the PS4.
-void Flush(State& s, u32 reason = 0) {
+//
+// `card_order`: the batch only has to run on the card before what is sent after it on the same
+// queue (a texture's new pixels, whose copy waits on the card for every read before it), so it
+// may go ahead as with reason 4; with nothing recorded, nothing is waited for.
+void Flush(State& s, u32 reason = 0, bool card_order = false) {
     WaitSite site(s, reason == 4 || reason == 7 ? 3 : reason == 2 || reason == 3 ? 7 : reason == 5 ? 9 : reason == 6 ? 1 : 0);
     if (!s.recording) {
-        FinishAll(s);
+        if (!card_order) {
+            FinishAll(s);
+        }
         return;
     }
     EndScope(s);
@@ -2182,7 +2188,8 @@ void Flush(State& s, u32 reason = 0) {
     ++s.flush_reasons[reason & 7];
     State::Batch& batch = s.batches[s.batch];
     const bool writes = !flag_ranges.empty() || s.batch_writes;
-    const bool may_go_ahead = (reason == 4 || reason == 7) && Config::Get().gpu_async && !s.batch_must_finish &&
+    const bool settle = reason == 4 || reason == 7 || card_order;
+    const bool may_go_ahead = settle && Config::Get().gpu_async && !s.batch_must_finish &&
                               s.memory != s.host_memory && (!writes || Config::Get().gpu_late_writes);
     if (Config::Get().gpu_times && s.batch_notes.size() < 6000) { // one frame's batches, for the log
         LARGE_INTEGER now, frequency;
@@ -2192,7 +2199,7 @@ void Flush(State& s, u32 reason = 0) {
                                                             1000.0 / static_cast<double>(frequency.QuadPart)
                                                       : 0.0;
         const char* why = may_go_ahead           ? ""
-                          : reason != 4 && reason != 7 ? ", waited for (not a settle point)"
+                          : !settle              ? ", waited for (not a settle point)"
                           : s.batch_must_finish  ? ", waited for (quads or must finish)"
                           : writes               ? ", waited for (writes memory)"
                                                  : ", waited for";
@@ -3516,11 +3523,17 @@ u32 TargetSlot(State& s, Target& target, const Textures::Shape& shape, u32 aspec
     return view.slot;
 }
 
-// Whether the batch being recorded has to go to the card before Slot() is asked for `texture`:
-// when new pixels replace ones its draws may read (Textures::Cache::Replaces), and, on a card
-// without slot arrays (where a bound texture set may not change), before any texture is added.
-bool TextureNeedsFlush(State& s, const Gcn::TextureWords& texture) {
-    return s.textures.Replaces(texture) || (!s.g->slot_arrays && !s.textures.Known(texture));
+// Before Slot() is asked for `texture`, the batch being recorded goes to the card when new pixels
+// replace ones its draws may read (Textures::Cache::Replaces). It is not waited for: the copy of
+// the new pixels is sent after it on the same queue and waits on the card for every read before
+// it (SendPixels). On a card without slot arrays, where a bound texture set may not change, the
+// batch is sent and waited for before any texture is added.
+void SendBeforeTexture(State& s, const Gcn::TextureWords& texture) {
+    if (s.textures.Replaces(texture)) {
+        Flush(s, 2, true);
+    } else if (!s.g->slot_arrays && !s.textures.Known(texture)) {
+        Flush(s, 2);
+    }
 }
 
 // A picture of the game's that a draw reads as a texture.
@@ -3707,8 +3720,8 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             slot = TargetSlot(s, *source, f.shape, f.aspect, in_place);
             uses->push_back(TextureUse{f.target, drawn});
         } else {
-            if (setup.texture_kind[i] != Gcn::kTextureNone && TextureNeedsFlush(s, textures[i])) {
-                Flush(s, 2); // recorded draws go first (TextureNeedsFlush)
+            if (setup.texture_kind[i] != Gcn::kTextureNone) {
+                SendBeforeTexture(s, textures[i]);
             }
             slot = s.textures.Slot(textures[i], true);
             if (slot == Textures::Cache::kWaiting) {
@@ -6091,9 +6104,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         if (f.target != nullptr) {
             slot = TargetSlot(s, *f.target, f.shape, f.aspect);
         } else if (setup.texture_kind[i] != Gcn::kTextureNone) {
-            if (TextureNeedsFlush(s, textures[i])) {
-                Flush(s, 2); // recorded work goes first (TextureNeedsFlush)
-            }
+            SendBeforeTexture(s, textures[i]);
             slot = s.textures.Slot(textures[i]);
         }
         constants.texture_slot[i] = static_cast<u16>(slot);
