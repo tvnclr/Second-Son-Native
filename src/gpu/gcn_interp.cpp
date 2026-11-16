@@ -1372,7 +1372,10 @@ u32 FloatToHalf(float value) {
 // only pass through; a whole word does not). The conflicts of a store (RunBufferStore), except that
 // parts of one word from several threads are none when they do not overlap. False with m.fault set
 // when the word cannot be read or the overlay is full.
-bool MergeWord(Machine& m, u64 address, u32 bits, u32 mask, Rounding rounding, u32 offset) {
+// `rounding`: of the value and of its place and mask; `value_rounding`: of the value alone (Word);
+// `part`: which word of its store it is.
+bool MergeWord(Machine& m, u64 address, u32 bits, u32 mask, Rounding rounding, Rounding value_rounding, u8 part,
+               u32 offset) {
     ComputeMemory& memory = *m.memory;
     const auto found = memory.written.find(address);
     if (found == memory.written.end() && memory.written.size() >= memory.most_written) {
@@ -1399,10 +1402,12 @@ bool MergeWord(Machine& m, u64 address, u32 bits, u32 mask, Rounding rounding, u
     }
     ComputeMemory::Word word{value, disjoint ? ComputeMemory::kManyWriters : m.writer, offset, rounding};
     word.parts = (found != memory.written.end() ? found->second.parts : 0) | mask;
+    word.value_rounding = value_rounding;
+    word.part = part;
     if (found != memory.written.end() && mask != 0xFFFFFFFFu) { // the other parts' rounding stays
         word.rounding = std::max(word.rounding, found->second.rounding);
+        word.value_rounding = std::max(word.value_rounding, found->second.value_rounding);
     }
-    word.value_rounding = rounding;
     word.decided_by_order = m.s_rounding[kExec] == Rounding::Ordered || m.control == Rounding::Ordered;
     word.decided_by_rounding = !word.decided_by_order && std::max(m.s_rounding[kExec], m.control) != Rounding::Exact;
     memory.written.insert_or_assign(address, word);
@@ -1444,7 +1449,8 @@ bool RunFormattedStore(Machine& m, u32 w0, u32 w1, u32 given, u32 offset) {
     const auto clamp = [](float x, float low, float high) { return std::isnan(x) ? low : std::min(std::max(x, low), high); };
     const auto nearest = [](float x) { return std::nearbyint(x); }; // the default rounding: to the nearest even
     u32 low_bits = 0, low_mask = 0, high_bits = 0, high_mask = 0;
-    Rounding parts = Rounding::Exact; // of the converted parts
+    Rounding parts = Rounding::Exact;       // of the converted parts, with their place and mask
+    Rounding parts_value = Rounding::Exact; // of the converted parts alone
     const u64 aligned = access.address & ~3ull;
     for (u32 i = 0; i < given; ++i) {
         const u32 value = m.v[(vdata + i) & 255];
@@ -1456,7 +1462,8 @@ bool RunFormattedStore(Machine& m, u32 w0, u32 w1, u32 given, u32 offset) {
                     m.fault = RunStatus::BadMemory;
                     return true;
                 }
-                if (!MergeWord(m, address, value, 0xFFFFFFFFu, own, offset)) {
+                if (!MergeWord(m, address, value, 0xFFFFFFFFu, own, m.v_rounding[(vdata + i) & 255],
+                               static_cast<u8>(i), offset)) {
                     return true;
                 }
             }
@@ -1474,8 +1481,11 @@ bool RunFormattedStore(Machine& m, u32 w0, u32 w1, u32 given, u32 offset) {
         default: break;
         }
         // An integer made from a float: exact only when the float is.
-        parts = std::max(parts, own == Rounding::Exact ? Rounding::Exact : own == Rounding::Ordered ? Rounding::Ordered
-                                                                                                  : Rounding::Rounded);
+        const auto as_integer = [](Rounding r) {
+            return r == Rounding::Exact ? Rounding::Exact : r == Rounding::Ordered ? Rounding::Ordered : Rounding::Rounded;
+        };
+        parts = std::max(parts, as_integer(own));
+        parts_value = std::max(parts_value, as_integer(m.v_rounding[(vdata + i) & 255]));
         const u32 shift = is8 ? 8 * i : 16 * (i & 1);
         const u32 mask = i < written ? maximum << shift : 0;
         const u32 bits = ((converted & maximum) << shift) & mask;
@@ -1502,7 +1512,11 @@ bool RunFormattedStore(Machine& m, u32 w0, u32 w1, u32 given, u32 offset) {
             m.fault = RunStatus::BadMemory;
             return true;
         }
-        if (!MergeWord(m, address, bits, mask, parts, offset)) {
+        // A whole word is the thread's own and can be compared as a set at a place the threads'
+        // order gave; parts of a word may pair with other threads' parts by that order: those
+        // keep the place's rounding (and are left out when it is Ordered).
+        const Rounding own_value = mask == 0xFFFFFFFFu ? parts_value : parts;
+        if (!MergeWord(m, address, bits, mask, parts, own_value, static_cast<u8>(n), offset)) {
             return true;
         }
     }
@@ -1779,11 +1793,12 @@ RunReport Run(Machine& m) {
             case Sopp::kSCbranchExecnz: taken = m.Pair(kExec) != 0; break;
             default: known = false; break;
             }
-            // A conditional branch: from here on the path depends on what decided it.
-            if (m.compute && op >= Sopp::kSCbranchScc0 && op <= Sopp::kSCbranchExecnz) {
-                const Rounding condition = op <= Sopp::kSCbranchScc1  ? m.scc_rounding
-                                           : op <= Sopp::kSCbranchVccnz ? m.s_rounding[kVcc]
-                                                                        : m.s_rounding[kExec];
+            // A branch on SCC or VCC: from here on the path depends on what decided it. A branch on
+            // EXEC (execz, execnz) only skips a block where the lane is off, and EXEC's rounding
+            // already reaches everything the block computes and stores: it decides nothing more,
+            // and taking it as control would class every later difference as rounding for good.
+            if (m.compute && op >= Sopp::kSCbranchScc0 && op <= Sopp::kSCbranchVccnz) {
+                const Rounding condition = op <= Sopp::kSCbranchScc1 ? m.scc_rounding : m.s_rounding[kVcc];
                 m.control = std::max(m.control, condition);
             }
             if (taken) {

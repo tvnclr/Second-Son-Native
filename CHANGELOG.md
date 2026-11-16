@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Revisão independente das mudanças do dia
+- Quatro revisores (só leitura), um por área: o trabalho levado às threads auxiliares, o interpretador, a conferência no renderer, e o tradutor com as opções. Os 5 achados mais graves passaram por um verificador encarregado de derrubá-los: 4 confirmados, 1 derrubado. Outros 23, menores e não verificados, ficaram na lista.
+- Corrigidos no interpretador:
+  - Gravação com formato num lugar dado pela ordem das threads: a palavra inteira guarda o arredondamento do próprio valor e entra na comparação como conjunto (antes ficava de fora). As partes de palavra continuam de fora, porque o par de metades depende da ordem.
+  - Um desvio por EXEC (`s_cbranch_execz`) não marca mais o resto da thread como "depende de arredondamento". Antes, um erro exato de tradução depois de um `if` sobre float passaria como arredondamento.
+- Save 06: 163 programas comparados, 134 batem, os 29 que diferem só em valores que dependem de arredondamento; os 688 de vértice batem. Teste de unidade: 62 de 62.
+
 ### 16/11/2026 — Carga de cena: texturas novas desembaralhadas pelas threads auxiliares
 - O envio de uma textura nova tinha duas partes na thread do jogo: pôr os pixels em ordem de linhas (desembaralhar o arranjo em blocos do PS4) e entregar à placa. Agora a primeira parte vai para as threads auxiliares. O desenho que usa a textura espera, como espera um pipeline, e a entrega à placa acontece quando os pixels ficam prontos.
 - Os programas de computação não pulam nada: quando um deles pede uma textura pendente, a thread do jogo termina o trabalho ali mesmo. O reenvio das texturas que o jogo mudou continua como antes.

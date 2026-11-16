@@ -709,6 +709,43 @@ int main() {
                    WordIs(memory, data + 16, 0x00080007u, Rounding::Exact),
                "two threads writing the two halves of a word are no conflict");
     }
+    { // A formatted store (32-bit UINT) at a place an atomic handed out: the word is Ordered, but its
+      // value keeps its own rounding (Exact), so the check compares it as a set; it is word 0 of
+      // its store.
+        std::memset(reinterpret_cast<void*>(data), 0, 256);
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024); // the counter
+        run.user_data[8] = static_cast<u32>(data + 64);
+        run.user_data[9] = static_cast<u32>(((data + 64) >> 32) & 0xFFF) | (4u << 16); // stride 4
+        run.user_data[10] = 16;
+        run.user_data[11] = (4u << 15) | (4u << 12); // data format 32, number format UINT
+        Code store = Mubuf(Mubufs::kBufferStoreFormatX, 0, 0, 1, true); // element v1 of s[8:11]
+        store[1] = (store[1] & ~(0x1Fu << 16)) | (2u << 16);
+        const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 1, Int(1))},
+                                MubufAtomic(Gcn::Mubuf::kBufferAtomicAdd, 1, 0, true), store, {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        const bool ran = RunThreads(run, memory, 2) == RunStatus::Ok;
+        const Gcn::ComputeMemory::Word* word = Written(memory, data + 68);
+        Expect(ran && word != nullptr && word->value == 1 && word->rounding == Rounding::Ordered &&
+                   word->value_rounding == Rounding::Exact && word->part == 0,
+               "a formatted store at an order-given place keeps its value's own rounding");
+    }
+    { // An if on a float compare (s_and_saveexec, s_cbranch_execz): after EXEC is set back, an exact
+      // value stored is Exact again (the branch on EXEC decides nothing the mask does not carry).
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024);
+        const Code code = Join({{Vop2(Gcn::Vop2::kVAddF32, 1, kOneFloat, 0),        // v1 = 1.0: Float
+                                 Vopc(0x02, kOneFloat, 1),                          // VCC: Rounded
+                                 Sop1(Gcn::Sop1::kSAndSaveexecB64, 20, 106),        // if
+                                 Sopp(Gcn::Sopp::kSCbranchExecz, 0),                // skip the (empty) block
+                                 Sop1(Gcn::Sop1::kSMovB64, kExecReg, 20)},          // end if
+                                Mubuf(Mubufs::kBufferStoreDword, 0, 0), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 1) == RunStatus::Ok && WordIs(memory, data, 0, Rounding::Exact),
+               "a branch on EXEC does not make later values depend on rounding");
+    }
     // ---- Growth: the group's shared memory ----
     const auto ds = [](u32 op, u32 offset, u32 addr, u32 data0, u32 dst) {
         return Code{(0b110110u << 26) | (op << 18) | (offset & 0xFFFF), addr | (data0 << 8) | (dst << 24)};
