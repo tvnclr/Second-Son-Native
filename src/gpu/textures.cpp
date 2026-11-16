@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstring>
 
 #include "base/log.h"
@@ -106,12 +107,31 @@ struct Layout {
     VkFormat format = VK_FORMAT_UNDEFINED;
     u32 element_bytes = 0;
     bool blocks = false; // elements are 4x4 pixel blocks
+    // Number format 10 ("unsigned biased normalised"): an unsigned number read as -1..1 (twice the
+    // 0..1 reading, less one; the legacy build converts it the same way). The card has no such
+    // format: the values are made signed when sent (MakeSigned) and read through the SNORM one.
+    bool biased = false;
 };
 
 Layout LayoutOf(u32 data_format, u32 number_format) {
-    const bool is_signed = number_format == 1, is_float = number_format == 7, srgb = number_format == 9;
+    const bool biased = number_format == 10;
+    const bool is_signed = number_format == 1 || biased, is_float = number_format == 7, srgb = number_format == 9;
     if (number_format != 0 && !is_signed && !is_float && !srgb) {
         return {}; // integer and scaled formats: not read as floats
+    }
+    if (biased) {
+        Layout layout;
+        switch (data_format) {
+        case 1: layout = {VK_FORMAT_R8_SNORM, 1, false}; break;
+        case 2: layout = {VK_FORMAT_R16_SNORM, 2, false}; break;
+        case 3: layout = {VK_FORMAT_R8G8_SNORM, 2, false}; break;
+        case 5: layout = {VK_FORMAT_R16G16_SNORM, 4, false}; break;
+        case 10: layout = {VK_FORMAT_R8G8B8A8_SNORM, 4, false}; break;
+        case 12: layout = {VK_FORMAT_R16G16B16A16_SNORM, 8, false}; break;
+        default: return {};
+        }
+        layout.biased = true;
+        return layout;
     }
     switch (data_format) {
     case 1: return {is_signed ? VK_FORMAT_R8_SNORM : VK_FORMAT_R8_UNORM, 1, false};
@@ -757,6 +777,11 @@ u32 Cache::Slot(const Gcn::TextureWords& texture) {
                          static_cast<double>(frequency.QuadPart);
     } else {
         refused_ += retry ? 0 : 1; // counted once per texture, not once per try
+        if (Kind(texture) == Gcn::kTextureNone && !retry) {
+            LOG_WARN(kLog, "texture at %#llx (%ux%u, type %u, data format %u, number format %u, arrangement %u) "
+                           "cannot be read here: it reads as zero",
+                     d.address, d.width, d.height, d.type, d.data_format, d.number_format, d.arrangement);
+        }
         if (Kind(texture) != Gcn::kTextureNone) {
             entry.no_room = true; // asked about again later (kRetryFrames)
             entry.volume = volume;
@@ -771,6 +796,25 @@ u32 Cache::Slot(const Gcn::TextureWords& texture) {
     }
     slots_[key] = entry;
     return entry.slot;
+}
+
+// Layout::biased: each component, an unsigned number u of n bits standing for 2u/(2^n - 1) - 1,
+// rewritten as the signed number of n bits that stands for the same value.
+void MakeSigned(std::vector<u8>& bytes, u32 component_bytes) {
+    if (component_bytes == 1) {
+        for (u8& b : bytes) {
+            const float value = static_cast<float>(b) / 255.0f * 2.0f - 1.0f;
+            b = static_cast<u8>(static_cast<s8>(std::lround(value * 127.0f)));
+        }
+        return;
+    }
+    for (size_t i = 0; i + 1 < bytes.size(); i += 2) {
+        u16 u;
+        std::memcpy(&u, bytes.data() + i, 2);
+        const float value = static_cast<float>(u) / 65535.0f * 2.0f - 1.0f;
+        const s16 s = static_cast<s16>(std::lround(value * 32767.0f));
+        std::memcpy(bytes.data() + i, &s, 2);
+    }
 }
 
 bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
@@ -801,6 +845,9 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
         pixels[n].bytes.resize(layer_bytes * slices_of(n));
         for (u32 layer = 0; layer < slices_of(n); ++layer) {
             Straighten(d, layout, levels[n], layer, pixels[n].bytes.data() + layer_bytes * layer);
+        }
+        if (layout.biased) {
+            MakeSigned(pixels[n].bytes, d.data_format == 2 || d.data_format == 5 || d.data_format == 12 ? 2 : 1);
         }
         bytes_ += pixels[n].bytes.size();
     }

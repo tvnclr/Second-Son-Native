@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Texturas "UBNORM" e a lista das texturas lidas como zero
+- O log agora diz, uma vez por textura, qual não pode ser lida (lida como zero) e qual programa de pixel a lê. No cais eram 10:
+  - 6 texturas de ruído de 64×64 com dois canais de 16 bits no formato "UBNORM", lidas por dois programas de material. O jogo as reescreve a cada quadro;
+  - 4 no arranjo de memória "2D em blocos" (ou no arranjo 0), que o porte ainda não lê: duas pilhas de imagens (uma de 2048×2048 com float de 32 bits, outra de 1920×1080 com 8 bits) e duas imagens desenhadas pelo jogo lidas antes de existirem (no primeiro quadro).
+- UBNORM é um número sem sinal lido como -1 a 1 (o dobro da leitura de 0 a 1, menos um; o build antigo converte do mesmo jeito). A placa do PC não tem esse formato. Agora o porte converte os valores ao enviar a textura e a guarda no formato com sinal (SNORM) equivalente, para 8 e 16 bits por canal. As 6 texturas de ruído passaram a ser lidas, e sobram 4 não utilizáveis. Zero mensagens da camada de validação; o cais aparece igual.
+- Ferramenta: com `--gpu_save_all=1`, as imagens de float de 16 bits também são gravadas cruas (`.bin`, 8 bytes por pixel), porque o PNG corta tudo acima de 1. Foi assim que se viu que a imagem de luz chega lisa ao ajuste final de tons: no céu, 80 valores diferentes em 90 linhas.
+
 ### 16/11/2026 — Programas de computação 26% mais rápidos de compilar (leitura alinhada)
 - Cada programa agora registra no log quanto tempo o driver levou para criar o pipeline. Numa rodada com tudo novo para o driver, o tempo cresce mais rápido que o tamanho do programa: 10 mil palavras de SPIR-V levam uns 50 a 80 ms; 30 mil, 330 ms; 60 mil, 880 ms; 84 mil, 1,3 s.
 - O que mais pesava: toda leitura de palavra inteira pelos buffers (`buffer_load_dword`) usava uma rotina que aceita endereço desalinhado (duas leituras, deslocamentos e uma escolha), e o driver copia essa rotina em cada lugar que a chama, até umas 460 vezes num programa grande.

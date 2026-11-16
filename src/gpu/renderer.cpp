@@ -414,6 +414,9 @@ struct State {
 
     VkBuffer readback = VK_NULL_HANDLE;
     const u8* readback_data = nullptr;
+    // gpu_save_all: 16-bit float pictures also as their raw texels (the PNG clips them at 1)
+    VkBuffer raw_readback = VK_NULL_HANDLE;
+    const u8* raw_readback_data = nullptr;
 
     // Of the frame being drawn: draws done, and draws left out by reason.
     u32 frame_draws = 0, frame_clears = 0, frame_waiting = 0, frame_no_vertex = 0, frame_no_pixel = 0;
@@ -3448,6 +3451,14 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
                                 : f.shape.type == 13          ? Gcn::kTextureArray
                                                               : Gcn::kTexture2D;
         key = Mix(key, setup.texture_kind[i]);
+        if (setup.texture_kind[i] == Gcn::kTextureNone) {
+            static std::set<u64> noted; // which program reads a texture that reads as zero, once
+            if (noted.insert(f.shape.address).second) {
+                LOG_WARN(kLog, "pixel program %#llx reads the texture at %#llx (%ux%u, type %u) as zero: it is "
+                               "neither a picture drawn on the card nor one the texture cache can read",
+                         address, f.shape.address, f.shape.width, f.shape.height, f.shape.type);
+            }
+        }
     }
     if ((vertex.parameters & needed) != needed) {
         return nullptr; // the vertex program does not provide what this one reads
@@ -5250,6 +5261,23 @@ void Present(State& s) {
             region.imageExtent = VkExtent3D{kWidth, kHeight, 1};
             Vk::vkCmdCopyImageToBuffer(s.side, s.capture_picture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                        s.readback, 1, &region);
+            // A 16-bit float picture also as it is: 8 bytes a pixel, rows from the top, layer 0.
+            const bool raw = target.format == VK_FORMAT_R16G16B16A16_SFLOAT && target.width <= kWidth &&
+                             target.height <= kHeight;
+            if (raw && s.raw_readback == VK_NULL_HANDLE) {
+                void* data = nullptr;
+                if (CreateHostBuffer(s, 8ull * kWidth * kHeight, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.raw_readback,
+                                     &data)) {
+                    s.raw_readback_data = static_cast<const u8*>(data);
+                }
+            }
+            if (raw && s.raw_readback != VK_NULL_HANDLE) {
+                VkBufferImageCopy whole{};
+                whole.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                whole.imageExtent = VkExtent3D{target.width, target.height, 1};
+                Vk::vkCmdCopyImageToBuffer(s.side, target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.raw_readback,
+                                           1, &whole);
+            }
             Vk::vkEndCommandBuffer(s.side);
             if (!SubmitAndWait(s, s.side, nullptr)) {
                 return;
@@ -5258,6 +5286,17 @@ void Present(State& s) {
             std::swprintf(name, std::size(name), L"%llu-%llx-%ux%u-f%d", s.frame, target.address, target.width,
                           target.height, static_cast<int>(target.format));
             SavePicture(s, name);
+            if (raw && s.raw_readback_data != nullptr) {
+                const std::wstring path = Config::Get().root_dir + L"\\local\\captures\\gpu-" + name + L".bin";
+                const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                                FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (file != INVALID_HANDLE_VALUE) {
+                    DWORD written = 0;
+                    WriteFile(file, s.raw_readback_data, static_cast<DWORD>(8ull * target.width * target.height),
+                              &written, nullptr);
+                    CloseHandle(file);
+                }
+            }
         }
     }
 }
