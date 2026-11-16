@@ -108,7 +108,7 @@ O programa é `tools\save-capture\save_capture.cpp`, compilado junto com o porte
 
 O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado). Feitos: traduzir os programas que faltavam; as operações entre threads (o número da thread nas partículas da cidade); a oclusão (o brilho das luzes conforme o que está à vista). Detalhes no CHANGELOG.
 
-1. Leituras da placa: conferir os três lugares onde o jogo lê de volta o que a placa desenhou (exposição, malha, bloco de controle) e o par de programas de computação em que um usa o resultado do outro sem aviso. (Marco 4.)
+1. Leituras da placa: a exposição e as partículas voltam certas (conferido). Falta decidir a barreira entre programas de computação seguidos (o par produtor/consumidor do Castlesea): medir o custo com o PC livre. (Marco 4.)
 2. Rodar os saves 01 a 10 por 10 minutos ou mais, medindo memória de vídeo, lugares de textura e variantes de programa, e comparar com as fotos: túnel (06), água (07), sombras de dia (08), cidade (09 e 10). (Marco 4.)
 3. Reciclar os lugares de textura e a memória de vídeo. (Marco 4.)
 4. Comparação automática também dos programas de pixel e de computação (hoje só os de vértice; 4 de vértice ainda ficam de fora porque o interpretador não conhece uma instrução deles). (Marco 4.)

@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Conferência: o que a CPU do jogo lê de volta da placa
+- Exposição (função 0x171610 do executável): a cada quadro ela soma a luminância medida pela placa, bloco a bloco da tela (625 blocos, num buffer descrito por um descritor da placa), do quadro anterior e sem esperar, e calcula a exposição. Medido no porte, no cais: o buffer chega com 225 valores diferentes de zero, que mudam de um quadro para o outro. A escrita dos programas de computação volta certa para a memória do jogo.
+- Blocos de controle das partículas (0x3f3ed0) e "encaixe" de malhas das colisões (0x3fed00): leem a área de partículas, escrita pelos programas de computação, pelo mesmo caminho.
+- Par produtor → consumidor sem pacote de espera (achado do Castlesea): hoje o porte só põe barreira entre dois programas de computação quando o jogo pede. Pôr barreira sempre que o anterior escreveu memória daria de 500 a 600 barreiras por quadro no cais. O custo não pôde ser medido: duas rodadas iguais deram 20 e 32 ms por quadro, com um jogo aberto no navegador dividindo a placa. Fica para uma medida com o PC livre. O código não mudou.
+
 ### 16/11/2026 — Oclusão: o brilho das luzes conforme o que está à vista
 - Como o jogo pergunta (fatos do build antigo, conferidos no porte): ele zera um bloco de memória e manda o pacote EVENT_WRITE "despejar contadores" (tipo 57, índice ZPASS_DONE) no começo do bloco. Depois desenha uma forma pequena no lugar de uma luz, sem escrever cor nem profundidade, e manda outro despejo 8 bytes adiante. A placa do PS4 escreve 8 contadores de 64 bits, 16 bytes um do outro, com o bit 63 marcando "escrito". Mais tarde a CPU lê `fim − início`.
 - No save 05 (barreira da D.U.P. à noite) são 8 blocos por quadro, em pares. O bloco par mede a parte da forma que a profundidade deixa ver (0 a 8 amostras); o ímpar, com o teste de profundidade desligado, mede a forma inteira. O brilho de cada luz sai da conta visível ÷ total. Nas outras cenas testadas (enfermaria, cais, cidade de dia, ponte, carro do Reggie), o jogo não pergunta nada.
