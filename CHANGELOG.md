@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Barreiras em volta das cópias da memória do jogo para a placa
+- A placa desenha a partir de uma cópia da memória do jogo guardada nela. Antes de cada lote, o porte copia para lá as páginas que o jogo escreveu. Essa cópia não tinha barreira nenhuma: nem antes (um lote anterior ainda lendo ou gravando aquelas páginas, ou a cópia de um lote anterior ainda gravando), nem depois (os desenhos e programas do lote, os índices e os argumentos de desenhos indiretos). Pelas regras do Vulkan, a placa podia desenhar com bytes de outro momento, e uma cópia antiga podia cair por cima de uma nova e deixar dados velhos até o jogo reescrever a página. É o tipo de defeito que dá pisca-pisca de posição, luz ou textura. Agora há uma barreira antes e outra depois de cada cópia.
+- A conferência de sincronização da camada de validação (save 10, 90 s) ia de 20 avisos para 1, e depois da correção desse último, para zero (cais, 75 s). Esse último também era real: na partida, a imagem cinza-escura de espera era limpa e logo depois limpa de novo, para preto.
+- Custo: nenhum medível (cidade parada, 17,1 a 18,0 ms por quadro; a placa nos mesmos 9,0 ms).
+- O pisca-pisca não apareceu nas gravações de quadros seguidos, nem com nem sem a correção (cais, 12 quadros). Numa das 3 rodadas sem as barreiras, o chão perto da câmera saiu coberto por uma faixa errada, escondendo as pernas do Delsin nos 12 quadros; nas 3 rodadas com elas, isso não apareceu. É um indício, não uma prova.
+- Nova opção `--gpu_save_burst=N`: com `--gpu_save`, grava N quadros seguidos. Um pisca-pisca aparece como diferença entre vizinhos.
+
 ### 16/11/2026 — Textura trocada pelo jogo não faz mais a thread do jogo esperar a placa
 - Onde ia o tempo da cidade parada (save 10, começo, 18,4 ms por quadro). A opção `gpu_times` mostrou que só 2,6 ms são do próprio jogo; o resto é do porte. Uma medida do tempo de CPU de cada thread confirmou: a thread principal do jogo, que também manda o trabalho para a placa, usa 73% de um núcleo, e as outras ficam abaixo de 10%. O maior item eram as texturas: 4,0 ms por quadro, dos quais 2,5 ms parado esperando a placa.
 - A causa: quando o jogo muda os pixels de uma textura que a placa já tem (2 a 3 vezes por quadro nessa cena), o porte mandava os desenhos já gravados e esperava a placa terminá-los antes de enviar os pixels novos. A espera não era necessária: a cópia dos pixels novos vai na mesma fila, depois desses desenhos, com uma barreira que já faz a placa esperar todas as leituras anteriores. Agora o lote vai sem espera, como nos outros pontos onde isso já era seguro. Numa placa sem a lista de texturas por vaga, a espera continua para texturas novas.

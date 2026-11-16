@@ -1941,8 +1941,26 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Vk::vkResetCommandBuffer(into, 0);
     Vk::vkBeginCommandBuffer(into, &begin);
+    // Batches sent ahead may still be reading or writing these pages (and an earlier batch's
+    // copies writing them): the new bytes land only after them. Without this the card may run
+    // the copy early, and a draw of an earlier batch reads the bytes of a later one.
+    VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    before.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    Vk::vkCmdPipelineBarrier(into, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before,
+                             0, nullptr, 0, nullptr);
     Vk::vkCmdCopyBuffer(into, staged ? s.stage : s.host_memory, s.memory, static_cast<u32>(regions.size()),
                         regions.data());
+    // And everything after it on the queue reads the new bytes, however it reads them: programs,
+    // index and vertex fetches, the arguments of indirect draws and dispatches, copies.
+    VkMemoryBarrier after{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    after.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    after.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT |
+                          VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT |
+                          VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT |
+                          VK_ACCESS_TRANSFER_WRITE_BIT;
+    Vk::vkCmdPipelineBarrier(into, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &after,
+                             0, nullptr, 0, nullptr);
     Vk::vkEndCommandBuffer(into);
     return staged ? 1 : 2;
 }
@@ -6381,7 +6399,9 @@ void Present(State& s) {
         }
         s.depth_copy_pass = 0;
     }
-    const bool by_number = s.frame == Chosen(s, Config::Get().gpu_save);
+    const u64 chosen = Chosen(s, Config::Get().gpu_save);
+    const bool first_of_burst = chosen != 0 && s.frame == chosen;
+    const bool by_number = chosen != 0 && s.frame >= chosen && s.frame - chosen < Config::Get().gpu_save_burst;
     // gpu_save_every: the first frame shown in each stretch of that many seconds.
     const u32 seconds = static_cast<u32>(Log::Milliseconds() / 1000);
     const bool by_time = Config::Get().gpu_save_every != 0 && seconds >= s.next_timed_save;
@@ -6411,6 +6431,7 @@ void Present(State& s) {
                                                   : s.last_colour;
     if (picture == nullptr || picture->depth) { // nothing drawn in this frame: a dark picture
         picture = &s.blank;
+        s.blank.fresh = false; // its clear is this one (ClearFresh would clear it again, to black)
         MoveTo(s.side, s.blank, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
         const VkClearColorValue dark{{0.10f, 0.11f, 0.14f, 1.0f}};
         const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -6458,7 +6479,7 @@ void Present(State& s) {
         std::swprintf(name, std::size(name), L"t%03u", seconds);
         SavePicture(s, name);
     }
-    if (by_number && s.readback != VK_NULL_HANDLE && Config::Get().gpu_save_all) {
+    if (first_of_burst && s.readback != VK_NULL_HANDLE && Config::Get().gpu_save_all) {
         // Every colour picture of some size this frame drew into, as it is at the frame's end.
         for (Target& target : s.targets) {
             if (target.depth || target.width < 240 || target.written_in_frame != s.frame) {

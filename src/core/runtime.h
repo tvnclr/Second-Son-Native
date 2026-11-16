@@ -36,6 +36,8 @@ struct Settings {
     u32 gpu_show_pass = 0;       // show the first colour picture of this pass as the pass left it
                                  // (passes are numbered as gpu_trace lists them)
     bool gpu_save_all = false;   // with gpu_save: also save every picture that frame drew into
+    u32 gpu_save_burst = 1;      // with gpu_save: save that many frames in a row from that one on
+                                 // (flicker shows as a difference between neighbours)
     u32 gpu_save_every = 0;      // save the GPU view's picture every that many seconds of the run,
                                  // named by the second (0 = off): runs are compared by time
     u32 gpu_frame_at = 0;        // gpu_save and gpu_trace look at the first whole frame after this
