@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Velocidade: o fim de cada chamada do jogo não espera mais a placa (cais 22,8 → 19 ms)
+- **Onde ia o tempo.** O jogo espera a placa terminar tudo antes de mostrar cada quadro. Os primeiros ~8 ms do quadro eram as chamadas de computação do jogo, e no fim de cada uma o porte parava até a placa acabar. A parte gráfica só começava aos 8,3 ms e, dali em diante, a placa é quem limita. Por isso cortar trabalho do porte na parte gráfica não mudava o quadro.
+- **O que mudou.** No fim de uma chamada, o porte devolve o controle ao jogo na hora. Uma linha auxiliar espera a placa e só então faz as escritas que dizem ao jogo "a placa chegou aqui", na ordem, como a placa do PS4 faz sozinha. Só quem precisa do resultado espera. Opção `--gpu_deliver_late` (ligada por padrão). Um teste sem nenhuma entrega fez o jogo travar no carregamento: o jogo espera mesmo esses resultados.
+- **Barreiras de memória do compute.** O que um programa de computação escreve só vale pro comando seguinte depois de uma barreira. Antes, a espera no fim de cada chamada escondia a falta dela. Agora o porte põe a barreira onde o PS4 põe: entre programas de computação quando o jogo pede (pacotes de espera e de limpeza de cache) e sempre antes de um desenho. São 12 ou 13 por quadro.
+- **Procura de páginas escritas mais barata.** O Windows prepara a lista de resposta inteira a cada pergunta; o porte agora oferece só o tamanho que a faixa perguntada pode ter (5,1 → 3,9 ms por quadro).
+- **Medidas:** cais (save 03) 22,8 → 18–19,5 ms em quatro rodadas, uns 53 quadros por segundo; enfermaria (save 01) 18,2 → 17,8 ms. Imagens iguais; validação do Vulkan com 0 mensagens.
+- **Achado:** numa rodada o jogo levou 34 s até o primeiro quadro, sem nada no registro (pode ser o "às vezes não abre"). Causa ainda não achada.
+
 ### 15/11/2026 — Conferência andando pelo cais
 - Nova opção de teste `--pad_walk=N`: a partir do segundo N o porte empurra o analógico esquerdo pra frente e gira a câmera devagar, pra ver o mundo de vários ângulos sem mãos.
 - Andando 100 s pelo cais (save 03): galpões, redes, barris, o guindaste, a água com os postes e o farol aparecem sem defeito óbvio, com "Press ✗ to jump" e "GO TO LONGHOUSE" na tela. Faltam fotos de referência desses ângulos pra uma comparação ponto a ponto.

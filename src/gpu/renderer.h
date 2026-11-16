@@ -41,6 +41,11 @@ bool WritesLate();
 // the walker itself, after OnSubmitEnd(true), and for the end of the game's call that handed
 // over the command buffers (`call_end`, only for the counts in the log).
 void Settle(bool call_end = false);
+// gpu_deliver_late: a mark for everything sent to the card so far (0 when nothing is on its way
+// or the card cannot give marks), and a wait for one, which needs no lock: a helper thread waits
+// there, then takes the walker's lock and settles if nothing was sent since.
+u64 SentMark();
+void WaitMark(u64 mark);
 // The command stream wrote these bytes of the game's memory (a label, data, a copy): they reach
 // the card's copy of the memory before the next batch runs.
 void NoteWrite(u64 address, u64 bytes);

@@ -4,10 +4,13 @@
 #include <atomic>
 #include <cstring>
 #include <functional>
+#include <condition_variable>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include <intrin.h>
+#include <windows.h>
 
 #include "base/log.h"
 #include "core/runtime.h"
@@ -54,6 +57,11 @@ struct State {
     // the card still has to write memory the game can read (Renderer::WritesLate); in the
     // stream's order, under the lock.
     std::vector<std::function<void()>> late;
+    // gpu_deliver_late: the helper thread that delivers the held-back writes once the card is
+    // done, so that the game's call returns at once (on the PS4 the GPU writes them by itself).
+    std::condition_variable deliver_wake;
+    bool deliver_due = false;
+    bool deliver_started = false;
 };
 
 State& GetState() {
@@ -491,10 +499,49 @@ void CallStarts(bool compute) {
     Renderer::OnGameCall(compute);
 }
 
+// gpu_deliver_late: waits, without the lock, for the card to reach what was sent; then, if nothing
+// was sent since, settles (no wait left) and makes the held-back writes, in their order. If
+// something was sent meanwhile it waits for that too, so a write is never made before the
+// batches that come before it in the stream have run.
+void Deliverer() {
+    SetThreadDescription(GetCurrentThread(), L"gpu deliverer");
+    State& state = GetState();
+    std::unique_lock guard(state.lock);
+    for (;;) {
+        state.deliver_wake.wait(guard, [&] { return state.deliver_due; });
+        for (;;) {
+            if (!Renderer::WritesLate() && state.late.empty()) {
+                break;
+            }
+            const u64 mark = Renderer::SentMark();
+            guard.unlock();
+            Renderer::WaitMark(mark);
+            guard.lock();
+            if (Renderer::SentMark() == mark) {
+                Renderer::Settle(true);
+                RunLate(state);
+                break;
+            }
+        }
+        state.deliver_due = false;
+    }
+}
+
 void SubmitsDone() {
     State& state = GetState();
     std::lock_guard guard(state.lock);
     if (!Renderer::Enabled()) {
+        return;
+    }
+    if ((Renderer::WritesLate() || !state.late.empty()) && Config::Get().gpu_deliver_late &&
+        Renderer::SentMark() != 0) {
+        if (!state.deliver_started) {
+            state.deliver_started = true;
+            std::thread(&Deliverer).detach();
+        }
+        state.deliver_due = true;
+        state.deliver_wake.notify_one();
+        Renderer::OnCallEnd();
         return;
     }
     if (Renderer::WritesLate() || !state.late.empty()) {

@@ -254,6 +254,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_async) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_late_writes") {
         return ParseBool(value, &s.gpu_late_writes) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_deliver_late") {
+        return ParseBool(value, &s.gpu_deliver_late) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_flush_submits") {
         return ParseBool(value, &s.gpu_flush_submits) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_times") {

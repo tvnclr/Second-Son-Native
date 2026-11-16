@@ -39,6 +39,7 @@ struct Graphics {
     bool feedback_loop = false;      // a picture can be read by a draw that draws into it
                                      // (VK_EXT_attachment_feedback_loop_layout and its dynamic state)
     bool depth_bounds = false;       // pixels can be tested against a depth range
+    bool timeline = false;           // timeline semaphores (a counter the card raises)
     bool depth_clamp = false;        // depth can be clamped instead of clipped
     u32 push_constant_bytes = 0;     // room for per-draw constants
     float timestamp_period = 0;      // nanoseconds a tick of the card's clock lasts (0: no clock)

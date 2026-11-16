@@ -232,6 +232,8 @@ struct State {
     VkCommandBuffer sync = VK_NULL_HANDLE; // the commands that bring the copy up to date
     std::vector<VkBufferCopy> sync_regions;
     std::vector<u64> sync_pages;
+    VkSemaphore timeline = VK_NULL_HANDLE; // raised by every batch sent ahead (gpu_deliver_late)
+    u64 timeline_sent = 0;                 // the value the last of them raises it to
     std::vector<u16> chunk_heat;                // per kSyncChunk of the memory: frames it stays hot
     std::vector<std::pair<u64, u64>> hot_runs;  // the hot parts, as offsets [start, end)
     // The buffers the batch's compute programs write, as offsets [start, end) into the memory:
@@ -315,6 +317,13 @@ struct State {
     Target written_stand_in;
     u32 compute_translated = 0, compute_failed = 0;
     u32 frame_dispatches = 0, frame_dispatches_left = 0;
+    // What compute programs write reaches later work only through a memory barrier, as on the
+    // PS4, where the command stream asks for it (a cache flush, a wait, a partial flush) between
+    // dispatches; a draw after them always gets one. Kept across batches: a barrier also covers
+    // what earlier batches on the queue did.
+    bool compute_wrote = false; // a dispatch that writes memory since the last barrier
+    bool sync_asked = false;    // the command stream asked for its writes to be seen since then
+    u32 frame_compute_barriers = 0;
     u64 total_dispatches = 0;
     std::deque<Target> targets;
     std::multimap<u64, Target*> by_address; // also by the stencil's address
@@ -835,6 +844,15 @@ bool Init(State& s) {
         s.batches[n].sync = buffers[3 + 2 * n];
         if (!Check(s, Vk::vkCreateFence(g.device, &fence, nullptr, &s.batches[n].fence), "vkCreateFence")) {
             return false;
+        }
+    }
+    if (g.timeline) {
+        VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+        type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+        VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        semaphore.pNext = &type;
+        if (Vk::vkCreateSemaphore(g.device, &semaphore, nullptr, &s.timeline) != VK_SUCCESS) {
+            s.timeline = VK_NULL_HANDLE;
         }
     }
     s.commands = s.batches[0].commands;
@@ -1500,6 +1518,25 @@ void EndScope(State& s) {
 // gpu_times: reads the card's clock at this point of the batch being recorded, for work of the
 // given kind in the current pass. Nothing happens while the pass and kind are those of the last
 // reading (`force` reads anyway: the end of a batch).
+// The barrier that makes what dispatches wrote into the game's memory (the card's copy) seen by
+// whatever comes after it on the queue. Outside a scope.
+void ComputeBarrier(State& s) {
+    if (!s.compute_wrote || !s.recording) {
+        return;
+    }
+    EndScope(s);
+    VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT |
+                            VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT |
+                            VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
+                             1, &barrier, 0, nullptr, 0, nullptr);
+    s.compute_wrote = false;
+    s.sync_asked = false;
+    ++s.frame_compute_barriers;
+}
+
 void MarkTime(State& s, bool compute, bool force = false) {
     if (s.time_pool == VK_NULL_HANDLE || !s.recording || s.time_marks.size() >= kTimeMarks) {
         return;
@@ -1727,8 +1764,20 @@ void Flush(State& s, u32 reason = 0) {
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount = synced != 0 ? 2 : 1;
         submit.pCommandBuffers = synced != 0 ? both : &batch.commands;
+        VkTimelineSemaphoreSubmitInfo raise{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+        const u64 next_mark = s.timeline_sent + 1;
+        if (s.timeline != VK_NULL_HANDLE) {
+            raise.signalSemaphoreValueCount = 1;
+            raise.pSignalSemaphoreValues = &next_mark;
+            submit.pNext = &raise;
+            submit.signalSemaphoreCount = 1;
+            submit.pSignalSemaphores = &s.timeline;
+        }
         Vk::vkResetFences(s.g->device, 1, &batch.fence);
         if (Check(s, Vk::vkQueueSubmit(s.g->queue, 1, &submit, batch.fence), "vkQueueSubmit")) {
+            if (s.timeline != VK_NULL_HANDLE) {
+                s.timeline_sent = next_mark;
+            }
             s.frame_submits += 1;
             ++s.frame_ahead;
             if (writes) { // what it writes goes back to the game's pages with the next wait
@@ -3558,6 +3607,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
             MoveTo(s.commands, target, ReadLayout(target));
         }
     }
+    ComputeBarrier(s); // what the dispatches before it wrote
     for (u32 n = 0; n <= kMaxTargets; ++n) {
         Target* target = n < kMaxTargets ? scope.colours[n] : scope.depth;
         if (target != nullptr && target->fresh) {
@@ -3932,9 +3982,13 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
         BeginRecording(s);
     }
     EndScope(s);
+    if (s.sync_asked) {
+        ComputeBarrier(s);
+    }
     MarkTime(s, true);
     ++s.pass_work[{s.pass_number, true}];
     if (program.info.writes_memory) {
+        s.compute_wrote = true;
         s.batch_writes = true; // the game may read what it writes once it is told the batch has run
     }
     if (s.memory != s.host_memory && !program.info.resources.written_unknown) {
@@ -4232,9 +4286,19 @@ void SendPiece(State& s) {
     }
 }
 
+// Packets with which the game asks the GPU to finish earlier work or to make its writes seen
+// (cache flushes and partial flushes, waits for a memory word).
+void NoteSync(State& s, u32 op) {
+    if (op == Pm4::kOpEventWrite || op == Pm4::kOpAcquireMem || op == Pm4::kOpWaitRegMem ||
+        op == Pm4::kOpMemSemaphore) {
+        s.sync_asked = true;
+    }
+}
+
 void OnPacket(u32 header, const u32* body, u32 body_words) {
     State& s = GetState();
     const u32 op = Pm4::PacketOp(header);
+    NoteSync(s, op);
     switch (op) {
     case Pm4::kOpSetShReg:
     case Pm4::kOpSetContextReg:
@@ -4298,6 +4362,7 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
 
 void OnComputePacket(u32 queue, u32 header, const u32* body, u32 body_words) {
     State& s = GetState();
+    NoteSync(s, Pm4::PacketOp(header));
     auto& sh = s.queue_sh[queue];
     if (sh == nullptr) {
         sh = std::make_unique<u32[]>(kSpaceSize);
@@ -4339,6 +4404,23 @@ void Settle(bool call_end) {
     ++s.frame_settles[call_end ? 1 : 0];
     WaitSite site(s, call_end ? 4 : 5);
     FinishAll(s);
+}
+
+u64 SentMark() {
+    const State& s = GetState();
+    return s.enabled && !s.broken && s.timeline != VK_NULL_HANDLE && !s.flying.empty() ? s.timeline_sent : 0;
+}
+
+void WaitMark(u64 mark) {
+    const State& s = GetState(); // only what does not change after the start is read here
+    if (mark == 0 || s.timeline == VK_NULL_HANDLE) {
+        return;
+    }
+    VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+    wait.semaphoreCount = 1;
+    wait.pSemaphores = &s.timeline;
+    wait.pValues = &mark;
+    Vk::vkWaitSemaphores(s.g->device, &wait, UINT64_MAX);
 }
 
 void OnGameCall(bool compute) {
@@ -4462,8 +4544,10 @@ void OnFlip() {
             hot_bytes += end - start;
         }
         LOG_INFO(kLog, "frame %llu: %zu hot parts of the game's memory, %llu MiB in all; %u layout changes of "
-                       "pictures, %u copies of a picture read while it is drawn into",
-                 s.frame, s.hot_runs.size(), hot_bytes >> 20, g_frame_layout_changes, g_frame_read_copies);
+                       "pictures, %u copies of a picture read while it is drawn into, %u barriers after "
+                       "compute writes",
+                 s.frame, s.hot_runs.size(), hot_bytes >> 20, g_frame_layout_changes, g_frame_read_copies,
+                 s.frame_compute_barriers);
         LOG_INFO(kLog, "frame %llu: %.1f ms finding the written pages; batches sent because: a submission "
                        "ended %u, the game was about to see a write %u (%u of them without waiting), a texture "
                        "had to be sent %u, a new view of a picture %u, the frame ended %u, a long batch "
@@ -4606,6 +4690,7 @@ void OnFlip() {
     s.frame_nothing = s.frame_other = s.frame_stand_in = 0;
     s.total_dispatches += s.frame_dispatches;
     s.frame_dispatches = s.frame_dispatches_left = 0;
+    s.frame_compute_barriers = 0;
 }
 
 } // namespace Gpu::Renderer

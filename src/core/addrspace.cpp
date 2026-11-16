@@ -701,7 +701,11 @@ size_t TakeWrittenPages(u64 start, u64 size, u64* pages, size_t capacity) {
         return 0;
     }
     static_assert(sizeof(void*) == sizeof(u64));
-    ULONG_PTR count = capacity;
+    // Windows makes the whole answer list ready on every call, so a list longer than the range
+    // has pages costs time for nothing: with 65536 places a question about 2 MiB took ~5 us, with
+    // 512 places ~1.2 us (measured on Windows 11, 15/11/2026).
+    const u64 range_pages = (start + size + 0xFFF) / 0x1000 - start / 0x1000;
+    ULONG_PTR count = static_cast<ULONG_PTR>(std::min<u64>(capacity, range_pages));
     DWORD granularity = 0;
     if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, reinterpret_cast<void*>(start), size,
                       reinterpret_cast<void**>(pages), &count, &granularity) != 0) {

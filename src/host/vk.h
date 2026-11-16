@@ -54,6 +54,7 @@
     X(vkCreateSemaphore)                                                                           \
     X(vkCreateFence)                                                                               \
     X(vkWaitForFences)                                                                             \
+    X(vkWaitSemaphores)                                                                            \
     X(vkResetFences)                                                                               \
     X(vkQueueSubmit)                                                                               \
     X(vkCmdPipelineBarrier)                                                                        \

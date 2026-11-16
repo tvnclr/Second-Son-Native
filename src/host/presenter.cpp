@@ -280,6 +280,8 @@ bool CreateDevice(Context& c, std::string* error) {
                     offered12.descriptorBindingPartiallyBound == VK_TRUE &&
                     offered12.descriptorBindingUpdateUnusedWhilePending == VK_TRUE &&
                     offered12.runtimeDescriptorArray == VK_TRUE;
+    g.timeline = offered12.timelineSemaphore == VK_TRUE;
+    features12.timelineSemaphore = offered12.timelineSemaphore;
     if (g.slot_arrays) {
         features12.descriptorIndexing = VK_TRUE;
         features12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
