@@ -4,6 +4,15 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Comparação dos programas de computação, passo 5: o filtro, a sonda e o censo
+- Quinto passo do plano de `docs/compute-check.md`. Com `compute_check=1`, cada programa de computação passa por um filtro na primeira vez que aparece: precisa gravar memória em buffers de lugar conhecido, não ler textura e não rodar em passo travado (o A16FA93A). Quem passa vai para a sonda: o grupo 0 roda no interpretador sobre as páginas do jogo como estão, só lendo, sem esperar a placa.
+- Save 06, 70 s, 181 programas vistos:
+  - 14 rodam inteiros no interpretador, entre eles os 7 candidatos do desenho (4F62C46C, 929B8015, D7FE6238, 046E8C53, CFE61C5C, BDB8B51B, 2BCE4AEE); os outros 7 não gravaram nada no grupo 0;
+  - 156 param numa instrução que o interpretador ainda não tem;
+  - 11 ficam fora pelo filtro: 8 leem textura, 2 não gravam memória, 1 roda em passo travado.
+- O censo do fim da rodada diz o que falta, pela primeira instrução desconhecida de cada programa: `v_readfirstlane_b32` em 69 programas, `buffer_atomic_add` em 65, `buffer_atomic_umin` e `v_mad_u64_u32` em 10 cada, `buffer_atomic_umax` e `buffer_store_format_x` em 1. O estudo esperava `buffer_atomic_add` no topo; ficou em segundo, quase empatado.
+- Custo: as sondas somaram 4 ms na rodada inteira. O número de quadros a cada 10 s ficou igual ao da rodada sem a conferência.
+
 ### 16/11/2026 — Comparação dos programas de computação, passo 4: as opções
 - Quarto passo do plano de `docs/compute-check.md`. Três opções novas:
   - `compute_check`: liga a comparação;

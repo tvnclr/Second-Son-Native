@@ -428,16 +428,21 @@ struct State {
     // program, the instructions that kept programs out, and the totals.
     VkBuffer check_buffer = VK_NULL_HANDLE;
     u8* check_data = nullptr;
-    std::map<u64, u8> check_tries; // per program and variant: attempts made, or "cannot be checked"
+    std::map<u64, u8> check_tries;   // per program and variant: attempts made, kCheckDone once compared
+    std::map<u64, u8> check_probes;  // per program (CheckedProgram): what ProbeCompute found
     std::map<u32, std::pair<u32, u32>> check_missing; // instruction class -> programs, an example word
     struct ComputeCheckTotals {
         u32 checked = 0, agreed = 0, differed = 0, differed_rounding = 0; // differed only in Rounded or
                                                                           // Float words
         u32 inputs_differed = 0, copy_back_lost = 0, outside_copy_back = 0, inconclusive = 0;
-        u32 unsupported = 0; // programs with an instruction the interpreter lacks
+        // Programs left out by the gate (WantComputeCheck), and by the probe.
+        u32 left_no_writes = 0, left_unknown_place = 0, left_textures = 0, left_lockstep = 0;
+        u32 unsupported = 0; // with an instruction the interpreter lacks
+        u32 runnable = 0;    // whose group 0 the interpreter ran to the end
         u64 threads = 0, words = 0;
-        double worst = 0; // largest relative difference of a Float word that agreed
-        double ms = 0;    // all the time the checks took
+        double worst = 0;    // largest relative difference of a Float word that agreed
+        double probe_ms = 0; // the probes' time
+        double ms = 0;       // all the time the checks took
     } compute_check;
 
     VkBuffer readback = VK_NULL_HANDLE;
@@ -4805,6 +4810,144 @@ void ForeseeBuffer(State& s, u32* sh, const u32* words, u32 count, u32 depth) {
     }
 }
 
+// compute_check (docs/compute-check.md). A program is compared with the interpreter when it writes
+// memory through buffers whose places are known, reads no texture, does not run in lockstep
+// (WantComputeCheck), and the interpreter has every instruction its group 0 runs (ProbeCompute).
+// Each variant is tried at most kCheckTries times, until one comparison is done.
+constexpr u8 kCheckTries = 4, kCheckDone = 0xFF;
+constexpr u8 kProbeRan = 1, kProbeLacks = 2, kProbeLeftOut = 3; // State::check_probes
+constexpr u32 kProbeSteps = 20000;                              // per thread of the probe
+
+// The program's name for the check: its hash (as the log prints it), or its address without one.
+u64 CheckedProgram(const ComputeProgram& program, u64 address) {
+    return program.info.hash != 0 ? program.info.hash : address;
+}
+
+// The gate: whether this dispatch of the program (`variant`, Dispatch's key) is one to compare.
+// Programs it leaves out are counted once, by reason.
+bool WantComputeCheck(State& s, u64 address, const ComputeProgram& program, const Gcn::ComputeSetup& setup,
+                      u64 variant) {
+    if (s.check_buffer == VK_NULL_HANDLE) {
+        return false;
+    }
+    const u64 only = Config::Get().compute_check_program;
+    if (only != 0 && only != program.info.hash) {
+        return false;
+    }
+    const u64 id = CheckedProgram(program, address);
+    u8& probe = s.check_probes[id];
+    if (probe == 0) {
+        State::ComputeCheckTotals& c = s.compute_check;
+        u32* const left = !program.info.writes_memory                 ? &c.left_no_writes
+                          : program.info.resources.written_unknown ? &c.left_unknown_place
+                          : !program.info.uses.empty()             ? &c.left_textures
+                          : setup.lockstep                         ? &c.left_lockstep
+                                                                   : nullptr;
+        if (left != nullptr) {
+            ++*left;
+            probe = kProbeLeftOut;
+        }
+    }
+    if (probe == kProbeLeftOut || probe == kProbeLacks) {
+        return false;
+    }
+    const auto tries = s.check_tries.find(Mix(id, variant));
+    return tries == s.check_tries.end() || (tries->second != kCheckDone && tries->second < kCheckTries);
+}
+
+// The probe, the first time a program passes the gate: its group 0 runs in the interpreter over
+// the game's pages as they are now (the run only reads them), with no wait for the card. A program
+// with an instruction the interpreter lacks is never compared, and the census counts the
+// instruction; anything else that stops the run is left to the comparison, which reports it.
+bool ProbeCompute(State& s, u64 address, const ComputeProgram& program, const Gcn::ComputeSetup& setup,
+                  const u32* user_data) {
+    u8& probe = s.check_probes[CheckedProgram(program, address)];
+    if (probe != 0) {
+        return probe == kProbeRan;
+    }
+    LARGE_INTEGER start;
+    QueryPerformanceCounter(&start);
+    Gcn::ComputeRun run;
+    run.program = address;
+    std::memcpy(run.user_data, user_data, sizeof(run.user_data));
+    for (u32 k = 0; k < 3; ++k) {
+        run.threads[k] = setup.threads[k];
+    }
+    run.group_number_axes = setup.group_number_axes;
+    run.first_system_register = setup.first_system_register;
+    run.step_limit = kProbeSteps;
+    Gcn::ComputeMemory memory;
+    memory.low = s.memory_base;
+    memory.high = s.memory_base + s.memory_size;
+    const u32 group[3] = {0, 0, 0};
+    const u32 total = setup.threads[0] * setup.threads[1] * setup.threads[2];
+    Gcn::RunReport stop; // of the first thread that did not end well
+    u64 steps = 0;
+    u32 ran = 0;
+    while (ran < total && stop.status == Gcn::RunStatus::Ok) {
+        const u32 thread[3] = {ran % setup.threads[0], (ran / setup.threads[0]) % setup.threads[1],
+                               ran / (setup.threads[0] * setup.threads[1])};
+        const Gcn::RunReport report = Gcn::RunComputeThread(run, group, thread, ran, memory);
+        steps += report.steps;
+        ++ran;
+        if (report.status != Gcn::RunStatus::Ok) {
+            stop = report;
+        }
+    }
+    const double ms = MillisecondsSince(start);
+    s.compute_check.probe_ms += ms;
+    s.compute_check.ms += ms;
+    if (stop.status == Gcn::RunStatus::UnknownInstruction) {
+        probe = kProbeLacks;
+        ++s.compute_check.unsupported;
+        const u32 instruction_class = Gcn::InstructionClass(stop.word);
+        auto& missing = s.check_missing[instruction_class];
+        ++missing.first;
+        missing.second = stop.word;
+        char name[24];
+        Gcn::InstructionClassName(instruction_class, name, sizeof(name));
+        LOG_INFO(kLog, "compute check: program %#llx (%08X) not compared: the interpreter lacks instruction %08x "
+                       "(%s) at +%#x",
+                 address, program.info.hash, stop.word, name, stop.offset);
+        return false;
+    }
+    probe = kProbeRan;
+    ++s.compute_check.runnable;
+    char notes[96] = "";
+    if (stop.status != Gcn::RunStatus::Ok) {
+        std::snprintf(notes, sizeof(notes), "; thread %u stopped: %s at +%#x", ran - 1, Gcn::StatusName(stop.status),
+                      stop.offset);
+    } else if (memory.cross_thread != 0) {
+        std::snprintf(notes, sizeof(notes), "; its threads talk through memory (%u times)", memory.cross_thread);
+    }
+    LOG_INFO(kLog, "compute check: program %#llx (%08X) runs in the interpreter: group 0, %u of %u threads, "
+                   "%llu steps, %zu pages read, %zu words written%s (%.1f ms)",
+             address, program.info.hash, ran, total, static_cast<unsigned long long>(steps), memory.pages.size(),
+             memory.written.size(), notes, ms);
+    return true;
+}
+
+// The census of what kept programs from being compared, most programs first.
+std::string MissingInstructions(const State& s) {
+    std::vector<std::pair<u32, u32>> list; // programs, instruction class
+    for (const auto& [instruction_class, entry] : s.check_missing) {
+        list.push_back({entry.first, instruction_class});
+    }
+    std::sort(list.rbegin(), list.rend());
+    std::string text;
+    constexpr size_t kShown = 16;
+    for (size_t i = 0; i < list.size() && i < kShown; ++i) {
+        char name[24], item[48];
+        Gcn::InstructionClassName(list[i].second, name, sizeof(name));
+        std::snprintf(item, sizeof(item), "%s%s x%u", i == 0 ? "" : ", ", name, list[i].first);
+        text += item;
+    }
+    if (list.size() > kShown) {
+        text += ", and " + std::to_string(list.size() - kShown) + " more";
+    }
+    return text.empty() ? "none" : text;
+}
+
 // A dispatch: the compute program the shader registers `sh` name runs over the given number of
 // groups. The graphics stream and each compute queue have registers of their own.
 // A dispatch of the compute program the registers `sh` name, over the groups given, or, with
@@ -5114,6 +5257,10 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     if (written_set == VK_NULL_HANDLE || s.broken) {
         leave("no descriptor set left");
         return;
+    }
+    // compute_check: the gate and the probe (the comparison itself comes in later steps).
+    if (Config::Get().compute_check && WantComputeCheck(s, address, program, setup, key)) {
+        ProbeCompute(s, address, program, setup, user_data);
     }
     if (!s.recording) {
         BeginRecording(s);
@@ -5526,11 +5673,16 @@ void LogReport() {
         const State::ComputeCheckTotals& c = s.compute_check;
         LOG_INFO(kLog, "compute check: %u programs compared over %llu threads and %llu words written: %u agree, "
                        "%u differ (%u only in values that depend on rounding), %u had different inputs on the card, "
-                       "%u inconclusive; %u lost writes, %u written outside what goes back to the game; %u programs "
-                       "not checkable; largest float difference %.2g; %.0f ms in all",
+                       "%u inconclusive; %u lost writes, %u written outside what goes back to the game; largest "
+                       "float difference %.2g; %.0f ms in all",
                  c.checked, static_cast<unsigned long long>(c.threads), static_cast<unsigned long long>(c.words),
                  c.agreed, c.differed, c.differed_rounding, c.inputs_differed, c.inconclusive, c.copy_back_lost,
-                 c.outside_copy_back, c.unsupported, c.worst, c.ms);
+                 c.outside_copy_back, c.worst, c.ms);
+        LOG_INFO(kLog, "compute check coverage: %u programs run in the interpreter, %u lack an instruction (%s); "
+                       "left out: %u write no memory, %u write a buffer whose place is not known, %u read textures, "
+                       "%u run in lockstep; the probes took %.0f ms",
+                 c.runnable, c.unsupported, MissingInstructions(s).c_str(), c.left_no_writes, c.left_unknown_place,
+                 c.left_textures, c.left_lockstep, c.probe_ms);
     }
     s.textures.LogReport();
 }

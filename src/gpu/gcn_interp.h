@@ -98,4 +98,9 @@ RunReport RunComputeThread(const ComputeRun& run, const u32 group[3], const u32 
 
 const char* StatusName(RunStatus status);
 
+// The format and opcode of an instruction word as one number (format << 16 | opcode), for counting
+// what the interpreter lacks; InstructionClassName writes it as "MUBUF 50".
+u32 InstructionClass(u32 word);
+void InstructionClassName(u32 instruction_class, char* out, size_t size);
+
 } // namespace Gcn

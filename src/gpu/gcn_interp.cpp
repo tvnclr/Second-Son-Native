@@ -4,8 +4,10 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <iterator>
 
 #include "gpu/gcn_opcodes.h"
 #include "kernel/memory.h"
@@ -1396,9 +1398,53 @@ const char* StatusName(RunStatus status) {
     case RunStatus::BadMemory: return "read of unmapped memory";
     case RunStatus::StepLimit: return "step limit";
     case RunStatus::NoPosition: return "no position exported";
-    case RunStatus::TooLarge: return "read more memory than a compute check holds";
+    case RunStatus::TooLarge: return "read or wrote more memory than a compute check holds";
     }
     return "?";
+}
+
+namespace {
+// Instruction formats in the order Run() tells them apart, with where each keeps its opcode.
+constexpr struct {
+    const char* name;
+    u32 shift, mask;
+} kFormats[] = {{"?", 0, 0},        {"SOPP", 16, 0x7F}, {"SOPC", 16, 0x7F},  {"SOP1", 8, 0xFF},
+                {"SOPK", 23, 0x1F}, {"SOP2", 23, 0x7F}, {"SMRD", 22, 0x1F},  {"VOP3", 17, 0x1FF},
+                {"MUBUF", 18, 0x7F}, {"MTBUF", 16, 7},  {"EXP", 4, 0x3F},    {"MIMG", 18, 0x7F},
+                {"VINTRP", 16, 3},  {"DS", 18, 0xFF},   {"VOP1", 9, 0xFF},   {"VOPC", 17, 0xFF},
+                {"VOP2", 25, 0x3F}};
+
+u32 FormatOf(u32 w) {
+    const u32 top6 = w >> 26;
+    if ((w >> 23) == 0b101111111) return 1;
+    if ((w >> 23) == 0b101111110) return 2;
+    if ((w >> 23) == 0b101111101) return 3;
+    if ((w >> 28) == 0b1011) return 4;
+    if ((w >> 30) == 0b10) return 5;
+    if ((w >> 27) == 0b11000) return 6;
+    if (top6 == 0b110100) return 7;
+    if (top6 == 0b111000) return 8;
+    if (top6 == 0b111010) return 9;
+    if (top6 == 0b111110) return 10;
+    if (top6 == 0b111100) return 11;
+    if (top6 == 0b110010) return 12;
+    if (top6 == 0b110110) return 13;
+    if ((w >> 25) == 0b0111111) return 14;
+    if ((w >> 25) == 0b0111110) return 15;
+    if ((w >> 31) == 0) return 16;
+    return 0;
+}
+} // namespace
+
+u32 InstructionClass(u32 word) {
+    const u32 format = FormatOf(word);
+    return (format << 16) | ((word >> kFormats[format].shift) & kFormats[format].mask);
+}
+
+void InstructionClassName(u32 instruction_class, char* out, size_t size) {
+    const u32 format = instruction_class >> 16;
+    std::snprintf(out, size, "%s %u", format < std::size(kFormats) ? kFormats[format].name : "?",
+                  instruction_class & 0xFFFF);
 }
 
 } // namespace Gcn
