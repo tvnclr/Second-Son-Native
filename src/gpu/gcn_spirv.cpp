@@ -1546,8 +1546,10 @@ private:
         case kVRsqClampF32:
         case kVRsqLegacyF32: return FloatExt(GLSLstd450InverseSqrt, fa);
         case kVSqrtF32: return FloatExt(GLSLstd450Sqrt, fa);
-        case kVSinF32: return FloatExt(GLSLstd450Sin, fa);
-        case kVCosF32: return FloatExt(GLSLstd450Cos, fa);
+        // The GPU takes the angle in turns: sin and cos of 2 pi times the operand (the legacy
+        // build does the same).
+        case kVSinF32: return FloatExt(GLSLstd450Sin, FBin(spv::OpFMul, fa, Cf(6.28318530718f)));
+        case kVCosF32: return FloatExt(GLSLstd450Cos, FBin(spv::OpFMul, fa, Cf(6.28318530718f)));
         default: return 0;
         }
     }

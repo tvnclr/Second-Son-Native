@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Seno e cosseno corrigidos (partículas)
+- Na GPU do PS4, `v_sin_f32` e `v_cos_f32` recebem o ângulo em voltas: calculam o seno e o cosseno de 2π vezes o valor. O tradutor e o interpretador calculavam o seno do próprio valor. Como os dois erravam igual, a comparação dos programas de vértice não via. O build antigo faz a conta certa.
+- Essas instruções aparecem em 501 programas de computação do censo, quase todos de partículas (direções, giros, espirais). Até agora a fumaça, as faíscas e os efeitos dos poderes se moviam e giravam diferente do jogo original.
+- Achado pelo estudo para a comparação automática dos programas de computação (próximo passo).
+- Conferência no túnel: 564 programas de vértice batem com o interpretador, `spirv-val` sem falha em 1.330 módulos, zero mensagens da camada de validação.
+
 ### 16/11/2026 — Revisão independente das mudanças do dia: três correções
 - Quatro revisores (só leitura) examinaram as mudanças desde o relatório de engasgos, cada um numa área: cache e threads auxiliares, registros e varredura antecipada, envio de texturas, tradutor e saves. Cada problema apontado passou por um segundo revisor encarregado de derrubá-lo. Resultado: 3 confirmados, todos de gravidade baixa; 1 descartado.
 - Corrigidos:

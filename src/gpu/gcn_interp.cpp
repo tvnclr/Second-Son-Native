@@ -440,8 +440,9 @@ bool RunVop1(Machine& m, u32 op, u32 d, u32 a) {
     case kVRsqClampF32:
     case kVRsqLegacyF32: m.SetV(d, U(1.0f / std::sqrt(fa))); return true;
     case kVSqrtF32: m.SetV(d, U(std::sqrt(fa))); return true;
-    case kVSinF32: m.SetV(d, U(std::sin(fa))); return true;
-    case kVCosF32: m.SetV(d, U(std::cos(fa))); return true;
+    // The angle is in turns: sin and cos of 2 pi times the operand.
+    case kVSinF32: m.SetV(d, U(std::sin(fa * 6.28318530718f))); return true;
+    case kVCosF32: m.SetV(d, U(std::cos(fa * 6.28318530718f))); return true;
     case kVNotB32: m.SetV(d, ~a); return true;
     default: return false;
     }
