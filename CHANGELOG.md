@@ -14,7 +14,11 @@ Um passo por entrada, com data.
   - `spirv-val` sem falha em 1.048 módulos novos;
   - zero mensagens da camada de validação;
   - o cais aparece igual a antes.
-- Achado nas fotos, que já existia antes desta mudança: comparada com a foto do build antigo, a imagem do porte tem faixas de cor fortes (céu e superfícies "posterizados"). Fica para o próximo passo.
+- Achado nas fotos, que já existia antes desta mudança: comparada com a foto do build antigo, a imagem do porte tem faixas de cor fortes (céu e superfícies "posterizados").
+  - Numa coluna do céu do cais, o porte tem 10 tons de vermelho (218 a 227), e o build antigo, 32 (196 a 227): o degradê do porte é 3 vezes mais achatado.
+  - A imagem de luz (16 bits) chega lisa à etapa do ajuste final de tons (a 113 no cais), e as faixas nascem nela.
+  - Conferido e certo nessa etapa: a tabela de cor 3D de 4×4×4 (lida com interpolação), o ruído de 64×64 que disfarça faixas (±0,5/255) e a escrita da cor em meia precisão.
+  - Suspeita principal, ainda não confirmada: exposição alta demais (9,85 no cais), vinda da medição automática de brilho. Isso jogaria o céu na parte achatada da curva de tons. Quem mede é o programa de computação `0x10edad7200`, que pesa o centro da tela com contas de 64 bits e soma o grupo pela memória compartilhada; a leitura do código não mostrou erro de tradução.
 
 ### 16/11/2026 — Cache dos programas de computação (shaders antes de jogar)
 - O porte guarda cada programa de computação que o jogo usa em `local\cache\compute\` (fora do git, porque é código do jogo). Cada arquivo tem uma cópia do código e do estado de que a tradução depende, e o nome vem de um resumo (hash) disso tudo.
