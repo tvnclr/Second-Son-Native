@@ -2,9 +2,11 @@
 #include "gpu/textures.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <memory>
 
 #include "base/log.h"
 #include "kernel/memory.h"
@@ -494,6 +496,19 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
 
 } // namespace
 
+// A texture's pixels put in row order, by Cache::Straighten, on any thread: the part of sending
+// it that needs no card (with Setup::later, a helper's work while the game goes on).
+struct Cache::Straightened {
+    std::atomic<u8> state{0}; // 0 queued, 1 being done, 2 done
+    Gcn::TextureWords texture{};
+    bool readable = false; // all its bytes were in mapped memory
+    u64 total = 0;         // its bytes in the game's memory
+    u64 marks[kMarkPhases] = {};
+    std::vector<LevelPixels> pixels;
+    u64 bytes = 0;  // of the pixels in row order
+    double ms = 0;  // the time it took
+};
+
 u8 Kind(const Gcn::TextureWords& texture) {
     const Description d = Describe(texture);
     const bool known_type = d.type == kTypeTwoDimensional || d.type == kTypeOneDimensional ||
@@ -802,7 +817,9 @@ constexpr u64 kTextureBudget = 2048ull << 20;
 
 bool Cache::Known(const Gcn::TextureWords& texture) {
     Entry* entry = Find(KeyOf(texture));
-    return entry != nullptr && !Changed(*entry) && !(entry->no_room && frame_ >= entry->checked + kRetryFrames);
+    // A pending one still has to be sent: that uses the queue and the descriptor set.
+    return entry != nullptr && entry->pending == nullptr && !Changed(*entry) &&
+           !(entry->no_room && frame_ >= entry->checked + kRetryFrames);
 }
 
 bool Cache::Replaces(const Gcn::TextureWords& texture) {
@@ -877,7 +894,7 @@ void Cache::Evict(bool volume) {
              count, volume ? "three-dimensional" : "flat", kIdleFrames);
 }
 
-u32 Cache::Slot(const Gcn::TextureWords& texture) {
+u32 Cache::Slot(const Gcn::TextureWords& texture, bool may_wait) {
     const Key key = KeyOf(texture);
     Entry* known = Find(key);
     LARGE_INTEGER frequency, start, end;
@@ -889,6 +906,9 @@ u32 Cache::Slot(const Gcn::TextureWords& texture) {
     }
     if (known != nullptr) {
         Entry& entry = *known;
+        if (entry.pending != nullptr) {
+            return Finish(entry, !may_wait);
+        }
         if (Changed(entry)) {
             QueryPerformanceFrequency(&frequency);
             QueryPerformanceCounter(&start);
@@ -916,6 +936,29 @@ u32 Cache::Slot(const Gcn::TextureWords& texture) {
     }
     if (Kind(texture) != Gcn::kTextureNone && (next < limit || !free.empty())) {
         const u32 slot = free.empty() ? next : free.back();
+        if (may_wait && setup_.later) {
+            // Another thread puts its pixels in order; the slot is its own from now on (Finish).
+            if (free.empty()) {
+                ++next;
+            } else {
+                free.pop_back();
+            }
+            entry.slot = slot;
+            entry.volume = volume;
+            entry.checked = frame_;
+            entry.pending = std::make_shared<Straightened>();
+            entry.pending->texture = texture;
+            setup_.later([work = entry.pending] {
+                u8 queued = 0;
+                if (work->state.compare_exchange_strong(queued, 1, std::memory_order_acq_rel)) {
+                    PutInOrder(*work);
+                    work->state.store(2, std::memory_order_release);
+                    work->state.notify_all();
+                }
+            });
+            slots_[key] = entry;
+            return kWaiting;
+        }
         QueryPerformanceCounter(&start);
         if (Upload(texture, slot, &entry)) {
             if (free.empty()) {
@@ -958,6 +1001,40 @@ u32 Cache::Slot(const Gcn::TextureWords& texture) {
     return entry.slot;
 }
 
+u32 Cache::Finish(Entry& entry, bool finish) {
+    Straightened& work = *entry.pending;
+    u8 state = work.state.load(std::memory_order_acquire);
+    if (state != 2) {
+        if (!finish) {
+            return kWaiting;
+        }
+        u8 queued = 0;
+        if (work.state.compare_exchange_strong(queued, 1, std::memory_order_acq_rel)) {
+            PutInOrder(work); // no helper has begun it: done here
+            work.state.store(2, std::memory_order_release);
+        } else {
+            while ((state = work.state.load(std::memory_order_acquire)) != 2) {
+                work.state.wait(state, std::memory_order_acquire);
+            }
+        }
+    }
+    LARGE_INTEGER frequency, start, end;
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&start);
+    const std::shared_ptr<Straightened> done = std::move(entry.pending);
+    if (Send(*done, entry.slot, &entry)) {
+        resident_bytes_ += entry.bytes;
+        ++uploaded_;
+    } else {
+        (entry.volume ? free_volume_slots_ : free_slots_).push_back(entry.slot); // the stand-in is read
+        entry.slot = 0;
+        ++refused_;
+    }
+    QueryPerformanceCounter(&end);
+    milliseconds_ += static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart);
+    return entry.slot;
+}
+
 // Layout::biased: each component, an unsigned number u of n bits standing for 2u/(2^n - 1) - 1,
 // rewritten as the signed number of n bits that stands for the same value.
 void MakeSigned(std::vector<u8>& bytes, u32 component_bytes) {
@@ -977,9 +1054,11 @@ void MakeSigned(std::vector<u8>& bytes, u32 component_bytes) {
     }
 }
 
-bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
-    const Host::Presenter::Graphics& g = *setup_.graphics;
-    const Description d = Describe(texture);
+void Cache::PutInOrder(Straightened& work) {
+    LARGE_INTEGER ticks, from, to;
+    QueryPerformanceFrequency(&ticks);
+    QueryPerformanceCounter(&from);
+    const Description d = Describe(work.texture);
     const Layout layout = LayoutOf(d.data_format, d.number_format);
     const std::vector<Level> levels = LevelsOf(d, layout);
     const bool volume = d.type == kTypeVolume;
@@ -987,43 +1066,65 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
         const u32 slices = d.depth >> n != 0 ? d.depth >> n : 1;
         return volume ? slices : d.stored_layers;
     };
-    const u64 total = levels.back().offset +
-                      levels.back().size * (d.type == kTypeCube && d.padded && levels.size() > 1
-                                                ? std::bit_ceil(d.stored_layers)
-                                                : slices_of(levels.size() - 1));
-    if (total > kLargestTexture || !Readable(d.address, total)) {
+    work.total = levels.back().offset +
+                 levels.back().size * (d.type == kTypeCube && d.padded && levels.size() > 1
+                                           ? std::bit_ceil(d.stored_layers)
+                                           : slices_of(levels.size() - 1));
+    work.readable = work.total <= kLargestTexture && Readable(d.address, work.total);
+    if (!work.readable) {
         LOG_WARN(kLog, "texture at %#llx (%ux%u, format %u, %u levels): its %llu bytes are not all "
                        "in mapped memory; the stand-in is used",
-                 d.address, d.width, d.height, d.data_format, d.levels, total);
-        return false;
+                 d.address, d.width, d.height, d.data_format, d.levels, work.total);
+        return;
     }
-    LARGE_INTEGER ticks, from, to;
-    QueryPerformanceFrequency(&ticks);
-    QueryPerformanceCounter(&from);
     // What the bytes look like, taken before they are read: if the card's writes reach these
     // pages in between (nothing waits for them before a texture never seen), the marks are the
     // older ones, and the next frame's comparison sends the texture again.
-    u64 marks[kMarkPhases];
     for (u32 phase = 0; phase < kMarkPhases; ++phase) {
-        marks[phase] = Fingerprint(d.address, total, phase);
+        work.marks[phase] = Fingerprint(d.address, work.total, phase);
     }
-    std::vector<LevelPixels> pixels(levels.size());
+    work.pixels.resize(levels.size());
     for (size_t n = 0; n < levels.size(); ++n) {
+        LevelPixels& level = work.pixels[n];
         const u64 layer_bytes = static_cast<u64>(levels[n].columns) * levels[n].rows * layout.element_bytes;
-        pixels[n].width = levels[n].width;
-        pixels[n].height = levels[n].height;
-        pixels[n].bytes.resize(layer_bytes * slices_of(n));
+        level.width = levels[n].width;
+        level.height = levels[n].height;
+        level.bytes.resize(layer_bytes * slices_of(n));
         for (u32 layer = 0; layer < slices_of(n); ++layer) {
-            Straighten(d, layout, levels[n], layer, pixels[n].bytes.data() + layer_bytes * layer);
+            Straighten(d, layout, levels[n], layer, level.bytes.data() + layer_bytes * layer);
         }
         if (layout.biased) {
-            MakeSigned(pixels[n].bytes, d.data_format == 2 || d.data_format == 5 || d.data_format == 12 ? 2 : 1);
+            MakeSigned(level.bytes, d.data_format == 2 || d.data_format == 5 || d.data_format == 12 ? 2 : 1);
         }
-        bytes_ += pixels[n].bytes.size();
+        work.bytes += level.bytes.size();
     }
     QueryPerformanceCounter(&to);
-    straighten_ms_ += static_cast<double>(to.QuadPart - from.QuadPart) * 1000.0 / ticks.QuadPart;
-    from = to;
+    work.ms = static_cast<double>(to.QuadPart - from.QuadPart) * 1000.0 / ticks.QuadPart;
+}
+
+bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
+    Straightened work;
+    work.texture = texture;
+    PutInOrder(work);
+    return Send(work, slot, entry);
+}
+
+bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
+    straighten_ms_ += work.ms;
+    bytes_ += work.bytes;
+    if (!work.readable) {
+        return false;
+    }
+    const Host::Presenter::Graphics& g = *setup_.graphics;
+    const Description d = Describe(work.texture);
+    const Layout layout = LayoutOf(d.data_format, d.number_format);
+    const bool volume = d.type == kTypeVolume;
+    std::vector<LevelPixels>& pixels = work.pixels;
+    const u64 total = work.total;
+    const auto& marks = work.marks;
+    LARGE_INTEGER ticks, from, to;
+    QueryPerformanceFrequency(&ticks);
+    QueryPerformanceCounter(&from);
     // The next flight of the ring: waited for only when the ring comes round to one the card
     // has not finished, or when too much staging memory is in flight.
     for (u32 n = 0; n < kFlights && flying_bytes_ > kMostFlyingBytes; ++n) {

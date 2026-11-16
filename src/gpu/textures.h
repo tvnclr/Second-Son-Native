@@ -2,7 +2,9 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <map>
+#include <memory>
 #include <vector>
 
 #include "base/types.h"
@@ -35,6 +37,8 @@ struct Setup {
     VkCommandPool pool = VK_NULL_HANDLE;
     // binding 0: textures, binding 1: samplers, binding 2: integer textures, binding 3: volumes
     VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
+    // Runs a job on another thread (the renderer's helpers); empty: everything on the caller's.
+    std::function<void(std::function<void()>)> later;
 };
 
 // What a texture is to a translated program: Gcn::kTextureNone when this module cannot put it
@@ -70,8 +74,12 @@ public:
     // already sent whose bytes changed): those draws have to go to the card first. A texture not
     // seen yet gets an image of its own, sent ahead of them on the queue (Flight).
     bool Replaces(const Gcn::TextureWords& texture);
-    // The texture's slot; 0, the stand-in, when it cannot be read.
-    u32 Slot(const Gcn::TextureWords& texture);
+    // The texture's slot; 0, the stand-in, when it cannot be read. With `may_wait`, a texture not
+    // seen yet has its pixels put in row order by another thread (Setup::later) and the answer is
+    // kWaiting until they are ready: the caller leaves its draw out, as while a pipeline is made.
+    // Without, such a texture is finished here (the caller cannot leave its work out).
+    static constexpr u32 kWaiting = ~0u;
+    u32 Slot(const Gcn::TextureWords& texture, bool may_wait = false);
     // Whether SamplerSlot would have to change the descriptor set.
     bool KnownSampler(const Gcn::SamplerWords& sampler, bool compare) const;
     // `compare`: for reads that compare with a reference value (shadow maps).
@@ -100,6 +108,7 @@ public:
 
 private:
     using Key = std::array<u32, 6>;
+    struct Straightened; // a new texture's pixels being put in row order by another thread
     struct Entry {
         u32 slot = 0;                   // 0: the stand-in
         VkImage image = VK_NULL_HANDLE; // the texture on the card
@@ -110,6 +119,7 @@ private:
         u64 address = 0, bytes = 0;     // its pixels in the game's memory
         u64 marks[kMarkPhases] = {};    // what those bytes looked like when they were sent
         u64 checked = 0;                // the frame they were last compared in (or asked for)
+        std::shared_ptr<Straightened> pending; // its slot is taken, its pixels not sent yet
     };
     // Gives back the slots of the textures of one kind that no draw asked for lately, the
     // oldest first: their images are destroyed and their slots used for new textures.
@@ -119,8 +129,14 @@ private:
     // few hundred textures come draw after draw (map entries never move, so pointers stay good).
     Entry* Find(const Key& key);
     // Sends the texture's pixels: to a new image shown in `slot`, or, when the entry has an
-    // image, to that one.
+    // image, to that one. In two parts: PutInOrder puts the pixels in row order (any thread),
+    // Send gives them to the card (the caller's thread, which owns the queue).
     bool Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry);
+    static void PutInOrder(Straightened& work);
+    bool Send(Straightened& work, u32 slot, Entry* entry);
+    // A pending texture's pixels are ready (or, `finish`, made ready here): sent, and the entry
+    // finished. Its slot, or kWaiting.
+    u32 Finish(Entry& entry, bool finish);
     bool Changed(Entry& entry);
     bool Submit();
 

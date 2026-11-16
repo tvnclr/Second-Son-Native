@@ -1085,6 +1085,8 @@ bool SubmitAndWait(State& s, VkCommandBuffer commands, const Host::Presenter::Ta
     return done;
 }
 
+void QueueTranslation(State& s, std::function<void()> translate);
+
 bool Init(State& s) {
     s.g = Host::Presenter::GetGraphics();
     if (s.g == nullptr) {
@@ -1299,6 +1301,9 @@ bool Init(State& s) {
     setup.graphics = s.g;
     setup.pool = s.pool;
     setup.descriptor_set = s.texture_set;
+    if (Config::Get().gpu_textures_ahead) { // new textures' pixels put in order by the helpers
+        setup.later = [&s](std::function<void()> job) { QueueTranslation(s, std::move(job)); };
+    }
     if (!s.textures.Start(setup)) {
         s.broken = true;
         return false;
@@ -3527,7 +3532,8 @@ struct TextureUse {
 // The translation of the pixel program the registers name, for the state they hold, with the
 // textures and samplers it uses put on the card. Null when it cannot be had.
 const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope& scope,
-                             Gcn::ShaderConstants* constants, std::vector<TextureUse>* uses) {
+                             Gcn::ShaderConstants* constants, std::vector<TextureUse>* uses,
+                             bool* textures_waiting) {
     const u64 address = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
                         (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
     if (address == 0) {
@@ -3704,7 +3710,11 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             if (setup.texture_kind[i] != Gcn::kTextureNone && TextureNeedsFlush(s, textures[i])) {
                 Flush(s, 2); // recorded draws go first (TextureNeedsFlush)
             }
-            slot = s.textures.Slot(textures[i]);
+            slot = s.textures.Slot(textures[i], true);
+            if (slot == Textures::Cache::kWaiting) {
+                *textures_waiting = true; // a helper puts its pixels in order: the draw waits
+                slot = 0;
+            }
         }
         constants->texture_slot[i] = static_cast<u16>(slot);
     }
@@ -4506,13 +4516,15 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     constants.memory_last_word = static_cast<u32>(s.memory_size / 4 - 1);
     std::vector<TextureUse> uses;
     const bool stand_in = Config::Get().gpu_stand_in && IsScenePass(s);
-    const PixelVariant* pixel = stand_in ? nullptr : PixelFor(s, *vertex, scope, &constants, &uses);
+    bool textures_waiting = false;
+    const PixelVariant* pixel =
+        stand_in ? nullptr : PixelFor(s, *vertex, scope, &constants, &uses, &textures_waiting);
     part(3);
     if (s.broken) {
         return;
     }
-    if (pixel != nullptr && pixel->state.load(std::memory_order_acquire) != kTranslated) {
-        ++s.frame_waiting; // a helper is translating it (gpu_translate_ahead)
+    if ((pixel != nullptr && pixel->state.load(std::memory_order_acquire) != kTranslated) || textures_waiting) {
+        ++s.frame_waiting; // a helper is translating it, or putting a texture's pixels in order
         return;
     }
     if (pixel == nullptr && any_colour && !stand_in) {

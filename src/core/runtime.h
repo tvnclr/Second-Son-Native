@@ -71,6 +71,8 @@ struct Settings {
                                     // made ready by helper threads at start (renderer.cpp, Prepared)
     bool gpu_translate_ahead = true; // vertex and pixel programs are translated by the helper threads
                                      // while the game goes on (their draws wait, as for pipelines)
+    bool gpu_textures_ahead = true;  // a new texture's pixels are put in row order by the helper
+                                     // threads (its draws wait; compute programs never do)
     u32 gpu_spirv_salt = 0;         // test runs: every translated program differs by an unused number, so
                                     // the driver makes every pipeline from scratch (Gcn::SetSalt)
     u64 gpu_trace_dispatch = 0;     // with gpu_trace: list the textures this compute program reads

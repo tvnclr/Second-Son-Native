@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Carga de cena: texturas novas desembaralhadas pelas threads auxiliares
+- O envio de uma textura nova tinha duas partes na thread do jogo: pôr os pixels em ordem de linhas (desembaralhar o arranjo em blocos do PS4) e entregar à placa. Agora a primeira parte vai para as threads auxiliares. O desenho que usa a textura espera, como espera um pipeline, e a entrega à placa acontece quando os pixels ficam prontos.
+- Os programas de computação não pulam nada: quando um deles pede uma textura pendente, a thread do jogo termina o trabalho ali mesmo. O reenvio das texturas que o jogo mudou continua como antes.
+- Cais (save 03): a carga de cena virou dois quadros de 144 e 126 ms, contra um de 255 ms antes. Somando com a tradução nas auxiliares, o pior quadro da carga do cais foi de 849 para 144 ms. Túnel (save 06): nenhum quadro passou de 108 ms. As 1.582 texturas foram enviadas como antes, e depois da carga nenhum desenho fica de fora.
+- Com a camada de validação ligada, a entrega à placa fica bem mais lenta e a carga piora; a medida que vale é sem ela.
+- A opção `gpu_textures_ahead=0` volta ao jeito antigo, para comparar.
+
 ### 16/11/2026 — Carga de cena: a tradução dos programas gráficos saiu da thread do jogo
 - Antes, cada programa de vértice e de pixel novo era traduzido na hora, na thread do jogo. Na carga do cais eram 1.780 programas num quadro só: 481 ms de tradução num quadro de 849 ms.
 - Agora as threads auxiliares traduzem, como já faziam os pipelines. Enquanto um programa não fica pronto, os desenhos dele ficam de fora (como enquanto o pipeline é feito), e o jogo não espera.
