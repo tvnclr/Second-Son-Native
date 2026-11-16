@@ -605,6 +605,52 @@ int main() {
                    WordIs(memory, data, 0, Rounding::Exact),
                "an atomic outside the buffer changes nothing and gives 0 back");
     }
+    // ---- Growth: v_cmp_class_f32, v_mad_u64_u32, v_writelane/v_readlane ----
+    { // v_cmp_class_f32: 1.0 is a positive normal number (kind 8), not a negative one (kind 3).
+        Gcn::ComputeRun run;
+        const Code code = {Vop1(Gcn::Vop1::kVMovB32, 1, kLiteral), 0x100u, Vopc(0x88, kOneFloat, 1), // VCC: 1
+                           Sopp(Gcn::Sopp::kSCbranchVccz, 4),
+                           Vop1(Gcn::Vop1::kVMovB32, 1, Int(8)), Vopc(0x88, kOneFloat, 1),           // VCC: 0
+                           Sopp(Gcn::Sopp::kSCbranchVccnz, 1), kEnd, kUnknown};
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(Gcn::RunComputeThread(run, none, none, 0, memory).status == RunStatus::Ok,
+               "v_cmp_class_f32 tells a positive normal number");
+    }
+    { // v_mad_u64_u32: 0xFFFFFFFF * 2 + 1 = 0x1_FFFFFFFF, no carry; then 0xFFFFFFFF^2 + (2^64 - 1)
+      // carries out.
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024);
+        const auto mad64 = [](u32 vdst, u32 sdst, u32 a, u32 b, u32 c) {
+            return Code{(0b110100u << 26) | (Gcn::Vop3::kVMadU64U32 << 17) | (sdst << 8) | vdst, a | (b << 9) | (c << 18)};
+        };
+        const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 1, kMinusOne), Vop1(Gcn::Vop1::kVMovB32, 2, Int(2)),
+                                 Vop1(Gcn::Vop1::kVMovB32, 4, Int(1)), Vop1(Gcn::Vop1::kVMovB32, 5, Int(0))},
+                                mad64(6, 20, V(1), V(2), V(4)),                     // v[6:7], carry in s20
+                                Mubuf(Mubufs::kBufferStoreDwordx2, 6, 0),
+                                {SopcInline(Gcn::Sopc::kSCmpEqU32, 20, 0), Sopp(Gcn::Sopp::kSCbranchScc0, 7),
+                                 Vop1(Gcn::Vop1::kVMovB32, 4, kMinusOne), Vop1(Gcn::Vop1::kVMovB32, 5, kMinusOne)},
+                                mad64(6, 20, V(1), V(1), V(4)),
+                                {SopcInline(Gcn::Sopc::kSCmpEqU32, 20, 1), Sopp(Gcn::Sopp::kSCbranchScc0, 1), kEnd,
+                                 kUnknown}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 1) == RunStatus::Ok && WordIs(memory, data, 0xFFFFFFFFu, Rounding::Exact) &&
+                   WordIs(memory, data + 4, 1, Rounding::Exact),
+               "v_mad_u64_u32 multiplies, adds 64 bits and sets the carry");
+    }
+    { // v_writelane_b32 parks a scalar register in a lane; v_readlane_b32 gets it back.
+        Gcn::ComputeRun run;
+        run.user_data[8] = 0xCAFE;
+        const Code code = {Vop2(Gcn::Vop2::kVWritelaneB32, 3, 8, Int(5)),        // v3[lane 5] = s8
+                           Vop2(Gcn::Vop2::kVReadlaneB32, 21, V(3), Int(5)),     // s21 = v3[lane 5]
+                           SopcLiteral(Gcn::Sopc::kSCmpEqU32, 21), 0xCAFEu, Sopp(Gcn::Sopp::kSCbranchScc0, 1), kEnd,
+                           kUnknown};
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(Gcn::RunComputeThread(run, none, none, 0, memory).status == RunStatus::Ok,
+               "v_readlane_b32 gets back what v_writelane_b32 parked");
+    }
     std::printf("%d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

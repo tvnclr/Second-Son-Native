@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Interpretador: `v_cmp_class_f32`, `v_mad_u64_u32`, `v_readlane` e `v_writelane`
+- Mais quatro instruções no interpretador, do mesmo jeito que o tradutor:
+  - `v_cmp_class_f32`: testa o tipo de um float (infinito, zero, número muito pequeno, normal, "não é número") contra uma máscara;
+  - `v_mad_u64_u32`: multiplica dois números de 32 bits e soma um de 64, com o "vai um" num registrador escalar;
+  - `v_readlane_b32` e `v_writelane_b32`: registradores escalares guardados nas pistas de um registrador vetorial.
+- Teste de unidade: 54 de 54.
+- Save 06, 70 s: 124 programas comparados. 102 batem, e os 22 que diferem diferem só em valores que dependem de arredondamento. O que ainda falta é da memória do grupo: `ds_append` (28 programas) e `ds_write_b32` (5); e `buffer_store_format_x` (1). Os 707 programas de vértice batem, e a camada de validação não deu nenhuma mensagem.
+
 ### 16/11/2026 — Comparação de computação: o que ainda difere é só arredondamento
 - Os programas que ainda diferiam eram todos de emissão de partículas. O grupo decide quem emite, e o que emite, com contas de float que passam por geradores de números aleatórios. A precisão de `v_rsq_f32` e de funções parecidas não é a mesma no PS4, na placa e no processador. Uma diferença de um bit, ampliada pelo gerador, muda qual thread emite ou o valor emitido, e isso não tem como bater bit a bit fora do próprio PS4.
 - A comparação agora marca a gravação cuja decisão (máscara de pistas ou desvio) depende de arredondamento. Essas diferenças, e as de valores float comparados como conjunto, contam como "de arredondamento".

@@ -243,6 +243,12 @@ struct Machine {
     // run (v_mbcnt tells a constant mask from one in a register).
     u32 lane = 0;
     u32 source0 = 0;
+    // v_writelane_b32 / v_readlane_b32 (RunLane): a variable per (vector register, lane) pair.
+    struct LaneSlot {
+        u32 value;
+        Rounding rounding;
+    };
+    std::map<u32, LaneSlot> lane_slots;
 
     // The constant that follows the instruction, fetched once however many operands name it.
     bool literal_read = false;
@@ -560,6 +566,8 @@ Rounding SourceRounding(const Machine& m, u32 w) {
     if ((w >> 31) == 0) { // VOP2
         const u32 op = (w >> 25) & 0x3F, a = w & 0x1FF, b = 256 + ((w >> 9) & 0xFF);
         switch (op) {
+        case Vop2::kVReadlaneB32: return Exact;              // RunLane gives the slot's own
+        case Vop2::kVWritelaneB32: return passed(of(a), Exact); // the lane field is a constant
         case Vop2::kVCndmaskB32: return passed(std::max(of(a), of(b)), std::max(of(kVcc), exec));
         case Vop2::kVAddcU32:
         case Vop2::kVSubbU32:
@@ -624,6 +632,17 @@ bool RunCompare(Machine& m, u32 op, u32 a, u32 b, u32 result_reg) {
     } else if (op >= 0xD0 && op < 0xD8) {
         bit = CompareInt<u32>(op, a, b);
         also_exec = true;
+    } else if (op == 0x88 || op == 0x98) {
+        // Which kind of number the float is, tested against a set of kinds (as the translator does):
+        // bits 0 and 1 the two not-a-numbers, 2 minus infinity, 3 negative, 4 negative tiny, 5
+        // minus zero, then the positive ones mirrored: 6 zero, 7 tiny, 8 positive, 9 infinity.
+        const bool negative = (a >> 31) != 0;
+        const u32 exponent = (a >> 23) & 0xFF, fraction = a & 0x7FFFFF;
+        const u32 kind = exponent == 255 ? (fraction == 0 ? (negative ? 2 : 9) : (a >> 22) & 1)
+                         : exponent == 0 ? (fraction == 0 ? (negative ? 5 : 6) : (negative ? 4 : 7))
+                                         : (negative ? 3 : 8);
+        bit = ((b >> kind) & 1) != 0;
+        also_exec = op == 0x98;
     } else {
         return false;
     }
@@ -770,6 +789,26 @@ bool RunVop3(Machine& m, u32 w0, u32 w1) {
     using namespace Vop3;
     const u32 op = (w0 >> 17) & 0x1FF;
     const u32 d = w0 & 0xFF;
+    if (op == kVMadU64U32) {
+        // Two 32-bit numbers multiplied, plus a 64-bit one (a register pair, or a constant: the
+        // negative ones reach the high word); the result takes two registers, and the carry out of
+        // it goes to the scalar register bits 8..14 name (the VOP3b form), as the translator does.
+        const u32 third = (w1 >> 18) & 0x1FF;
+        u64 add;
+        if (third >= 256) {
+            add = m.v[third - 256] | (static_cast<u64>(m.v[(third - 255) & 255]) << 32);
+        } else if (third <= 127) {
+            add = m.Pair(third);
+        } else {
+            add = m.Operand(third) | (third >= 193 && third <= 208 ? 0xFFFFFFFF00000000ull : 0);
+        }
+        const u64 product = static_cast<u64>(m.Operand(w1 & 0x1FF)) * m.Operand((w1 >> 9) & 0x1FF);
+        const u64 sum = product + add;
+        m.SetV(d, static_cast<u32>(sum));
+        m.SetV(d + 1, static_cast<u32>(sum >> 32));
+        m.SetS((w0 >> 8) & 0x7F, sum < product && m.Active() ? 1 : 0);
+        return true;
+    }
     const u32 abs_bits = (w0 >> 8) & 7;
     const bool clamp = ((w0 >> 11) & 1) != 0;
     const u32 neg_bits = w1 >> 29;
@@ -1393,6 +1432,29 @@ bool RunBufferAtomic(Machine& m, u32 w0, u32 w1, u32 offset) {
     return true;
 }
 
+// v_readlane_b32 and v_writelane_b32 (VOP2), as the translator models them (gcn_spirv.cpp,
+// EmitLane): programs park scalar registers in the lanes of a vector register; with one lane
+// modelled, each (register, lane) pair is a variable of its own, 0 until written. Only lanes given
+// as constants are known.
+bool RunLane(Machine& m, bool write, u32 d, u32 source, u32 lane_code) {
+    if (lane_code < 128 || lane_code > 191) {
+        return false;
+    }
+    const u32 lane = lane_code - 128;
+    if (write) {
+        m.lane_slots[((d & 255) << 8) | lane] = {m.Operand(source), m.result};
+        return true;
+    }
+    if (source < 256) {
+        return false;
+    }
+    const auto found = m.lane_slots.find(((source - 256) << 8) | lane);
+    const Machine::LaneSlot slot = found != m.lane_slots.end() ? found->second : Machine::LaneSlot{0, Rounding::Exact};
+    m.result = std::max(slot.rounding, m.control);
+    m.SetS(d, slot.value);
+    return true;
+}
+
 // An instruction's distance from the program's start, in bytes; 0 inside a subroutine.
 u32 OffsetOf(const Machine& m, const u32* at) {
     const s64 distance = (at - m.start) * 4;
@@ -1498,9 +1560,13 @@ RunReport Run(Machine& m) {
         } else if ((w >> 25) == 0b0111110) {
             known = RunCompare(m, (w >> 17) & 0xFF, m.Operand(w & 0x1FF), m.v[(w >> 9) & 0xFF], kVcc);
         } else if ((w >> 31) == 0) {
-            m.source0 = w & 0x1FF;
-            known = RunVop2(m, (w >> 25) & 0x3F, (w >> 17) & 0xFF, m.Operand(w & 0x1FF),
-                            m.v[(w >> 9) & 0xFF]);
+            const u32 op = (w >> 25) & 0x3F;
+            if (op == Vop2::kVReadlaneB32 || op == Vop2::kVWritelaneB32) {
+                known = RunLane(m, op == Vop2::kVWritelaneB32, (w >> 17) & 0xFF, w & 0x1FF, (w >> 9) & 0xFF);
+            } else {
+                m.source0 = w & 0x1FF;
+                known = RunVop2(m, op, (w >> 17) & 0xFF, m.Operand(w & 0x1FF), m.v[(w >> 9) & 0xFF]);
+            }
         } else {
             known = false;
         }
