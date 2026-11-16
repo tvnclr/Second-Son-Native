@@ -10,7 +10,7 @@ O código original do jogo roda direto no processador do PC. Este projeto fornec
 
 ## Estado atual (16/11/2026)
 
-**Marcos 1, 2 e 3 concluídos; marcos 4 e 5 em andamento. O porte passa a abertura (com o vídeo), começa um jogo novo ou continua um save, e mostra o jogo: o cais de Salmon Bay e a enfermaria batem com o build antigo. Uns 55 quadros por segundo no cais (17–19 ms) e 60 na enfermaria (o limite do próprio jogo). Já tem som, vídeos, e controle (DualSense, controle de Xbox, ou teclado e mouse).**
+**Marcos 1, 2 e 3 concluídos; marcos 4 e 5 em andamento. O porte passa a abertura (com o vídeo), começa um jogo novo ou continua um save, e mostra o jogo: cais, enfermaria, túnel e cidade. Roda a 60 quadros por segundo (o limite do próprio jogo) na maior parte do tempo, também na cidade; numa rodada de 10 minutos andando pela cidade, a memória de vídeo ficou em ~6 GB e estável. Já tem som, vídeos, e controle (DualSense, controle de Xbox, ou teclado e mouse). As travadas de "primeira vez" (programas de cálculo novos, texturas) foram reduzidas em 16/11: a carga de cena do túnel caiu de 1,9 s para 0,6 s.**
 
 Num teste de 60 segundos o jogo:
 
