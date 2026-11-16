@@ -106,18 +106,17 @@ O programa é `tools\save-capture\save_capture.cpp`, compilado junto com o porte
 
 ## Próximo passo
 
-O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado). O passo 1, traduzir os programas que faltavam, está feito.
+O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado). Feitos: traduzir os programas que faltavam, e as operações entre threads (o número da thread nas partículas da cidade; ver o CHANGELOG).
 
-1. Operações entre threads: o tradutor modela uma thread de cada vez, e as instruções que trocam dados entre as 64 threads de um grupo saem erradas (partículas, luzes, névoa, água). Ver como o shadPS4 e o iss_pc resolvem isso em placas de 32 threads e corrigir. (Marco 4.)
-2. Oclusão: o jogo pergunta à placa quantos pixels de um objeto ficaram visíveis (faróis, brilho das luzes) e hoje a pergunta é ignorada. Primeiro responder "zero", depois a contagem de verdade. (Marco 4.)
-3. Leituras da placa: conferir os três lugares onde o jogo lê de volta o que a placa desenhou (exposição, malha, bloco de controle) e o par de programas de computação em que um usa o resultado do outro sem aviso. (Marco 4.)
-4. Rodar os saves 01 a 10 por 10 minutos ou mais, medindo memória de vídeo, lugares de textura e variantes de programa, e comparar com as fotos: túnel (06), água (07), sombras de dia (08), cidade (09 e 10). (Marco 4.)
-5. Reciclar os lugares de textura e a memória de vídeo. (Marco 4.)
-6. Comparação automática também dos programas de pixel e de computação (hoje só os de vértice; 4 de vértice ainda ficam de fora porque o interpretador não conhece uma instrução deles). (Marco 4.)
-7. Shaders antes de jogar (decisão do `docs/PROJETO.md`): acaba com as travadas de primeira vez de cada efeito.
-8. Saves (textos, janela "salvar antes?", backup) e conferir o som. (Marco 5.)
-9. Relatório de tela congelada, pra achar a demora de 34 s que às vezes acontece antes do primeiro quadro. (Marco 5.)
-10. Controle (parado até o dono liberar): touchpad com dois dedos, deslizar e segurar; sensor de movimento; alto-falante do controle; vibração. (Marco 5.)
+1. Oclusão: o jogo pergunta à placa quantos pixels de um objeto ficaram visíveis (faróis, brilho das luzes) e hoje a pergunta é ignorada. Primeiro responder "zero", depois a contagem de verdade. (Marco 4.)
+2. Leituras da placa: conferir os três lugares onde o jogo lê de volta o que a placa desenhou (exposição, malha, bloco de controle) e o par de programas de computação em que um usa o resultado do outro sem aviso. (Marco 4.)
+3. Rodar os saves 01 a 10 por 10 minutos ou mais, medindo memória de vídeo, lugares de textura e variantes de programa, e comparar com as fotos: túnel (06), água (07), sombras de dia (08), cidade (09 e 10). (Marco 4.)
+4. Reciclar os lugares de textura e a memória de vídeo. (Marco 4.)
+5. Comparação automática também dos programas de pixel e de computação (hoje só os de vértice; 4 de vértice ainda ficam de fora porque o interpretador não conhece uma instrução deles). (Marco 4.)
+6. Shaders antes de jogar (decisão do `docs/PROJETO.md`): acaba com as travadas de primeira vez de cada efeito.
+7. Saves (textos, janela "salvar antes?", backup) e conferir o som. (Marco 5.)
+8. Relatório de tela congelada, pra achar a demora de 34 s que às vezes acontece antes do primeiro quadro. (Marco 5.)
+9. Controle (parado até o dono liberar): touchpad com dois dedos, deslizar e segurar; sensor de movimento; alto-falante do controle; vibração. (Marco 5.)
 
 Depois (marco 6): ordenação das partículas, passar de 60 quadros por segundo, idioma e DLC.
 

@@ -1307,6 +1307,16 @@ private:
 
     Id SignExtend24(Id value) { return Sar(Shl(value, Cu(8)), Cu(8)); }
 
+    // A compute thread's lane in its wave of 64: the GPU cuts a group into waves in the order of
+    // the threads' flat index in the group.
+    Id LaneId() {
+        if (lane_input_ == 0) {
+            lane_input_ = m.Global(t_uint_, spv::StorageClassInput);
+            m.Decorate(lane_input_, spv::DecorationBuiltIn, {spv::BuiltInLocalInvocationIndex});
+        }
+        return And(m.Load(t_uint_, lane_input_), Cu(63));
+    }
+
     bool EmitVop2(u32 op, u32 d, Id a, Id b, const Inst& in) {
         using namespace Vop2;
         switch (op) {
@@ -1330,9 +1340,27 @@ private:
         case kVAshrrevI32: SetV(d, Sar(b, And(a, Cu(31)))); return true;
         case kVLshlB32: SetV(d, Shl(a, And(b, Cu(31)))); return true;
         case kVLshlrevB32: SetV(d, Shl(b, And(a, Cu(31)))); return true;
-        // Adds the number of active lanes below this one: the one lane modelled has none below.
+        // Adds the number of lanes below this one that are set in the mask `a` (_lo: lanes 0..31,
+        // _hi: 32..63). A mask held in a register is a lane mask of the one lane modelled, which
+        // has none below it: append and consume count per thread. A constant mask (-1: every
+        // lane) asks for the lane's number, which compute programs use to give each lane its
+        // own place in the group's memory (six particle programs keep values there that do not
+        // fit in their registers): there the real lane is needed.
         case kVMbcntLoU32B32:
-        case kVMbcntHiU32B32: SetV(d, b); return true;
+        case kVMbcntHiU32B32: {
+            const u32 code = in.format == Format::Vop3 ? (in.w1 & 0x1FF) : (in.w0 & 0x1FF);
+            const bool constant = (code >= 128 && code <= 208) || (code >= 240 && code <= 247) || code == 255;
+            if (!constant || stage_ != Stage::Compute) {
+                SetV(d, b);
+                return true;
+            }
+            const Id lane = LaneId();
+            const Id low = Cmp(spv::OpULessThan, lane, Cu(32));
+            const Id under = Sub(Shl(Cu(1), And(lane, Cu(31))), Cu(1)); // the lanes below, in its half
+            const Id below = op == kVMbcntLoU32B32 ? Sel(low, under, Cu(0xFFFFFFFFu)) : Sel(low, Cu(0), under);
+            SetV(d, Add(m.Op(spv::OpBitCount, t_uint_, {And(a, below)}), b));
+            return true;
+        }
         case kVAndB32: SetV(d, And(a, b)); return true;
         case kVOrB32: SetV(d, Or(a, b)); return true;
         case kVXorB32: SetV(d, Xor(a, b)); return true;
@@ -3650,6 +3678,7 @@ private:
     Id also_needed_ = 0; // a second condition for the writes WhenActive guards (0 = none)
     bool reads_textures_ = false;
     bool stores_formatted_ = false;
+    Id lane_input_ = 0; // LocalInvocationIndex (LaneId)
     std::string error_;
     std::string flow_note_; // EmitStructured: why it could not lay the flow out (EmitDispatch then)
 };

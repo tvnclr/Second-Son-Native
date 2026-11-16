@@ -2211,10 +2211,10 @@ void DumpShader(const char* stage, u64 program, u64 variant, const std::vector<u
     }
 }
 
-// The machine code of a program the translator refused, kept for study: the code and its 28-byte
-// description, as tools/gcndis.py reads them. The second word of a program's code says how far
-// away the description is, in 8-byte steps.
-void DumpRefused(const char* stage, u64 program) {
+// The machine code of a program, kept for study (with shader_dump): the code and its 28-byte
+// description, as tools/gcndis.py reads them, in local/captures/<folder>. The second word of a
+// program's code says how far away the description is, in 8-byte steps.
+void DumpCode(const char* folder_name, const char* stage, u64 program, const char* suffix = "") {
     if (!Config::Get().shader_dump) {
         return;
     }
@@ -2232,11 +2232,13 @@ void DumpRefused(const char* stage, u64 program) {
         std::memcmp(reinterpret_cast<const void*>(description), "OrbShdr", 7) != 0) {
         return;
     }
-    const std::wstring folder = Config::Get().root_dir + L"\\local\\captures\\refused";
+    wchar_t sub[64];
+    std::swprintf(sub, std::size(sub), L"\\local\\captures\\%hs", folder_name);
+    const std::wstring folder = Config::Get().root_dir + sub;
     std::error_code ignored;
     std::filesystem::create_directories(folder, ignored);
     wchar_t name[96];
-    std::swprintf(name, std::size(name), L"\\%hs_%llx.bin", stage, program);
+    std::swprintf(name, std::size(name), L"\\%hs_%llx%hs.bin", stage, program, suffix);
     const HANDLE file = CreateFileW((folder + name).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                     FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file != INVALID_HANDLE_VALUE) {
@@ -2245,6 +2247,9 @@ void DumpRefused(const char* stage, u64 program) {
         CloseHandle(file);
     }
 }
+
+// A program the translator refused, or handles only in part.
+void DumpRefused(const char* stage, u64 program) { DumpCode("refused", stage, program); }
 
 struct DrawCall {
     u64 program;
@@ -4017,6 +4022,10 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
         } else {
             if (Config::Get().shader_dump) {
                 DumpShader("cs", address, key, translation.spirv);
+                char setup_text[48]; // the group's shape and its shared memory, for the census of programs
+                std::snprintf(setup_text, sizeof(setup_text), "_g%ux%ux%u_lds%u", setup.threads[0], setup.threads[1],
+                              setup.threads[2], setup.shared_words);
+                DumpCode("gcn", "cs", address, setup_text);
             }
             // Made here and now: the game waits for the driver once per program.
             const VkShaderModule module = CreateModule(s, translation.spirv);

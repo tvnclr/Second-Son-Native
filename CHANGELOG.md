@@ -4,6 +4,15 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Número da thread nos programas de computação (partículas da cidade)
+- Levantamento dos 763 programas de computação que o jogo usou nos saves 01, 01b, 03 e 05 a 10 (45 s cada). Com `--shader_dump=1`, o código de cada programa traduzido agora fica em `local\captures\gcn\`, com o tamanho do grupo e da memória do grupo no nome.
+- No PS4, 64 threads andam juntas, num passo só. Numa placa NVIDIA elas andam em dois grupos de 32. A preocupação era o jogo trocar dados entre threads contando com esse passo único (o pisca-pisca de partículas do shadPS4, PR #5310). O que os programas fazem de fato:
+  - os 625 `readlane` leem valores guardados antes com `writelane` numa vaga fixa, e o porte já acertava esse caso;
+  - dos 8 programas que usam a memória do grupo, 2 têm as barreiras do próprio jogo. Os outros 6 (partículas da cidade, ruído simplex) guardam ali valores que não cabem nos registradores, cada thread na sua vaga, escolhida pelo número da thread (`v_mbcnt` com máscara -1).
+- O porte respondia 0 como número de toda thread. As 64 threads de um grupo gravavam na mesma vaga e apagavam os valores umas das outras. Agora, quando a máscara é uma constante, o `v_mbcnt` dá o número real da thread (0 a 63, pela posição dela no grupo), como no PS4 e no shadPS4. Com a máscara de um registrador (o caso do contador de partículas, DS_APPEND), continua igual.
+- Esses programas aparecem nos saves 06 a 10 (cidade). Conferência no save 10: 608 programas de vértice batem com o interpretador, 1.286 módulos passam no `spirv-val`, zero mensagens da camada de validação.
+- Ainda não verificado: escritas em buffer que outra thread do mesmo grupo lê logo depois (o caso do PR #5310). Um filtro simples marca 137 programas, a maioria por engano (o mesmo registrador guarda descritores diferentes ao longo do programa). Fica para a comparação com o build antigo (passo 4), se aparecer partícula piscando.
+
 ### 16/11/2026 — Escritas pelo formato do buffer; programas recusados guardados
 - A lista de "programas sem tradução" da conferência de 16/11 estava velha. DS_APPEND, V_WRITELANE e a operação 374 já eram traduzidos desde 15/11 01:36. As instruções "estranhas" (0xff800000, 0xdc833c89 e outras) só apareceram nas rodadas com a memória corrompida, que já foi corrigida. Nos testes de agora sobrava uma só: `buffer_store_format_xyz` (0xe0182000).
 - Ela fica num programa de computação da enfermaria (o save manual de outubro): lê a cor de cada item de uma lista, multiplica pela cor de uma textura e grava de volta em três floats. Agora é traduzida.
