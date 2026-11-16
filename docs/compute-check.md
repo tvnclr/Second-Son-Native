@@ -365,6 +365,12 @@ Give it the same address as `DumpCode` (R:2863-2885) so `tools\gcndis.py` can di
 
 ## 14. Implementation plan for step 1 (each step testable on its own)
 
+**Status, 16/11/2026: all nine steps done** (commits 7a323da, 7762f05, 00e9f8b, bd1af2a, adf72e2, 5376dd9, b3e5bf5, 76c03ea, then the docs).
+- Save 06: the 7 candidates agree (about 200,000 words written by 24,704 threads, largest float difference 4.7e-07), the card read the same inputs, and nothing was lost in the copy back. The same with `--gpu_mirror=0`; zero validation-layer messages.
+- The dispatch sizes Study 2 could not verify: all 7 are direct, with groups of 64 threads; 4F62C46C, CFE61C5C and BDB8B51B run 1 group, D7FE6238 3, 046E8C53 14, 929B8015 and 2BCE4AEE 183. Every group fits under the thread cap, so all groups are compared.
+- The census puts v_readfirstlane_b32 (VOP1 2) first and buffer_atomic_add (MUBUF 50) a close second, not the other way round as Study 1 expected. It counts the first instruction each program lacks.
+- Changes to this plan on the way: rounding has three states instead of one bit (§4 item 6); a lane that is off reads nothing; a formatted load reads only its element's bytes; the mutation test swapped the words of buffer_store_dwordx3, since no candidate stores dwordx2 (caught in exactly the 4 programs that use it, at the right offsets).
+
 1. **Interpreter: one read path.** Add the `ReadData` refactor and `ReadElement(const u8*)`, with no behavior change and `memory == nullptr`. Test: `--gpu_view=1 --translator_check=1` gives the same "N programs ... agree" as the last run on the same save, with 0 differences.
 2. **Interpreter: compute entry.** Add `ComputeMemory` (shadow, overlay, bounds, page cap, cross-thread), `RunComputeThread` and the prologue, `s_endpgm` Ok, barrier/MIMG/EXP as unknown in compute mode, and the step-limit field. Test: a new `src\tests\gcn_interp_test.cpp`, built with `tools\check.ps1 -Exe`, with a stand-in `Kernel::Memory::Find` like the other tests. Hand-assembled words check the registers after the prologue (s0..s15, group ids with axes 0b101 at `first_system_register`, v0..v2, EXEC) and that s_endpgm returns Ok.
 3. **Interpreter: stores and the derived bit** (done: the bit became three rounding states, item 6 of §4). Add `RunBufferStore` (x1..x4) and the derived bit. Test with the same unit test:

@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Comparação dos programas de computação, passo 9: documentação
+- Último passo do plano de `docs/compute-check.md`.
+  - README: as opções `--compute_check`, `--compute_check_threads` e `--compute_check_program` na lista, a conferência no resumo do estado, e o "Próximo passo" com as instruções que mais faltam ao interpretador, pela ordem do censo.
+  - AGENTS: quem muda o tradutor agora roda também `--compute_check=1`, e quem muda o interpretador roda o teste de unidade.
+  - `docs/compute-check.md`: o estado do plano e o que mudou no caminho.
+- Conferência final com a rodada completa do AGENTS (`--translator_check=1 --compute_check=1 --shader_dump=1 --vk_validation=1`, save 06, 70 s): 714 programas de vértice e os 7 de computação batem com o interpretador, e a camada de validação não deu nenhuma mensagem.
+
 ### 16/11/2026 — Comparação dos programas de computação, passo 8: a comparação
 - Oitavo passo do plano de `docs/compute-check.md`. Depois do despacho, a placa copia o que gravou nas palavras que o interpretador gravou (o "depois"). Cada palavra é comparada pelas regras do desenho:
   - palavra exata tem que bater bit a bit;
