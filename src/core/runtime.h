@@ -38,6 +38,9 @@ struct Settings {
     bool gpu_save_all = false;   // with gpu_save: also save every picture that frame drew into
     u32 gpu_save_burst = 1;      // with gpu_save: save that many frames in a row from that one on
                                  // (flicker shows as a difference between neighbours)
+    u32 gpu_dump_textures = 0;   // read back that many new textures of three or more levels from the
+                                 // card: every level side by side as local/captures/tex-*.png, and
+                                 // how far each level is from the one before it made smaller
     u32 gpu_save_every = 0;      // save the GPU view's picture every that many seconds of the run,
                                  // named by the second (0 = off): runs are compared by time
     u32 gpu_frame_at = 0;        // gpu_save and gpu_trace look at the first whole frame after this
@@ -86,6 +89,8 @@ struct Settings {
     float mouse_sensitivity = 16.0f; // right-stick units per mouse count per controller read
     u32 pad_walk = 0;               // test runs: from this second on, the left stick is pushed forward
                                     // and the right one turns the camera slowly (0 = never)
+    u32 pad_turn = 0;               // test runs: at this second the right stick is pushed fully right
+    u32 pad_turn_ms = 1000;         // for this long, once: the camera turns and then stays still
     bool gpu_early_whole_look = true; // the look at all of the game's memory for the next frame is
                                       // taken at the frame's end, while the card finishes it
     bool gpu_deliver_late = true;  // the end of the game's call does not wait for the card: a helper

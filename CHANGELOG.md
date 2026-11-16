@@ -4,6 +4,20 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Imagem do cais comparada com o build antigo; ferramentas de diagnóstico
+- O dono relatou pisca-pisca de texturas e luz (uma caixa de papelão numa carroça no fundo do cais) e uma luz estranha em geral. Comparação feita com o build antigo, primeiro pelo código dele, depois por medida:
+  - Build antigo sem DLSS (rodado com o script de teste dele, que guarda e devolve os saves do dono; conferido arquivo por arquivo): continua mais suave e menos contrastado que o porte. Então o DLAA não explica tudo.
+  - Mas o build antigo desenha o jogo internamente em 1280×720 e amplia para 1080p, mesmo sem DLSS: a medição de luz do próprio jogo nele tem 10×10 blocos, e no porte 15×15, como no PS4 a 1080p. A referência dele é mais macia por natureza.
+  - Luz média da cena medida pelo jogo (a função de exposição `0x171610` soma a luminância de cada bloco; lida na memória dos dois programas enquanto rodam o save 03): 0,026 no build antigo e de 0,028 a 0,031 no porte. A cena chega com a mesma luz, e a exposição recebe o mesmo valor.
+  - Iguais ao build antigo, conferidos no código dele e no rastreio de um quadro do cais: os campos dos amostradores (filtros, níveis, viés, anisotropia), a conversão "forçar degama" (o porte já aplica), a polarização de profundidade, o valor de referência do estêncil (os 996 desenhos com estêncil do quadro usam o caso em que os dois fazem o mesmo), nenhuma imagem desenhada lida em outro formato (aviso novo no log, zero casos) e nenhuma imagem em sRGB.
+  - Os níveis menores das texturas chegam certos à placa: lidos de volta e comparados com o nível anterior reduzido (BC1, BC3, BC5 e BC6H; as distâncias altas eram de texturas com transparência, conferidas a olho).
+  - O pisca-pisca não apareceu em gravações de 12 a 30 quadros seguidos com a câmera parada, inclusive de frente para a carroça (a cor da caixa fica estável). Ainda falta vê-lo com a câmera em movimento.
+  - Vistos nas gravações e ainda sem causa: faixas semitransparentes e retângulos flutuando em algumas vistas, o Delsin meio transparente, e o céu em manchas.
+- Ferramentas novas:
+  - `--gpu_dump_textures=N`: lê de volta da placa as N primeiras texturas novas com três níveis ou mais; grava cada uma com todos os níveis lado a lado em `local\captures\textures\` e registra no log a distância de cada nível ao anterior reduzido.
+  - `--pad_turn=S --pad_turn_ms=M`: no segundo S, gira a câmera por M ms e para (para gravar uma vista fixa sem mãos).
+  - Aviso no log quando uma textura lê uma imagem desenhada num formato diferente do formato do desenho.
+
 ### 16/11/2026 — Barreiras em volta das cópias da memória do jogo para a placa
 - A placa desenha a partir de uma cópia da memória do jogo guardada nela. Antes de cada lote, o porte copia para lá as páginas que o jogo escreveu. Essa cópia não tinha barreira nenhuma: nem antes (um lote anterior ainda lendo ou gravando aquelas páginas, ou a cópia de um lote anterior ainda gravando), nem depois (os desenhos e programas do lote, os índices e os argumentos de desenhos indiretos). Pelas regras do Vulkan, a placa podia desenhar com bytes de outro momento, e uma cópia antiga podia cair por cima de uma nova e deixar dados velhos até o jogo reescrever a página. É o tipo de defeito que dá pisca-pisca de posição, luz ou textura. Agora há uma barreira antes e outra depois de cada cópia.
 - A conferência de sincronização da camada de validação (save 10, 90 s) ia de 20 avisos para 1, e depois da correção desse último, para zero (cais, 75 s). Esse último também era real: na partida, a imagem cinza-escura de espera era limpa e logo depois limpa de novo, para preto.

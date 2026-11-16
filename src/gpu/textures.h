@@ -140,6 +140,7 @@ private:
     void DropIdlePending();
     static constexpr u32 kSentHerePerFrame = 32; // new textures a frame sent by the caller (Slot)
     u32 new_this_frame_ = 0;
+    u32 dumped_ = 0; // gpu_dump_textures: textures read back so far
     bool Changed(Entry& entry);
     bool Submit();
 

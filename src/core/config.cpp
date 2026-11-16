@@ -268,6 +268,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_trace_pass_to) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_save_all") {
         return ParseBool(value, &s.gpu_save_all) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_dump_textures") {
+        return ParseU32(value, &s.gpu_dump_textures) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_save_burst") {
         return ParseU32(value, &s.gpu_save_burst) && s.gpu_save_burst != 0 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_probe_x") {
@@ -309,6 +311,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return SetResult::Ok;
     } else if (key == L"pad_walk") {
         return ParseU32(value, &s.pad_walk) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_turn") {
+        return ParseU32(value, &s.pad_turn) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_turn_ms") {
+        return ParseU32(value, &s.pad_turn_ms) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_piece_draws") {
         return ParseU32(value, &s.gpu_piece_draws) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_save_every") {

@@ -8,7 +8,11 @@
 #include <cstring>
 #include <memory>
 
+#include <filesystem>
+
 #include "base/log.h"
+#include "base/png.h"
+#include "core/runtime.h"
 #include "kernel/memory.h"
 
 // Facts this file rests on (the PS4's GPU; the address arithmetic is AMD's published scheme for
@@ -463,6 +467,9 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
     info.samples = VK_SAMPLE_COUNT_1_BIT;
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
     info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (Config::Get().gpu_dump_textures != 0) {
+        info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT; // read back (DumpLevels)
+    }
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     if (Vk::vkCreateImage(g.device, &info, nullptr, &image) != VK_SUCCESS) {
@@ -492,6 +499,192 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
     view_info.subresourceRange = VkImageSubresourceRange{
         VK_IMAGE_ASPECT_COLOR_BIT, first_level, info.mipLevels - first_level, first_layer, shown_layers};
     return Vk::vkCreateImageView(g.device, &view_info, nullptr, view) == VK_SUCCESS;
+}
+
+// gpu_dump_textures: a texture's levels (first layer) read back from the card, side by side in
+// one picture, local\captures\tex-<address>-....png; and, for each level, how far it is from the
+// level before it made half as big (the mean difference of the colour channels, 0..255). A level
+// made from the one before it is close to it; one whose bytes came from the wrong place is not.
+// Waits for the card: a tool for test runs.
+void DumpLevels(const Host::Presenter::Graphics& g, VkCommandBuffer commands, VkFence fence, VkImage image,
+                VkFormat format, u32 width, u32 height, u32 levels, const Description& d) {
+    VkFormatProperties properties{};
+    Vk::vkGetPhysicalDeviceFormatProperties(g.physical, format, &properties);
+    if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) == 0) {
+        LOG_INFO(kLog, "texture dump: %#llx (format %u/%u): the card cannot copy out of this format", d.address,
+                 d.data_format, d.number_format);
+        return;
+    }
+    std::vector<u32> x_of(levels), w_of(levels), h_of(levels);
+    u32 strip_width = 0;
+    for (u32 n = 0; n < levels; ++n) {
+        w_of[n] = std::max(1u, width >> n);
+        h_of[n] = std::max(1u, height >> n);
+        x_of[n] = strip_width;
+        strip_width += w_of[n] + 2;
+    }
+    const u32 strip_height = height;
+    VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    info.imageType = VK_IMAGE_TYPE_2D;
+    info.format = VK_FORMAT_R8G8B8A8_UNORM;
+    info.extent = VkExtent3D{strip_width, strip_height, 1};
+    info.mipLevels = 1;
+    info.arrayLayers = 1;
+    info.samples = VK_SAMPLE_COUNT_1_BIT;
+    info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    VkImage strip = VK_NULL_HANDLE;
+    VkDeviceMemory strip_memory = VK_NULL_HANDLE, host_memory = VK_NULL_HANDLE;
+    VkBuffer host = VK_NULL_HANDLE;
+    void* mapped = nullptr;
+    const u64 bytes = 4ull * strip_width * strip_height;
+    VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    buffer.size = bytes;
+    buffer.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkMemoryRequirements needs{};
+    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    bool ready = Vk::vkCreateImage(g.device, &info, nullptr, &strip) == VK_SUCCESS;
+    if (ready) {
+        Vk::vkGetImageMemoryRequirements(g.device, strip, &needs);
+        allocate.allocationSize = needs.size;
+        allocate.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        ready = Vk::vkAllocateMemory(g.device, &allocate, nullptr, &strip_memory) == VK_SUCCESS &&
+                Vk::vkBindImageMemory(g.device, strip, strip_memory, 0) == VK_SUCCESS &&
+                Vk::vkCreateBuffer(g.device, &buffer, nullptr, &host) == VK_SUCCESS;
+    }
+    if (ready) {
+        Vk::vkGetBufferMemoryRequirements(g.device, host, &needs);
+        allocate.allocationSize = needs.size;
+        allocate.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits,
+                                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        ready = allocate.memoryTypeIndex != ~0u &&
+                Vk::vkAllocateMemory(g.device, &allocate, nullptr, &host_memory) == VK_SUCCESS &&
+                Vk::vkBindBufferMemory(g.device, host, host_memory, 0) == VK_SUCCESS &&
+                Vk::vkMapMemory(g.device, host_memory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS;
+    }
+    if (ready) {
+        const auto image_barrier = [&](VkImage which, VkImageLayout from, VkImageLayout to, VkAccessFlags written,
+                                       VkAccessFlags used, VkPipelineStageFlags after, VkPipelineStageFlags before) {
+            VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            barrier.srcAccessMask = written;
+            barrier.dstAccessMask = used;
+            barrier.oldLayout = from;
+            barrier.newLayout = to;
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = which;
+            barrier.subresourceRange = VkImageSubresourceRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0,
+                                                               VK_REMAINING_ARRAY_LAYERS};
+            Vk::vkCmdPipelineBarrier(commands, after, before, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+        };
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        Vk::vkResetCommandBuffer(commands, 0);
+        Vk::vkBeginCommandBuffer(commands, &begin);
+        image_barrier(image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT);
+        image_barrier(strip, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                      VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        const VkClearColorValue magenta{{1.0f, 0.0f, 1.0f, 1.0f}};
+        const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        Vk::vkCmdClearColorImage(commands, strip, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &magenta, 1, &whole);
+        image_barrier(strip, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                      VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT);
+        for (u32 n = 0; n < levels; ++n) {
+            VkImageBlit blit{};
+            blit.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, n, 0, 1};
+            blit.srcOffsets[1] = VkOffset3D{static_cast<s32>(w_of[n]), static_cast<s32>(h_of[n]), 1};
+            blit.dstSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            blit.dstOffsets[0] = VkOffset3D{static_cast<s32>(x_of[n]), 0, 0};
+            blit.dstOffsets[1] = VkOffset3D{static_cast<s32>(x_of[n] + w_of[n]), static_cast<s32>(h_of[n]), 1};
+            Vk::vkCmdBlitImage(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, strip,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+        }
+        image_barrier(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0,
+                      VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+        image_barrier(strip, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = VkExtent3D{strip_width, strip_height, 1};
+        Vk::vkCmdCopyImageToBuffer(commands, strip, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, host, 1, &copy);
+        VkMemoryBarrier to_host{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        to_host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        to_host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        Vk::vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &to_host, 0,
+                                 nullptr, 0, nullptr);
+        Vk::vkEndCommandBuffer(commands);
+        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &commands;
+        Vk::vkResetFences(g.device, 1, &fence);
+        ready = Vk::vkQueueSubmit(g.queue, 1, &submit, fence) == VK_SUCCESS &&
+                Vk::vkWaitForFences(g.device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
+    }
+    if (ready) {
+        const u8* px = static_cast<const u8*>(mapped);
+        const auto at = [&](u32 x, u32 y, u32 c) { return static_cast<int>(px[4ull * (static_cast<u64>(y) * strip_width + x) + c]); };
+        std::string distances;
+        for (u32 n = 1; n < levels; ++n) {
+            double sum = 0;
+            u64 count = 0;
+            for (u32 y = 0; y < h_of[n]; ++y) {
+                for (u32 x = 0; x < w_of[n]; ++x) {
+                    for (u32 c = 0; c < 3; ++c) {
+                        int parent = 0, parts = 0;
+                        for (u32 dy = 0; dy < 2; ++dy) {
+                            for (u32 dx = 0; dx < 2; ++dx) {
+                                const u32 px_ = 2 * x + dx, py_ = 2 * y + dy;
+                                if (px_ < w_of[n - 1] && py_ < h_of[n - 1]) {
+                                    parent += at(x_of[n - 1] + px_, py_, c);
+                                    ++parts;
+                                }
+                            }
+                        }
+                        sum += std::abs(at(x_of[n] + x, y, c) - static_cast<double>(parent) / (parts != 0 ? parts : 1));
+                        ++count;
+                    }
+                }
+            }
+            char part[24];
+            std::snprintf(part, sizeof(part), "%s%.1f", n == 1 ? "" : " ", count != 0 ? sum / count : 0.0);
+            distances += part;
+        }
+        std::vector<u32> argb(static_cast<size_t>(strip_width) * strip_height);
+        for (size_t i = 0; i < argb.size(); ++i) {
+            argb[i] = 0xFF000000u | (static_cast<u32>(px[4 * i]) << 16) | (static_cast<u32>(px[4 * i + 1]) << 8) |
+                      px[4 * i + 2];
+        }
+        const std::wstring folder = Config::Get().root_dir + L"\\local\\captures\\textures";
+        std::error_code ignored;
+        std::filesystem::create_directories(folder, ignored);
+        wchar_t name[96];
+        std::swprintf(name, std::size(name), L"\\tex-%llx-%ux%u-f%u-%u-a%u.png", d.address, width, height,
+                      d.data_format, d.number_format, d.arrangement);
+        const bool saved = Png::Write(folder + name, argb.data(), strip_width, strip_height);
+        LOG_INFO(kLog, "texture dump: %#llx, %ux%u, format %u/%u, arrangement %u, %u level(s) from %u, row %u, padded "
+                       "%u: level distances from the one before made smaller: %s%s",
+                 d.address, width, height, d.data_format, d.number_format, d.arrangement, levels, d.first_level,
+                 d.row_length, d.padded ? 1 : 0, distances.c_str(), saved ? "" : " (picture not saved)");
+    } else {
+        LOG_WARN(kLog, "texture dump: %#llx could not be read back", d.address);
+    }
+    if (host != VK_NULL_HANDLE) {
+        Vk::vkDestroyBuffer(g.device, host, nullptr);
+    }
+    if (host_memory != VK_NULL_HANDLE) {
+        Vk::vkFreeMemory(g.device, host_memory, nullptr);
+    }
+    if (strip != VK_NULL_HANDLE) {
+        Vk::vkDestroyImage(g.device, strip, nullptr);
+    }
+    if (strip_memory != VK_NULL_HANDLE) {
+        Vk::vkFreeMemory(g.device, strip_memory, nullptr);
+    }
 }
 
 } // namespace
@@ -1225,6 +1418,12 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     write.pImageInfo = &image;
     Vk::vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
+    if (dumped_ < Config::Get().gpu_dump_textures && d.type == kTypeTwoDimensional && pixels.size() >= 3 &&
+        pixels[0].width >= 64 && pixels[0].height >= 64) {
+        ++dumped_;
+        DumpLevels(g, commands_, fence_, entry->image, layout.format, pixels[0].width, pixels[0].height,
+                   static_cast<u32>(pixels.size()), d);
+    }
     LOG_DEBUG(kLog, "texture %u: %#llx, %ux%u, format %u/%u, arrangement %u, %u level(s), %llu bytes",
               slot, d.address, d.width, d.height, d.data_format, d.number_format, d.arrangement,
               d.levels, total);

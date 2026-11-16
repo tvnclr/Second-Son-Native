@@ -3528,6 +3528,15 @@ u32 TargetSlot(State& s, Target& target, const Textures::Shape& shape, u32 aspec
     if (found != target.texture_views.end()) {
         return found->second.slot;
     }
+    if (aspect == kAspectColour && shape.format != VK_FORMAT_UNDEFINED && shape.format != target.format) {
+        // On the PS4 the texture's own format decides how the bytes are read; here the view has
+        // the picture's format. Logged once per view, to find where the game reads a picture as
+        // something else than it drew it as.
+        LOG_WARN(kLog, "a texture reads the picture at %#llx (%ux%u, drawn as Vulkan format %d) as Vulkan format "
+                       "%d (data format %u, number format %u): it is read as drawn",
+                 target.address, target.width, target.height, static_cast<int>(target.format),
+                 static_cast<int>(shape.format), shape.data_format, shape.number_format);
+    }
     Flush(s, 3); // the descriptor set changes: nothing recorded with it may be waiting
     TextureView view;
     view.view = MakeTextureView(s, target, key & ~(1ull << 63));
