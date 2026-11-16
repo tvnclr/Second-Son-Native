@@ -10,6 +10,11 @@ Um passo por entrada, com data.
   - Gravação com formato num lugar dado pela ordem das threads: a palavra inteira guarda o arredondamento do próprio valor e entra na comparação como conjunto (antes ficava de fora). As partes de palavra continuam de fora, porque o par de metades depende da ordem.
   - Um desvio por EXEC (`s_cbranch_execz`) não marca mais o resto da thread como "depende de arredondamento". Antes, um erro exato de tradução depois de um `if` sobre float passaria como arredondamento.
 - Save 06: 163 programas comparados, 134 batem, os 29 que diferem só em valores que dependem de arredondamento; os 688 de vértice batem. Teste de unidade: 62 de 62.
+- Corrigidos nas texturas pendentes:
+  - uma textura enviada depois de esperar muito podia ser despejada logo em seguida, com um desenho já gravado ainda usando a vaga dela; agora ela fica marcada como usada no quadro do envio;
+  - uma textura pendente que nunca mais é pedida ficava com a vaga e a cópia dos pixels para sempre; agora as duas são liberadas depois de 300 quadros;
+  - as primeiras 32 texturas novas de cada quadro voltam a ser enviadas na hora, e só o pico de uma carga de cena vai para as auxiliares. Uma textura com descritor novo a cada uso (gravada de novo a cada quadro) não seria desenhada nunca.
+  - Cais: a carga continua em dois quadros, de 143 e 131 ms, e depois dela nenhum desenho fica de fora.
 
 ### 16/11/2026 — Carga de cena: texturas novas desembaralhadas pelas threads auxiliares
 - O envio de uma textura nova tinha duas partes na thread do jogo: pôr os pixels em ordem de linhas (desembaralhar o arranjo em blocos do PS4) e entregar à placa. Agora a primeira parte vai para as threads auxiliares. O desenho que usa a textura espera, como espera um pipeline, e a entrega à placa acontece quando os pixels ficam prontos.

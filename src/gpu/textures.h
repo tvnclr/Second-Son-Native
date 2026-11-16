@@ -137,6 +137,9 @@ private:
     // A pending texture's pixels are ready (or, `finish`, made ready here): sent, and the entry
     // finished. Its slot, or kWaiting.
     u32 Finish(Entry& entry, bool finish);
+    void DropIdlePending();
+    static constexpr u32 kSentHerePerFrame = 32; // new textures a frame sent by the caller (Slot)
+    u32 new_this_frame_ = 0;
     bool Changed(Entry& entry);
     bool Submit();
 

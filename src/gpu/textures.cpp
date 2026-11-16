@@ -597,8 +597,12 @@ u64 Cache::Reserve(u64 bytes) {
 
 void Cache::NewFrame() {
     ++frame_;
+    new_this_frame_ = 0;
     for (Flight& flight : flights_) {
         Land(flight, false);
+    }
+    if (frame_ % 64 == 0) {
+        DropIdlePending();
     }
 }
 
@@ -815,6 +819,26 @@ constexpr u64 kIdleFrames = 300;
 // The pixels kept on the card: past this, the textures not asked for lately are let go first.
 constexpr u64 kTextureBudget = 2048ull << 20;
 
+// A texture asked for once and never again keeps its slot and its pixels in row order while it
+// waits (Finish): after kIdleFrames, both are let go. Its slot still shows what it showed before
+// (the stand-in): nothing was sent to it.
+void Cache::DropIdlePending() {
+    bool dropped = false;
+    for (auto it = slots_.begin(); it != slots_.end();) {
+        const Entry& entry = it->second;
+        if (entry.pending != nullptr && entry.checked + kIdleFrames < frame_) {
+            (entry.volume ? free_volume_slots_ : free_slots_).push_back(entry.slot);
+            it = slots_.erase(it);
+            dropped = true;
+        } else {
+            ++it;
+        }
+    }
+    if (dropped) {
+        remembered_.fill({}); // it points into entries that may be gone
+    }
+}
+
 bool Cache::Known(const Gcn::TextureWords& texture) {
     Entry* entry = Find(KeyOf(texture));
     // A pending one still has to be sent: that uses the queue and the descriptor set.
@@ -936,7 +960,10 @@ u32 Cache::Slot(const Gcn::TextureWords& texture, bool may_wait) {
     }
     if (Kind(texture) != Gcn::kTextureNone && (next < limit || !free.empty())) {
         const u32 slot = free.empty() ? next : free.back();
-        if (may_wait && setup_.later) {
+        // The first new textures of a frame are sent here, as before: a texture whose descriptor
+        // is new at every use (one written anew each frame) is then drawn every frame. Past
+        // them (a scene's load) the rest goes to the helpers.
+        if (may_wait && setup_.later && new_this_frame_++ >= kSentHerePerFrame) {
             // Another thread puts its pixels in order; the slot is its own from now on (Finish).
             if (free.empty()) {
                 ++next;
@@ -1022,6 +1049,7 @@ u32 Cache::Finish(Entry& entry, bool finish) {
     QueryPerformanceFrequency(&frequency);
     QueryPerformanceCounter(&start);
     const std::shared_ptr<Straightened> done = std::move(entry.pending);
+    entry.checked = frame_; // asked for now: Evict must not take it from the draw that asked
     if (Send(*done, entry.slot, &entry)) {
         resident_bytes_ += entry.bytes;
         ++uploaded_;
