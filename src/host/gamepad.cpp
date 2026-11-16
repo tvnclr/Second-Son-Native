@@ -184,6 +184,11 @@ void Read(State* out) {
     }
     ReadKeyboard(out);
     ReadMouse(out);
+    const u32 walk = Config::Get().pad_walk; // test runs without hands: walk and look around
+    if (walk != 0 && Log::Milliseconds() >= 1000ull * walk) {
+        out->left_y = 0x00;
+        out->right_x = 0xB0;
+    }
     const u32 every = Config::Get().pad_cross_every; // test runs without hands
     if (every != 0) {
         const u64 ms = Log::Milliseconds();

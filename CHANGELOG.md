@@ -4,6 +4,10 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Conferência andando pelo cais
+- Nova opção de teste `--pad_walk=N`: a partir do segundo N o porte empurra o analógico esquerdo pra frente e gira a câmera devagar, pra ver o mundo de vários ângulos sem mãos.
+- Andando 100 s pelo cais (save 03): galpões, redes, barris, o guindaste, a água com os postes e o farol aparecem sem defeito óbvio, com "Press ✗ to jump" e "GO TO LONGHOUSE" na tela. Faltam fotos de referência desses ângulos pra uma comparação ponto a ponto.
+
 ### 15/11/2026 — Conferência: a cena de introdução em vídeo toca inteira
 - Jogo novo sem save, apertando X sozinho a cada 10 s (`--pad_cross_every=10`): a introdução em vídeo (1920x1080) toca do começo ao fim, com 1.690 imagens decodificadas e nenhuma preta: floresta, "A Sucker Punch Production", paisagens, o caminhão do exército. Depois o jogo começa no cartaz com o Delsin.
 - **Achado:** logo em seguida o jogo pede "Hold Wireless Controller Sideways", o tutorial do grafite, que usa o sensor de movimento do controle. O porte manda o controle sempre parado, então um jogo novo para ali. Fica anotado com o controle (parado por enquanto).

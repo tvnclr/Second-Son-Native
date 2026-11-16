@@ -72,6 +72,8 @@ struct Settings {
                                     // second every that many seconds (0 = never)
     bool sound = true;              // the game's sound goes to the PC's speakers (0: silent test runs)
     float mouse_sensitivity = 16.0f; // right-stick units per mouse count per controller read
+    u32 pad_walk = 0;               // test runs: from this second on, the left stick is pushed forward
+                                    // and the right one turns the camera slowly (0 = never)
     bool gpu_flush_submits = false; // send the recorded commands to the card at the end of every
                                     // submission of the game, not only where the game can see it
     bool gpu_times = false;      // measure the card's time per pass and log the costliest ones
