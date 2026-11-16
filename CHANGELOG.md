@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Comparação dos programas de computação, passo 2: o interpretador roda uma thread de computação
+- Segundo passo do plano de `docs/compute-check.md` (seção 14). O interpretador ganhou `RunComputeThread`: roda uma thread de um programa de computação com os registros que a placa entrega (os dados do usuário, o número do grupo nos eixos pedidos, o lugar da thread no grupo).
+- A rodada lê de uma cópia própria da memória do jogo, feita página por página (4 KiB) na primeira leitura, e marca cada palavra lida e a thread que a leu primeiro. Nada do que ela faz chega ao jogo. Ler fora da faixa que a placa enxerga falha; passar de 16 MiB de páginas também (programa grande demais para conferir).
+- Uma thread sozinha não sabe esperar as outras (barreira), ler textura nem exportar: nesses casos a rodada para e diz que a instrução não está coberta.
+- Primeiro teste de unidade do interpretador, `src/tests/gcn_interp_test.cpp`, com programas montados à mão: 8 de 8 certos.
+- Nada muda para os programas de vértice: no save 06, 720 comparados com o interpretador, todos iguais.
+
 ### 16/11/2026 — Comparação dos programas de computação, passo 1: um caminho só de leitura
 - Primeiro passo do plano de `docs/compute-check.md` (seção 14). Toda leitura de memória do interpretador (cargas escalares, leituras de palavras, de bytes e de elementos com formato) passa agora por uma função só, `ReadData`. É o ponto onde, no passo 2, uma rodada de computação vai ganhar uma memória própria, sem tocar na do jogo. A leitura de elementos com formato recebe os bytes já lidos, não mais um endereço.
 - Nenhuma mudança de comportamento: no save 06, 718 programas de vértice comparados com o interpretador, todos iguais.

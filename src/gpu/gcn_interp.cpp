@@ -195,6 +195,11 @@ struct Machine {
     float parameters[32][4] = {};
     u32 parameter_mask = 0; // bit n: parameter n was exported
     RunStatus fault = RunStatus::Ok;
+    // A compute run (RunComputeThread): its memory, and which thread it is.
+    ComputeMemory* memory = nullptr;
+    bool compute = false;
+    u32 writer = 0;
+    u32 step_limit = kStepLimit;
 
     // The constant that follows the instruction, fetched once however many operands name it.
     bool literal_read = false;
@@ -280,15 +285,71 @@ struct Machine {
     bool Mask(u32 reg) const { return (s[reg & 127] & 1) != 0; }
 };
 
-// Every read of the game's memory a program makes (scalar loads, buffer loads) goes through here:
-// the one place a compute run will be given memory of its own (docs/compute-check.md). False
-// when the bytes are not all readable.
-bool ReadData(Machine& m, u64 address, void* out, u32 bytes) {
-    (void)m;
-    if (!Readable(address, bytes)) {
+// One word of a compute run's memory (ComputeMemory): the run's own write when there is one,
+// else the private copy of the game's page, made on the first read of that page.
+bool ComputeWord(Machine& m, u64 address, u32* value) {
+    ComputeMemory& memory = *m.memory;
+    if (address < memory.low || address + 4 > memory.high) {
+        m.fault = RunStatus::BadMemory; // the card would read its last word: not followed here
         return false;
     }
-    std::memcpy(out, reinterpret_cast<const void*>(address), bytes);
+    if (const auto written = memory.written.find(address); written != memory.written.end()) {
+        if (written->second.writer != m.writer) {
+            ++memory.cross_thread;
+            memory.cross_address = address;
+        }
+        *value = written->second.value;
+        return true;
+    }
+    const u64 page_address = address & ~0xFFFull;
+    auto found = memory.pages.find(page_address);
+    if (found == memory.pages.end()) {
+        if (memory.pages.size() >= memory.most_pages) {
+            m.fault = RunStatus::TooLarge;
+            return false;
+        }
+        if (!Readable(page_address, 4096)) {
+            m.fault = RunStatus::BadMemory;
+            return false;
+        }
+        auto page = std::make_unique<ComputeMemory::Page>();
+        std::memcpy(page->words, reinterpret_cast<const void*>(page_address), sizeof(page->words));
+        found = memory.pages.emplace(page_address, std::move(page)).first;
+    }
+    ComputeMemory::Page& page = *found->second;
+    const u32 index = static_cast<u32>(address - page_address) / 4;
+    page.read[index / 64] |= 1ull << (index % 64);
+    if (page.first_reader[index] == 0) {
+        page.first_reader[index] = m.writer + 1;
+    }
+    *value = page.words[index];
+    return true;
+}
+
+// Every read of the game's memory a program makes (scalar loads, buffer loads) goes through here:
+// a compute run reads its own memory (ComputeWord). False, with the fault set, when the bytes are
+// not all readable.
+bool ReadData(Machine& m, u64 address, void* out, u32 bytes) {
+    if (m.memory == nullptr) {
+        if (!Readable(address, bytes)) {
+            m.fault = RunStatus::BadMemory;
+            return false;
+        }
+        std::memcpy(out, reinterpret_cast<const void*>(address), bytes);
+        return true;
+    }
+    u8* to = static_cast<u8*>(out);
+    for (u32 i = 0; i < bytes;) {
+        const u64 at = address + i;
+        const u32 shift = static_cast<u32>(at & 3);
+        const u32 take = 4 - shift < bytes - i ? 4 - shift : bytes - i;
+        u32 word = 0;
+        if (!ComputeWord(m, at & ~3ull, &word)) {
+            return false;
+        }
+        std::memcpy(to + i, reinterpret_cast<const u8*>(&word) + shift, take);
+        i += take;
+    }
     return true;
 }
 
@@ -794,7 +855,6 @@ bool RunSmrd(Machine& m, u32 w) {
     address += immediate ? 4ull * offset : (m.s[offset & 127] & ~3u);
     u32 values[16];
     if (!ReadData(m, address, values, 4 * count)) {
-        m.fault = RunStatus::BadMemory;
         return true;
     }
     for (u32 i = 0; i < count; ++i) {
@@ -845,7 +905,6 @@ bool RunBufferLoad(Machine& m, u32 w0, u32 w1, bool typed) {
         }
         u32 value = 0;
         if (!ReadData(m, address, &value, bytes)) {
-            m.fault = RunStatus::BadMemory;
             return true;
         }
         if (op == Mubuf::kBufferLoadSbyte) {
@@ -870,7 +929,6 @@ bool RunBufferLoad(Machine& m, u32 w0, u32 w1, bool typed) {
         const u64 aligned = address & ~3ull;
         u32 values[4];
         if (!ReadData(m, aligned, values, 4 * raw_words)) {
-            m.fault = RunStatus::BadMemory;
             return true;
         }
         for (u32 i = 0; i < raw_words; ++i) {
@@ -880,7 +938,6 @@ bool RunBufferLoad(Machine& m, u32 w0, u32 w1, bool typed) {
     }
     u8 bytes[16];
     if (!ReadData(m, address, bytes, sizeof(bytes))) {
-        m.fault = RunStatus::BadMemory;
         return true;
     }
     const u32 data_format = typed ? (w0 >> 19) & 0xF : desc.data_format;
@@ -902,7 +959,7 @@ bool RunBufferLoad(Machine& m, u32 w0, u32 w1, bool typed) {
 
 RunReport Run(Machine& m) {
     RunReport report;
-    while (report.steps < kStepLimit) {
+    while (report.steps < m.step_limit) {
         ++report.steps;
         const u32* at = m.pc;
         const u32 w = *m.pc++;
@@ -916,12 +973,14 @@ RunReport Run(Machine& m) {
             bool taken = false;
             switch (op) {
             case Sopp::kSNop:
-            case Sopp::kSWaitcnt:
-            case Sopp::kSBarrier: break;
+            case Sopp::kSWaitcnt: break;
+            case Sopp::kSBarrier:
+                known = !m.compute; // threads run one after another: a barrier cannot be kept
+                break;
             case 13: case 14: case 15: case 16: case 17: case 19: case 20: case 21: case 22:
                 break; // talk to the GPU's scheduler and debugger only (see gcn_spirv.cpp)
             case Sopp::kSEndpgm:
-                report.status = m.have_position ? RunStatus::Ok : RunStatus::NoPosition;
+                report.status = m.compute || m.have_position ? RunStatus::Ok : RunStatus::NoPosition;
                 return report;
             case Sopp::kSBranch: taken = true; break;
             case Sopp::kSCbranchScc0: taken = !m.scc; break;
@@ -951,6 +1010,8 @@ RunReport Run(Machine& m) {
         } else if (top6 == 0b111000 || top6 == 0b111010) {
             const u32 w1 = *m.pc++;
             known = RunBufferLoad(m, w, w1, top6 == 0b111010);
+        } else if (m.compute && (top6 == 0b111110 || top6 == 0b111100)) {
+            known = false; // exports and textures: not in what a compute check covers yet
         } else if (top6 == 0b111110) { // EXP
             const u32 w1 = *m.pc++;
             const u32 target = (w >> 4) & 0x3F;
@@ -1027,6 +1088,36 @@ RunReport RunVertexProgram(u64 program, const u32 user_data[16], u32 vertex_id, 
     return report;
 }
 
+RunReport RunComputeThread(const ComputeRun& run, const u32 group[3], const u32 thread[3], u32 writer,
+                           ComputeMemory& memory) {
+    RunReport report;
+    if (!Readable(run.program, 8)) {
+        report.status = RunStatus::BadMemory;
+        return report;
+    }
+    Machine m;
+    m.memory = &memory;
+    m.compute = true;
+    m.writer = writer;
+    m.step_limit = run.step_limit;
+    // What the GPU hands a compute thread: the user data in s0..s15, then the group's number
+    // along each axis asked for (x, y, z, only those asked for, one after the other) from the
+    // first system register on; the thread's place in v0..v2.
+    std::memcpy(m.s, run.user_data, 16 * sizeof(u32));
+    u32 next = run.first_system_register;
+    for (u32 k = 0; k < 3; ++k) {
+        if (((run.group_number_axes >> k) & 1) != 0) {
+            m.s[next++ & 127] = group[k];
+        }
+    }
+    m.s[kExec] = 1;
+    m.v[0] = thread[0];
+    m.v[1] = thread[1];
+    m.v[2] = thread[2];
+    m.pc = m.start = reinterpret_cast<const u32*>(run.program);
+    return Run(m);
+}
+
 const char* StatusName(RunStatus status) {
     switch (status) {
     case RunStatus::Ok: return "ok";
@@ -1034,6 +1125,7 @@ const char* StatusName(RunStatus status) {
     case RunStatus::BadMemory: return "read of unmapped memory";
     case RunStatus::StepLimit: return "step limit";
     case RunStatus::NoPosition: return "no position exported";
+    case RunStatus::TooLarge: return "read more memory than a compute check holds";
     }
     return "?";
 }
