@@ -21,6 +21,7 @@ Um passo por entrada, com data.
   - um conjunto que mistura floats e inteiros é ordenado e comparado pelos bits, dos dois lados;
   - `compute_check_program` lê o número como o log imprime (hexadecimal, com ou sem `0x`); o exemplo do README era recusado.
   - Save 06: 162 comparados, 129 batem, os 33 que diferem só em valores que dependem de arredondamento, 1 inconclusivo (antes contado como "bate").
+- Corrigido no tradutor: toda multiplicação de float agora é proibida de se fundir com uma soma. No PS4, um `v_mul` seguido de um `v_add` arredonda duas vezes; o driver da NVIDIA fundia os dois numa conta só (antes só a multiplicação-e-soma de uma instrução estava protegida). Save 06: 132 batem (eram 129), os 28 que diferem só em arredondamento. Conferência do tradutor: 495 de vértice batem, `spirv-val` sem falha em 1.116 módulos, zero mensagens de validação. Tempo de quadro na cidade, alternando rodadas com e sem a mudança: 19,68 e 19,59 ms sem, 19,58 e 19,95 ms com, dentro do ruído.
 
 ### 16/11/2026 — Carga de cena: texturas novas desembaralhadas pelas threads auxiliares
 - O envio de uma textura nova tinha duas partes na thread do jogo: pôr os pixels em ordem de linhas (desembaralhar o arranjo em blocos do PS4) e entregar à placa. Agora a primeira parte vai para as threads auxiliares. O desenho que usa a textura espera, como espera um pipeline, e a entrega à placa acontece quando os pixels ficam prontos.

@@ -1052,7 +1052,17 @@ private:
     Id AsU(Id value) { return m.Op(spv::OpBitcast, t_uint_, {value}); }
     Id AsI(Id value) { return m.Op(spv::OpBitcast, t_int_, {value}); }
     Id Bin(spv::Op op, Id a, Id b) { return m.Op(op, t_uint_, {a, b}); }
-    Id FBin(spv::Op op, Id a, Id b) { return m.Op(op, t_float_, {a, b}); }
+    // Every float multiply is decorated NoContraction: the PS4 never fuses a multiply with an add
+    // that follows it (only v_fma_f32 is fused, as GLSL.std.450 Fma), while the driver would, and
+    // the last bit it changes grows in chaotic float math (the particles' random numbers; the
+    // compute check, docs/compute-check.md, found it).
+    Id FBin(spv::Op op, Id a, Id b) {
+        const Id result = m.Op(op, t_float_, {a, b});
+        if (op == spv::OpFMul) {
+            m.Decorate(result, spv::DecorationNoContraction);
+        }
+        return result;
+    }
     Id Cmp(spv::Op op, Id a, Id b) { return m.Op(op, t_bool_, {a, b}); }
     Id Sel(Id condition, Id a, Id b) { return m.Op(spv::OpSelect, t_uint_, {condition, a, b}); }
     Id And(Id a, Id b) { return Bin(spv::OpBitwiseAnd, a, b); }
@@ -1078,8 +1088,7 @@ private:
     // math that magnifies them (the particles' random numbers) then drifts apart from the PS4's.
     // The compute check found it (docs/compute-check.md).
     Id MulAdd(Id a, Id b, Id c) {
-        const Id product = FBin(spv::OpFMul, a, b);
-        m.Decorate(product, spv::DecorationNoContraction);
+        const Id product = FBin(spv::OpFMul, a, b); // NoContraction, as every multiply (FBin)
         const Id sum = FBin(spv::OpFAdd, product, c);
         m.Decorate(sum, spv::DecorationNoContraction);
         return sum;
