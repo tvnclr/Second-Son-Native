@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Rodada longa na cidade; fotos de teste sem travar o jogo
+- Rodada de 10 minutos no save 10 (cidade, andando sozinho) com todas as mudanças do dia: memória de vídeo com pico de 6,08 GB e estável até o fim (igual à de antes), quadros quase sempre entre 16,7 e 18 ms.
+- As travadas reais foram a carga inicial (764 ms) e três de 120 a 190 ms perto dos 100 s, de programas de computação que nunca tinham aparecido (na próxima vez já vêm do cache).
+- A rodada mostrou uma travada de ~615 ms a cada 60 s. Era a própria ferramenta de teste: a foto de cada minuto (`--gpu_save_every`) era lida de uma memória sem cache do processador, pixel por pixel, o que leva meio segundo para uma imagem cheia.
+  - Agora os buffers que o processador lê de volta (fotos, sondas, cópia de profundidade, checagem do tradutor, marcas de escrita) pedem memória com cache.
+  - O PNG é gravado numa thread à parte.
+  - As fotos não travam mais nenhum quadro. Zero mensagens da camada de validação.
+
 ### 16/11/2026 — Um buffer temporário só para as texturas
 - Medindo as partes do envio de texturas no túnel (60 s): de 1.518 ms, 478 iam só em criar o buffer temporário de cada textura (pedir memória ao sistema e mapeá-la), mais que desembaralhar (312 ms) e copiar os pixels (87 ms).
 - Agora há um buffer temporário único de 256 MB, mapeado uma vez, usado em anel: cada cópia pega o próximo pedaço, e só espera se o anel der a volta num pedaço que a placa ainda está lendo. Texturas acima de 64 MB (nenhuma até agora) ainda criam o seu.

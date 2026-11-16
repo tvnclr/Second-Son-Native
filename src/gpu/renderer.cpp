@@ -15,6 +15,7 @@
 #include <set>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <intrin.h>
@@ -655,7 +656,10 @@ bool CreateTargetImage(State& s, Target* target) {
 }
 
 // A buffer the CPU can read, kept mapped.
-bool CreateHostBuffer(State& s, u64 size, VkBufferUsageFlags usage, VkBuffer* buffer, void** data) {
+// A buffer the processor sees. `cpu_reads`: the processor reads what the card puts there, so its
+// memory should be cached: reading the plain kind takes about a second for a full picture.
+bool CreateHostBuffer(State& s, u64 size, VkBufferUsageFlags usage, VkBuffer* buffer, void** data,
+                      bool cpu_reads = false) {
     const Graphics& g = *s.g;
     VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     info.size = size;
@@ -668,9 +672,12 @@ bool CreateHostBuffer(State& s, u64 size, VkBufferUsageFlags usage, VkBuffer* bu
     Vk::vkGetBufferMemoryRequirements(g.device, *buffer, &needs);
     VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     allocate.allocationSize = needs.size;
+    constexpr VkMemoryPropertyFlags kSeen = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     allocate.memoryTypeIndex =
-        MemoryType(g, needs.memoryTypeBits,
-                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        cpu_reads ? MemoryType(g, needs.memoryTypeBits, kSeen | VK_MEMORY_PROPERTY_HOST_CACHED_BIT) : ~0u;
+    if (allocate.memoryTypeIndex == ~0u) {
+        allocate.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits, kSeen);
+    }
     VkDeviceMemory block = VK_NULL_HANDLE;
     return Check(s, Vk::vkAllocateMemory(g.device, &allocate, nullptr, &block), "buffer memory") &&
            Check(s, Vk::vkBindBufferMemory(g.device, *buffer, block, 0), "vkBindBufferMemory") &&
@@ -1258,7 +1265,7 @@ bool Init(State& s) {
         } else {
             void* data = nullptr;
             if (!CreateHostBuffer(s, 16ull * kCheckVertices,
-                                  VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT, &s.capture, &data)) {
+                                  VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT, &s.capture, &data, true)) {
                 return false;
             }
             s.capture_data = static_cast<const float*>(data);
@@ -1421,7 +1428,7 @@ bool EnsureMemory(State& s) {
                      Vk::vkAllocateMemory(g.device, &flags_memory, nullptr, &flags_block) == VK_SUCCESS &&
                      Vk::vkBindBufferMemory(g.device, s.written_flags, flags_block, 0) == VK_SUCCESS &&
                      CreateHostBuffer(s, flags_info.size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.written_flags_read,
-                                      &flags_data);
+                                      &flags_data, true);
     }
     if (flags_made) { // the line bytes, one per 64 bytes of the memory
         VkBufferCreateInfo lines_info = flags_info;
@@ -3711,7 +3718,7 @@ void ProbePass(State& s, u32 draw) {
     }
     if (s.probe_buffer == VK_NULL_HANDLE) {
         void* data = nullptr;
-        if (CreateHostBuffer(s, 16 * kMostProbes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.probe_buffer, &data)) {
+        if (CreateHostBuffer(s, 16 * kMostProbes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.probe_buffer, &data, true)) {
             s.probe_data = static_cast<const u8*>(data);
         }
     }
@@ -3776,7 +3783,7 @@ void EndPass(State& s) {
         const u64 size = 4ull * depth.width * depth.height;
         if (s.depth_copy == VK_NULL_HANDLE || s.depth_copy_size < size) {
             void* data = nullptr;
-            if (CreateHostBuffer(s, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.depth_copy, &data)) {
+            if (CreateHostBuffer(s, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.depth_copy, &data, true)) {
                 s.depth_copy_data = static_cast<const float*>(data);
                 s.depth_copy_size = size;
             }
@@ -5135,11 +5142,15 @@ void SavePicture(State& s, const std::wstring& name) {
     const std::wstring folder = Config::Get().root_dir + L"\\local\\captures";
     std::error_code ignored;
     std::filesystem::create_directories(folder, ignored);
-    if (Png::Write(folder + L"\\gpu-" + name + L".png", pixels.data(), kWidth, kHeight)) {
-        LOG_INFO(kLog, "frame %llu saved as local\\captures\\gpu-%ls.png", s.frame, name.c_str());
-    } else {
-        LOG_WARN(kLog, "the picture could not be saved");
-    }
+    // Encoding and writing take about 0.6 s: on a thread of their own, so that test runs that
+    // save pictures (gpu_save_every) do not show it as a hitch of the game.
+    std::thread([pixels = std::move(pixels), path = folder + L"\\gpu-" + name + L".png", frame = s.frame, name] {
+        if (Png::Write(path, pixels.data(), kWidth, kHeight)) {
+            LOG_INFO(kLog, "frame %llu saved as local\\captures\\gpu-%ls.png", frame, name.c_str());
+        } else {
+            LOG_WARN(kLog, "the picture could not be saved");
+        }
+    }).detach();
 }
 
 void Blit(VkCommandBuffer commands, VkImage from, VkExtent2D from_size, VkImage to, VkExtent2D to_size) {
@@ -5289,7 +5300,7 @@ void Present(State& s) {
     if (save && s.readback == VK_NULL_HANDLE) {
         void* data = nullptr;
         if (CreateHostBuffer(s, 4ull * kWidth * kHeight, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.readback,
-                             &data)) {
+                             &data, true)) {
             s.readback_data = static_cast<const u8*>(data);
         }
     }
@@ -5380,7 +5391,7 @@ void Present(State& s) {
             if (raw && s.raw_readback == VK_NULL_HANDLE) {
                 void* data = nullptr;
                 if (CreateHostBuffer(s, 8ull * kWidth * kHeight, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.raw_readback,
-                                     &data)) {
+                                     &data, true)) {
                     s.raw_readback_data = static_cast<const u8*>(data);
                 }
             }
