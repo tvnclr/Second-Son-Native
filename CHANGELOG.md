@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Interpretador: a memória do grupo; nenhum programa de computação fica de fora no save 06
+- O interpretador agora lê e grava na memória do grupo (`ds_write_b32`/`b64`, `ds_write2_b32`, `ds_read_b32`/`b64`, `ds_read2_b32`), como o tradutor. As threads de um grupo rodam uma depois da outra sobre a mesma memória, que começa de novo a cada grupo. Uma thread que lê ou sobrescreve o que outra gravou ali conta como conflito, porque as barreiras ainda não são seguidas.
+- Os 5 programas que faltavam usam essa memória sem barreira: cada pista guarda ali valores que não cabem nos registradores, no seu próprio lugar.
+- Save 06, 70 s: **nenhum programa que passa pelo filtro fica de fora por instrução que falta**. 161 programas comparados, 127 batem, os 34 que diferem só em valores que dependem de arredondamento, nenhum inconclusivo. Dois dos programas novos gravam 850 mil palavras cada e batem. Os 687 programas de vértice batem, e a validação não deu nenhuma mensagem. Teste de unidade: 60 de 60.
+- Ainda fora da comparação: os 7 programas que leem texturas, o de passo travado (A16FA93A), e, em outras cenas, os que usam barreiras e os atômicos da memória do grupo.
+
 ### 16/11/2026 — Interpretador: gravação pelo formato do buffer
 - O interpretador agora roda `buffer_store_format_x` a `_xyzw` como o tradutor: cada componente é convertido pelo formato do buffer (inteiro normalizado, com sinal, escalado, float de 16 bits) e as partes de 8 e 16 bits são mescladas na palavra, mantendo os outros bytes.
 - Duas threads gravando partes diferentes da mesma palavra (elementos de 16 bits lado a lado) não contam mais como conflito: o resultado não depende da ordem.

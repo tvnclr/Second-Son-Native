@@ -4876,6 +4876,7 @@ bool ProbeCompute(State& s, u64 address, const ComputeProgram& program, const Gc
     run.group_number_axes = setup.group_number_axes;
     run.first_system_register = setup.first_system_register;
     run.step_limit = kProbeSteps;
+    run.shared_words = setup.shared_words;
     Gcn::ComputeMemory memory;
     memory.low = s.memory_base;
     memory.high = s.memory_base + s.memory_size;
@@ -5042,6 +5043,7 @@ bool PrepareComputeCheck(State& s, u64 address, const ComputeProgram& program, c
     run.group_number_axes = setup.group_number_axes;
     run.first_system_register = setup.first_system_register;
     run.step_limit = kCheckSteps;
+    run.shared_words = setup.shared_words;
     check->wave_votes = setup.wave_votes;
     check->written_buffers = written_buffers;
     for (size_t i = 0; i < order.size() && check->steps < kCheckBudget; ++i) {

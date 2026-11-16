@@ -709,6 +709,33 @@ int main() {
                    WordIs(memory, data + 16, 0x00080007u, Rounding::Exact),
                "two threads writing the two halves of a word are no conflict");
     }
+    // ---- Growth: the group's shared memory ----
+    const auto ds = [](u32 op, u32 offset, u32 addr, u32 data0, u32 dst) {
+        return Code{(0b110110u << 26) | (op << 18) | (offset & 0xFFFF), addr | (data0 << 8) | (dst << 24)};
+    };
+    { // Each thread keeps a value in its own place of the shared memory and reads it back.
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024);
+        const Code code = Join({{Vop2(Gcn::Vop2::kVLshlrevB32, 2, Int(2), 0), // v2 = thread * 4
+                                 Vop2(Gcn::Vop2::kVAddI32, 1, Int(50), 0)},   // v1 = thread + 50
+                                ds(Gcn::Ds::kDsWriteB32, 0, 2, 1, 0), ds(Gcn::Ds::kDsReadB32, 0, 2, 0, 3),
+                                Mubuf(Mubufs::kBufferStoreDword, 3, 0, 2, false, true), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 2) == RunStatus::Ok && memory.cross_thread == 0 &&
+                   WordIs(memory, data, 50, Rounding::Exact) && WordIs(memory, data + 4, 51, Rounding::Exact),
+               "each thread reads back its own place of the shared memory");
+    }
+    { // Thread 1 reads the word thread 0 wrote: threads talking through the shared memory.
+        Gcn::ComputeRun run;
+        const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 2, Int(0)), Vopc(kCmpxEqU32, kZero, 0)},
+                                ds(Gcn::Ds::kDsWriteB32, 0, 2, 0, 0), {kAllOn}, ds(Gcn::Ds::kDsReadB32, 0, 2, 0, 3),
+                                {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 2) == RunStatus::Ok && memory.cross_thread == 1,
+               "a thread reading another's word of the shared memory is counted");
+    }
     std::printf("%d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

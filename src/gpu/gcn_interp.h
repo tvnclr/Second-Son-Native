@@ -101,6 +101,14 @@ struct ComputeMemory {
     std::vector<u32> global_store;
     std::set<u32> global_used;
     std::set<u32> global_by_rounding; // counted under a lane mask or branch that is not exact
+    // The group's shared memory (LDS), for the threads of one group, run one after another; set
+    // anew (zeros) when a thread of another group starts. Per word: its rounding, and the thread
+    // that last wrote it and that read it (writer number + 1; kManyReaders), to see threads that
+    // talk through it (barriers are not followed yet).
+    std::vector<u32> lds, lds_writer, lds_reader;
+    std::vector<Rounding> lds_rounding;
+    u32 lds_group[3] = {};
+    bool lds_set = false;
 };
 
 // One compute program and the registers its threads start from.
@@ -111,6 +119,7 @@ struct ComputeRun {
     u32 group_number_axes = 0;     // bit n: the group's number along axis n is handed over
     u32 first_system_register = 0; // where those numbers start: after the user-data registers
     u32 step_limit = 200000;
+    u32 shared_words = 0;          // the group's shared memory, in words (0: 8192, as the translator)
 };
 
 // Runs one thread of a compute program over `memory`: `group` is its group's number and `thread`

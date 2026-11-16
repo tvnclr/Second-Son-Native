@@ -1605,6 +1605,91 @@ bool RunBufferAtomic(Machine& m, u32 w0, u32 w1, u32 offset) {
     return true;
 }
 
+// The group's shared memory (LDS) in a compute run, as the translator does (gcn_spirv.cpp,
+// EmitShared): words addressed by byte offsets (the two-place forms count their offsets in words),
+// clamped to the last word. Reads and writes only; a write by a lane that is off does nothing.
+// A thread reading what another wrote, or writing what another read or wrote, is a conflict: no
+// barrier is followed yet, so the order would not be the card's.
+bool RunShared(Machine& m, u32 w0, u32 w1) {
+    using namespace Ds;
+    ComputeMemory* memory = m.memory;
+    if (memory == nullptr || memory->lds.empty()) {
+        return false;
+    }
+    const u32 op = (w0 >> 18) & 0xFF, offset0 = w0 & 0xFF, offset1 = (w0 >> 8) & 0xFF;
+    const u32 addr = w1 & 0xFF, data0 = (w1 >> 8) & 0xFF, data1 = (w1 >> 16) & 0xFF, dst = w1 >> 24;
+    const u32 words = static_cast<u32>(memory->lds.size());
+    const u32 base = m.v[addr], at = base + (w0 & 0xFFFF);
+    const auto index = [&](u32 byte_offset, u32 extra) { return std::min((byte_offset >> 2) + extra, words - 1); };
+    // Where it reads or writes, and whether the lane is on: an integer use of their values.
+    const auto taint = [](Rounding r) {
+        return r == Rounding::Ordered ? Rounding::Ordered : r == Rounding::Exact ? Rounding::Exact : Rounding::Rounded;
+    };
+    const Rounding place = std::max({m.result, taint(m.v_rounding[addr]), taint(m.s_rounding[kExec])});
+    const u32 me = m.writer + 1;
+    const auto conflict = [&] {
+        ++memory->cross_thread;
+        memory->cross_address = 0; // not an address of the game's memory
+    };
+    const auto write = [&](u32 i, u32 data) {
+        const u32 value = m.v[data & 255];
+        if ((memory->lds_reader[i] != 0 && memory->lds_reader[i] != me) ||
+            (memory->lds_writer[i] != 0 && memory->lds_writer[i] != me && memory->lds[i] != value)) {
+            conflict();
+        }
+        memory->lds[i] = value;
+        memory->lds_rounding[i] = std::max(m.v_rounding[data & 255], place);
+        memory->lds_writer[i] = me;
+    };
+    const auto read = [&](u32 i) {
+        if (m.Active()) {
+            if (memory->lds_writer[i] != 0 && memory->lds_writer[i] != me) {
+                conflict();
+            }
+            u32& reader = memory->lds_reader[i];
+            reader = reader == 0 || reader == me ? me : ComputeMemory::kManyReaders;
+        }
+        m.result = std::max(memory->lds_rounding[i], place);
+        return memory->lds[i];
+    };
+    switch (op) {
+    case kDsWriteB32:
+    case kDsWriteB64:
+        if (m.Active()) {
+            write(index(at, 0), data0);
+            if (op == kDsWriteB64) {
+                write(index(at, 1), data0 + 1);
+            }
+        }
+        return true;
+    case kDsWrite2B32:
+        if (m.Active()) {
+            write(index(base, offset0), data0);
+            write(index(base, offset1), data1);
+        }
+        return true;
+    case kDsReadB32: {
+        const u32 value = read(index(at, 0));
+        m.SetV(dst, value);
+        return true;
+    }
+    case kDsReadB64:
+    case kDsRead2B32: {
+        const bool two_places = op == kDsRead2B32;
+        const u32 first = read(two_places ? index(base, offset0) : index(at, 0));
+        const Rounding first_rounding = m.result;
+        const u32 second = read(two_places ? index(base, offset1) : index(at, 1));
+        const Rounding second_rounding = m.result;
+        m.result = first_rounding;
+        m.SetV(dst, first);
+        m.result = second_rounding;
+        m.SetV(dst + 1, second);
+        return true;
+    }
+    default: return false; // the shared memory's atomics: not yet
+    }
+}
+
 // The global store's append and consume (ds_append, ds_consume with the gds bit), as the
 // translator does (gcn_spirv.cpp, EmitShared): the counter at byte (M0 >> 16) + offset counts the
 // active lanes (one) in or out, and the lane gets back what it held before: a place handed out by
@@ -1755,9 +1840,9 @@ RunReport Run(Machine& m) {
                     m.SetV(vdata + n++, 0);
                 }
             }
-        } else if (m.compute && top6 == 0b110110 && ((w >> 17) & 1) != 0) { // the global store
+        } else if (m.compute && top6 == 0b110110) { // the global store, or the group's shared memory
             const u32 w1 = *m.pc++;
-            known = RunGlobalCounter(m, w, w1);
+            known = ((w >> 17) & 1) != 0 ? RunGlobalCounter(m, w, w1) : RunShared(m, w, w1);
         } else if (top6 == 0b110010 || top6 == 0b110110) {
             known = false; // interpolation and local data share: not in vertex programs
         } else if ((w >> 25) == 0b0111111) {
@@ -1835,6 +1920,17 @@ RunReport RunComputeThread(const ComputeRun& run, const u32 group[3], const u32 
     if (!Readable(run.program, 8)) {
         report.status = RunStatus::BadMemory;
         return report;
+    }
+    // The group's shared memory: set anew when a thread of another group starts.
+    if (!memory.lds_set || memory.lds_group[0] != group[0] || memory.lds_group[1] != group[1] ||
+        memory.lds_group[2] != group[2]) {
+        const u32 words = run.shared_words != 0 ? run.shared_words : 8192;
+        memory.lds.assign(words, 0);
+        memory.lds_writer.assign(words, 0);
+        memory.lds_reader.assign(words, 0);
+        memory.lds_rounding.assign(words, Rounding::Exact);
+        std::memcpy(memory.lds_group, group, sizeof(memory.lds_group));
+        memory.lds_set = true;
     }
     Machine m;
     m.memory = &memory;
