@@ -288,6 +288,11 @@ bool CreateDevice(Context& c, std::string* error) {
     // The game's occlusion counters (Renderer::OcclusionDump) count samples, not only "any".
     g.occlusion_precise = offered.features.occlusionQueryPrecise == VK_TRUE;
     features.features.occlusionQueryPrecise = offered.features.occlusionQueryPrecise;
+    // Indirect draws (the counts in the game's memory): several in one call, and a first
+    // instance other than 0.
+    g.multi_draw_indirect = offered.features.multiDrawIndirect == VK_TRUE;
+    features.features.multiDrawIndirect = offered.features.multiDrawIndirect;
+    features.features.drawIndirectFirstInstance = offered.features.drawIndirectFirstInstance;
     if (g.slot_arrays) {
         features12.descriptorIndexing = VK_TRUE;
         features12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;

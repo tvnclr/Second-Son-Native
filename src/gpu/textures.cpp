@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gpu/textures.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
 
@@ -353,7 +354,8 @@ bool SendPixels(const Host::Presenter::Graphics& g, VkCommandBuffer commands, Vk
 bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, VkFormat format,
                  const std::vector<LevelPixels>& levels, u32 layers, u32 first_level, u32 first_layer,
                  u32 shown_layers, VkComponentMapping mapping, VkImageView* view, VkBuffer* staging,
-                 VkDeviceMemory* staging_memory, u32 depth = 0, VkImage* made = nullptr) {
+                 VkDeviceMemory* staging_memory, u32 depth = 0, VkImage* made = nullptr,
+                 VkDeviceMemory* made_memory = nullptr) {
     VkMemoryRequirements needs{};
     VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -379,6 +381,9 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
     }
     if (made != nullptr) {
         *made = image;
+    }
+    if (made_memory != nullptr) {
+        *made_memory = memory;
     }
     if (!SendPixels(g, commands, image, levels, layers, depth, false, staging, staging_memory)) {
         return false;
@@ -490,6 +495,8 @@ bool Cache::Start(const Setup& setup) {
         LOG_ERROR(kLog, "the stand-in textures could not be made");
         return false;
     }
+    stand_in_view_ = view;
+    stand_in_volume_view_ = volume_view;
     Vk::vkDestroyBuffer(g.device, staging, nullptr);
     Vk::vkFreeMemory(g.device, staging_memory, nullptr);
     Vk::vkDestroyBuffer(g.device, integer_staging, nullptr);
@@ -609,15 +616,97 @@ Cache::Entry* Cache::Find(const Key& key) {
     return &found->second;
 }
 
+// A texture that found no slot is asked about again this many frames later (Evict may have
+// given slots back meanwhile). Asking again makes the renderer send what it recorded first, so
+// not often.
+constexpr u64 kRetryFrames = 300;
+// A texture no draw asked for in this many frames (about five seconds) may lose its slot.
+constexpr u64 kIdleFrames = 300;
+// The pixels kept on the card: past this, the textures not asked for lately are let go first.
+constexpr u64 kTextureBudget = 2048ull << 20;
+
 bool Cache::Known(const Gcn::TextureWords& texture) {
     Entry* entry = Find(KeyOf(texture));
-    return entry != nullptr && !Changed(*entry);
+    return entry != nullptr && !Changed(*entry) && !(entry->no_room && frame_ >= entry->checked + kRetryFrames);
+}
+
+void Cache::Evict(bool volume) {
+    const Host::Presenter::Graphics& g = *setup_.graphics;
+    std::vector<std::pair<u64, Key>> idle;
+    for (const auto& [key, entry] : slots_) {
+        if (entry.image != VK_NULL_HANDLE && entry.slot != 0 && entry.volume == volume &&
+            entry.checked + kIdleFrames < frame_) {
+            idle.emplace_back(entry.checked, key);
+        }
+    }
+    if (idle.empty()) {
+        return;
+    }
+    std::sort(idle.begin(), idle.end());
+    // An eighth of the slots when they ran out; and, past the budget, as many as bring the
+    // pixels kept an eighth under it (so that this does not come back with every new texture).
+    const u32 limit = volume ? Gcn::kVolumeTextureSlots : Gcn::kTextureSlots;
+    const bool slots_out = (volume ? next_volume_slot_ : next_slot_) >= limit &&
+                           (volume ? free_volume_slots_ : free_slots_).empty();
+    size_t count = slots_out ? limit / 8 : 0;
+    const u64 target = kTextureBudget - kTextureBudget / 8;
+    u64 over = resident_bytes_ > kTextureBudget ? resident_bytes_ - target : 0;
+    for (size_t i = 0; i < idle.size() && over != 0; ++i) {
+        const u64 bytes = slots_.find(idle[i].second)->second.bytes;
+        over = over > bytes ? over - bytes : 0;
+        count = std::max(count, i + 1);
+    }
+    count = std::min(count, idle.size());
+    if (count == 0) {
+        return;
+    }
+    // Nothing on the card may still read them. The renderer sends and waits for everything it
+    // recorded before a texture is sent (Known), and none of these was used for a while; the
+    // queue is waited for all the same.
+    Vk::vkQueueWaitIdle(g.queue);
+    std::vector<u32>& free = volume ? free_volume_slots_ : free_slots_;
+    for (size_t i = 0; i < count; ++i) {
+        const auto found = slots_.find(idle[i].second);
+        Entry& entry = found->second;
+        // The slot shows the stand-in until a new texture takes it.
+        VkDescriptorImageInfo image{};
+        image.imageView = volume ? stand_in_volume_view_ : stand_in_view_;
+        image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = setup_.descriptor_set;
+        write.dstBinding = volume ? 3 : 0;
+        write.dstArrayElement = entry.slot;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        write.pImageInfo = &image;
+        Vk::vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
+        Vk::vkDestroyImageView(g.device, entry.view, nullptr);
+        Vk::vkDestroyImage(g.device, entry.image, nullptr);
+        Vk::vkFreeMemory(g.device, entry.memory, nullptr);
+        resident_bytes_ -= std::min(resident_bytes_, entry.bytes);
+        free.push_back(entry.slot);
+        slots_.erase(found);
+    }
+    // The textures that found no slot of this kind are tried again the next time a draw asks.
+    for (auto it = slots_.begin(); it != slots_.end();) {
+        it = it->second.no_room && it->second.volume == volume ? slots_.erase(it) : std::next(it);
+    }
+    remembered_.fill({}); // it points into entries that may be gone
+    given_back_ += static_cast<u32>(count);
+    LOG_INFO(kLog, "%zu %s texture slots given back: no draw asked for their textures in the last %llu frames",
+             count, volume ? "three-dimensional" : "flat", kIdleFrames);
 }
 
 u32 Cache::Slot(const Gcn::TextureWords& texture) {
     const Key key = KeyOf(texture);
     Entry* known = Find(key);
     LARGE_INTEGER frequency, start, end;
+    const bool retry = known != nullptr && known->no_room && frame_ >= known->checked + kRetryFrames;
+    if (retry) {
+        slots_.erase(key); // asked again: a slot may have been given back since
+        remembered_.fill({});
+        known = nullptr;
+    }
     if (known != nullptr) {
         Entry& entry = *known;
         if (Changed(entry)) {
@@ -640,11 +729,24 @@ u32 Cache::Slot(const Gcn::TextureWords& texture) {
     Entry entry;
     const bool volume = Kind(texture) == Gcn::kTexture3D;
     u32& next = volume ? next_volume_slot_ : next_slot_;
-    if (Kind(texture) != Gcn::kTextureNone && next < (volume ? Gcn::kVolumeTextureSlots : Gcn::kTextureSlots)) {
+    std::vector<u32>& free = volume ? free_volume_slots_ : free_slots_;
+    const u32 limit = volume ? Gcn::kVolumeTextureSlots : Gcn::kTextureSlots;
+    if (Kind(texture) != Gcn::kTextureNone && ((next >= limit && free.empty()) || resident_bytes_ > kTextureBudget)) {
+        Evict(volume);
+    }
+    if (Kind(texture) != Gcn::kTextureNone && (next < limit || !free.empty())) {
+        const u32 slot = free.empty() ? next : free.back();
         QueryPerformanceCounter(&start);
-        if (Upload(texture, next, &entry)) {
-            entry.slot = next++;
+        if (Upload(texture, slot, &entry)) {
+            if (free.empty()) {
+                ++next;
+            } else {
+                free.pop_back();
+            }
+            entry.slot = slot;
+            entry.volume = volume;
             entry.checked = frame_;
+            resident_bytes_ += entry.bytes;
             ++uploaded_;
         } else {
             entry = Entry{};
@@ -654,7 +756,12 @@ u32 Cache::Slot(const Gcn::TextureWords& texture) {
         milliseconds_ += static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
                          static_cast<double>(frequency.QuadPart);
     } else {
-        ++refused_;
+        refused_ += retry ? 0 : 1; // counted once per texture, not once per try
+        if (Kind(texture) != Gcn::kTextureNone) {
+            entry.no_room = true; // asked about again later (kRetryFrames)
+            entry.volume = volume;
+            entry.checked = frame_;
+        }
         static bool warned = false; // the slots of that kind are all taken: the stand-in (white) is read
         if (!warned && Kind(texture) != Gcn::kTextureNone) {
             warned = true;
@@ -712,7 +819,7 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
                            volume ? d.depth : 0, true, &staging, &staging_memory)
               : CreateImage(g, commands_, layout.format, pixels, volume ? 1 : d.stored_layers, d.first_level,
                             volume ? 0 : d.first_layer, volume ? 1 : d.layers, mapping, &view, &staging,
-                            &staging_memory, volume ? d.depth : 0, &entry->image);
+                            &staging_memory, volume ? d.depth : 0, &entry->image, &entry->memory);
     const bool sent = Submit() && created;
     if (staging != VK_NULL_HANDLE) {
         Vk::vkDestroyBuffer(g.device, staging, nullptr);
@@ -735,6 +842,7 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
                   d.height);
         return true;
     }
+    entry->view = view;
     VkDescriptorImageInfo image{};
     image.imageView = view;
     image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;

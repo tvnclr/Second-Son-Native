@@ -208,6 +208,15 @@ struct State {
     std::map<u32, std::unique_ptr<u32[]>> queue_sh; // the shader registers of each compute queue
     u32 index_type = 0;
     u32 instances = 1;
+    // Indirect draws and dispatches: the base of their arguments (SET_BASE); the index buffer of
+    // the draws that do not name one (INDEX_BASE, INDEX_BUFFER_SIZE, or the last DRAW_INDEX_2);
+    // and, while DrawIndirect records one, where its arguments are, how many and how far apart.
+    u64 indirect_base = 0, index_base = 0;
+    u32 index_max = 0;
+    u64 indirect_args = 0; // 0: the counts are in the packet
+    u32 indirect_count = 1, indirect_stride = 0;
+    bool indirect_indexed = false;
+    u32 frame_indirect = 0, frame_indirect_left = 0; // for the log
     VkBuffer quad_indices = VK_NULL_HANDLE; // quad lists as triangle lists: indices made per draw
     u32* quad_index_data = nullptr;
     u32 quad_index_used = 0;
@@ -402,7 +411,7 @@ struct State {
     std::map<u64, OcclusionRun> occlusion_runs; // by run number
     u64 occlusion_run = 0;                      // the open run (0: none open)
     u64 occlusion_block = 0;                    // its block
-    std::map<u64, u64> occlusion_count;         // the last count of each query
+    std::map<u64, std::pair<u64, u64>> occlusion_count; // per query: the run that gave its last count, the count
     u64 occlusion_queries = 0, occlusion_draws = 0, occlusion_visible = 0, occlusion_lost = 0; // for the log
     std::vector<u32> flying;
     bool batch_must_finish = false; // the batch being recorded leaves something to read: wait for it
@@ -1135,7 +1144,7 @@ bool EnsureMemory(State& s) {
     VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     info.pNext = &external;
     info.size = size;
-    info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+    info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                  VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     VkBuffer buffer = VK_NULL_HANDLE;
@@ -1186,7 +1195,7 @@ bool EnsureMemory(State& s) {
         const ULONGLONG copy_start = GetTickCount64();
         VkBufferCreateInfo copy_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         copy_info.size = size;
-        copy_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+        copy_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                           VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         copy_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         VkBuffer copy = VK_NULL_HANDLE;
@@ -1727,6 +1736,8 @@ void CopyBack(State& s) {
     ranges.clear();
 }
 
+void ReadOcclusion(State& s, u32 batch_index);
+
 // Waits for the batches that were sent ahead without waiting, if there are any, and brings what
 // they wrote back to the game's pages. After it the staging buffer is free again.
 void FinishAll(State& s) {
@@ -1738,16 +1749,17 @@ void FinishAll(State& s) {
         QueryPerformanceCounter(&end);
         QueryPerformanceFrequency(&frequency);
         AddWait(s, static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart));
-        for (u32 n : s.flying) {
+        for (u32 n : s.flying) { // in the order they were sent
             TakeTimes(s, s.batches[n].time_pool, s.batches[n].marks);
             s.batches[n].marks.clear();
+            ReadOcclusion(s, n);
         }
         s.flying.clear();
     }
     s.stage_used = 0;
-    if (!s.recording) {
-        s.quad_index_used = 0;
-    }
+    // The quad indices are not given back here: a Flush may be between ending its batch and
+    // sending it, and that batch still reads them. BeginRecording starts them again once nothing
+    // sent is on its way.
     CopyBack(s);
 }
 
@@ -1898,6 +1910,7 @@ void Flush(State& s, u32 reason = 0) {
     }
     s.time_marks.clear();
     FinishAll(s); // the ones sent ahead ran before this one; what all of them wrote goes back
+    ReadOcclusion(s, s.batch); // after theirs: counts go to the game in the order they were made
     if (!sent) {
         LOG_ERROR(kLog, "the card gave up on %zu draws of frame %llu; their programs:", s.recorded.size(),
                   s.frame);
@@ -1912,20 +1925,24 @@ void Flush(State& s, u32 reason = 0) {
     }
 }
 
-// The batch about to be recorded and its occlusion slots (OcclusionDump): what they counted the
-// last time it ran goes to their queries (a batch is recorded again only once its last run is
-// over), and they are reset for this recording. The pool is made with the first batch.
-void StartOcclusion(State& s) {
-    if (s.occlusion_pool == VK_NULL_HANDLE) {
-        VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-        info.queryType = VK_QUERY_TYPE_OCCLUSION;
-        info.queryCount = kBatches * kOcclusionSlots;
-        if (Vk::vkCreateQueryPool(s.g->device, &info, nullptr, &s.occlusion_pool) != VK_SUCCESS) {
-            s.occlusion_pool = VK_NULL_HANDLE;
-            return;
-        }
+// A run of an occlusion query whose slots are all read: its sum becomes the query's count, unless
+// a later run of the same query already gave one (counts only move forward).
+void PublishOcclusion(State& s, u64 number, const State::OcclusionRun& run) {
+    if (run.query == 0) {
+        return; // no draw was counted: nothing to give
     }
-    State::Batch& batch = s.batches[s.batch];
+    auto& [newest, count] = s.occlusion_count[run.query];
+    if (number > newest) {
+        newest = number;
+        count = run.sum;
+        s.occlusion_visible += run.sum != 0 ? 1 : 0;
+    }
+}
+
+// What the occlusion slots of a batch counted, once the batch has run (or will never run: then
+// its counts are lost), goes to their query runs.
+void ReadOcclusion(State& s, u32 batch_index) {
+    State::Batch& batch = s.batches[batch_index];
     for (const auto& [slot, number] : batch.occlusion) {
         u64 result[2] = {}; // the count, then whether it is there
         Vk::vkGetQueryPoolResults(s.g->device, s.occlusion_pool, slot, 1, sizeof(result), result, sizeof(result),
@@ -1941,12 +1958,28 @@ void StartOcclusion(State& s) {
             ++s.occlusion_lost; // the batch never ran
         }
         if (--run.waiting == 0 && run.closed) {
-            s.occlusion_count[run.query] = run.sum;
-            s.occlusion_visible += run.sum != 0 ? 1 : 0;
+            PublishOcclusion(s, number, run);
             s.occlusion_runs.erase(found);
         }
     }
     batch.occlusion.clear();
+}
+
+// The batch about to be recorded and its occlusion slots (OcclusionDump): what they counted the
+// last time it ran is read if it was not yet (FinishAll reads the batches it waited for, in the
+// order they were sent), and they are reset for this recording. The pool is made with the first
+// batch.
+void StartOcclusion(State& s) {
+    if (s.occlusion_pool == VK_NULL_HANDLE) {
+        VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        info.queryType = VK_QUERY_TYPE_OCCLUSION;
+        info.queryCount = kBatches * kOcclusionSlots;
+        if (Vk::vkCreateQueryPool(s.g->device, &info, nullptr, &s.occlusion_pool) != VK_SUCCESS) {
+            s.occlusion_pool = VK_NULL_HANDLE;
+            return;
+        }
+    }
+    ReadOcclusion(s, s.batch);
     s.occlusion_next = 0;
     Vk::vkCmdResetQueryPool(s.commands, s.occlusion_pool, s.batch * kOcclusionSlots, kOcclusionSlots);
 }
@@ -3539,6 +3572,25 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     s.trace_vertex = (static_cast<u64>(s.sh[0x048]) << 8) | (static_cast<u64>(s.sh[0x049] & 0xFF) << 40);
 }
 
+// DRAW_INDIRECT and DRAW_INDEX_INDIRECT, and their multi forms: the card reads the counts from the
+// game's memory at `args`, in its copy, so whatever a compute program wrote there just before is
+// used (VkDrawIndirectCommand and VkDrawIndexedIndirectCommand have the PS4's layouts; the first
+// vertex and instance in them go to the card's draw, as shadPS4 does, and the registers the PS4
+// would also write them to are left alone). `count` draws, `stride` bytes apart (0: one after
+// the other).
+void DrawIndirect(State& s, bool indexed, u64 args, u32 count, u32 stride) {
+    if (count == 0) {
+        return;
+    }
+    s.indirect_args = args;
+    s.indirect_indexed = indexed;
+    s.indirect_count = count;
+    s.indirect_stride = stride != 0 ? stride : (indexed ? 20 : 16);
+    // The index buffer as far as the game said it reaches; the counts themselves are unknown here.
+    Draw(s, indexed ? s.index_base : 0, indexed ? (s.index_max != 0 ? s.index_max : 1) : 1);
+    s.indirect_args = 0;
+}
+
 // A draw inside an open occlusion query (OcclusionDump): a slot of the pool, begun on the batch
 // being recorded, inside the draw's scope. ~0u: no query open, or no slot free. The first draw
 // names the query.
@@ -3645,6 +3697,11 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     case 5: key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN; break;
     case 6: key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; break;
     case 0x13: // quads: one quad without an index buffer is a fan; a list becomes two triangles each
+        if (s.indirect_args != 0) { // their indices are made here, from counts only the card knows
+            ++s.frame_indirect_left;
+            ++s.frame_other;
+            return;
+        }
         if (index_count == 4 && index_address == 0) {
             key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
         } else if (index_count >= 4 && index_count % 4 == 0 && index_count / 4 * 6 <= kQuadIndexWords) {
@@ -3695,12 +3752,24 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         ++s.frame_other;
         return;
     }
+    const u64 indirect_bytes = static_cast<u64>(s.indirect_stride) * (s.indirect_count - 1) +
+                               (s.indirect_indexed ? 20 : 16);
+    if (s.indirect_args != 0 && ((s.indirect_args & 3) != 0 || (s.indirect_stride & 3) != 0 ||
+                                 (s.indirect_indexed && index_address == 0) || s.indirect_args < s.memory_base ||
+                                 s.indirect_args + indirect_bytes > s.memory_base + s.memory_size)) {
+        ++s.frame_indirect_left;
+        ++s.frame_other;
+        return;
+    }
     part(0);
     // What the draw's programs can read of the game's memory has to be current in the card's copy.
     TouchFrom(s, draw.user_data);
     TouchFrom(s, &s.sh[Pm4::kShPgmLoPs + 4]);
     if (index_address != 0) {
         Touch(s, index_address, static_cast<u64>(index_count) * draw.index_bytes);
+    }
+    if (s.indirect_args != 0) {
+        Touch(s, s.indirect_args, indirect_bytes);
     }
     part(1);
     const u32 clip_control = s.ctx[0x204];
@@ -3868,7 +3937,25 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
                                : scope.depth != nullptr    ? scope.depth->address
                                                            : 0;
     const u32 occlusion_slot = BeginOcclusion(s, draw.program, pixel_program, target_address);
-    if (quads) {
+    if (s.indirect_args != 0) {
+        const VkDeviceSize at = s.indirect_args - s.memory_base;
+        // Several draws in one call only when the card can; else one call each.
+        const u32 calls = s.g->multi_draw_indirect ? 1 : s.indirect_count;
+        const u32 per_call = s.g->multi_draw_indirect ? s.indirect_count : 1;
+        if (s.indirect_indexed) {
+            Vk::vkCmdBindIndexBuffer(s.commands, s.memory, index_address - s.memory_base,
+                                     draw.index_bytes == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+        }
+        for (u32 n = 0; n < calls; ++n) {
+            const VkDeviceSize from = at + static_cast<VkDeviceSize>(n) * s.indirect_stride;
+            if (s.indirect_indexed) {
+                Vk::vkCmdDrawIndexedIndirect(s.commands, s.memory, from, per_call, s.indirect_stride);
+            } else {
+                Vk::vkCmdDrawIndirect(s.commands, s.memory, from, per_call, s.indirect_stride);
+            }
+        }
+        ++s.frame_indirect;
+    } else if (quads) {
         // The card has no quads: every four indices (the game's, or 0, 1, 2... without an index
         // buffer) become the two triangles 0 1 2 and 0 2 3, in an index buffer of our own.
         const u32 count = index_count / 4 * 6;
@@ -3981,7 +4068,10 @@ VkDescriptorSet WrittenSet(State& s, const std::array<VkImageView, Gcn::kStorage
 
 // A dispatch: the compute program the shader registers `sh` name runs over the given number of
 // groups. The graphics stream and each compute queue have registers of their own.
-void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z) {
+// A dispatch of the compute program the registers `sh` name, over the groups given, or, with
+// `indirect_args`, over the groups the card reads from the game's memory there (three words, the
+// layout of VkDispatchIndirectCommand), in its copy: whatever a program wrote there just before.
+void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z, u64 indirect_args = 0) {
     if (s.broken || !Config::Get().gpu_compute) {
         return;
     }
@@ -3995,8 +4085,14 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
                      groups_y, groups_z, why);
         }
     };
-    if (address == 0 || groups_x == 0 || groups_y == 0 || groups_z == 0 || !EnsureMemory(s)) {
+    const bool indirect = indirect_args != 0;
+    if (address == 0 || (!indirect && (groups_x == 0 || groups_y == 0 || groups_z == 0)) || !EnsureMemory(s)) {
         leave("nothing to run");
+        return;
+    }
+    if (indirect && ((indirect_args & 3) != 0 || indirect_args < s.memory_base ||
+                     indirect_args + 12 > s.memory_base + s.memory_size)) {
+        leave("its group counts are outside the memory the card sees");
         return;
     }
     ComputeProgram& program = s.compute_programs[address];
@@ -4021,6 +4117,20 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
     if (!Gcn::ReadResources(program.info.resources, user_data, &textures, &samplers, &written_buffers)) {
         leave("a descriptor pointer leads nowhere");
         return;
+    }
+    for (const std::array<u32, 4>& w : written_buffers) {
+        // A buffer whose elements the GPU places per thread (ADD_TID_ENABLE, word 3 bit 23; or
+        // interleaved by thread, SWIZZLE_ENABLE, word 1 bit 31): how scratch memory is laid out.
+        // The translator does not place them so; seen once, it is noted.
+        if (((w[3] >> 23) & 1) != 0 || ((w[1] >> 31) & 1) != 0) {
+            static bool noted = false;
+            if (!noted) {
+                noted = true;
+                LOG_WARN(kLog, "compute program at %#llx writes a buffer placed per thread (descriptor %08x %08x "
+                               "%08x %08x): its elements are not placed so",
+                         address, w[0], w[1], w[2], w[3]);
+            }
+        }
     }
     TouchFrom(s, user_data); // what it can read has to be current in the card's copy of the memory
     Gcn::ComputeSetup setup{};
@@ -4271,7 +4381,13 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z)
     Vk::vkCmdBindDescriptorSets(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 3, sets, 0, nullptr);
     Vk::vkCmdPushConstants(s.commands, s.layout, kAllStages, 0, sizeof(constants), &constants);
     Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, variant.pipeline);
-    Vk::vkCmdDispatch(s.commands, groups_x, groups_y, groups_z);
+    if (indirect) {
+        Touch(s, indirect_args, 12); // counts the game wrote itself reach the card's copy in time
+        Vk::vkCmdDispatchIndirect(s.commands, s.memory, indirect_args - s.memory_base);
+        ++s.frame_indirect;
+    } else {
+        Vk::vkCmdDispatch(s.commands, groups_x, groups_y, groups_z);
+    }
     ++s.recorded_draws;
     ++s.frame_dispatches;
     s.recorded.push_back({0, address, static_cast<u64>(groups_x) | (static_cast<u64>(groups_y) << 20) |
@@ -4644,6 +4760,9 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
     case Pm4::kOpDrawIndex2:
         if (body_words >= 4) {
             const u64 from = __rdtsc();
+            // The packet also sets the index buffer that later indirect and offset draws use.
+            s.index_base = body[1] | (static_cast<u64>(body[2] & 0xFFFF) << 32);
+            s.index_max = body[0];
             Draw(s, body[1] | (static_cast<u64>(body[2]) << 32), body[3]);
             s.part_ticks[7] += __rdtsc() - from;
             SendPiece(s);
@@ -4665,7 +4784,61 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
             SendPiece(s);
         }
         break;
+    // Where the arguments of indirect draws and dispatches are (base index 1; 0 is the older
+    // name of the same table), and the index buffer of the draws that do not name one.
+    case Pm4::kOpSetBase:
+        if (body_words >= 3 && (body[0] & 0xF) <= 1) {
+            s.indirect_base = body[1] | (static_cast<u64>(body[2] & 0xFFFF) << 32);
+        }
+        break;
+    case Pm4::kOpIndexBase:
+        if (body_words >= 2) {
+            s.index_base = (body[0] & ~1u) | (static_cast<u64>(body[1] & 0xFFFF) << 32);
+        }
+        break;
+    case Pm4::kOpIndexBufferSize:
+        if (body_words >= 1) {
+            s.index_max = body[0];
+        }
+        break;
+    case Pm4::kOpDrawIndexOffset2: // maximum size, first index, index count, initiator
+        if (body_words >= 3) {
+            const u64 from = __rdtsc();
+            Draw(s, s.index_base + (s.index_type == 1 ? 4ull : 2ull) * body[1], body[2]);
+            s.part_ticks[7] += __rdtsc() - from;
+            SendPiece(s);
+        }
+        break;
+    case Pm4::kOpDrawIndirect:      // offset of the arguments, two registers, initiator
+    case Pm4::kOpDrawIndexIndirect: // the same
+        if (body_words >= 1) {
+            const u64 from = __rdtsc();
+            DrawIndirect(s, op == Pm4::kOpDrawIndexIndirect, s.indirect_base + body[0], 1, 0);
+            s.part_ticks[7] += __rdtsc() - from;
+            SendPiece(s);
+        }
+        break;
+    case Pm4::kOpDrawIndirectMulti:      // offset, two registers, count, stride, initiator
+    case Pm4::kOpDrawIndexIndirectMulti: // the same
+        if (body_words >= 5) {
+            const u64 from = __rdtsc();
+            DrawIndirect(s, op == Pm4::kOpDrawIndexIndirectMulti, s.indirect_base + body[0], body[3], body[4]);
+            s.part_ticks[7] += __rdtsc() - from;
+            SendPiece(s);
+        }
+        break;
+    case Pm4::kOpDispatchIndirect: // the graphics queue's form: offset of the group counts, initiator
+        if (body_words >= 2) {
+            const u64 from = __rdtsc();
+            Dispatch(s, s.sh, 0, 0, 0, s.indirect_base + body[0]);
+            s.part_ticks[6] += __rdtsc() - from;
+            SendPiece(s);
+        }
+        break;
     default:
+        if (op == Pm4::kOpDrawIndexIndirectCountMulti) {
+            ++s.frame_indirect_left; // the number of draws comes from memory too: not drawn yet
+        }
         break;
     }
 }
@@ -4689,6 +4862,12 @@ void OnComputePacket(u32 queue, u32 header, const u32* body, u32 body_words) {
         Dispatch(s, sh.get(), body[0], body[1], body[2]);
         s.part_ticks[6] += __rdtsc() - from;
         SendPiece(s);
+    } else if (op == Pm4::kOpDispatchIndirect && body_words >= 3) {
+        // The compute queues' form: the address of the group counts, then the initiator.
+        const u64 from = __rdtsc();
+        Dispatch(s, sh.get(), 0, 0, 0, body[0] | (static_cast<u64>(body[1] & 0xFFFF) << 32));
+        s.part_ticks[6] += __rdtsc() - from;
+        SendPiece(s);
     }
 }
 
@@ -4701,12 +4880,14 @@ u8* GlobalStore() {
     return s.global_store;
 }
 
-// The open occlusion query ends. A run without a draw counted has nothing to give.
+// The open occlusion query ends. When none of its slots waits any more (they were all read
+// already, or no draw was counted), it gives what it has now.
 void CloseOcclusion(State& s) {
     const auto found = s.occlusion_runs.find(s.occlusion_run);
     if (found != s.occlusion_runs.end()) {
         found->second.closed = true;
         if (found->second.waiting == 0) {
+            PublishOcclusion(s, found->first, found->second);
             s.occlusion_runs.erase(found);
         }
     }
@@ -4731,7 +4912,7 @@ u64 OcclusionDump(u64 address) {
     const u64 query = s.occlusion_block == block && open != s.occlusion_runs.end() ? open->second.query : 0;
     CloseOcclusion(s);
     const auto found = s.occlusion_count.find(query);
-    return query != 0 && found != s.occlusion_count.end() ? found->second : 0;
+    return query != 0 && found != s.occlusion_count.end() ? found->second.second : 0;
 }
 bool WritesLate() {
     const State& s = GetState();
@@ -4859,13 +5040,15 @@ void OnFlip() {
                  s.frame, s.frame_draws, s.frame_clears, s.frame_dispatches, s.frame_nothing,
                  s.frame_waiting, s.frame_no_vertex, s.frame_no_pixel, s.frame_other,
                  s.frame_dispatches_left);
-        // What piles up over a long run: texture slots (never given back), pipelines, pictures.
+        // What piles up over a long run: texture slots (given back when idle), pipelines, pictures.
         const Textures::Cache::Use use = s.textures.Usage();
-        LOG_INFO(kLog, "frame %llu: texture slots in use %u of %u flat and %u of %u volume; %zu textures seen, "
-                       "%llu MiB sent, %u without a slot or not readable; %u pipelines made; %zu pictures drawn "
-                       "into; %zu compute programs",
-                 s.frame, use.flat, Gcn::kTextureSlots - 1, use.volume, Gcn::kVolumeTextureSlots - 1, use.seen,
-                 use.bytes >> 20, use.refused, s.made.load(), s.targets.size(), s.compute_programs.size());
+        LOG_INFO(kLog, "frame %llu: texture slots in use %u of %u flat and %u of %u volume (%u given back so far); "
+                       "%zu textures seen, %llu MiB sent, %u without a slot or not readable; %u pipelines made; "
+                       "%zu pictures drawn into; %zu compute programs; %u indirect draws and dispatches, %u not "
+                       "drawn",
+                 s.frame, use.flat, Gcn::kTextureSlots - 1, use.volume, Gcn::kVolumeTextureSlots - 1, use.given_back,
+                 use.seen, use.bytes >> 20, use.refused, s.made.load(), s.targets.size(), s.compute_programs.size(),
+                 s.frame_indirect, s.frame_indirect_left);
         LARGE_INTEGER end, frequency;
         QueryPerformanceCounter(&end);
         QueryPerformanceFrequency(&frequency);
@@ -5040,6 +5223,7 @@ void OnFlip() {
     s.total_dispatches += s.frame_dispatches;
     s.frame_dispatches = s.frame_dispatches_left = 0;
     s.frame_compute_barriers = 0;
+    s.frame_indirect = s.frame_indirect_left = 0;
 }
 
 } // namespace Gpu::Renderer

@@ -46,6 +46,7 @@
     X(vkAcquireNextImageKHR)                                                                       \
     X(vkQueuePresentKHR)                                                                           \
     X(vkCreateImageView)                                                                           \
+    X(vkDestroyImageView)                                                                          \
     X(vkCreateCommandPool)                                                                         \
     X(vkAllocateCommandBuffers)                                                                    \
     X(vkResetCommandBuffer)                                                                        \
@@ -57,6 +58,7 @@
     X(vkWaitSemaphores)                                                                            \
     X(vkResetFences)                                                                               \
     X(vkQueueSubmit)                                                                               \
+    X(vkQueueWaitIdle)                                                                             \
     X(vkCmdPipelineBarrier)                                                                        \
     X(vkCreateBuffer)                                                                              \
     X(vkGetBufferMemoryRequirements)                                                               \
@@ -69,6 +71,7 @@
     X(vkFreeMemory)                                                                                \
     X(vkDestroyBuffer)                                                                             \
     X(vkCreateImage)                                                                               \
+    X(vkDestroyImage)                                                                              \
     X(vkGetImageMemoryRequirements)                                                                \
     X(vkBindImageMemory)                                                                           \
     X(vkCreateShaderModule)                                                                        \
@@ -117,6 +120,9 @@
     X(vkCreateQueryPool)                                                                           \
     X(vkCmdResetQueryPool)                                                                         \
     X(vkCmdWriteTimestamp)                                                                         \
+    X(vkCmdDrawIndirect)                                                                           \
+    X(vkCmdDrawIndexedIndirect)                                                                    \
+    X(vkCmdDispatchIndirect)                                                                       \
     X(vkCmdBeginQuery)                                                                             \
     X(vkCmdEndQuery)                                                                               \
     X(vkGetQueryPoolResults)

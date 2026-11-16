@@ -21,7 +21,9 @@
 // translator is checked against.
 namespace Gcn {
 
-inline constexpr u32 kTextureSlots = 2048; // size of the texture array the programs index
+// Size of the texture array the programs index. The city uses more than 2048 textures within a
+// few seconds (16/11 long runs); a slot number travels as 16 bits (ShaderConstants).
+inline constexpr u32 kTextureSlots = 8192;
 inline constexpr u32 kSamplerSlots = 128;
 inline constexpr u32 kIntegerTextureSlots = 32; // textures of whole numbers (stencil)
 inline constexpr u32 kStorageSlots = 4;         // textures one program can write to

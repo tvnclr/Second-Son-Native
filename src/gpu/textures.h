@@ -85,18 +85,30 @@ public:
         u32 flat, volume, refused;
         u64 bytes;
         size_t seen;
+        u32 given_back; // slots of textures not used for a while, given to others (Evict)
     };
-    Use Usage() const { return Use{next_slot_ - 1, next_volume_slot_ - 1, refused_, bytes_, slots_.size()}; }
+    Use Usage() const {
+        return Use{next_slot_ - 1 - static_cast<u32>(free_slots_.size()),
+                   next_volume_slot_ - 1 - static_cast<u32>(free_volume_slots_.size()), refused_, bytes_,
+                   slots_.size(), given_back_};
+    }
 
 private:
     using Key = std::array<u32, 6>;
     struct Entry {
         u32 slot = 0;                   // 0: the stand-in
         VkImage image = VK_NULL_HANDLE; // the texture on the card
+        VkImageView view = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        bool volume = false;            // its slot is one of the three-dimensional ones
+        bool no_room = false;           // no slot was left for it: tried again after Evict
         u64 address = 0, bytes = 0;     // its pixels in the game's memory
         u64 marks[kMarkPhases] = {};    // what those bytes looked like when they were sent
-        u64 checked = 0;                // the frame they were last compared in
+        u64 checked = 0;                // the frame they were last compared in (or asked for)
     };
+    // Gives back the slots of the textures of one kind that no draw asked for lately, the
+    // oldest first: their images are destroyed and their slots used for new textures.
+    void Evict(bool volume);
     static Key KeyOf(const Gcn::TextureWords& texture);
     // The entry of a texture already sent, or null. A small table in front of the map: the same
     // few hundred textures come draw after draw (map entries never move, so pointers stay good).
@@ -128,6 +140,10 @@ private:
     u32 next_sampler_slot_ = 1;
     u32 next_integer_slot_ = 1;
     u32 next_volume_slot_ = 1;
+    std::vector<u32> free_slots_, free_volume_slots_; // given back by Evict
+    VkImageView stand_in_view_ = VK_NULL_HANDLE, stand_in_volume_view_ = VK_NULL_HANDLE;
+    u32 given_back_ = 0;
+    u64 resident_bytes_ = 0; // the pixels of the textures that have a slot (their size in the game's memory)
     // For the end-of-run report: textures by format and arrangement.
     std::map<std::array<u32, 4>, u32> kinds_;
     u64 bytes_ = 0;

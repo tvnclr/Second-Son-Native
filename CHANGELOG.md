@@ -4,6 +4,30 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Desenhos e disparos indiretos; lugares de textura; rodadas longas
+- **Rodadas longas (passo 5 do plano).** Os saves 01 a 10 rodaram 10 minutos cada, com o personagem andando sozinho a partir dos 40 s (`pad_walk`), uma foto por minuto e a memória de vídeo medida a cada 10 s (`out\long_run.ps1`, resultados em `out\long\`). Em todos:
+  - 16,7 ms por quadro na maior parte do tempo (o teto de 60 do jogo), com picos quando aparece algo novo (até 151 ms no túnel e 274 ms na cidade, compilação de programas);
+  - memória de vídeo de 5,6 a 6,0 GB no total (o porte usa uns 4,8 a 5,2), sem crescer depois do começo;
+  - pipelines até uns 2.200 na cidade, sem a explosão de variantes que o iss_pc teve.
+- **O que as rodadas acharam:**
+  - Os lugares de textura (2.047) acabavam: aos 52 s no cais andando, aos 55 s e 41 s na cidade. No fim, até 3.764 texturas apareciam brancas ou pretas (caixas de jornal com quadrados pretos, por exemplo).
+  - O jogo faz **de 120 a 310 desenhos e disparos indiretos por quadro** (save 05 e cidade), e o porte não fazia nenhum. Ele só desenhava DRAW_INDEX_2 e DRAW_INDEX_AUTO. Os desenhos indiretos (a quantidade vem da memória, escrita por um programa de computação), o DRAW_INDEX_OFFSET_2 e os disparos indiretos eram contados e jogados fora. É o jeito típico de desenhar partículas e efeitos gerados na placa. Achado pela revisão independente do código.
+  - Dois programas de pixel são recusados porque usam a memória do grupo (`ds_write`, saves 04, 05, 06).
+  - A enfermaria e quase todas as cenas usam as perguntas de oclusão (82 mil em 10 minutos na enfermaria). Corrige o registro anterior, que dizia que só o save 05 usava: as rodadas curtas de antes não chegavam lá.
+- **Desenhos e disparos indiretos**, do jeito do shadPS4: a placa lê os números direto da cópia da memória do jogo que ela já mantém, sem esperar nada, e desenha com `vkCmdDrawIndirect`/`vkCmdDrawIndexedIndirect` e dispara com `vkCmdDispatchIndirect`. A tabela de argumentos vem do pacote SET_BASE; o buffer de índices vem de INDEX_BASE, INDEX_BUFFER_SIZE ou do último DRAW_INDEX_2. Valem as formas simples e as "multi" (várias numa chamada), o DRAW_INDEX_OFFSET_2 e o disparo indireto das duas filas (gráfica, por deslocamento; de computação, por endereço). Ainda ficam de fora, contados no log ("not drawn"): o desenho indireto com a própria quantidade de desenhos na memória (DRAW_INDEX_INDIRECT_COUNT_MULTI) e os indiretos de "quads"; são uns 24 por quadro na cidade.
+- **Lugares de textura:**
+  - o arranjo de texturas dos programas passou de 2.048 para 8.192 lugares. Na cidade ficam uns 4.500 em uso e só 11 texturas recusadas (ilegíveis), contra 3.764 antes;
+  - o porte agora guarda a memória e a vista de cada imagem. Quando os lugares acabam, ou quando as texturas passam de 2 GB na placa, ele devolve primeiro as que nenhum desenho pediu nos últimos 5 s: apaga a imagem e dá o lugar para outra. As recusadas são tentadas de novo a cada 5 s;
+  - com 2.048 lugares a cidade ficava trocando sem parar (640 trocas em 3 minutos). Com 8.192 não houve troca nenhuma;
+  - como o tamanho do arranjo entra nos programas traduzidos, o driver recompila tudo uma vez (primeiros ~100 s pesados na primeira rodada).
+- **Correções confirmadas pela revisão independente** (23 agentes, só leitura, cada achado conferido por dois céticos):
+  - oclusão: as contagens agora chegam ao jogo na ordem em que foram feitas. Antes, uma contagem velha podia passar por cima de uma nova, por causa da ordem em que os lotes de comandos voltam a ser usados. Os resultados são lidos assim que o lote termina, e cada pergunta guarda o número da rodada que deu a sua contagem;
+  - oclusão: uma pergunta cujas vagas já tinham sido lidas antes do despejo de fechamento perdia a contagem;
+  - os índices dos "quads" eram dados como livres numa janela em que o lote que ainda os lia não tinha sido enviado.
+- Aviso único no log quando um programa de computação escreve num buffer "por thread" (bits ADD_TID/SWIZZLE do descritor, o jeito do PS4 de guardar memória de rascunho), que o porte não posiciona assim. Não apareceu nas rodadas.
+- Linha periódica do log: lugares devolvidos, desenhos e disparos indiretos por quadro, e os que ficaram de fora.
+- Conferência: zero mensagens da camada de validação (save 05, 110 s; save 10, 120 s), 574 programas de vértice batem com o interpretador, 1.335 módulos passam no `spirv-val`.
+
 ### 16/11/2026 — Ordenação das partículas sem atropelo entre as metades do grupo
 - O programa A16FA93A (roda em todos os saves testados, a partir dos ~13 s) ordena as partículas de cada grupo de 64. É um "merge sort": cada passada lê os itens que todas as 64 threads gravaram na passada anterior, alternando entre dois buffers, sem nenhuma barreira. No PS4 as 64 threads de um grupo andam num passo só, e isso funciona. Numa placa NVIDIA o grupo anda em duas metades de 32, e uma metade pode ler antes de a outra gravar: a ordem sai errada e as partículas piscam. É o mesmo programa do PR #5310 do shadPS4 ("partículas piscando em placas que não são AMD").
 - Correção, só para esse programa (reconhecido pelo nome, com grupo de 64):
