@@ -4,6 +4,10 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Comparação dos programas de computação, passo 1: um caminho só de leitura
+- Primeiro passo do plano de `docs/compute-check.md` (seção 14). Toda leitura de memória do interpretador (cargas escalares, leituras de palavras, de bytes e de elementos com formato) passa agora por uma função só, `ReadData`. É o ponto onde, no passo 2, uma rodada de computação vai ganhar uma memória própria, sem tocar na do jogo. A leitura de elementos com formato recebe os bytes já lidos, não mais um endereço.
+- Nenhuma mudança de comportamento: no save 06, 718 programas de vértice comparados com o interpretador, todos iguais.
+
 ### 16/11/2026 — Seno e cosseno corrigidos (partículas)
 - Na GPU do PS4, `v_sin_f32` e `v_cos_f32` recebem o ângulo em voltas: calculam o seno e o cosseno de 2π vezes o valor. O tradutor e o interpretador calculavam o seno do próprio valor. Como os dois erravam igual, a comparação dos programas de vértice não via. O build antigo faz a conta certa.
 - Essas instruções aparecem em 501 programas de computação do censo, quase todos de partículas (direções, giros, espirais). Até agora a fumaça, as faíscas e os efeitos dos poderes se moviam e giravam diferente do jogo original.

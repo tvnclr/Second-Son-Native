@@ -103,8 +103,8 @@ BufferDescriptor Describe(const u32* d) {
 }
 
 // One element of a buffer as four 32-bit values (float bit patterns unless the number format is
-// an integer one). False for a format that is not implemented.
-bool ReadElement(u64 address, u32 data_format, u32 number_format, u32 out[4]) {
+// an integer one), from its first 16 bytes at `p`. False for a format that is not implemented.
+bool ReadElement(const u8* p, u32 data_format, u32 number_format, u32 out[4]) {
     static constexpr struct {
         u8 components;
         u8 bits;
@@ -112,7 +112,6 @@ bool ReadElement(u64 address, u32 data_format, u32 number_format, u32 out[4]) {
                      {0, 0}, {0, 0},  {4, 8},  {2, 32}, {4, 16}, {3, 32}, {4, 32}, {0, 0}};
     out[0] = out[1] = out[2] = 0;
     out[3] = (number_format == 4 || number_format == 5) ? 1 : U(1.0f);
-    const u8* p = reinterpret_cast<const u8*>(address);
     if (data_format == 8 || data_format == 9) {
         // The names run from the high bits down: 2_10_10_10 (9) has x in the low ten bits and w
         // in the top two; 10_10_10_2 (8) has w in the low two bits and x in the top ten.
@@ -280,6 +279,18 @@ struct Machine {
     void SetMask(u32 reg, bool bit) { SetPair(reg, bit && Active() ? 1 : 0); }
     bool Mask(u32 reg) const { return (s[reg & 127] & 1) != 0; }
 };
+
+// Every read of the game's memory a program makes (scalar loads, buffer loads) goes through here:
+// the one place a compute run will be given memory of its own (docs/compute-check.md). False
+// when the bytes are not all readable.
+bool ReadData(Machine& m, u64 address, void* out, u32 bytes) {
+    (void)m;
+    if (!Readable(address, bytes)) {
+        return false;
+    }
+    std::memcpy(out, reinterpret_cast<const void*>(address), bytes);
+    return true;
+}
 
 bool CompareFloat(u32 kind, float a, float b) {
     switch (kind & 15) {
@@ -781,12 +792,11 @@ bool RunSmrd(Machine& m, u32 w) {
     u64 address = through_descriptor ? Describe(&m.s[base_reg]).base
                                      : m.Pair(base_reg) & 0xFFFFFFFFFFFCull;
     address += immediate ? 4ull * offset : (m.s[offset & 127] & ~3u);
-    if (!Readable(address, 4ull * count)) {
+    u32 values[16];
+    if (!ReadData(m, address, values, 4 * count)) {
         m.fault = RunStatus::BadMemory;
         return true;
     }
-    u32 values[16];
-    std::memcpy(values, reinterpret_cast<const void*>(address), 4ull * count);
     for (u32 i = 0; i < count; ++i) {
         m.SetS(d + i, values[i]);
     }
@@ -833,12 +843,11 @@ bool RunBufferLoad(Machine& m, u32 w0, u32 w1, bool typed) {
             m.SetV(vdata, 0);
             return true;
         }
-        if (!Readable(address, bytes)) {
+        u32 value = 0;
+        if (!ReadData(m, address, &value, bytes)) {
             m.fault = RunStatus::BadMemory;
             return true;
         }
-        u32 value = 0;
-        std::memcpy(&value, reinterpret_cast<const void*>(address), bytes);
         if (op == Mubuf::kBufferLoadSbyte) {
             value = static_cast<u32>(static_cast<s32>(static_cast<s8>(value)));
         } else if (op == Mubuf::kBufferLoadSshort) {
@@ -859,25 +868,25 @@ bool RunBufferLoad(Machine& m, u32 w0, u32 w1, bool typed) {
     if (raw_words != 0) {
         // Whole words: the GPU ignores the address's two low bits (dword reads are aligned).
         const u64 aligned = address & ~3ull;
-        if (!Readable(aligned, 4ull * raw_words)) {
+        u32 values[4];
+        if (!ReadData(m, aligned, values, 4 * raw_words)) {
             m.fault = RunStatus::BadMemory;
             return true;
         }
-        u32 values[4];
-        std::memcpy(values, reinterpret_cast<const void*>(aligned), 4ull * raw_words);
         for (u32 i = 0; i < raw_words; ++i) {
             m.SetV(vdata + i, values[i]);
         }
         return true;
     }
-    if (!Readable(address, 16)) {
+    u8 bytes[16];
+    if (!ReadData(m, address, bytes, sizeof(bytes))) {
         m.fault = RunStatus::BadMemory;
         return true;
     }
     const u32 data_format = typed ? (w0 >> 19) & 0xF : desc.data_format;
     const u32 number_format = typed ? (w0 >> 23) & 7 : desc.number_format;
     u32 element[4];
-    if (!ReadElement(address, data_format, number_format, element)) {
+    if (!ReadElement(bytes, data_format, number_format, element)) {
         return false;
     }
     const bool integer = number_format == 4 || number_format == 5;
