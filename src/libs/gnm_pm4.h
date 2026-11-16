@@ -179,6 +179,13 @@ inline constexpr u32 kEopDataGpuClock = 3;  // 64-bit GPU clock counter
 inline constexpr u32 kEopDataPerfCounter = 4;
 inline constexpr u32 kEopDataGds = 5;       // kOpReleaseMem only: copy from the GPU's data store
 
+// kOpEventWrite first body word: bits 0..5 event type, bits 8..11 event index. The occlusion
+// counter dump: type PIXEL_PIPE_STAT_DUMP with index ZPASS_DONE, the address in the next two words.
+inline constexpr u32 kEventTypePixelPipeStatDump = 57;
+inline constexpr u32 kEventIndexZpassDone = 1;
+inline constexpr u32 kZpassCounterPairs = 8; // one per depth unit of the PS4's GPU, 16 bytes apart
+inline constexpr u64 kZpassCounterValid = 1ull << 63;
+
 // kOpEventWriteEos third body word, bits 29..31.
 inline constexpr u32 kEosCommandShift = 29;
 inline constexpr u32 kEosCommandGdsStore = 1;

@@ -4,6 +4,18 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Oclusão: o brilho das luzes conforme o que está à vista
+- Como o jogo pergunta (fatos do build antigo, conferidos no porte): ele zera um bloco de memória e manda o pacote EVENT_WRITE "despejar contadores" (tipo 57, índice ZPASS_DONE) no começo do bloco. Depois desenha uma forma pequena no lugar de uma luz, sem escrever cor nem profundidade, e manda outro despejo 8 bytes adiante. A placa do PS4 escreve 8 contadores de 64 bits, 16 bytes um do outro, com o bit 63 marcando "escrito". Mais tarde a CPU lê `fim − início`.
+- No save 05 (barreira da D.U.P. à noite) são 8 blocos por quadro, em pares. O bloco par mede a parte da forma que a profundidade deixa ver (0 a 8 amostras); o ímpar, com o teste de profundidade desligado, mede a forma inteira. O brilho de cada luz sai da conta visível ÷ total. Nas outras cenas testadas (enfermaria, cais, cidade de dia, ponte, carro do Reggie), o jogo não pergunta nada.
+- Antes, o porte ignorava o pacote: os blocos nunca ficavam "escritos". Além disso, ele descartava os desenhos de teste, porque eles não escrevem nada.
+- Agora:
+  - cada despejo é respondido com os contadores marcados como escritos;
+  - os desenhos entre os dois despejos são desenhados de verdade, cada um dentro de uma pergunta de oclusão do Vulkan (contando amostras, `occlusionQueryPrecise`);
+  - o resultado não é esperado: no despejo de fechamento vai o último valor que a placa já deu para a mesma pergunta (um quadro antes), como no build antigo;
+  - uma pergunta é identificada pelo bloco e pelo primeiro desenho dela, porque o build antigo achou que misturar perguntas do mesmo bloco faz os faróis piscarem.
+- As vagas de pergunta são 32 por lote de comandos, zeradas no começo do lote e lidas quando o lote volta a ser usado (já terminou na placa).
+- Resultado no save 05: as lâmpadas à vista ganham halo, e a luz vermelha da torre também. Ao fim da rodada o log mostra quantas perguntas, desenhos contados e resultados visíveis houve. Com a validação ligada: 5.998 perguntas e zero mensagens.
+
 ### 16/11/2026 — Número da thread nos programas de computação (partículas da cidade)
 - Levantamento dos 763 programas de computação que o jogo usou nos saves 01, 01b, 03 e 05 a 10 (45 s cada). Com `--shader_dump=1`, o código de cada programa traduzido agora fica em `local\captures\gcn\`, com o tamanho do grupo e da memória do grupo no nome.
 - No PS4, 64 threads andam juntas, num passo só. Numa placa NVIDIA elas andam em dois grupos de 32. A preocupação era o jogo trocar dados entre threads contando com esse passo único (o pisca-pisca de partículas do shadPS4, PR #5310). O que os programas fazem de fato:

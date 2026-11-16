@@ -70,6 +70,7 @@ constexpr u32 kQuadIndexWords = 1u << 20; // room for the triangle indices of th
 constexpr u32 kMostProbes = 16384;        // gpu_probe: pixels looked at in one frame
 constexpr u32 kTimeMarks = 512;           // gpu_times: readings of the card's clock in one batch
 constexpr u32 kBatches = 128;             // batches of commands: one recorded, the others may be ahead
+constexpr u32 kOcclusionSlots = 32;       // occlusion query slots of each batch (OcclusionDump)
                                           // (the game has runs of a dozen one-dispatch batches)
 constexpr u64 kStageBytes = 64ull << 20;  // room for the written pages on their way into the card
 constexpr u64 kSyncChunk = 256ull << 10;  // the grain of the "hot" parts of the game's memory
@@ -379,9 +380,30 @@ struct State {
         VkFence fence = VK_NULL_HANDLE;
         VkQueryPool time_pool = VK_NULL_HANDLE;
         std::vector<TimeMark> marks;
+        std::vector<std::pair<u32, u64>> occlusion; // occlusion slots used and their query runs
     };
     std::array<Batch, kBatches> batches;
     u32 batch = 0;
+    // Occlusion queries (OcclusionDump). Every draw between a query's two dumps gets a slot of
+    // the pool, from the slots of the batch being recorded (Batch::occlusion), which are reset
+    // when the batch starts and read the next time it starts (its last run is over by then).
+    // Once all the slots of a query are read, the sum is the query's count, handed to the game at
+    // the query's next closing dump. A query is known by its block and its first draw (programs
+    // and target): the game runs the same blocks twice a frame for different draws (the legacy
+    // build found that mixing them makes the headlamps flicker).
+    VkQueryPool occlusion_pool = VK_NULL_HANDLE;
+    u32 occlusion_next = 0; // slots of the batch being recorded used so far
+    struct OcclusionRun {   // one run of a query, from its opening dump
+        u64 query = 0;      // its name, once its first draw is known
+        u32 waiting = 0;    // slots not read yet
+        u64 sum = 0;
+        bool closed = false;
+    };
+    std::map<u64, OcclusionRun> occlusion_runs; // by run number
+    u64 occlusion_run = 0;                      // the open run (0: none open)
+    u64 occlusion_block = 0;                    // its block
+    std::map<u64, u64> occlusion_count;         // the last count of each query
+    u64 occlusion_queries = 0, occlusion_draws = 0, occlusion_visible = 0, occlusion_lost = 0; // for the log
     std::vector<u32> flying;
     bool batch_must_finish = false; // the batch being recorded leaves something to read: wait for it
     bool batch_writes = false;      // the batch being recorded has a program that writes the game's memory
@@ -1890,11 +1912,51 @@ void Flush(State& s, u32 reason = 0) {
     }
 }
 
+// The batch about to be recorded and its occlusion slots (OcclusionDump): what they counted the
+// last time it ran goes to their queries (a batch is recorded again only once its last run is
+// over), and they are reset for this recording. The pool is made with the first batch.
+void StartOcclusion(State& s) {
+    if (s.occlusion_pool == VK_NULL_HANDLE) {
+        VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        info.queryType = VK_QUERY_TYPE_OCCLUSION;
+        info.queryCount = kBatches * kOcclusionSlots;
+        if (Vk::vkCreateQueryPool(s.g->device, &info, nullptr, &s.occlusion_pool) != VK_SUCCESS) {
+            s.occlusion_pool = VK_NULL_HANDLE;
+            return;
+        }
+    }
+    State::Batch& batch = s.batches[s.batch];
+    for (const auto& [slot, number] : batch.occlusion) {
+        u64 result[2] = {}; // the count, then whether it is there
+        Vk::vkGetQueryPoolResults(s.g->device, s.occlusion_pool, slot, 1, sizeof(result), result, sizeof(result),
+                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+        const auto found = s.occlusion_runs.find(number);
+        if (found == s.occlusion_runs.end()) {
+            continue;
+        }
+        State::OcclusionRun& run = found->second;
+        if (result[1] != 0) {
+            run.sum += result[0];
+        } else {
+            ++s.occlusion_lost; // the batch never ran
+        }
+        if (--run.waiting == 0 && run.closed) {
+            s.occlusion_count[run.query] = run.sum;
+            s.occlusion_visible += run.sum != 0 ? 1 : 0;
+            s.occlusion_runs.erase(found);
+        }
+    }
+    batch.occlusion.clear();
+    s.occlusion_next = 0;
+    Vk::vkCmdResetQueryPool(s.commands, s.occlusion_pool, s.batch * kOcclusionSlots, kOcclusionSlots);
+}
+
 void BeginRecording(State& s) {
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Vk::vkResetCommandBuffer(s.commands, 0);
     Vk::vkBeginCommandBuffer(s.commands, &begin);
+    StartOcclusion(s);
     const VkDescriptorSet sets[2] = {s.memory_set, s.texture_set};
     Vk::vkCmdBindDescriptorSets(s.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0,
                                 nullptr);
@@ -3477,6 +3539,26 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     s.trace_vertex = (static_cast<u64>(s.sh[0x048]) << 8) | (static_cast<u64>(s.sh[0x049] & 0xFF) << 40);
 }
 
+// A draw inside an open occlusion query (OcclusionDump): a slot of the pool, begun on the batch
+// being recorded, inside the draw's scope. ~0u: no query open, or no slot free. The first draw
+// names the query.
+u32 BeginOcclusion(State& s, u64 vertex, u64 pixel, u64 target) {
+    if (s.occlusion_run == 0 || s.occlusion_pool == VK_NULL_HANDLE || s.occlusion_next >= kOcclusionSlots) {
+        return ~0u;
+    }
+    State::OcclusionRun& run = s.occlusion_runs[s.occlusion_run];
+    if (run.query == 0) {
+        run.query = Mix(Mix(Mix(Mix(0xCBF29CE484222325ull, s.occlusion_block), vertex), pixel), target);
+    }
+    const u32 slot = s.batch * kOcclusionSlots + s.occlusion_next++;
+    s.batches[s.batch].occlusion.push_back({slot, s.occlusion_run});
+    ++run.waiting;
+    Vk::vkCmdBeginQuery(s.commands, s.occlusion_pool, slot,
+                        s.g->occlusion_precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+    ++s.occlusion_draws;
+    return slot;
+}
+
 void DrawOne(State& s, u64 index_address, u32 index_count) {
     if (s.broken) {
         return;
@@ -3549,8 +3631,11 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         return;
     }
     // A draw that writes neither colour nor depth nor stencil only prepares the depth picture
-    // for reading on the PS4's GPU.
-    if (!any_colour && (scope.depth == nullptr || ((depth_control & 1) == 0 && (depth_control & 6) != 6))) {
+    // for reading on the PS4's GPU; unless an occlusion query is open: then it is the game's test
+    // of how much of a shape the depth picture hides (OcclusionDump), and the card counts it.
+    const bool occlusion_test = s.occlusion_block != 0 && scope.depth != nullptr;
+    if (!any_colour && !occlusion_test &&
+        (scope.depth == nullptr || ((depth_control & 1) == 0 && (depth_control & 6) != 6))) {
         ++s.frame_nothing;
         return;
     }
@@ -3777,6 +3862,12 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         s.set_pipeline = pipeline;
     }
     const u32 instances = s.instances == 0 ? 1 : s.instances;
+    const u64 pixel_program = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+                              (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
+    const u64 target_address = scope.colours[0] != nullptr ? scope.colours[0]->address
+                               : scope.depth != nullptr    ? scope.depth->address
+                                                           : 0;
+    const u32 occlusion_slot = BeginOcclusion(s, draw.program, pixel_program, target_address);
     if (quads) {
         // The card has no quads: every four indices (the game's, or 0, 1, 2... without an index
         // buffer) become the two triangles 0 1 2 and 0 2 3, in an index buffer of our own.
@@ -3809,15 +3900,13 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     } else {
         Vk::vkCmdDraw(s.commands, index_count, instances, static_cast<u32>(draw.index_offset), 0);
     }
+    if (occlusion_slot != ~0u) {
+        Vk::vkCmdEndQuery(s.commands, s.occlusion_pool, occlusion_slot);
+    }
     ++s.recorded_draws;
     ++s.frame_draws;
     s.frame_stand_in += stand_in ? 1 : 0;
-    s.recorded.push_back({draw.program,
-                          (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
-                              (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40),
-                          scope.colours[0] != nullptr ? scope.colours[0]->address
-                          : scope.depth != nullptr    ? scope.depth->address
-                                                      : 0});
+    s.recorded.push_back({draw.program, pixel_program, target_address});
     part(5);
 }
 
@@ -4449,6 +4538,10 @@ void LogReport() {
              s.refused.load(), s.targets.size());
     LOG_INFO(kLog, "compute: %llu dispatches run; %u programs translated, %u not", s.total_dispatches,
              s.compute_translated, s.compute_failed);
+    LOG_INFO(kLog, "occlusion: %llu queries of the game, %llu draws counted, %llu results seen visible, "
+                   "%zu different queries, %llu counts lost",
+             s.occlusion_queries, s.occlusion_draws, s.occlusion_visible, s.occlusion_count.size(),
+             s.occlusion_lost);
     LOG_INFO(kLog, "making the programs took %.0f ms of translation and %.0f ms of the graphics "
                    "driver's time, spread over %u helper threads",
              s.translate_ms, static_cast<double>(s.driver_microseconds.load()) / 1000.0, s.helpers);
@@ -4589,6 +4682,38 @@ u8* GlobalStore() {
     return s.global_store;
 }
 
+// The open occlusion query ends. A run without a draw counted has nothing to give.
+void CloseOcclusion(State& s) {
+    const auto found = s.occlusion_runs.find(s.occlusion_run);
+    if (found != s.occlusion_runs.end()) {
+        found->second.closed = true;
+        if (found->second.waiting == 0) {
+            s.occlusion_runs.erase(found);
+        }
+    }
+    s.occlusion_run = 0;
+    s.occlusion_block = 0;
+}
+
+u64 OcclusionDump(u64 address) {
+    State& s = GetState();
+    if (!s.enabled || s.broken) {
+        return 0;
+    }
+    if ((address & 8) == 0) { // the first dump of a block: a query opens
+        CloseOcclusion(s);    // one left open (its closing dump never came)
+        s.occlusion_run = ++s.occlusion_queries;
+        s.occlusion_block = address;
+        s.occlusion_runs[s.occlusion_run] = State::OcclusionRun{};
+        return 0;
+    }
+    const u64 block = address & ~8ull;
+    const auto open = s.occlusion_runs.find(s.occlusion_run);
+    const u64 query = s.occlusion_block == block && open != s.occlusion_runs.end() ? open->second.query : 0;
+    CloseOcclusion(s);
+    const auto found = s.occlusion_count.find(query);
+    return query != 0 && found != s.occlusion_count.end() ? found->second : 0;
+}
 bool WritesLate() {
     const State& s = GetState();
     return s.enabled && !s.broken && s.late_writes;

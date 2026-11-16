@@ -60,6 +60,11 @@ void OnSubmitTime(bool starting);
 // The GPU's global store as the card holds it (Gcn::kGlobalStoreWords words), for the packets
 // that fill it or copy from it; null when the card is not drawing. Call OnSubmitEnd first.
 u8* GlobalStore();
+// The game dumps its occlusion counters into the block at `address` (EVENT_WRITE ZPASS_DONE):
+// the dump at a block opens a query, the dump 8 bytes further closes it. The draws in between
+// are counted by the card. Returns what the game should read as the query's count: for a closing
+// dump, the last count the card gave for the same query (its result is not waited for); else 0.
+u64 OcclusionDump(u64 address);
 // A frame ends: the picture goes to the window.
 void OnFlip();
 

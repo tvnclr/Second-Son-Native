@@ -53,6 +53,7 @@ struct State {
     std::mutex lock; // one command stream at a time
     std::atomic<u64> graphics_submits{0}, compute_submits{0}, draws{0}, dispatches{0},
         memory_writes{0}, interrupts{0}, flips{0}, unknown_packets{0};
+    std::atomic<u64> occlusion_dumps{0}; // EVENT_WRITE ZPASS_DONE counter dumps answered
     // Writes of the command stream that tell the game "the GPU got this far", held back while
     // the card still has to write memory the game can read (Renderer::WritesLate); in the
     // stream's order, under the lock.
@@ -403,6 +404,30 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             Run(stream, reinterpret_cast<const u32*>(address), nested_count, depth + 1);
             break;
         }
+        case Pm4::kOpEventWrite: {
+            // The occlusion counters: for each of its depth units the GPU writes how many pixels
+            // have passed the depth test so far (64 bits, bit 63 = written), 16 bytes apart. The
+            // game zeroes a block, dumps the counters into it before a few draws (headlight glows,
+            // light flares) and again 8 bytes further after them, and later reads end - begin on
+            // the processor: whether any of it was visible. Without an answer the block stays
+            // "not written". The answer is the renderer's count for the draws in between (0 when
+            // it does not draw); it is written at once: the game reads it frames later.
+            if (body_words < 3 || (body[0] & 0x3F) != Pm4::kEventTypePixelPipeStatDump ||
+                ((body[0] >> 8) & 0xF) != Pm4::kEventIndexZpassDone) {
+                break; // other events: cache flushes and waits that an instant GPU never needs
+            }
+            const u64 address = Address(body[1] & ~7u, body[2], 0xFFFF);
+            if (!Writable(address, 16ull * Pm4::kZpassCounterPairs)) {
+                break;
+            }
+            constexpr u64 kBase = 0x1000; // the same "so far" at both dumps: only the difference counts
+            const u64 count = render ? Renderer::OcclusionDump(address) : 0;
+            for (u32 k = 0; k < Pm4::kZpassCounterPairs; ++k) {
+                Write64(address + 16ull * k, (kBase + (k == 0 ? count : 0)) | Pm4::kZpassCounterValid);
+            }
+            state.occlusion_dumps.fetch_add(1, std::memory_order_relaxed);
+            break;
+        }
         case Pm4::kOpDrawIndex2:
         case Pm4::kOpDrawIndexAuto:
         case Pm4::kOpDrawIndexOffset2:
@@ -427,7 +452,6 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
         case Pm4::kOpNumInstances:
         case Pm4::kOpMemSemaphore:
         case Pm4::kOpWaitRegMem:
-        case Pm4::kOpEventWrite:
         case Pm4::kOpAcquireMem:
         case Pm4::kOpRewind:
         case Pm4::kOpSetConfigReg:
@@ -561,6 +585,7 @@ void LogReport() {
                    "%llu packets of unknown kind",
              c.graphics_submits, c.compute_submits, c.draws, c.dispatches, c.memory_writes,
              c.interrupts, c.flips, c.unknown_packets);
+    LOG_INFO(kLog, "occlusion counter dumps answered: %llu", GetState().occlusion_dumps.load());
 }
 const int g_report_registered = (Runtime::AddShutdownReport(&LogReport), 0);
 } // namespace

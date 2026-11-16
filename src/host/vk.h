@@ -117,6 +117,8 @@
     X(vkCreateQueryPool)                                                                           \
     X(vkCmdResetQueryPool)                                                                         \
     X(vkCmdWriteTimestamp)                                                                         \
+    X(vkCmdBeginQuery)                                                                             \
+    X(vkCmdEndQuery)                                                                               \
     X(vkGetQueryPoolResults)
 
 // Functions of extensions: null when the driver or the device does not have them.

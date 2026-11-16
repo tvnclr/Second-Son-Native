@@ -285,6 +285,9 @@ bool CreateDevice(Context& c, std::string* error) {
     features12.shaderInt8 = offered12.shaderInt8;
     features12.storageBuffer8BitAccess = offered12.storageBuffer8BitAccess;
     features12.timelineSemaphore = offered12.timelineSemaphore;
+    // The game's occlusion counters (Renderer::OcclusionDump) count samples, not only "any".
+    g.occlusion_precise = offered.features.occlusionQueryPrecise == VK_TRUE;
+    features.features.occlusionQueryPrecise = offered.features.occlusionQueryPrecise;
     if (g.slot_arrays) {
         features12.descriptorIndexing = VK_TRUE;
         features12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
