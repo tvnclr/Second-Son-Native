@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 15/11/2026 — Tecla F7 no build antigo: foto + save para os testes do porte
+- Novo programinha `save-capture` (`tools\save-capture\`): abre o build antigo pelo atalho de sempre e, com o jogo na frente, a tecla **F7** grava uma foto da tela e uma cópia das três vagas de save em `local\test-saves\NN-f7-<data>_<hora>\`, com um `LEIA.txt`. Dois bipes agudos = deu certo; um grave = falhou (motivo em `local\test-saves\save-capture.log`).
+- A foto vem da duplicação de tela do Windows (o que o monitor mostra), recortada na área do jogo; se não der, da cópia de tela comum. Se o jogo estiver gravando um save na hora, a cópia é refeita até sair igual.
+- F7 foi escolhida porque está livre nos dois builds (o build antigo usa F1–F5 e F8–F12).
+- Atalho novo na área de trabalho: "inFAMOUS Dev (F7 guarda save)". O build antigo não foi alterado.
+- Teste: com uma janela falsa no lugar do jogo, a foto, a cópia do save e o LEIA saíram certos. O caminho da tecla em si (F7 com o jogo na frente) ainda não foi testado com o jogo de verdade.
+
 ### 15/11/2026 — Correção de corrupção de memória; olhada na memória numa thread auxiliar (cais 17–19 ms, enfermaria no limite de 60)
 - **Corrupção de memória (importante).** Numa caminhada de teste a imagem ficou toda estragada, a placa passou a levar 400 ms por quadro e o jogo começou a desenhar com programas "lixo": a memória do jogo tinha sido estragada. Causa provável: quando um programa de computação escreve na memória, a placa devolvia ao jogo o pedaço inteiro de 16 KB em volta, inclusive bytes que ela não escreveu, apagando o que o jogo tinha escrito ali nesse meio tempo. Com a mudança anterior (o fim da chamada não espera mais a placa) isso ficou bem mais provável. **A versão publicada antes (`11b7278`) tem esse risco.**
 - **Correção:** cada escrita de um programa de computação marca também a linha de 64 bytes que tocou (um byte por linha, numa área própria), e a placa devolve só as linhas marcadas. Duas tentativas no caminho, descartadas: marcar com bits e operação atômica deixou o compute do começo do quadro 6 vezes mais lento; a primeira versão com bytes deixou a tela preta (a área nova faltava na descrição das ligações, e a validação do Vulkan acusou). Na versão final a cópia é feita em trechos contínuos, e o custo voltou ao de antes.

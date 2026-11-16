@@ -90,10 +90,24 @@ Opções úteis:
 - `--vk_validation=1` liga a camada de validação do Vulkan; precisa do kit do Vulkan instalado e de `vulkan_sdk_dir` no `ssn.cfg`.
 - `--geometry_view=300` desenha a geometria da cena no processador a cada 300 quadros (precisa de `--window=1`); `--geometry_save=3` grava as três primeiras em `local\captures\`.
 
+## Saves novos com a tecla F7 (build antigo)
+
+Pra juntar saves de qualquer ponto do jogo (cutscenes, sprays, poderes), jogando no build antigo:
+
+1. Abra o jogo pelo atalho **"inFAMOUS Dev (F7 guarda save)"** da área de trabalho. Ele abre o atalho "inFAMOUS Dev" de sempre e fica esperando, sem janela.
+2. Com o jogo na frente, aperte **F7**. Dois bipes agudos: deu certo. Um bipe grave: algo falhou (o motivo fica em `local\test-saves\save-capture.log`).
+3. Cada F7 cria uma pasta nova em `local\test-saves\`, por exemplo `04-f7-2026-11-16_20h15m32s`, com:
+   - `foto.png`: a tela no instante da tecla;
+   - `CUSA00004\`: cópia das três vagas de save do jogo (o jogo volta no último ponto de salvamento antes da foto, não no instante exato);
+   - `LEIA.txt`: quando foi guardado.
+4. O programinha fecha sozinho quando o jogo fecha. Ele não muda nada no build antigo e só lê os saves dele.
+
+O programa é `tools\save-capture\save_capture.cpp`, compilado junto com o porte (`build\RelWithDebInfo\save-capture.exe`); o atalho usa uma cópia em `local\tools\`, pra que uma recompilação não esbarre nele com o jogo aberto.
+
 ## Próximo passo
 
 1. Travadas: quando aparece um efeito novo, o porte monta o programa de computação dele na hora, na thread do jogo (uns 0,4 s cada; vários seguidos dão 1–2 s). Medir quanto é tradução e quanto é o driver, guardar no disco os programas já montados (a travada só na primeira vez) e depois montar adiantado.
-2. Tecla F7 no build antigo: foto da tela e cópia do save para `local\test-saves`, pro dono juntar saves com poderes e cenas variadas.
+2. Saves que o dono guardar com o F7: abrir cada um no porte e comparar com a foto.
 3. Velocidade: o quadro leva 17–19 ms no cais. O porte prepara os desenhos na CPU (uns 9 ms) e a placa trabalha uns 11–12 ms (3,4 na geometria principal, 1,8 na iluminação). Atacar: o custo de cada desenho no porte, a geometria principal (passo 8), as 177 trocas de modo de imagem, e as leituras de textura da iluminação que voltam zero (correção, não velocidade).
 4. "Às vezes não abre": numa das rodadas de hoje o jogo levou 34 s até o primeiro quadro (o normal é menos de 3 s), sem nada no registro nesse meio tempo. Achar onde ele fica parado (o jogo está num HD, o disco F).
 5. Conferência das outras cenas: andar pelo mundo com um save e comparar com o build antigo.

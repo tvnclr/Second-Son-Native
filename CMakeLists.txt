@@ -34,3 +34,12 @@ target_link_options(ssn PRIVATE /DEBUG /HIGHENTROPYVA:NO)
 # Media Foundation and of that decoder (mfplat.dll itself is loaded at run time: src/host/h264_decoder.cpp).
 # hid and setupapi: a DualSense read directly (src/host/dualsense.cpp).
 target_link_libraries(ssn PRIVATE bcrypt synchronization user32 gdi32 ole32 mfuuid wmcodecdspuuid hid setupapi)
+
+# save-capture: F7 in the legacy build saves a picture and the game's saves into local	est-saves
+# (tools/save-capture/save_capture.cpp). A small Windows program apart from the port.
+add_executable(save-capture WIN32 "${CMAKE_SOURCE_DIR}/tools/save-capture/save_capture.cpp"
+                                  "${CMAKE_SOURCE_DIR}/src/base/png.cpp")
+target_include_directories(save-capture PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_compile_definitions(save-capture PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+target_compile_options(save-capture PRIVATE /W3 /EHsc /utf-8)
+target_link_libraries(save-capture PRIVATE user32 gdi32 shell32 d3d11 dxgi)
