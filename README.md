@@ -106,15 +106,14 @@ O programa é `tools\save-capture\save_capture.cpp`, compilado junto com o porte
 
 ## Próximo passo
 
-O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado). Feitos: traduzir os programas que faltavam; as operações entre threads (o número da thread nas partículas da cidade); a oclusão (o brilho das luzes conforme o que está à vista); as leituras da placa pela CPU (exposição e partículas conferidas; barreira antes do consumidor conhecido); a ordenação das partículas sem atropelo (programa A16FA93A); as rodadas longas dos saves 01 a 10; os desenhos e disparos indiretos (de 120 a 310 por quadro, antes jogados fora); os lugares de textura (8.192, devolvidos quando sobra pouco). Detalhes no CHANGELOG.
+O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado). Feitos: traduzir os programas que faltavam; as operações entre threads (o número da thread nas partículas da cidade); a oclusão (o brilho das luzes conforme o que está à vista); as leituras da placa pela CPU (exposição e partículas conferidas; barreira antes do consumidor conhecido); a ordenação das partículas sem atropelo (programa A16FA93A); as rodadas longas dos saves 01 a 10; os desenhos e disparos indiretos (de 120 a 310 por quadro, antes jogados fora); os lugares de textura (8.192, devolvidos quando sobra pouco); os programas de pixel que guardam valores na memória do grupo. Detalhes no CHANGELOG.
 
-1. Programas de pixel que usam a memória do grupo (`ds_write`): dois são recusados nos saves 04, 05 e 06. Ver o que fazem e traduzir. (Marco 4.)
-2. Desenhos indiretos que ainda ficam de fora (uns 24 por quadro na cidade): a quantidade de desenhos vinda da memória (DRAW_INDEX_INDIRECT_COUNT_MULTI) e os indiretos de "quads". (Marco 4.)
-3. Comparação automática também dos programas de pixel e de computação (hoje só os de vértice; 4 de vértice ainda ficam de fora porque o interpretador não conhece uma instrução deles). (Marco 4.)
-4. Shaders antes de jogar (decisão do `docs/PROJETO.md`): acaba com as travadas de primeira vez de cada efeito.
-5. Saves (textos, janela "salvar antes?", backup) e conferir o som. (Marco 5.)
-6. Relatório de tela congelada, pra achar a demora de 34 s que às vezes acontece antes do primeiro quadro. (Marco 5.)
-7. Controle (parado até o dono liberar): touchpad com dois dedos, deslizar e segurar; sensor de movimento; alto-falante do controle; vibração. (Marco 5.)
+1. Desenhos indiretos que ainda ficam de fora (uns 24 por quadro na cidade): a quantidade de desenhos vinda da memória (DRAW_INDEX_INDIRECT_COUNT_MULTI) e os indiretos de "quads". (Marco 4.)
+2. Comparação automática também dos programas de pixel e de computação (hoje só os de vértice; 4 de vértice ainda ficam de fora porque o interpretador não conhece uma instrução deles). (Marco 4.)
+3. Shaders antes de jogar (decisão do `docs/PROJETO.md`): acaba com as travadas de primeira vez de cada efeito.
+4. Saves (textos, janela "salvar antes?", backup) e conferir o som. (Marco 5.)
+5. Relatório de tela congelada, pra achar a demora de 34 s que às vezes acontece antes do primeiro quadro. (Marco 5.)
+6. Controle (parado até o dono liberar): touchpad com dois dedos, deslizar e segurar; sensor de movimento; alto-falante do controle; vibração. (Marco 5.)
 
 Depois (marco 6): ordenação das partículas, passar de 60 quadros por segundo, idioma e DLC.
 

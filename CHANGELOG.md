@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Programas de pixel que guardam valores na memória do grupo
+- Os dois programas de pixel recusados nas rodadas longas (saves 04, 05, 06) fazem o mesmo que os programas de partículas da cidade. Guardam valores que não cabem nos registradores na memória do grupo, cada thread na sua vaga, escolhida pelo número da thread (`v_mbcnt` com máscara -1, endereços 0, 0x100, 0x200 e 0x300 a mais), e leem de volta depois.
+- Num programa de vértice ou de pixel, o porte modela uma thread por invocação. Então essa vaga vira memória privada da própria invocação (1.024 palavras). A memória do grupo dos programas de computação continua sendo a do grupo. Operações atômicas e o armazenamento global (GDS) fora dos programas de computação continuam recusados: ainda não apareceram.
+- Conferência no save 06: o programa é traduzido, o módulo passa no `spirv-val` (1.224 no total), zero mensagens da camada de validação, 507 programas de vértice batem com o interpretador.
+
 ### 16/11/2026 — Desenhos e disparos indiretos; lugares de textura; rodadas longas
 - **Rodadas longas (passo 5 do plano).** Os saves 01 a 10 rodaram 10 minutos cada, com o personagem andando sozinho a partir dos 40 s (`pad_walk`), uma foto por minuto e a memória de vídeo medida a cada 10 s (`out\long_run.ps1`, resultados em `out\long\`). Em todos:
   - 16,7 ms por quadro na maior parte do tempo (o teto de 60 do jogo), com picos quando aparece algo novo (até 151 ms no túnel e 274 ms na cidade, compilação de programas);

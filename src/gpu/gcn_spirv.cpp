@@ -2542,15 +2542,23 @@ private:
         return true;
     }
 
-    // The memory the threads of a group share: words addressed by byte offsets.
+    // The memory the threads of a group share: words addressed by byte offsets. Vertex and pixel
+    // programs use it only to keep values that do not fit in their registers, each lane in its own
+    // place (found with v_mbcnt, which answers lane 0 outside compute programs): with one lane
+    // modelled, that place is the invocation's own memory (1024 words; spills seen at offsets
+    // up to 0x300).
     Id SharedPointer(Id byte_offset, u32 extra_words) {
+        const spv::StorageClass storage =
+            stage_ == Stage::Compute ? spv::StorageClassWorkgroup : spv::StorageClassPrivate;
         if (shared_ == 0) {
-            shared_words_ = compute_ != nullptr && compute_->shared_words != 0 ? compute_->shared_words : 8192;
-            shared_ = m.Global(m.Array(t_uint_, shared_words_), spv::StorageClassWorkgroup);
+            shared_words_ = stage_ != Stage::Compute                                  ? 1024
+                            : compute_ != nullptr && compute_->shared_words != 0 ? compute_->shared_words
+                                                                                   : 8192;
+            shared_ = m.Global(m.Array(t_uint_, shared_words_), storage);
         }
         const Id index = m.Ext(GLSLstd450UMin, t_uint_,
                                {Add(Shr(byte_offset, Cu(2)), Cu(extra_words)), Cu(shared_words_ - 1)});
-        return m.Op(spv::OpAccessChain, m.Pointer(spv::StorageClassWorkgroup, t_uint_), {shared_, index});
+        return m.Op(spv::OpAccessChain, m.Pointer(storage, t_uint_), {shared_, index});
     }
 
     // The GPU's global store: a small memory every program sees, where the game keeps the
@@ -2579,8 +2587,8 @@ private:
     // words; the others have one 16-bit offset in bytes.
     bool EmitShared(const Inst& in) {
         using namespace Ds;
-        if (stage_ != Stage::Compute) {
-            return false;
+        if (stage_ != Stage::Compute && ((in.w0 >> 17) & 1) != 0) {
+            return false; // the global store outside compute programs: not seen yet
         }
         const u32 op = (in.w0 >> 18) & 0xFF, offset0 = in.w0 & 0xFF, offset1 = (in.w0 >> 8) & 0xFF;
         const u32 addr = in.w1 & 0xFF, data0 = (in.w1 >> 8) & 0xFF, data1 = (in.w1 >> 16) & 0xFF;
@@ -2649,6 +2657,9 @@ private:
         case kDsMaxU32: atomic = spv::OpAtomicUMax; break;
         case kDsWrxchgRtnB32: returns = true; atomic = spv::OpAtomicExchange; break;
         default: return false;
+        }
+        if (stage_ != Stage::Compute) {
+            return false; // a lane's own memory (SharedPointer) has no atomics, and no sharer
         }
         const Id value = V(data0);
         const Id before = returns ? m.Local(t_uint_, Cu(0)) : 0;
