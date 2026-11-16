@@ -669,6 +669,46 @@ int main() {
                    WordIs(memory, data, 5, Rounding::Ordered) && WordIs(memory, data + 12, 8, Rounding::Ordered),
                "ds_append counts the threads in the global store and hands back the old count");
     }
+    // ---- Growth: stores through the buffer's format ----
+    { // buffer_store_format_xy into 8_8 UNORM (data format 3, number format 0): 1.0 and 0.5 become
+      // 0xFF and 0x80 in the element's two bytes; the word's other bytes stay as they were.
+        set_word(data, 0xAABBCCDDu);
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024);
+        run.user_data[7] = (3u << 15) | (0u << 12); // data format 8_8, number format UNORM
+        const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 1, kOneFloat), Vop1(Gcn::Vop1::kVMovB32, 2, 240)}, // 1.0, 0.5
+                                Mubuf(Mubufs::kBufferStoreFormatXy, 1, 2), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 1) == RunStatus::Ok && WordIs(memory, data, 0x80FFCCDDu, Rounding::Exact),
+               "buffer_store_format_xy converts to 8-bit UNORM and keeps the word's other bytes");
+    }
+    { // buffer_store_format_x into a 16-bit float (data format 2, number format 7): 1.0 is 0x3C00.
+        set_word(data + 8, 0x12345678u);
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024);
+        run.user_data[7] = (2u << 15) | (7u << 12);
+        const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 1, kOneFloat)}, Mubuf(Mubufs::kBufferStoreFormatX, 1, 8),
+                                {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 1) == RunStatus::Ok && WordIs(memory, data + 8, 0x12343C00u, Rounding::Exact),
+               "buffer_store_format_x writes a 16-bit float");
+    }
+    { // Two threads writing the two 16-bit halves of one word (format 16, element = thread): no
+      // conflict, the word holds both.
+        set_word(data + 16, 0);
+        Gcn::ComputeRun run;
+        Describe(run, data + 16, 2, 8); // stride 2: element n at byte 2n
+        run.user_data[7] = (2u << 15) | (4u << 12); // data format 16, number format UINT
+        const Code code = Join({{Vop2(Gcn::Vop2::kVAddI32, 1, Int(7), 0)},              // v1 = thread + 7
+                                Mubuf(Mubufs::kBufferStoreFormatX, 1, 0, 0, true), {kEnd}}); // element v0
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 2) == RunStatus::Ok && memory.cross_thread == 0 &&
+                   WordIs(memory, data + 16, 0x00080007u, Rounding::Exact),
+               "two threads writing the two halves of a word are no conflict");
+    }
     std::printf("%d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

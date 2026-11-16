@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Interpretador: gravação pelo formato do buffer
+- O interpretador agora roda `buffer_store_format_x` a `_xyzw` como o tradutor: cada componente é convertido pelo formato do buffer (inteiro normalizado, com sinal, escalado, float de 16 bits) e as partes de 8 e 16 bits são mescladas na palavra, mantendo os outros bytes.
+- Duas threads gravando partes diferentes da mesma palavra (elementos de 16 bits lado a lado) não contam mais como conflito: o resultado não depende da ordem.
+- Save 06, 70 s: o programa que usa essa gravação (5B1E2375) bate com o interpretador; 163 programas comparados, 130 batem, os 33 que diferem só em valores que dependem de arredondamento, nenhum inconclusivo. Só faltam os 5 que usam a memória do grupo. Os 717 programas de vértice batem, e a validação não deu nenhuma mensagem. Teste de unidade: 58 de 58.
+
 ### 16/11/2026 — Comparação de computação: gravações fora do lugar
 - Quando o interpretador roda todos os grupos de um despacho, a conferência agora copia inteiros os buffers que o programa grava (até 8 MiB). Assim aparece qualquer palavra que a placa mudou e o interpretador não gravou: uma gravação que a tradução manda para o lugar errado.
 - Quando quais threads gravam depende de arredondamento ou da ordem, a placa pode gravar outros lugares legitimamente; esses casos ficam na classe "arredondamento".

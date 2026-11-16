@@ -5280,7 +5280,7 @@ void WhoWrote(const ComputeCheck& check, u32 writer, char* out, size_t size) {
         std::snprintf(out, size, "thread %u,%u,%u of group %u,%u,%u", thread[0], thread[1], thread[2], group[0],
                       group[1], group[2]);
     } else {
-        std::snprintf(out, size, "atomics of several threads");
+        std::snprintf(out, size, "several threads (atomics, or parts of the word)");
     }
 }
 

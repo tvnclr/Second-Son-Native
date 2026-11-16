@@ -1337,6 +1337,178 @@ bool RunBufferStore(Machine& m, u32 w0, u32 w1, u32 words, u32 offset) {
     return true;
 }
 
+// A float as a 16-bit float, rounded to the nearest (ties to even), as GLSL's packHalf2x16.
+u32 FloatToHalf(float value) {
+    const u32 bits = U(value);
+    const u32 sign = (bits >> 16) & 0x8000;
+    const u32 exponent = (bits >> 23) & 0xFF;
+    u32 mantissa = bits & 0x7FFFFF;
+    if (exponent == 255) {
+        return sign | 0x7C00 | (mantissa != 0 ? 0x200 : 0); // infinity, or a quiet not-a-number
+    }
+    const s32 e = static_cast<s32>(exponent) - 127 + 15;
+    if (e >= 31) {
+        return sign | 0x7C00; // too large: infinity
+    }
+    if (e <= 0) { // tiny: a subnormal half, or zero
+        if (e < -10) {
+            return sign;
+        }
+        mantissa |= 0x800000;
+        const u32 shift = static_cast<u32>(14 - e);
+        u32 half = mantissa >> shift;
+        const u32 rest = mantissa & ((1u << shift) - 1), midpoint = 1u << (shift - 1);
+        half += rest > midpoint || (rest == midpoint && (half & 1) != 0) ? 1 : 0;
+        return sign | half;
+    }
+    u32 half = (static_cast<u32>(e) << 10) | (mantissa >> 13);
+    const u32 rest = mantissa & 0x1FFF;
+    half += rest > 0x1000 || (rest == 0x1000 && (half & 1) != 0) ? 1 : 0; // may carry into the exponent
+    return sign | half;
+}
+
+// Changes the bits `mask` of one word of the overlay to `bits`, keeping the rest of what the word
+// held (a store of 8- or 16-bit parts takes the word first, as no thread's read: the kept bytes
+// only pass through; a whole word does not). The conflicts of a store (RunBufferStore), except that
+// parts of one word from several threads are none when they do not overlap. False with m.fault set
+// when the word cannot be read or the overlay is full.
+bool MergeWord(Machine& m, u64 address, u32 bits, u32 mask, Rounding rounding, u32 offset) {
+    ComputeMemory& memory = *m.memory;
+    const auto found = memory.written.find(address);
+    if (found == memory.written.end() && memory.written.size() >= memory.most_written) {
+        m.fault = RunStatus::TooLarge;
+        return false;
+    }
+    u32 old = 0;
+    if (mask != 0xFFFFFFFFu) {
+        if (found != memory.written.end()) {
+            old = found->second.value;
+        } else if (const RunStatus status = MemoryWord(memory, address, 0, &old); status != RunStatus::Ok) {
+            m.fault = status;
+            return false;
+        }
+    }
+    const u32 value = (old & ~mask) | (bits & mask);
+    const u32 reader = ReaderOf(memory, address);
+    const bool other = found != memory.written.end() && found->second.writer != m.writer;
+    const bool disjoint = other && (found->second.parts & mask) == 0;
+    if ((reader != 0 && reader != m.writer + 1) ||
+        (other && !disjoint && (found->second.atomic != 0 || found->second.value != value || mask != 0xFFFFFFFFu))) {
+        ++memory.cross_thread;
+        memory.cross_address = address;
+    }
+    ComputeMemory::Word word{value, disjoint ? ComputeMemory::kManyWriters : m.writer, offset, rounding};
+    word.parts = (found != memory.written.end() ? found->second.parts : 0) | mask;
+    if (found != memory.written.end() && mask != 0xFFFFFFFFu) { // the other parts' rounding stays
+        word.rounding = std::max(word.rounding, found->second.rounding);
+    }
+    word.value_rounding = rounding;
+    word.decided_by_order = m.s_rounding[kExec] == Rounding::Ordered || m.control == Rounding::Ordered;
+    word.decided_by_rounding = !word.decided_by_order && std::max(m.s_rounding[kExec], m.control) != Rounding::Exact;
+    memory.written.insert_or_assign(address, word);
+    return true;
+}
+
+// Buffer stores through the buffer's format (buffer_store_format_x to _xyzw), as the translator
+// does (gcn_spirv.cpp, EmitFormattedStore): each component converted by the number format (UNORM,
+// SNORM, USCALED, SSCALED, rounded to the nearest even; 16-bit floats; else the bits as they are),
+// 32-bit components a word each, 8-bit ones packed into the first word and 16-bit ones two to a
+// word, merged into what the words held. The packed formats (10-11-11 and the like) write nothing.
+bool RunFormattedStore(Machine& m, u32 w0, u32 w1, u32 given, u32 offset) {
+    if (m.memory == nullptr) {
+        return false;
+    }
+    const BufferAccess access = Access(m, w0, w1);
+    if (!m.Active()) {
+        return true;
+    }
+    if (!access.in_range) {
+        if (m.result == Rounding::Ordered) {
+            m.memory->cut_by_order.insert(offset);
+        }
+        return true;
+    }
+    const u32 desc_reg = ((w1 >> 16) & 0x1F) * 4, vdata = (w1 >> 8) & 0xFF;
+    const u32 format_word = m.s[(desc_reg + 3) & 127];
+    const u32 data_format = (format_word >> 15) & 0xF, number_format = (format_word >> 12) & 7;
+    const u32 nibble = (data_format & 7) * 4;
+    const bool low_half = data_format < 8;
+    const u32 components = ((low_half ? 0x00212110u : 0x04342444u) >> nibble) & 0xF;
+    const u32 width = ((low_half ? 0x00231210u : 0x03323144u) >> nibble) & 0xF; // 1: 8 bits, 2: 16, 3: 32, 4: packed
+    const bool is8 = width == 1, is16 = width == 2, is32 = width == 3;
+    const u32 written = std::min(components, given);
+    const u32 maximum = is8 ? 0xFF : 0xFFFF;
+    const float maximum_f = static_cast<float>(maximum), half_f = static_cast<float>(maximum >> 1);
+    const float lowest_f = -half_f - 1.0f;
+    // NMax/NMin as the translator: a not-a-number becomes the low end.
+    const auto clamp = [](float x, float low, float high) { return std::isnan(x) ? low : std::min(std::max(x, low), high); };
+    const auto nearest = [](float x) { return std::nearbyint(x); }; // the default rounding: to the nearest even
+    u32 low_bits = 0, low_mask = 0, high_bits = 0, high_mask = 0;
+    Rounding parts = Rounding::Exact; // of the converted parts
+    const u64 aligned = access.address & ~3ull;
+    for (u32 i = 0; i < given; ++i) {
+        const u32 value = m.v[(vdata + i) & 255];
+        const Rounding own = std::max(m.v_rounding[(vdata + i) & 255], m.result);
+        if (is32) {
+            if (i < written) {
+                const u64 address = aligned + 4ull * i;
+                if (address < m.memory->low || address + 4 > m.memory->high) {
+                    m.fault = RunStatus::BadMemory;
+                    return true;
+                }
+                if (!MergeWord(m, address, value, 0xFFFFFFFFu, own, offset)) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        const float f = F(value);
+        u32 converted = value;
+        switch (number_format) {
+        case 0: converted = static_cast<u32>(nearest(clamp(f, 0.0f, 1.0f) * maximum_f)); break;
+        case 1:
+        case 6: converted = static_cast<u32>(static_cast<s32>(nearest(clamp(f, -1.0f, 1.0f) * half_f))); break;
+        case 2: converted = static_cast<u32>(clamp(f, 0.0f, maximum_f)); break;
+        case 3: converted = static_cast<u32>(static_cast<s32>(clamp(f, lowest_f, half_f))); break;
+        case 7: converted = is16 ? FloatToHalf(f) : value; break;
+        default: break;
+        }
+        // An integer made from a float: exact only when the float is.
+        parts = std::max(parts, own == Rounding::Exact ? Rounding::Exact : own == Rounding::Ordered ? Rounding::Ordered
+                                                                                                  : Rounding::Rounded);
+        const u32 shift = is8 ? 8 * i : 16 * (i & 1);
+        const u32 mask = i < written ? maximum << shift : 0;
+        const u32 bits = ((converted & maximum) << shift) & mask;
+        if (i < 2 || is8) {
+            low_bits |= bits;
+            low_mask |= mask;
+        } else if (is16) {
+            high_bits |= bits;
+            high_mask |= mask;
+        }
+    }
+    const u32 place = static_cast<u32>(access.address & 3) * 8; // a 1- or 2-byte element inside its word
+    low_bits <<= place;
+    low_mask <<= place;
+    high_bits <<= place;
+    high_mask <<= place;
+    for (u32 n = 0; n < 2; ++n) {
+        const u32 bits = n == 0 ? low_bits : high_bits, mask = n == 0 ? low_mask : high_mask;
+        if ((!is8 && !is16) || mask == 0 || (n == 1 && !is16)) {
+            continue;
+        }
+        const u64 address = aligned + 4ull * n;
+        if (address < m.memory->low || address + 4 > m.memory->high) {
+            m.fault = RunStatus::BadMemory;
+            return true;
+        }
+        if (!MergeWord(m, address, bits, mask, parts, offset)) {
+            return true;
+        }
+    }
+    return true;
+}
+
 // The buffer atomics the translator handles (MUBUF numbering; gcn_spirv.cpp, EmitBufferStore).
 bool IsAtomic(u32 op) {
     using namespace Mubuf;
@@ -1549,7 +1721,11 @@ RunReport Run(Machine& m) {
             const u32 w1 = *m.pc++;
             const u32 op = (w >> 18) & 0x7F;
             const u32 store_words = top6 == 0b111000 ? StoreWords(op) : 0;
-            known = store_words != 0                     ? RunBufferStore(m, w, w1, store_words, OffsetOf(m, at))
+            const bool formatted_store =
+                top6 == 0b111000 && op >= Mubuf::kBufferStoreFormatX && op <= Mubuf::kBufferStoreFormatXyzw;
+            known = store_words != 0      ? RunBufferStore(m, w, w1, store_words, OffsetOf(m, at))
+                    : formatted_store     ? RunFormattedStore(m, w, w1, op - Mubuf::kBufferStoreFormatX + 1,
+                                                              OffsetOf(m, at))
                     : top6 == 0b111000 && IsAtomic(op) ? RunBufferAtomic(m, w, w1, OffsetOf(m, at))
                                                        : RunBufferLoad(m, w, w1, top6 == 0b111010);
         } else if (m.compute && (top6 == 0b111110 || top6 == 0b111100)) {

@@ -77,6 +77,7 @@ struct ComputeMemory {
         Rounding rounding; // of the value, of its address, and of the lane being on
         u8 atomic = 0;     // the atomic instruction that changed it last (MUBUF numbering); 0: a store
         u8 part = 0;       // which word of its store it is (0..3)
+        u32 parts = 0xFFFFFFFFu; // the bits stores wrote (8- and 16-bit parts merged into the word)
         Rounding value_rounding = Rounding::Exact; // of the value alone, for Ordered words compared as sets
         bool decided_by_order = false; // written under a lane mask that depends on the threads' order:
                                        // which threads write at all is the order's choice
