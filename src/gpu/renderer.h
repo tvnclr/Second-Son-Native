@@ -25,6 +25,10 @@ bool Enabled();
 void OnPacket(u32 header, const u32* body, u32 body_words);
 // One packet of a compute queue's stream (queues are numbered as the game's submits name them).
 void OnComputePacket(u32 queue, u32 header, const u32* body, u32 body_words);
+// A command buffer the game hands over, before its packets come one by one: the compute programs
+// it dispatches that nobody has made yet go to the helper threads all at once (`queue` for a
+// compute queue's buffer; graphics otherwise).
+void Foresee(const u32* words, u32 count, bool compute, u32 queue);
 // What was recorded is sent to the card and waited for. `settling`: the command stream is about
 // to do something the game can see (write a label, copy memory), which stands for "the GPU got
 // this far": everything before it has to have run, and has to have read the game's memory before

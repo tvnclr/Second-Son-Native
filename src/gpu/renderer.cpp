@@ -174,7 +174,9 @@ struct Prepared {
     enum : u8 { kQueued, kRunning, kDone };
     std::atomic<u8> state{kQueued};
     u64 hash = 0;
-    std::wstring file;      // empty: made in this run by the game's thread, for copies elsewhere
+    std::wstring file;      // empty: made in this run (record below, or by the game's thread)
+    std::vector<u8> record; // a record seen ahead in a command buffer (ForeseeDispatch)
+    bool kept = false;      // that record is in local\cache now (the game's thread, once it took it)
     // Set by whoever ran it, before the state becomes kDone.
     VkPipeline pipeline = VK_NULL_HANDLE; // null: the copy could not be read, translated or made
     u64 address = 0;                      // where the copy was taken
@@ -394,11 +396,17 @@ struct State {
     // when the card gets the memory, and the programs made since (the game's thread adds them;
     // the helpers only hold pointers to entries). Its jobs wait behind the pipelines of draws.
     std::map<u64, std::unique_ptr<Prepared>> prepared;
-    std::deque<Prepared*> prepare_jobs; // under jobs_lock
+    // Under jobs_lock. The helpers take the programs seen ahead first (the game's thread will
+    // stop for them), then the pipelines of draws (a draw is only left out), then the backlog of
+    // the start.
+    std::deque<Prepared*> foresee_jobs, prepare_jobs;
     std::atomic<u32> prepared_made{0}, prepared_failed{0};
     std::atomic<u64> prepare_microseconds{0};
     u32 prepared_listed = 0; // records of earlier runs
     u32 prepared_used = 0, prepared_waited = 0, copies_used = 0, records_kept = 0;
+    std::set<u64> foreseen; // ForeseeDispatch: program and register combinations looked at
+    u32 foreseen_queued = 0, foreseen_used = 0;
+    double foresee_ms = 0; // the game's thread's time walking command buffers ahead
     // Hitches (frames over 50 ms): compute pipelines made on the game's thread, and the totals at
     // the start of the frame, to tell what the frame spent.
     double compute_create_ms = 0;
@@ -2616,9 +2624,10 @@ bool KeepRecord(u64 hash, const std::vector<u8>& record) {
 void RunPrepared(State& s, Prepared& p) {
     LARGE_INTEGER start, end, frequency;
     QueryPerformanceCounter(&start);
-    std::vector<u8> record;
-    const HANDLE file = CreateFileW(p.file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+    std::vector<u8> record = p.record; // seen ahead; else in its file
+    const HANDLE file = record.empty() ? CreateFileW(p.file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)
+                                       : INVALID_HANDLE_VALUE;
     if (file != INVALID_HANDLE_VALUE) {
         LARGE_INTEGER size{};
         if (GetFileSizeEx(file, &size) && size.QuadPart >= static_cast<LONGLONG>(kRecordHeader) &&
@@ -2705,13 +2714,15 @@ DWORD WINAPI PipelineHelper(void*) {
     QueryPerformanceFrequency(&frequency);
     for (;;) {
         AcquireSRWLockExclusive(&s.jobs_lock);
-        while (s.jobs.empty() && s.prepare_jobs.empty()) {
+        while (s.foresee_jobs.empty() && s.jobs.empty() && s.prepare_jobs.empty()) {
             SleepConditionVariableSRW(&s.jobs_wake, &s.jobs_lock, INFINITE, 0);
         }
-        if (s.jobs.empty()) {
-            // Nothing for the draws: one of the cache's compute programs.
-            Prepared* const prepared = s.prepare_jobs.front();
-            s.prepare_jobs.pop_front();
+        if (!s.foresee_jobs.empty() || s.jobs.empty()) {
+            // A compute program the game is about to need, or, with nothing for the draws, one
+            // of the start's backlog.
+            std::deque<Prepared*>& from = !s.foresee_jobs.empty() ? s.foresee_jobs : s.prepare_jobs;
+            Prepared* const prepared = from.front();
+            from.pop_front();
             ReleaseSRWLockExclusive(&s.jobs_lock);
             u8 queued = Prepared::kQueued;
             if (prepared->state.compare_exchange_strong(queued, Prepared::kRunning, std::memory_order_acq_rel)) {
@@ -4612,6 +4623,130 @@ VkDescriptorSet WrittenSet(State& s, const std::array<VkImageView, Gcn::kStorage
     return set;
 }
 
+// The compute program at `address`, analysed the first time it is asked for.
+ComputeProgram& AnalyzedCompute(State& s, u64 address) {
+    ComputeProgram& program = s.compute_programs[address];
+    if (!program.analysed) {
+        program.analysed = true;
+        program.info = Gcn::AnalyzeProgram(address);
+        if (!program.info.ok) {
+            LOG_WARN(kLog, "compute program at %#llx is not translated: %s", address, program.info.error.c_str());
+            DumpRefused("cs", address);
+            ++s.compute_failed;
+        }
+    }
+    return program;
+}
+
+// What a compute program's translation depends on that the shader registers `sh` say, all but
+// the kinds of its textures.
+Gcn::ComputeSetup ComputeSetupOf(const u32* sh, const ComputeProgram& program) {
+    Gcn::ComputeSetup setup{};
+    setup.wave_votes = Config::Get().gpu_wave_votes;
+    for (u32 k = 0; k < 3; ++k) {
+        setup.threads[k] = (sh[Pm4::kShComputeNumThreadX + k] & 0xFFFF) != 0 ? sh[Pm4::kShComputeNumThreadX + k] & 0xFFFF
+                                                                             : 1;
+    }
+    const u32 resources = sh[Pm4::kShComputeRsrc1 + 1];
+    setup.group_number_axes = (resources >> 7) & 7;
+    setup.first_system_register = (resources >> 1) & 0x1F;
+    setup.shared_words = ((resources >> 15) & 0x1FF) * 128;
+    if (setup.shared_words > 8192) {
+        setup.shared_words = 8192;
+    }
+    // Programs whose 64 threads read what the others stored with no barrier, counting on the
+    // PS4's wave running them in one step (ComputeSetup::lockstep): A16FA93A sorts the particles
+    // of a group, pass after pass between two buffers (shadPS4 PR #5310: flickering particles on
+    // cards whose subgroups are narrower than 64).
+    constexpr u32 kLockstepPrograms[] = {0xA16FA93Au};
+    setup.lockstep = setup.threads[0] * setup.threads[1] * setup.threads[2] == 64 &&
+                     std::find(std::begin(kLockstepPrograms), std::end(kLockstepPrograms), program.info.hash) !=
+                         std::end(kLockstepPrograms);
+    return setup;
+}
+
+// Looking ahead (Foresee): a dispatch of a compute program in a command buffer the game has just
+// handed over. A program with no textures (its translation then depends only on the registers)
+// that no run has made yet is made by the helpers from now on, together with the other new ones
+// of the buffer, instead of one after the other when the walk reaches each.
+void ForeseeDispatch(State& s, const u32* sh) {
+    const u64 address = (static_cast<u64>(sh[Pm4::kShComputePgmLo]) << 8) |
+                        (static_cast<u64>(sh[Pm4::kShComputePgmLo + 1] & 0xFF) << 40);
+    if (address == 0) {
+        return;
+    }
+    // Every combination once: the same programs come frame after frame.
+    const u64 seen = address ^ (static_cast<u64>(sh[Pm4::kShComputeRsrc1 + 1]) << 48) ^
+                     (static_cast<u64>(sh[Pm4::kShComputeNumThreadX] & 0x3FF) << 20) ^
+                     (static_cast<u64>(sh[Pm4::kShComputeNumThreadX + 1] & 0x3FF) << 30) ^
+                     (static_cast<u64>(sh[Pm4::kShComputeNumThreadX + 2] & 0x3FF) << 40);
+    if (!s.foreseen.insert(seen).second || !Config::Get().gpu_shader_cache || Config::Get().shader_dump) {
+        return;
+    }
+    const ComputeProgram& program = AnalyzedCompute(s, address);
+    const u32 code_bytes = CodeBytes(address);
+    if (!program.info.ok || !program.info.resources.textures.empty() || code_bytes == 0) {
+        return;
+    }
+    std::vector<u8> record =
+        RecordOf(address, ComputeSetupOf(sh, program), reinterpret_cast<const u8*>(address), code_bytes);
+    const u64 hash = RecordHash(record);
+    if (s.prepared.count(hash) != 0) {
+        return; // prepared at start, made before, or already on its way
+    }
+    auto p = std::make_unique<Prepared>();
+    p->hash = hash;
+    p->record = std::move(record);
+    Prepared* const job = s.prepared.emplace(hash, std::move(p)).first->second.get();
+    ++s.foreseen_queued;
+    StartHelpers(s);
+    AcquireSRWLockExclusive(&s.jobs_lock);
+    s.foresee_jobs.push_back(job); // the game needs it in a moment: before anything else
+    ReleaseSRWLockExclusive(&s.jobs_lock);
+    WakeConditionVariable(&s.jobs_wake);
+}
+
+// Walks a command buffer for its compute dispatches (ForeseeDispatch), with its own copy of the
+// compute registers, starting from the stream's (`sh`), and into the buffers it calls.
+void ForeseeBuffer(State& s, u32* sh, const u32* words, u32 count, u32 depth) {
+    u32 i = 0;
+    while (i < count) {
+        const u32 header = words[i];
+        const u32 type = Pm4::PacketType(header);
+        if (type == 2) {
+            ++i;
+            continue;
+        }
+        if (type != 3) {
+            i += 1 + (((header >> 16) & 0x3FFFu) + 1);
+            continue;
+        }
+        const u32 body_words = Pm4::BodyWords(header);
+        if (i + 1 + body_words > count) {
+            return;
+        }
+        const u32* body = words + i + 1;
+        const u32 op = Pm4::PacketOp(header);
+        if (op == Pm4::kOpSetShReg && body_words >= 2) {
+            const u32 first = body[0] & 0xFFFF;
+            for (u32 k = 1; k < body_words && first + k - 1 < kSpaceSize; ++k) {
+                sh[first + k - 1] = body[k];
+            }
+        } else if (op == Pm4::kOpDispatchDirect || op == Pm4::kOpDispatchIndirect) {
+            ForeseeDispatch(s, sh);
+        } else if (op == Pm4::kOpIndirectBuffer && body_words >= 3 && depth < 4) {
+            const u64 address = (body[0] & ~3ull) | (static_cast<u64>(body[1] & 0xFFFF) << 32);
+            const u32 nested = body[2] & 0xFFFFF;
+            Kernel::Memory::Mapping mapping;
+            if (Kernel::Memory::Find(address, &mapping) && !mapping.reserved_only &&
+                address + 4ull * nested <= mapping.address + mapping.size) {
+                ForeseeBuffer(s, sh, reinterpret_cast<const u32*>(address), nested, depth + 1);
+            }
+        }
+        i += 1 + body_words;
+    }
+}
+
 // A dispatch: the compute program the shader registers `sh` name runs over the given number of
 // groups. The graphics stream and each compute queue have registers of their own.
 // A dispatch of the compute program the registers `sh` name, over the groups given, or, with
@@ -4641,17 +4776,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         leave("its group counts are outside the memory the card sees");
         return;
     }
-    ComputeProgram& program = s.compute_programs[address];
-    if (!program.analysed) {
-        program.analysed = true;
-        program.info = Gcn::AnalyzeProgram(address);
-        if (!program.info.ok) {
-            LOG_WARN(kLog, "compute program at %#llx is not translated: %s", address,
-                     program.info.error.c_str());
-            DumpRefused("cs", address);
-            ++s.compute_failed;
-        }
-    }
+    ComputeProgram& program = AnalyzedCompute(s, address);
     if (!program.info.ok) {
         leave("not translated");
         return;
@@ -4679,31 +4804,12 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         }
     }
     TouchFrom(s, user_data); // what it can read has to be current in the card's copy of the memory
-    Gcn::ComputeSetup setup{};
-    setup.wave_votes = Config::Get().gpu_wave_votes;
+    Gcn::ComputeSetup setup = ComputeSetupOf(sh, program);
     u64 key = 0xCBF29CE484222325ull;
     for (u32 k = 0; k < 3; ++k) {
-        setup.threads[k] = (sh[Pm4::kShComputeNumThreadX + k] & 0xFFFF) != 0
-                               ? sh[Pm4::kShComputeNumThreadX + k] & 0xFFFF
-                               : 1;
         key = Mix(key, setup.threads[k]);
     }
-    const u32 resources = sh[Pm4::kShComputeRsrc1 + 1];
-    setup.group_number_axes = (resources >> 7) & 7;
-    setup.first_system_register = (resources >> 1) & 0x1F;
-    setup.shared_words = ((resources >> 15) & 0x1FF) * 128;
-    if (setup.shared_words > 8192) {
-        setup.shared_words = 8192;
-    }
     key = Mix(Mix(Mix(key, setup.group_number_axes), setup.first_system_register), setup.shared_words);
-    // Programs whose 64 threads read what the others stored with no barrier, counting on the
-    // PS4's wave running them in one step (ComputeSetup::lockstep): A16FA93A sorts the particles
-    // of a group, pass after pass between two buffers (shadPS4 PR #5310: flickering particles on
-    // cards whose subgroups are narrower than 64).
-    constexpr u32 kLockstepPrograms[] = {0xA16FA93Au};
-    setup.lockstep = setup.threads[0] * setup.threads[1] * setup.threads[2] == 64 &&
-                     std::find(std::begin(kLockstepPrograms), std::end(kLockstepPrograms), program.info.hash) !=
-                         std::end(kLockstepPrograms);
     key = Mix(key, setup.lockstep ? 1 : 0);
     struct Found {
         Target* target;
@@ -4773,13 +4879,13 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                 record_hash = RecordHash(record);
             }
         }
-        const Prepared* prepared = nullptr;
+        Prepared* prepared = nullptr;
         if (const auto at = s.prepared.find(record_hash); !record.empty() && at != s.prepared.end()) {
             LARGE_INTEGER taken_from;
             QueryPerformanceCounter(&taken_from);
             s.prepared_waited += TakePrepared(s, *at->second) ? 1 : 0;
             s.compute_create_ms += MillisecondsSince(taken_from);
-            const Prepared& p = *at->second;
+            Prepared& p = *at->second;
             prepared = p.pipeline != VK_NULL_HANDLE && (!p.uses_address || p.address == address) ? &p : nullptr;
         }
         Gcn::Translation translation; // when none was prepared
@@ -4789,7 +4895,12 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             variant.stores_formatted = prepared->stores_formatted;
             variant.stored = prepared->stored;
             ++s.compute_translated;
-            ++(prepared->file.empty() ? s.copies_used : s.prepared_used);
+            const bool ahead = !prepared->record.empty();
+            ++(ahead ? s.foreseen_used : prepared->file.empty() ? s.copies_used : s.prepared_used);
+            if (ahead && !prepared->kept) {
+                prepared->kept = true; // the next runs prepare it at start
+                s.records_kept += KeepRecord(record_hash, record) ? 1 : 0;
+            }
             NoteFlow(address, prepared->flow_fallback);
             LOG_INFO(kLog, "compute program %#llx (%08X): %u instructions, %u block(s), %zu words of SPIR-V, "
                            "groups of %ux%ux%u, %zu texture(s), %zu written, %zu buffer(s) written%s, ready (%s; "
@@ -4798,7 +4909,9 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                      setup.threads[0], setup.threads[1], setup.threads[2], textures.size(), prepared->stored.size(),
                      program.info.resources.written_buffers.size(),
                      program.info.resources.written_unknown ? " and one whose place is not known (slow writes)" : "",
-                     prepared->file.empty() ? "the same program elsewhere, made before" : "prepared from the cache",
+                     ahead                    ? "seen ahead in the command buffer"
+                     : prepared->file.empty() ? "the same program elsewhere, made before"
+                                              : "prepared from the cache",
                      prepared->driver_ms);
         } else {
             LARGE_INTEGER start;
@@ -5322,6 +5435,10 @@ void LogReport() {
              s.prepared_listed, s.prepared_made.load(), s.prepared_failed.load(),
              static_cast<double>(s.prepare_microseconds.load()) / 1000.0, s.prepared_used, s.prepared_waited,
              s.copies_used, s.records_kept);
+    LOG_INFO(kLog, "compute programs seen ahead in command buffers: %u new ones sent to the helpers, %u of them "
+                   "taken by the game; looking ahead took %.0f ms (%.3f ms a frame)",
+             s.foreseen_queued, s.foreseen_used, s.foresee_ms,
+             s.total_frames != 0 ? s.foresee_ms / static_cast<double>(s.total_frames) : 0.0);
     LOG_INFO(kLog, "occlusion: %llu queries of the game, %llu draws counted, %llu results seen visible, "
                    "%zu different queries, %llu counts lost",
              s.occlusion_queries, s.occlusion_draws, s.occlusion_visible, s.occlusion_count.size(),
@@ -5492,6 +5609,27 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
         }
         break;
     }
+}
+
+void Foresee(const u32* words, u32 count, bool compute, u32 queue) {
+    State& s = GetState();
+    // Before the card has the memory the translator's settings are not final (StartPrepare).
+    if (!s.enabled || s.broken || !Config::Get().gpu_compute || s.memory == VK_NULL_HANDLE) {
+        return;
+    }
+    u32 sh[kSpaceSize];
+    const auto found = compute ? s.queue_sh.find(queue) : s.queue_sh.end();
+    if (!compute) {
+        std::memcpy(sh, s.sh, sizeof(sh));
+    } else if (found != s.queue_sh.end() && found->second != nullptr) {
+        std::memcpy(sh, found->second.get(), sizeof(sh));
+    } else {
+        std::memset(sh, 0, sizeof(sh));
+    }
+    LARGE_INTEGER from;
+    QueryPerformanceCounter(&from);
+    ForeseeBuffer(s, sh, words, count, 0);
+    s.foresee_ms += MillisecondsSince(from);
 }
 
 void OnComputePacket(u32 queue, u32 header, const u32* body, u32 body_words) {

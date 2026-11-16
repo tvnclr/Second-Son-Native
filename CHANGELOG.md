@@ -4,6 +4,17 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Programas de computação novos: vistos antes, feitos em paralelo
+- Quando o jogo entrega um lote de comandos, o porte agora o percorre uma vez antes de executá-lo. Ali acha os disparos de programas de computação que ninguém fez ainda e manda todos para as threads auxiliares de uma vez. Antes eles eram feitos um depois do outro, na thread do jogo, quando a execução chegava a cada um. Agora a espera passa a ser mais ou menos a do programa mais lento, não a soma de todos.
+  - Vale para os programas sem texturas (os de partículas, a maioria), cuja tradução só depende dos registradores. Os outros continuam sendo feitos na hora.
+  - As auxiliares pegam esses programas antes de tudo, porque a thread do jogo vai parar por eles; os pipelines de desenho vêm depois (um desenho só fica de fora alguns quadros).
+- Medição no save 06 (túnel), 2 minutos, com o cache vazio e o driver obrigado a compilar tudo do zero (o pior caso, como numa instalação nova):
+  - antes: 37,5 s de espera por pipelines de computação; piores quadros de 5,9, 5,5, 4,5 e 4,3 s;
+  - agora: 17,3 s; piores quadros de 2,8, 2,0, 1,2 e 1,1 s.
+  - Com o cache já cheio, a espera continua perto de zero.
+- Custo: percorrer os lotes antes leva 0,2 ms por quadro no cais. Zero mensagens da camada de validação.
+- O fim da execução diz quantos programas foram vistos antes e quanto tempo isso levou.
+
 ### 16/11/2026 — Texturas "UBNORM" e a lista das texturas lidas como zero
 - O log agora diz, uma vez por textura, qual não pode ser lida (lida como zero) e qual programa de pixel a lê. No cais eram 10:
   - 6 texturas de ruído de 64×64 com dois canais de 16 bits no formato "UBNORM", lidas por dois programas de material. O jogo as reescreve a cada quadro;

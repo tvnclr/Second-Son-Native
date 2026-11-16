@@ -483,6 +483,9 @@ void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_w
         Renderer::OnSubmitTime(true);
     }
     const Stream stream{false, 0};
+    if (timed && draw_words != nullptr && draw_count != 0) {
+        Renderer::Foresee(draw_words, draw_count, false, 0);
+    }
     // The constant buffer only carries data for the draws; it is walked for the same observable
     // packets, before the draw buffer that uses it.
     if (constant_words != nullptr && constant_count != 0) {
@@ -506,6 +509,9 @@ void SubmitCompute(u32 pipe, const u32* words, u32 count) {
         Renderer::OnSubmitTime(true);
     }
     if (words != nullptr && count != 0) {
+        if (timed) {
+            Renderer::Foresee(words, count, true, pipe);
+        }
         Run(Stream{true, pipe}, words, count, 0);
     }
     if (timed) {
