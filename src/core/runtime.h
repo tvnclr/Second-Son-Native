@@ -146,5 +146,9 @@ void AddShutdownReport(void (*report)());
 void OnFirstGpuSubmit(const char* function_name);
 // After `seconds`, logs where every guest thread is and shuts down. 0 = no watchdog.
 void StartWatchdog(u32 seconds);
+// Watches a counter of the game's progress (pictures sent to the screen, for one): when it stays
+// the same `seconds` long, where every game thread is goes to the log, once per stop. For a game
+// that seems frozen, or slow to start.
+void WatchProgress(u64 (*read)(), u32 seconds, const char* what);
 
 } // namespace Runtime

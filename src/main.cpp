@@ -16,6 +16,7 @@
 #include "core/tls.h"
 #include "hle/hle.h"
 #include "host/presenter.h"
+#include "libs/gnm_gpu.h"
 
 namespace {
 
@@ -131,6 +132,8 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     Runtime::StartWatchdog(config.timeout_seconds);
+    // A start that sometimes took 34 s, with nothing in the log: where the game waits.
+    Runtime::WatchProgress([] { return Gpu::GetCounters().flips; }, 10, "picture to the screen");
 
     // The game's main thread: a thread of its own, because the stack Windows gave this one is
     // small and PS4 code does not grow its stack page by page.

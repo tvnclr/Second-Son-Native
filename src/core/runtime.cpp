@@ -28,7 +28,48 @@ DWORD WINAPI WatchdogMain(void* parameter) {
     Shutdown(2, "watchdog after %u seconds", seconds);
 }
 
+// WatchProgress: once a second, the counter; when it stays the same `seconds` long, where every
+// game thread is goes to the log, once, until it moves again.
+struct ProgressWatch {
+    u64 (*read)();
+    u32 seconds;
+    const char* what;
+};
+DWORD WINAPI ProgressMain(void* parameter) {
+    const ProgressWatch watch = *static_cast<ProgressWatch*>(parameter);
+    delete static_cast<ProgressWatch*>(parameter);
+    u64 last = watch.read();
+    u32 still = 0;
+    bool told = false;
+    for (;;) {
+        Sleep(1000);
+        const u64 now = watch.read();
+        if (now != last) {
+            if (told) {
+                LOG_INFO("runtime", "%s again after %u s", watch.what, still);
+            }
+            last = now;
+            still = 0;
+            told = false;
+            continue;
+        }
+        if (++still >= watch.seconds && !told && !g_shutting_down.load()) {
+            told = true;
+            LOG_WARN("runtime", "no %s for %u s (%llu so far); where every game thread is:", watch.what, still, now);
+            Crash::DumpGuestThreads();
+        }
+    }
+}
+
 } // namespace
+
+void WatchProgress(u64 (*read)(), u32 seconds, const char* what) {
+    const HANDLE thread = CreateThread(nullptr, 0, &ProgressMain, new ProgressWatch{read, seconds, what}, 0, nullptr);
+    if (thread != nullptr) {
+        SetThreadDescription(thread, L"progress watch");
+        CloseHandle(thread);
+    }
+}
 
 void Shutdown(int exit_code, const char* reason_fmt, ...) {
     // Game threads keep running while this happens, and several can end up here at once (a crash

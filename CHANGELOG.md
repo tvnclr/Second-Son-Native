@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 16/11/2026 — Relatório de tela congelada
+- Um vigia confere a cada segundo quantos quadros o jogo já mandou para a tela. Se o número fica 10 s parado, inclusive antes do primeiro quadro, o log ganha "no picture to the screen for 10 s" e onde cada thread do jogo está naquele momento (o mesmo retrato do fim por tempo-limite), uma vez por parada. Quando os quadros voltam, o log diz depois de quanto tempo.
+- Serve para achar a demora de 34 s que às vezes acontece antes do primeiro quadro: na próxima vez, o log mostra onde o jogo estava esperando.
+- Conferido: numa rodada normal ele fica quieto; com o limite baixado para 1 s (só no teste), disparou aos 1,37 s com as 18 threads e avisou a volta 1 s depois.
+
 ### 16/11/2026 — Desenhos indiretos de "quads" (quadrados de partícula)
 - Os ~24 desenhos indiretos por quadro que ainda ficavam de fora na cidade eram todos de "quads" (4 vértices por quadrado, o formato típico de partícula), com e sem lista de índices. A placa do PC não tem "quads", e só a placa sabe quantos são.
 - Agora, logo antes de um desenho desses, um programinha de computação do próprio porte roda na placa e reescreve os argumentos como um desenho de triângulos (6 índices por quadrado):

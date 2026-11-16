@@ -112,7 +112,7 @@ O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado
 2. Comparação automática também dos programas de pixel e de computação (hoje só os de vértice; 4 de vértice ainda ficam de fora porque o interpretador não conhece uma instrução deles). (Marco 4.)
 3. Shaders antes de jogar (decisão do `docs/PROJETO.md`): acaba com as travadas de primeira vez de cada efeito.
 4. Saves (textos, janela "salvar antes?", backup) e conferir o som. (Marco 5.)
-5. Relatório de tela congelada, pra achar a demora de 34 s que às vezes acontece antes do primeiro quadro. (Marco 5.)
+5. Demora de 34 s antes do primeiro quadro: o relatório de tela congelada já está no porte; quando acontecer de novo, ler no log onde o jogo esperava. (Marco 5.)
 6. Controle (parado até o dono liberar): touchpad com dois dedos, deslizar e segurar; sensor de movimento; alto-falante do controle; vibração. (Marco 5.)
 
 Depois (marco 6): ordenação das partículas, passar de 60 quadros por segundo, idioma e DLC.
