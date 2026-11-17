@@ -100,7 +100,7 @@ Opções úteis:
 Pra juntar saves de qualquer ponto do jogo (cutscenes, sprays, poderes), jogando no build antigo:
 
 1. Abra o jogo pelo atalho **"inFAMOUS Dev (F7 guarda save)"** da área de trabalho. Ele abre o atalho "inFAMOUS Dev" de sempre e fica esperando, sem janela.
-2. Com o jogo na frente, aperte **F7**. Dois bipes agudos: deu certo. Um bipe grave: algo falhou (o motivo fica em `local\test-saves\save-capture.log`).
+2. Com o jogo na frente, aperte **F7**. Deu certo: toca o som `local\tools\sounds\f7-salvo.mp3` (sem o arquivo, o som de aviso do Windows). Algo falhou: o som de erro do Windows (o motivo fica em `local\test-saves\save-capture.log`). Os sons saem pelo caminho normal do Windows, no mesmo alto-falante e volume do jogo.
 3. Cada F7 cria uma pasta nova em `local\test-saves\`, por exemplo `04-f7-2026-11-16_20h15m32s`, com:
    - `foto.png`: a tela no instante da tecla;
    - `CUSA00004\`: cópia das três vagas de save do jogo (o jogo volta no último ponto de salvamento antes da foto, não no instante exato);

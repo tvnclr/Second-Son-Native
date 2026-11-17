@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 17/11/2026 — F7: som que dá para ouvir
+- O F7 continuava guardando os saves (pastas 11 a 23 de hoje), mas o aviso era o bipe antigo do Windows (`Beep`), que não tocava no PC do dono. Sem ouvir nada, ele apertava de novo, e cada aperto virava um save a mais.
+- Agora o aviso de sucesso é o som escolhido pelo dono, `local\tools\sounds\f7-salvo.mp3` (tirado da pasta Downloads), tocado pelo caminho normal de som do Windows. Sem o arquivo, toca o som de aviso do Windows; em caso de falha, o som de erro do Windows.
+- Conferido: o arquivo toca por esse caminho (1,2 s, sem erro). A cópia usada pelo atalho, em `local\tools\save-capture.exe`, foi atualizada.
+
 ### 16/11/2026 — O jogo às vezes não abria: corrigido
 - Sintoma: em algumas partidas a janela ficava na tela de espera e o jogo não começava; uma vez levou 34 s, outra ficou parado até ser fechado à mão. O relatório de tela congelada de uma dessas partidas mostrou a thread principal do jogo parada dentro de `sceGnmDingDong`, a função que recebe o primeiro trabalho de cálculo.
 - Causa: nesse momento a placa é preparada e a janela passa da tela de espera para a imagem do jogo (`Host::Presenter::TakeOver`). A troca pegava primeiro a trava da fila da placa e só depois avisava a tela de espera. Só que a tela de espera desenhava num laço sem pausa (no modo de apresentação que não espera a tela), soltava a trava e pegava de novo em nanossegundos. As travas do Windows não são justas, então a thread do jogo esperava de milissegundos a dezenas de segundos, ou para sempre.

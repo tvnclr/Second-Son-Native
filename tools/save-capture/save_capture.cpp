@@ -16,6 +16,7 @@
 #include <dxgi1_2.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
+#include <mmsystem.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -65,13 +66,28 @@ void Note(const std::wstring& text) {
     std::fclose(file);
 }
 
+// The sound of a save: sounds\f7-salvo.mp3 next to this program, played through the normal Windows
+// sound path (the same speakers and volume as the game). Without the file, the Windows "asterisk"
+// sound; a failure plays the Windows error sound. (Beep() played nothing on the owner's PC.)
 void BeepDone(bool ok) {
     if (ok) {
-        Beep(1200, 90);
-        Sleep(50);
-        Beep(1600, 90);
+        wchar_t self[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, self, MAX_PATH);
+        const fs::path sound = fs::path(self).parent_path() / L"sounds" / L"f7-salvo.mp3";
+        std::error_code ignored;
+        if (fs::exists(sound, ignored)) {
+            const std::wstring open = L"open \"" + sound.wstring() + L"\" type mpegvideo alias f7sound";
+            if (mciSendStringW(open.c_str(), nullptr, 0, nullptr) == 0) {
+                const bool played = mciSendStringW(L"play f7sound wait", nullptr, 0, nullptr) == 0;
+                mciSendStringW(L"close f7sound", nullptr, 0, nullptr);
+                if (played) {
+                    return;
+                }
+            }
+        }
+        PlaySoundW(L"SystemAsterisk", nullptr, SND_ALIAS | SND_SYNC);
     } else {
-        Beep(330, 450);
+        PlaySoundW(L"SystemHand", nullptr, SND_ALIAS | SND_SYNC);
     }
 }
 

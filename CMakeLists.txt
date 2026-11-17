@@ -42,4 +42,4 @@ add_executable(save-capture WIN32 "${CMAKE_SOURCE_DIR}/tools/save-capture/save_c
 target_include_directories(save-capture PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_compile_definitions(save-capture PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
 target_compile_options(save-capture PRIVATE /W3 /EHsc /utf-8)
-target_link_libraries(save-capture PRIVATE user32 gdi32 shell32 d3d11 dxgi)
+target_link_libraries(save-capture PRIVATE user32 gdi32 shell32 d3d11 dxgi winmm)
