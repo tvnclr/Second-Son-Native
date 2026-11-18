@@ -38,6 +38,14 @@ struct Settings {
     bool gpu_save_all = false;   // with gpu_save: also save every picture that frame drew into
     u32 gpu_save_burst = 1;      // with gpu_save: save that many frames in a row from that one on
                                  // (flicker shows as a difference between neighbours)
+    u32 gpu_watch_x = 0, gpu_watch_y = 0; // every frame, log the mean colour of this part of the final
+    u32 gpu_watch_w = 0, gpu_watch_h = 0; // picture (1920x1080 places; w = 0: off): flicker over time
+    bool gpu_watch_textures = false; // log every texture sent again because the game changed its bytes
+    bool gpu_honor_waits = false; // test: a WAIT_REG_MEM on a memory word not met yet makes the
+                                  // walker wait for it (up to 200 ms), then look at the game's
+                                  // memory again (off: the word is written after the call returns)
+    bool gpu_sync_whole_always = false; // test: look at all of the game's memory before every batch
+                                        // (slow, exact: rules out pages reaching the card late)
     u32 gpu_dump_textures = 0;   // read back that many new textures of three or more levels from the
                                  // card: every level side by side as local/captures/tex-*.png, and
                                  // how far each level is from the one before it made smaller

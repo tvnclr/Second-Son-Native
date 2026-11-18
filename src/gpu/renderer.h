@@ -21,6 +21,9 @@
 namespace Gpu::Renderer {
 
 bool Enabled();
+// A memory word some WAIT_REG_MEM of the command streams waited for while it was not met yet
+// (for the log: who writes it). Any thread.
+bool IsWaitedWord(u64 address);
 // One packet of the graphics command stream, in submission order.
 void OnPacket(u32 header, const u32* body, u32 body_words);
 // One packet of a compute queue's stream (queues are numbered as the game's submits name them).

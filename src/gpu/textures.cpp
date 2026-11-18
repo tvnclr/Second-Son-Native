@@ -1134,6 +1134,13 @@ u32 Cache::Slot(const Gcn::TextureWords& texture, bool may_wait) {
             }
             entry.checked = frame_;
             ++refreshed_;
+            if (Config::Get().gpu_watch_textures) {
+                const Description d = Describe(texture);
+                LOG_INFO(kLog, "watch textures, frame %llu: sent again %#llx (%ux%u, format %u/%u, %u level(s), "
+                               "%llu bytes)",
+                         frame_, d.address, d.width, d.height, d.data_format, d.number_format, d.levels,
+                         entry.bytes);
+            }
             QueryPerformanceCounter(&end);
             milliseconds_ += static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
                              static_cast<double>(frequency.QuadPart);

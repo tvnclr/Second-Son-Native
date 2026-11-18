@@ -268,6 +268,20 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_trace_pass_to) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_save_all") {
         return ParseBool(value, &s.gpu_save_all) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_watch_x") {
+        return ParseU32(value, &s.gpu_watch_x) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_watch_y") {
+        return ParseU32(value, &s.gpu_watch_y) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_watch_w") {
+        return ParseU32(value, &s.gpu_watch_w) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_watch_h") {
+        return ParseU32(value, &s.gpu_watch_h) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_honor_waits") {
+        return ParseBool(value, &s.gpu_honor_waits) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_sync_whole_always") {
+        return ParseBool(value, &s.gpu_sync_whole_always) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_watch_textures") {
+        return ParseBool(value, &s.gpu_watch_textures) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_dump_textures") {
         return ParseU32(value, &s.gpu_dump_textures) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_save_burst") {

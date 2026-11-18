@@ -80,6 +80,21 @@ bool Writable(u64 address, u64 size) {
     return address >= 0x10000 && address + size > address && address + size <= (1ull << 47);
 }
 
+// The command stream being walked (for the log line below): -1 none, 0 graphics, 1 + pipe compute.
+std::atomic<int> g_stream_kind{-1};
+std::atomic<u32> g_waited_word_writes_logged{0};
+
+// A write of the command stream to a word some WAIT_REG_MEM waited for: who marks it ready.
+void NoteWaitedWordWrite(u64 address, u64 value) {
+    if (!Renderer::Enabled() || !Renderer::IsWaitedWord(address) ||
+        g_waited_word_writes_logged.fetch_add(1, std::memory_order_relaxed) >= 60) {
+        return;
+    }
+    const int kind = g_stream_kind.load(std::memory_order_relaxed);
+    LOG_INFO(kLog, "the %s stream writes %#llx to the word at %#llx, which a wait waited for (thread %lu)",
+             kind == 0 ? "graphics" : kind > 0 ? "compute" : "(none)", value, address, GetCurrentThreadId());
+}
+
 void Write32(u64 address, u32 value) {
     if (!Writable(address, 4)) {
         LOG_WARN(kLog, "skipped a 32-bit write to %#llx", address);
@@ -89,6 +104,7 @@ void Write32(u64 address, u32 value) {
     GetState().memory_writes.fetch_add(1, std::memory_order_relaxed);
     if (Renderer::Enabled()) {
         Renderer::NoteWrite(address, sizeof(value));
+        NoteWaitedWordWrite(address, value);
     }
 }
 
@@ -101,6 +117,8 @@ void Write64(u64 address, u64 value) {
     GetState().memory_writes.fetch_add(1, std::memory_order_relaxed);
     if (Renderer::Enabled()) {
         Renderer::NoteWrite(address, sizeof(value));
+        NoteWaitedWordWrite(address, value);
+        NoteWaitedWordWrite(address + 4, value >> 32);
     }
 }
 
@@ -483,6 +501,7 @@ void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_w
         Renderer::OnSubmitTime(true);
     }
     const Stream stream{false, 0};
+    g_stream_kind.store(0, std::memory_order_relaxed);
     if (timed && draw_words != nullptr && draw_count != 0) {
         Renderer::Foresee(draw_words, draw_count, false, 0);
     }
@@ -512,6 +531,7 @@ void SubmitCompute(u32 pipe, const u32* words, u32 count) {
         if (timed) {
             Renderer::Foresee(words, count, true, pipe);
         }
+        g_stream_kind.store(1 + static_cast<int>(pipe), std::memory_order_relaxed);
         Run(Stream{true, pipe}, words, count, 0);
     }
     if (timed) {

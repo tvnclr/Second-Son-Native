@@ -311,6 +311,10 @@ struct State {
     VkSemaphore timeline = VK_NULL_HANDLE; // raised by every batch sent ahead (gpu_deliver_late)
     u64 timeline_sent = 0;                 // the value the last of them raises it to
     std::vector<u16> chunk_heat;                // per kSyncChunk of the memory: frames it stays hot
+    // gpu_sync_whole_always: pages the usual looks of a batch would have missed, per chunk, for the
+    // periodic audit line; and what that line counted over.
+    std::map<u64, u32> audit_missed;
+    u64 audit_batches = 0, audit_missed_pages = 0, audit_logged_frame = 0;
     std::vector<std::pair<u64, u64>> hot_runs;  // the hot parts, as offsets [start, end)
     // The buffers the batch's compute programs write, as offsets [start, end) into the memory:
     // copied from the card's copy back to the game's pages when the batch ends.
@@ -522,6 +526,11 @@ struct State {
     u64 occlusion_block = 0;                    // its block
     std::map<u64, std::pair<u64, u64>> occlusion_count; // per query: the run that gave its last count, the count
     u64 occlusion_queries = 0, occlusion_draws = 0, occlusion_visible = 0, occlusion_lost = 0; // for the log
+    // WAIT_REG_MEM on a memory word: how many the walker reached, and how many were not met yet
+    // (the PS4's GPU would have waited there for another thread of the game); for the log.
+    u64 waits_seen = 0, waits_unmet = 0, waits_report_frame = 0, waits_timed_out = 0;
+    u32 waits_logged = 0;
+    double waits_ms = 0; // time the walker spent waiting for them (gpu_honor_waits)
     std::vector<u32> flying;
     bool batch_must_finish = false; // the batch being recorded leaves something to read: wait for it
     bool batch_writes = false;      // the batch being recorded has a program that writes the game's memory
@@ -1805,12 +1814,83 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     (void)piece;
     TakeEarlyWholeLook(s, regions); // what the look at the last frame's end found
     lap(0);
+    // gpu_sync_whole_always (a test): every page the game wrote, before every batch; and an audit
+    // of the pages the usual looks of this batch would not have found (they reach the card a frame
+    // late). The usual looks: the whole memory once a frame, the hot parts once per call of the
+    // game's, the parts the batch's programs point at, the buffers that must be looked at, and the
+    // command stream's own writes.
+    const bool audit = Config::Get().gpu_sync_whole_always;
+    const bool usually_whole = s.sync_whole_due;
+    std::vector<std::pair<u64, u64>> usual;
+    if (audit && !usually_whole) {
+        if (s.hot_looked != s.submission) {
+            usual.insert(usual.end(), s.hot_runs.begin(), s.hot_runs.end());
+        }
+        for (const u64 chunk : s.asked_chunks) {
+            usual.push_back({chunk * kSyncChunk, (chunk + 1) * kSyncChunk});
+        }
+        for (const auto& [start, end] : s.must_look) {
+            usual.push_back({start & ~0xFFFull, end});
+        }
+        const u64 piece_bytes = 4ull * Gcn::kWrittenPieceWords;
+        for (const VkBufferCopy& range : s.late_flags) {
+            usual.push_back({range.srcOffset / 4 * piece_bytes, (range.srcOffset + range.size) / 4 * piece_bytes});
+        }
+        usual.insert(usual.end(), s.noted.begin(), s.noted.end());
+        std::sort(usual.begin(), usual.end());
+        size_t kept = 0; // merged into disjoint ranges, for the search below
+        for (size_t i = 0; i < usual.size(); ++i) {
+            if (kept != 0 && usual[i].first <= usual[kept - 1].second) {
+                usual[kept - 1].second = std::max(usual[kept - 1].second, usual[i].second);
+            } else {
+                usual[kept++] = usual[i];
+            }
+        }
+        usual.resize(kept);
+    }
+    if (audit) {
+        s.sync_whole_due = true;
+    }
+    const size_t found_before = regions.size();
     const bool same = !s.sync_whole_due && s.hot_looked == s.submission;
     if (s.sync_whole_due) {
         s.sync_whole_due = false;
         s.hot_looked = s.submission;
         look(s.memory_base, s.memory_size); // one question: Windows answers them one at a time anyway
         lap(0);
+        if (audit && !usually_whole) {
+            ++s.audit_batches;
+            for (size_t r = found_before; r < regions.size(); ++r) {
+                for (u64 page = regions[r].dstOffset; page < regions[r].dstOffset + regions[r].size; page += 0x1000) {
+                    const auto after = std::upper_bound(usual.begin(), usual.end(), std::make_pair(page, ~0ull));
+                    const bool covered = after != usual.begin() && page < std::prev(after)->second;
+                    if (!covered) {
+                        ++s.audit_missed[page / kSyncChunk];
+                        ++s.audit_missed_pages;
+                    }
+                }
+            }
+            if (s.frame >= s.audit_logged_frame + 300) { // about every 5 s: the chunks missed most
+                s.audit_logged_frame = s.frame;
+                std::vector<std::pair<u32, u64>> worst;
+                for (const auto& [chunk, count] : s.audit_missed) {
+                    worst.push_back({count, chunk});
+                }
+                std::sort(worst.rbegin(), worst.rend());
+                std::string list;
+                for (size_t i = 0; i < worst.size() && i < 12; ++i) {
+                    char part[64];
+                    std::snprintf(part, sizeof(part), "%s%#llx: %u", i == 0 ? "" : ", ",
+                                  s.memory_base + worst[i].second * kSyncChunk, worst[i].first);
+                    list += part;
+                }
+                LOG_INFO(kLog, "sync audit, frame %llu: in %llu batches the usual looks would have missed %llu written "
+                               "pages, in %zu chunks of 256 KiB; most missed (chunk: pages): %s",
+                         s.frame, s.audit_batches, s.audit_missed_pages, s.audit_missed.size(), list.c_str());
+                s.audit_missed.clear();
+                s.audit_batches = s.audit_missed_pages = 0;
+            }
+        }
         s.hot_runs.clear();
         const u64 chunks = s.chunk_heat.size();
         for (u64 n = 0; n < chunks; ++n) {
@@ -6417,7 +6497,12 @@ void Present(State& s) {
     if (by_time) {
         s.next_timed_save = seconds - seconds % Config::Get().gpu_save_every + Config::Get().gpu_save_every;
     }
-    const bool save = by_number || by_time;
+    // gpu_watch_*: a part of the picture read back every frame (through the same 8-bit copy).
+    const Config::Settings& settings = Config::Get();
+    const bool watch = settings.gpu_watch_w != 0 && settings.gpu_watch_h != 0 &&
+                       settings.gpu_watch_x + settings.gpu_watch_w <= kWidth &&
+                       settings.gpu_watch_y + settings.gpu_watch_h <= kHeight;
+    const bool save = by_number || by_time || watch;
     if (save && s.readback == VK_NULL_HANDLE) {
         void* data = nullptr;
         if (CreateHostBuffer(s, 4ull * kWidth * kHeight, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.readback,
@@ -6479,6 +6564,26 @@ void Present(State& s) {
     }
     if (show) {
         Host::Presenter::PresentTarget(window);
+    }
+    if (watch && s.readback_data != nullptr) { // the readback: 8-bit RGBA rows of kWidth pixels
+        double sum[3] = {}, light_sum = 0, light_squares = 0;
+        for (u32 y = settings.gpu_watch_y; y < settings.gpu_watch_y + settings.gpu_watch_h; ++y) {
+            const u8* row = s.readback_data + 4ull * (static_cast<u64>(y) * kWidth + settings.gpu_watch_x);
+            for (u32 x = 0; x < settings.gpu_watch_w; ++x) {
+                const double r = row[4 * x], g = row[4 * x + 1], b = row[4 * x + 2];
+                sum[0] += r;
+                sum[1] += g;
+                sum[2] += b;
+                const double light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                light_sum += light;
+                light_squares += light * light;
+            }
+        }
+        const double n = static_cast<double>(settings.gpu_watch_w) * settings.gpu_watch_h;
+        const double mean = light_sum / n;
+        const double spread = light_squares / n - mean * mean;
+        LOG_INFO(kLog, "watch frame %llu: mean colour %.1f %.1f %.1f, brightness spread %.1f", s.frame, sum[0] / n,
+                 sum[1] / n, sum[2] / n, spread > 0 ? std::sqrt(spread) : 0.0);
     }
     if (by_number && s.readback != VK_NULL_HANDLE) {
         SavePicture(s, std::to_wstring(s.frame));
@@ -6637,6 +6742,37 @@ void NoteSync(State& s, u32 op) {
     }
 }
 
+// The words of WAIT_REG_MEM packets that were not met when the walker reached them (IsWaitedWord).
+std::array<std::atomic<u64>, 64> g_waited_words{};
+
+void NoteWaitedWord(u64 address) {
+    for (std::atomic<u64>& slot : g_waited_words) {
+        u64 seen = slot.load(std::memory_order_relaxed);
+        if (seen == address) {
+            return;
+        }
+        if (seen == 0 && slot.compare_exchange_strong(seen, address, std::memory_order_relaxed)) {
+            return;
+        }
+        if (seen == address) {
+            return;
+        }
+    }
+}
+
+bool IsWaitedWord(u64 address) {
+    for (const std::atomic<u64>& slot : g_waited_words) {
+        const u64 word = slot.load(std::memory_order_relaxed);
+        if (word == 0) {
+            return false;
+        }
+        if (word == (address & ~3ull)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void OnPacket(u32 header, const u32* body, u32 body_words) {
     State& s = GetState();
     const u32 op = Pm4::PacketOp(header);
@@ -6652,6 +6788,83 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
         const u32 first = body[0] & 0xFFFF;
         for (u32 k = 1; k < body_words && first + k - 1 < kSpaceSize; ++k) {
             space[first + k - 1] = body[k];
+        }
+        break;
+    }
+    case Pm4::kOpWaitRegMem: {
+        // [0] bits 0..2 the comparison (0 always, 1 <, 2 <=, 3 =, 4 !=, 5 >=, 6 >), bit 4 a memory
+        // word (else a register); [1], [2] its address; [3] the value; [4] the mask. The game puts
+        // these in its command buffers where the GPU has to wait for another of its threads (the
+        // word is that thread's "ready" mark for data it writes): in the dock scene about 15 a
+        // frame, nearly all not met yet when the walker reaches them.
+        if (body_words < 5 || (body[0] & Pm4::kWaitMemory) == 0) {
+            break;
+        }
+        const u64 address = ((static_cast<u64>(body[2]) << 32) | body[1]) & ~3ull;
+        Kernel::Memory::Mapping mapping;
+        if (!Kernel::Memory::Find(address, &mapping) || mapping.reserved_only ||
+            address + 4 > mapping.address + mapping.size) {
+            break;
+        }
+        const u32 wanted = body[3], mask = body[4], compare = body[0] & 7;
+        const auto met = [&] {
+            const u32 word = *reinterpret_cast<const volatile u32*>(address) & mask;
+            return compare == 0   ? true
+                   : compare == 1 ? word < wanted
+                   : compare == 2 ? word <= wanted
+                   : compare == 3 ? word == wanted
+                   : compare == 4 ? word != wanted
+                   : compare == 5 ? word >= wanted
+                   : compare == 6 ? word > wanted
+                                  : true;
+        };
+        ++s.waits_seen;
+        if (!met()) {
+            ++s.waits_unmet;
+            NoteWaitedWord(address);
+            if (Config::Get().gpu_honor_waits) {
+                // What was recorded before the wait runs as it is; the walker waits for the word, then
+                // the hot parts of the memory are looked at again, so the draws after the wait get
+                // the data the other thread wrote (without this they could get last frame's, or
+                // half-written data: an object flickered for a frame or two now and then).
+                Flush(s, 0, true);
+                LARGE_INTEGER frequency, start, now;
+                QueryPerformanceFrequency(&frequency);
+                QueryPerformanceCounter(&start);
+                bool timed_out = false;
+                for (u32 turn = 0; !met(); ++turn) {
+                    QueryPerformanceCounter(&now);
+                    if (now.QuadPart - start.QuadPart > frequency.QuadPart / 5) { // 200 ms: never for good
+                        timed_out = true;
+                        break;
+                    }
+                    if (turn < 64) {
+                        YieldProcessor();
+                    } else {
+                        SwitchToThread();
+                    }
+                }
+                QueryPerformanceCounter(&now);
+                s.waits_ms += static_cast<double>(now.QuadPart - start.QuadPart) * 1000.0 /
+                              static_cast<double>(frequency.QuadPart);
+                s.hot_looked = ~0ull;
+                if (timed_out && s.waits_timed_out++ < 20) {
+                    LOG_WARN(kLog, "frame %llu: gave up waiting for the word at %#llx (comparison %u with %#x, mask "
+                                   "%#x) after 200 ms; going on",
+                             s.frame, address, compare, wanted, mask);
+                }
+            } else if (s.waits_logged < 40) {
+                ++s.waits_logged;
+                LOG_INFO(kLog, "frame %llu: a wait for the word at %#llx (comparison %u with %#x, mask %#x) is not met "
+                               "yet; the PS4's GPU would wait here",
+                         s.frame, address, compare, wanted, mask);
+            }
+        }
+        if (s.frame >= s.waits_report_frame + 600) {
+            s.waits_report_frame = s.frame;
+            LOG_INFO(kLog, "waits for a memory word up to frame %llu: %llu reached, %llu not met yet when reached, "
+                           "%.1f ms spent waiting for them, %llu given up",
+                     s.frame, s.waits_seen, s.waits_unmet, s.waits_ms, s.waits_timed_out);
         }
         break;
     }

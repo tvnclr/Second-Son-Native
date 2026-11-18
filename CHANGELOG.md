@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 18/11/2026 — Pisca-pisca: teste que decide e ferramentas de medida
+- Teste novo, que roda por comando: `--gpu_watch_x/y/w/h` registra a cada quadro a cor média de um pedaço da imagem final, e `tools\watch_dips.py` conta os quadros em que o brilho sai mais de 2 níveis e volta (o pisca-pisca que o dono viu na caixa de papelão do cais). Provado nos dois sentidos: no estado atual acusa 256 quedas em 2.686 quadros (9,5%), quase sempre de 2 quadros seguidos, de 3 a 10 níveis; numa rodada com toda a memória do jogo olhada antes de cada lote (`--gpu_sync_whole_always=1`) dá zero. Mudanças lentas da cena (nuvem, exposição) não contam.
+- Outras ferramentas publicadas, todas desligadas por padrão: `--gpu_watch_textures=1` (texturas reenviadas), a auditoria de `--gpu_sync_whole_always=1` (páginas que as olhadas normais perderiam), a contagem das esperas que o jogo põe na fila de comandos (`WAIT_REG_MEM`: cerca de 15 por quadro no cais, quase todas ainda não atendidas quando o leitor chega nelas) e `--gpu_honor_waits=1` (teste: esperar nelas trava o quadro, porque a marca esperada é escrita pela própria fila, mais tarde).
+- Já descartados como causa do pisca-pisca da caixa: texturas (só 4 de ruído são reenviadas) e oclusão (nenhuma consulta no cais).
+
 ### 17/11/2026 — F7: som que dá para ouvir
 - O F7 continuava guardando os saves (pastas 11 a 23 de hoje), mas o aviso era o bipe antigo do Windows (`Beep`), que não tocava no PC do dono. Sem ouvir nada, ele apertava de novo, e cada aperto virava um save a mais.
 - Agora o aviso de sucesso é o som escolhido pelo dono, `local\tools\sounds\f7-salvo.mp3` (tirado da pasta Downloads), tocado pelo caminho normal de som do Windows. Sem o arquivo, toca o som de aviso do Windows; em caso de falha, o som de erro do Windows.
