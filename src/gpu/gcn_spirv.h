@@ -206,6 +206,10 @@ struct PixelSetup {
     u32 early_tests;       // 1: the game says this draw's program neither kills pixels nor changes
                            // depth, stencil or coverage (DB_SHADER_CONTROL): depth and stencil are
                            // tested and written before the program runs, hidden pixels cost nothing
+    u32 dual_source;       // 1: the draw blends target 0 with two colours of the program: its
+                           // export to target 1 is that second colour, not a picture's
+    u32 linear_attributes; // 1: attributes the program interpolates with the screen-space weights
+                           // are interpolated that way (0: the usual way, as before 18/11/2026)
     u32 whole_attributes;  // 1: an interpolated attribute turned into an integer is first made the
                            // whole number it is next to (the PS4 interpolates a value that is the
                            // same at the three corners exactly; the card may not)

@@ -294,6 +294,10 @@ bool CreateDevice(Context& c, std::string* error) {
     g.multi_draw_indirect = offered.features.multiDrawIndirect == VK_TRUE;
     features.features.multiDrawIndirect = offered.features.multiDrawIndirect;
     features.features.drawIndirectFirstInstance = offered.features.drawIndirectFirstInstance;
+    // Blending with two colours from the pixel program (the game's lit translucent surfaces add
+    // their light and darken what is behind by a colour of their own).
+    g.dual_source_blend = offered.features.dualSrcBlend == VK_TRUE;
+    features.features.dualSrcBlend = offered.features.dualSrcBlend;
     if (g.slot_arrays) {
         features12.descriptorIndexing = VK_TRUE;
         features12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;

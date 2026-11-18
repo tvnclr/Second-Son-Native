@@ -43,6 +43,7 @@ struct Graphics {
     bool byte_stores = false;        // 8-bit integers, and in storage buffers
     bool occlusion_precise = false;  // occlusion queries count samples, not only "any"
     bool multi_draw_indirect = false; // several indirect draws in one call
+    bool dual_source_blend = false;   // blending with a second colour from the pixel program
     bool depth_clamp = false;        // depth can be clamped instead of clipped
     u32 push_constant_bytes = 0;     // room for per-draw constants
     float timestamp_period = 0;      // nanoseconds a tick of the card's clock lasts (0: no clock)

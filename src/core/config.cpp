@@ -278,6 +278,12 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_watch_w) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_watch_h") {
         return ParseU32(value, &s.gpu_watch_h) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_layers_by_address") {
+        return ParseBool(value, &s.gpu_layers_by_address) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_dual_source") {
+        return ParseBool(value, &s.gpu_dual_source) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_linear_attributes") {
+        return ParseBool(value, &s.gpu_linear_attributes) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_whole_attributes") {
         return ParseBool(value, &s.gpu_whole_attributes) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_honor_waits") {

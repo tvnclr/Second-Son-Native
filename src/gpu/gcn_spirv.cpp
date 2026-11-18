@@ -2288,6 +2288,11 @@ private:
             return false;
         }
         if (op == Vintrp::kVInterpP1F32) {
+            // The weights it names say how the attribute goes across the triangle: straight in
+            // 3D (the usual way) or straight on the screen (LinearWeights).
+            if (LinearWeights(in.w0 & 0xFF)) {
+                linear_attributes_ |= 1u << attribute;
+            }
             return true;
         }
         const u32 control = setup_->input_control[attribute];
@@ -2303,11 +2308,33 @@ private:
             m.Decorate(input_[location], spv::DecorationLocation, {location});
             if (((control >> 10) & 1) != 0 || op == Vintrp::kVInterpMovF32) {
                 m.Decorate(input_[location], spv::DecorationFlat);
+            } else if (((linear_attributes_ >> attribute) & 1) != 0 && setup_->linear_attributes != 0) {
+                m.Decorate(input_[location], spv::DecorationNoPerspective);
             }
         }
         SetV(d, AsU(m.Op(spv::OpCompositeExtract, t_float_, {m.Load(t_vec4_, input_[location]), channel})));
         attribute_held_[d & 255] = true;
         return true;
+    }
+
+    // Whether a register the program starts with holds interpolation weights that are straight
+    // on the screen (the "linear" ones of SPI_PS_INPUT_ENA, bits 4 to 6) and not in 3D: a program
+    // asks for them for values its vertex program already divided by w, such as a place on the
+    // screen. Interpolated the usual way such a value bends across a large slanted triangle (a
+    // sheet of mist over the water then tests its depth against the wrong pixel).
+    bool LinearWeights(u32 source) const {
+        static constexpr u8 kRegisters[16] = {2, 2, 2, 3, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+        u32 reg = 0;
+        for (u32 bit = 0; bit < 16; ++bit) {
+            if (((setup_->input_layout >> bit) & 1) == 0) {
+                continue;
+            }
+            if (source >= reg && source < reg + kRegisters[bit]) {
+                return bit >= 4 && bit <= 6;
+            }
+            reg += kRegisters[bit];
+        }
+        return false;
     }
 
     // The operand of a float-to-integer conversion that reads an interpolated attribute as it came.
@@ -3665,6 +3692,24 @@ private:
             m.Decorate(out, spv::DecorationBuiltIn, {spv::BuiltInFragDepth});
             m.Store(out, AsF(m.Load(t_uint_, depth_)));
         }
+        if (setup_->dual_source != 0) {
+            // Two-colour blending of target 0: the export to target 1 is the second colour of the
+            // blend (output 0, index 1). A program that exports none gives zero.
+            const bool second = (targets_ & 2) != 0;
+            targets_ &= setup_->targets & 1;
+            if ((targets_ & 1) != 0) {
+                const Id out = m.Global(t_vec4_, spv::StorageClassOutput);
+                m.Decorate(out, spv::DecorationLocation, {0});
+                m.Decorate(out, spv::DecorationIndex, {0});
+                m.Store(out, Compose(target_[0]));
+                const Id other = m.Global(t_vec4_, spv::StorageClassOutput);
+                m.Decorate(other, spv::DecorationLocation, {0});
+                m.Decorate(other, spv::DecorationIndex, {1});
+                m.Store(other, second ? Compose(target_[1]) : m.Op(spv::OpCompositeConstruct, t_vec4_,
+                                                                   {Cf(0.0f), Cf(0.0f), Cf(0.0f), Cf(0.0f)}));
+            }
+            return;
+        }
         targets_ &= setup_->targets;
         for (u32 n = 0; n < 8; ++n) {
             if ((targets_ & (1u << n)) != 0) {
@@ -3824,6 +3869,7 @@ private:
     Id position_[4] = {}, parameter_[32][4] = {};
     u32 parameters_ = 0;
     bool exec_dynamic_ = false;
+    u32 linear_attributes_ = 0;     // pixel programs: bit n = attribute n is interpolated straight on the screen
     bool attribute_held_[256] = {}; // pixel programs: the register holds an interpolated attribute, untouched
     u32 conversion_source_ = ~0u;   // the vector register the one-operand instruction being emitted reads
     Id also_needed_ = 0; // a second condition for the writes WhenActive guards (0 = none)

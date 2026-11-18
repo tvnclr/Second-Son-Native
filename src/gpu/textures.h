@@ -55,6 +55,7 @@ struct Shape {
     u32 first_level, levels; // the level a read starts at, and how many the texture has
     VkFormat format;         // undefined when the card has none for it
     u32 select[4]; // what x, y, z, w receive: 0 zero, 1 one, 4..7 the first..fourth component
+    u32 base_layer = 0; // set by the renderer: the layer of a drawn picture the address stands for
 };
 Shape ShapeOf(const Gcn::TextureWords& texture);
 

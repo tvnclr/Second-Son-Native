@@ -88,6 +88,7 @@ constexpr u32 kHeight = 1080;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
 constexpr u32 kLargestSide = 8192;
 constexpr u32 kMostLayers = 64;
+constexpr u32 kMostStackedLayers = 2048; // of a picture whose layers the game draws at their own addresses
 constexpr u32 kAspectColour = 0, kAspectDepth = 1, kAspectStencil = 2;
 constexpr VkShaderStageFlags kAllStages =
     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
@@ -127,6 +128,7 @@ struct PixelVariant {
     u32 targets = 0;
     std::string error, flow_fallback; // set by whoever translated it
     bool reads_textures = false;
+    bool dual_source = false; // translated for two-colour blending: its pipelines use the second colour
     u32 instructions = 0, blocks = 0;
     bool noted = false;
 };
@@ -532,6 +534,8 @@ struct State {
     u32 waits_logged = 0;
     double waits_ms = 0; // time the walker spent waiting for them (gpu_honor_waits)
     std::vector<u32> flying;
+    bool dual_source_noted = false;  // the log line about two-colour blending in use: once
+    bool dual_source_warned = false; // the warning about two-colour blending that cannot be done: once
     bool batch_must_finish = false; // the batch being recorded leaves something to read: wait for it
     bool batch_writes = false;      // the batch being recorded has a program that writes the game's memory
     // What the draws of the batch being recorded last set (the state the pipelines leave open,
@@ -2529,7 +2533,28 @@ void BeginScope(State& s, const Scope& scope) {
     ++s.pass_scopes[s.pass_number];
 }
 
-VkBlendFactor BlendFactor(u32 factor) {
+// A blend control (CB_BLEND0_CONTROL..7) that is on and names a factor taken from the pixel
+// program's second colour (15 to 18).
+bool TwoColourBlend(u32 control) {
+    if (((control >> 30) & 1) == 0) {
+        return false;
+    }
+    const auto second = [](u32 factor) { return factor >= 15 && factor <= 18; };
+    const bool separate = ((control >> 29) & 1) != 0;
+    return second(control & 0x1F) || second((control >> 8) & 0x1F) ||
+           (separate && (second((control >> 16) & 0x1F) || second((control >> 24) & 0x1F)));
+}
+
+VkBlendFactor BlendFactor(u32 factor, bool two_colours) {
+    if (two_colours) {
+        switch (factor) {
+        case 15: return VK_BLEND_FACTOR_SRC1_COLOR;
+        case 16: return VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
+        case 17: return VK_BLEND_FACTOR_SRC1_ALPHA;
+        case 18: return VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
+        default: break;
+        }
+    }
     switch (factor) {
     case 1: return VK_BLEND_FACTOR_ONE;
     case 2: return VK_BLEND_FACTOR_SRC_COLOR;
@@ -2545,7 +2570,7 @@ VkBlendFactor BlendFactor(u32 factor) {
     case 14: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
     case 19: return VK_BLEND_FACTOR_CONSTANT_ALPHA;
     case 20: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
-    default: return VK_BLEND_FACTOR_ZERO; // 0, and the two-colour factors (not provided)
+    default: return VK_BLEND_FACTOR_ZERO; // 0, and the two-colour factors where they cannot be used
     }
 }
 
@@ -2609,12 +2634,13 @@ VkPipeline CreatePipeline(State& s, VkShaderModule vertex, VkShaderModule fragme
         if (blend != 0) {
             const bool separate = ((blend >> 29) & 1) != 0;
             a.blendEnable = VK_TRUE;
-            a.srcColorBlendFactor = BlendFactor(blend & 0x1F);
+            const bool two = key.pixel != nullptr && key.pixel->dual_source && n == 0; // the pixel program gives the second colour
+            a.srcColorBlendFactor = BlendFactor(blend & 0x1F, two);
             a.colorBlendOp = BlendFunction((blend >> 5) & 7);
-            a.dstColorBlendFactor = BlendFactor((blend >> 8) & 0x1F);
-            a.srcAlphaBlendFactor = separate ? BlendFactor((blend >> 16) & 0x1F) : a.srcColorBlendFactor;
+            a.dstColorBlendFactor = BlendFactor((blend >> 8) & 0x1F, two);
+            a.srcAlphaBlendFactor = separate ? BlendFactor((blend >> 16) & 0x1F, two) : a.srcColorBlendFactor;
             a.alphaBlendOp = separate ? BlendFunction((blend >> 21) & 7) : a.colorBlendOp;
-            a.dstAlphaBlendFactor = separate ? BlendFactor((blend >> 24) & 0x1F) : a.dstColorBlendFactor;
+            a.dstAlphaBlendFactor = separate ? BlendFactor((blend >> 24) & 0x1F, two) : a.dstColorBlendFactor;
         }
         count = n + 1;
     }
@@ -3472,6 +3498,78 @@ bool Grow(State& s, Target& target, u32 layers) {
     return !s.broken;
 }
 
+// More layers for a picture, keeping what its layers hold: a new image, the old one copied into it.
+bool GrowKeeping(State& s, Target& target, u32 layers) {
+    Flush(s);
+    const VkImage old_image = target.image;
+    const VkImageLayout old_layout = target.layout;
+    const u32 old_layers = target.layers;
+    const bool nothing_drawn = target.fresh;
+    target.layers = layers;
+    if (!CreateTargetImage(s, &target)) { // the old image and its views are left behind
+        return false;
+    }
+    if (!nothing_drawn) {
+        if (!s.recording) {
+            BeginRecording(s);
+        }
+        ClearFresh(s.commands, target); // the new layers start as zero
+        ImageBarrier(s.commands, old_image, AspectOf(target), old_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkImageCopy region{};
+        region.srcSubresource = VkImageSubresourceLayers{AspectOf(target), 0, 0, old_layers};
+        region.dstSubresource = region.srcSubresource;
+        region.extent = VkExtent3D{target.width, target.height, 1};
+        Vk::vkCmdCopyImage(s.commands, old_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    }
+    for (auto& [key, view] : target.texture_views) {
+        const bool feedback = (key >> 63) != 0; // see TargetSlot
+        view.view = MakeTextureView(s, target, key & ~(1ull << 63));
+        s.textures.ReplaceView(view.slot, view.view,
+                               feedback ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT : ReadLayout(target),
+                               (key & 3) == kAspectStencil);
+    }
+    return !s.broken;
+}
+
+// The bytes one pixel of a colour picture takes in the game's memory (0: not known here).
+u32 PixelBytes(VkFormat format) {
+    switch (format) {
+    case VK_FORMAT_R8_UNORM: return 1;
+    case VK_FORMAT_R8G8_UNORM:
+    case VK_FORMAT_R16_UNORM:
+    case VK_FORMAT_R16_SFLOAT: return 2;
+    case VK_FORMAT_R8G8B8A8_UNORM:
+    case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_B8G8R8A8_UNORM:
+    case VK_FORMAT_B8G8R8A8_SRGB:
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
+    case VK_FORMAT_R16G16_UNORM:
+    case VK_FORMAT_R16G16_SFLOAT:
+    case VK_FORMAT_R32_SFLOAT:
+    case VK_FORMAT_R32_UINT: return 4;
+    case VK_FORMAT_R16G16B16A16_UNORM:
+    case VK_FORMAT_R16G16B16A16_SFLOAT:
+    case VK_FORMAT_R32G32_SFLOAT: return 8;
+    case VK_FORMAT_R32G32B32A32_SFLOAT: return 16;
+    default: return 0;
+    }
+}
+
+// The layer of the colour picture `t` that the address stands for: the game draws the layers of
+// some stacked textures one at a time, each as a picture of its own at the layer's address (the
+// particle sprites of 64x64 and their smaller levels, 189 layers each, when a scene loads), and
+// then reads the whole stack through one texture at the first layer's address. ~0u: none.
+u32 LayerAt(const Target& t, u64 address) {
+    const u64 layer_bytes = static_cast<u64>(t.width) * t.height * PixelBytes(t.format);
+    if (t.depth || layer_bytes == 0 || address < t.address || (address - t.address) % layer_bytes != 0) {
+        return ~0u;
+    }
+    const u64 layer = (address - t.address) / layer_bytes;
+    return layer < kMostStackedLayers ? static_cast<u32>(layer) : ~0u;
+}
+
 // The picture behind colour target `n` of the registers, for a draw area of the given size.
 Target* ColourTarget(State& s, u32 n, u32 width, u32 height, u32* layer) {
     const u64 address = static_cast<u64>(s.ctx[0x318 + 15 * n]) << 8;
@@ -3487,6 +3585,37 @@ Target* ColourTarget(State& s, u32 n, u32 width, u32 height, u32* layer) {
         Target* t = it->second;
         if (!t->depth && t->width == width && t->height == height && t->format == format) {
             target = t;
+        }
+    }
+    if (target != nullptr && target->address != address) { // a layer of it, by its address
+        *layer += LayerAt(*target, address);
+    }
+    if (target == nullptr && *layer == 0 && Config::Get().gpu_layers_by_address) {
+        // The picture right before this one in the memory, of the same kind: this is its next layer.
+        const u64 layer_bytes = static_cast<u64>(width) * height * PixelBytes(format);
+        if (layer_bytes != 0 && address > layer_bytes) {
+            const auto before = s.by_address.equal_range(address - layer_bytes);
+            for (auto it = before.first; it != before.second && target == nullptr; ++it) {
+                Target* t = it->second;
+                const u32 at = !t->depth && t->width == width && t->height == height && t->format == format
+                                   ? LayerAt(*t, address)
+                                   : ~0u;
+                if (at == ~0u) {
+                    continue;
+                }
+                if (at >= t->layers &&
+                    !GrowKeeping(s, *t, std::min(kMostStackedLayers, std::max(at + 1, 2 * t->layers)))) {
+                    return nullptr;
+                }
+                target = t;
+                *layer = at;
+                s.by_address.emplace(address, t);
+                if (at == 1) {
+                    LOG_INFO(kLog, "the pictures at %#llx and after it (%ux%u, Vulkan format %d) are drawn one layer "
+                                   "at a time: kept as the layers of one picture",
+                             t->address, width, height, static_cast<int>(format));
+                }
+            }
         }
     }
     if (target == nullptr) {
@@ -3536,7 +3665,7 @@ Target* DepthTarget(State& s, u32 width, u32 height, u32* layer) {
 
 // The picture a texture descriptor points at, if the game has drawn one there: the one of that
 // size drawn into last. `aspect` says what of it the texture is.
-Target* FindTarget(State& s, const Textures::Shape& shape, u32* aspect) {
+Target* FindTarget(State& s, Textures::Shape& shape, u32* aspect) {
     Target* best = nullptr;
     const auto range = s.by_address.equal_range(shape.address);
     for (auto it = range.first; it != range.second; ++it) {
@@ -3546,8 +3675,13 @@ Target* FindTarget(State& s, const Textures::Shape& shape, u32* aspect) {
             best = t;
         }
     }
+    shape.base_layer = 0;
     if (best != nullptr) {
         *aspect = !best->depth ? kAspectColour : shape.address == best->address ? kAspectDepth : kAspectStencil;
+        if (!best->depth && shape.address != best->address) { // a layer of it, by its address (LayerAt)
+            const u32 layer = LayerAt(*best, shape.address);
+            shape.base_layer = layer != ~0u ? layer : 0;
+        }
     }
     return best;
 }
@@ -3606,7 +3740,7 @@ u32 TargetSlot(State& s, Target& target, const Textures::Shape& shape, u32 aspec
         key |= static_cast<u64>(part) << (2 + 3 * i);
     }
     const bool stacked = shape.type == 13;
-    key |= static_cast<u64>(stacked ? shape.first_layer & 0xFFFF : 0) << 16;
+    key |= static_cast<u64>((shape.base_layer + (stacked ? shape.first_layer : 0)) & 0xFFFF) << 16;
     key |= static_cast<u64>(stacked ? shape.layers & 0xFFFF : 1) << 32;
     key |= static_cast<u64>(target.levels > 1 ? shape.first_level & 0xF : 0) << 48;
     key |= static_cast<u64>(feedback ? 1 : 0) << 63; // read while it is drawn into: another layout
@@ -3720,8 +3854,27 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     setup.early_tests = (s.ctx[0x203] & 0x1C7) == 0 && (s.ctx[0x2DC] & 1) == 0 ? 1 : 0;
     key = Mix(Mix(Mix(Mix(key, setup.input_layout), setup.export_formats), setup.targets), setup.sampler_degamma);
     key = Mix(key, setup.early_tests);
+    // Two-colour blending: only with one colour target (what the card allows), the first.
+    setup.dual_source = s.g->dual_source_blend && Config::Get().gpu_dual_source && setup.targets == 1 &&
+                                TwoColourBlend(s.ctx[0x1E0])
+                            ? 1
+                            : 0;
+    if (setup.dual_source == 0 && TwoColourBlend(s.ctx[0x1E0]) && !s.dual_source_warned) {
+        s.dual_source_warned = true;
+        LOG_WARN(kLog, "frame %llu: a draw blends with the pixel program's second colour (blend control %#x) but "
+                       "that cannot be done here (colour targets %#x): its second colour counts as zero",
+                 s.frame, s.ctx[0x1E0], setup.targets);
+    }
+    if (setup.dual_source != 0 && !s.dual_source_noted) {
+        s.dual_source_noted = true;
+        LOG_INFO(kLog, "frame %llu: two-colour blending in use (blend control %#x, pixel program %#llx)", s.frame,
+                 s.ctx[0x1E0], address);
+    }
+    key = Mix(key, setup.dual_source);
     setup.whole_attributes = Config::Get().gpu_whole_attributes ? 1 : 0;
     key = Mix(key, setup.whole_attributes);
+    setup.linear_attributes = Config::Get().gpu_linear_attributes ? 1 : 0;
+    key = Mix(key, setup.linear_attributes);
     struct Found {
         Target* target;
         u32 aspect;
@@ -3755,6 +3908,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         found = program.variants.emplace(std::piecewise_construct, std::forward_as_tuple(key),
                                          std::forward_as_tuple()).first;
         PixelVariant& fresh = found->second;
+        fresh.dual_source = setup.dual_source != 0;
         const auto translate = [&fresh](u64 program_address, const Gcn::PixelSetup& program_setup) {
             Gcn::Translation translation = Gcn::TranslatePixelProgram(program_address, program_setup);
             fresh.spirv = std::move(translation.spirv);
@@ -4276,10 +4430,10 @@ void TraceDraw(State& s, u64 index_address, u32 index_count, u32 number) {
                       (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
     LOG_INFO(kLog, "trace draw %u: %u indices at %#llx, %u instances, primitive %#x, vs %#llx, ps %#llx, "
                    "render control %#x, override %#x %#x, depth control %#x, shader control %#x, colour control "
-                   "%#x, masks %#x, clip %#x, polygon %#x, stencil %#x %#x %#x",
+                   "%#x, masks %#x, clip %#x, polygon %#x, stencil %#x %#x %#x, blend of target 0 %#x",
              number, index_count, index_address, s.instances, s.uconfig[0x242], vertex, pixel, s.ctx[0x000],
              s.ctx[0x003], s.ctx[0x004], s.ctx[0x200], s.ctx[0x203], s.ctx[0x202], s.ctx[0x08E], s.ctx[0x204],
-             s.ctx[0x205], s.ctx[0x10B], s.ctx[0x10C], s.ctx[0x10D]);
+             s.ctx[0x205], s.ctx[0x10B], s.ctx[0x10C], s.ctx[0x10D], s.ctx[0x1E0]);
     LOG_INFO(kLog, "    viewport x %g %g, y %g %g, z %g %g, z range %g..%g, depth offset %g %g %g, scissor %#x %#x, "
                    "depth info %#x, stencil info %#x",
              F(s.ctx[0x10F]), F(s.ctx[0x110]), F(s.ctx[0x111]), F(s.ctx[0x112]), F(s.ctx[0x113]), F(s.ctx[0x114]),
@@ -4294,7 +4448,7 @@ void TraceDraw(State& s, u64 index_address, u32 index_count, u32 number) {
         std::vector<Gcn::SamplerWords> samplers;
         if (Gcn::ReadResources(program->second.info.resources, &s.sh[Pm4::kShPgmLoPs + 4], &textures, &samplers)) {
             for (size_t i = 0; i < textures.size(); ++i) {
-                const Textures::Shape shape = Textures::ShapeOf(textures[i]);
+                Textures::Shape shape = Textures::ShapeOf(textures[i]);
                 u32 aspect = 0;
                 const Target* target = FindTarget(s, shape, &aspect);
                 LOG_INFO(kLog, "    texture %zu: %#llx, %ux%u, type %u, data format %u, number format %u, levels "
