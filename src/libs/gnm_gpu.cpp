@@ -123,6 +123,27 @@ void Write64(u64 address, u64 value) {
     }
 }
 
+// gpu_dma_census: the memory-to-memory copies the GPU is asked for, joined into runs (the game
+// copies a large block as many packets of up to 2 MiB) and logged when a run of 1 MiB or more ends.
+void NoteCopy(u64 from, u64 to, u64 bytes) {
+    static u64 run_from = 0, run_to = 0, run_bytes = 0;
+    static u32 packets = 0, logged = 0;
+    if (run_bytes != 0 && from == run_from + run_bytes && to == run_to + run_bytes) {
+        run_bytes += bytes;
+        ++packets;
+        return;
+    }
+    if (run_bytes >= (1u << 20) && logged < 400) {
+        ++logged;
+        LOG_INFO(kLog, "copy census: %llu bytes from %#llx to %#llx in %u packet(s)", run_bytes, run_from, run_to,
+                 packets);
+    }
+    run_from = from;
+    run_to = to;
+    run_bytes = bytes;
+    packets = 1;
+}
+
 // The time-stamp counter turned into ticks of a clock of `rate` ticks a second.
 u64 ClockTicks(u64 rate) {
     static const u64 tsc_rate = Kernel::Time::TscFrequency();
@@ -424,6 +445,9 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 }
                 settle();
                 std::memmove(to, from, bytes);
+                if (Config::Get().gpu_dma_census && source == 0 && destination == 0) {
+                    NoteCopy(at, reinterpret_cast<u64>(to), bytes);
+                }
             }
             if (destination == 0 && Renderer::Enabled()) {
                 Renderer::NoteWrite(reinterpret_cast<u64>(to), bytes);

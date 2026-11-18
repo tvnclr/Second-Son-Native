@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 18/11/2026 — Céu e sombras: o que foi medido
+- "Céu em manchas" (anotado em 16/11 a partir de capturas): não é defeito do porte. Medido na imagem final: trechos iguais têm em média 2,8 pixels e mais de 80% dos degraus mudam de sentido, ou seja, o ruído fino que o jogo aplica está lá; ampliado duas vezes, o céu é liso. As manchas apareciam só no visualizador usado para olhar as capturas, que reduz as cores da imagem. O mesmo vale para as fotos do F7 do build antigo.
+- Comparação por regiões da mesma vista do cais (build antigo × porte, mediana do brilho de 0 a 255): tanque pequeno ao sol 130 × 128, árvores 109 × 110, céu 201 × 207; piso na sombra 27 × 18, tanque grande 43 × 36, guindaste 52 × 45. As áreas claras batem; as sombras saem mais escuras no porte. Causa ainda não achada (item no README).
+- Ferramentas: o rastreio das etapas mostra a camada quando ela não é a primeira (`/layer N`); `--gpu_dma_census=1` lista as cópias de memória de 1 MiB ou mais pedidas à placa (no cais não há nenhuma; as cópias menores montam os atlas de partículas a partir dos arquivos).
+
 ### 18/11/2026 — O relógio da placa que o jogo lê
 - O jogo carimba o começo e o fim da etapa das partículas e do quadro inteiro com o "contador de desempenho" da placa e, quando a etapa parece demorada, passa a desenhar as partículas numa imagem com metade ou um quarto do tamanho. Ele faz a conta com 800 MHz, o relógio do núcleo da placa do PS4, número que está fixo no código dele. O porte entregava o contador do processador do PC (4,7 GHz nesta máquina), e todo intervalo parecia 5,9 vezes maior.
 - Agora o "contador de desempenho" anda a 800 MHz e o "relógio da placa" conta nanossegundos (os fatos vêm do código do build antigo e da análise do executável; a conversão é escrita aqui).

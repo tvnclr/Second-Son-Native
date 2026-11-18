@@ -4640,11 +4640,18 @@ void Draw(State& s, u64 index_address, u32 index_count) {
                 if (s.ctx[0x318 + 15 * n] != 0 && ((s.ctx[0x08E] >> (4 * n)) & 0xF) != 0 && length < 200) {
                     length += std::snprintf(text + length, sizeof(text) - length, " c%u=%llx", n,
                                             static_cast<u64>(s.ctx[0x318 + 15 * n]) << 8);
+                    if ((s.ctx[0x31B + 15 * n] & 0x7FF) != 0 && length < 200) { // not its first layer
+                        length += std::snprintf(text + length, sizeof(text) - length, "/layer %u",
+                                                s.ctx[0x31B + 15 * n] & 0x7FF);
+                    }
                 }
             }
             if ((s.ctx[0x010] & 3) != 0 && length < 200) {
                 length += std::snprintf(text + length, sizeof(text) - length, " z=%llx",
                                         static_cast<u64>(s.ctx[0x014]) << 8);
+                if ((s.ctx[0x002] & 0x7FF) != 0 && length < 200) {
+                    length += std::snprintf(text + length, sizeof(text) - length, "/layer %u", s.ctx[0x002] & 0x7FF);
+                }
             }
             if (((s.ctx[0x200] >> 3) & 1) != 0 && length < 210) { // the depth bounds test is on
                 float low, high;
