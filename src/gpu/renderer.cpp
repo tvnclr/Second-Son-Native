@@ -534,6 +534,8 @@ struct State {
     u32 waits_logged = 0;
     double waits_ms = 0; // time the walker spent waiting for them (gpu_honor_waits)
     std::vector<u32> flying;
+    u32 watched_word[2] = {};       // gpu_watch_word: the values last logged,
+    u64 watched_frames[2] = {}, watched_nonzero[2] = {}; // and how often they were not zero
     bool dual_source_noted = false;  // the log line about two-colour blending in use: once
     bool dual_source_warned = false; // the warning about two-colour blending that cannot be done: once
     bool batch_must_finish = false; // the batch being recorded leaves something to read: wait for it
@@ -6730,6 +6732,23 @@ void Present(State& s) {
         LOG_INFO(kLog, "trace dispatch: the first words it wrote at %#llx:%s", s.traced_written, text.c_str());
         LOG_INFO(kLog, "trace dispatch: the same words as bits:%s", bits.c_str());
         s.traced_written = 0;
+    }
+    for (u32 n = 0; n < 2; ++n) { // gpu_watch_word: a word of the game's memory, when it changes
+        const u64 address = n == 0 ? Config::Get().gpu_watch_word : Config::Get().gpu_watch_word2;
+        MEMORY_BASIC_INFORMATION place{}; // anywhere in the process: the game's own data too
+        if (address == 0 || (address & 3) != 0 ||
+            VirtualQuery(reinterpret_cast<const void*>(address), &place, sizeof(place)) == 0 ||
+            place.State != MEM_COMMIT || (place.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) {
+            continue;
+        }
+        const u32 value = *reinterpret_cast<const volatile u32*>(address);
+        ++s.watched_frames[n];
+        s.watched_nonzero[n] += value != 0 ? 1 : 0;
+        if (value != s.watched_word[n] || s.frame % 600 == 0) {
+            LOG_INFO(kLog, "watch word, frame %llu: the word at %#llx is %u (%#x); other than zero in %llu of %llu "
+                           "frames so far", s.frame, address, value, value, s.watched_nonzero[n], s.watched_frames[n]);
+            s.watched_word[n] = value;
+        }
     }
     s.textures.NewFrame();
     s.sync_whole_due = !EarlyWholeLook(s);

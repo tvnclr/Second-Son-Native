@@ -41,6 +41,10 @@ struct Settings {
     u32 gpu_watch_x = 0, gpu_watch_y = 0; // every frame, log the mean colour of this part of the final
     u32 gpu_watch_w = 0, gpu_watch_h = 0; // picture (1920x1080 places; w = 0: off): flicker over time
     bool gpu_watch_textures = false; // log every texture sent again because the game changed its bytes
+    bool gpu_clock_as_ps4 = true;      // the clocks the GPU stamps into the game's memory tick as the
+                                       // PS4's (nanoseconds; 800 MHz), not as this processor's counter
+    u64 gpu_watch_word = 0;            // log this 32-bit word of the game's memory whenever it changes
+    u64 gpu_watch_word2 = 0;           // (seen once a frame), and every 600 frames: two of them
     bool gpu_layers_by_address = true; // pictures the game draws one after the other in its memory, of
                                        // the same size and kind, are the layers of one picture (0: each
                                        // its own, as before 18/11/2026: a stacked texture read then

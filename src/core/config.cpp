@@ -278,6 +278,12 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_watch_w) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_watch_h") {
         return ParseU32(value, &s.gpu_watch_h) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_clock_as_ps4") {
+        return ParseBool(value, &s.gpu_clock_as_ps4) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_watch_word") {
+        return ParseU64(value, &s.gpu_watch_word) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_watch_word2") {
+        return ParseU64(value, &s.gpu_watch_word2) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_layers_by_address") {
         return ParseBool(value, &s.gpu_layers_by_address) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_dual_source") {

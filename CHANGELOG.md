@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 18/11/2026 — O relógio da placa que o jogo lê
+- O jogo carimba o começo e o fim da etapa das partículas e do quadro inteiro com o "contador de desempenho" da placa e, quando a etapa parece demorada, passa a desenhar as partículas numa imagem com metade ou um quarto do tamanho. Ele faz a conta com 800 MHz, o relógio do núcleo da placa do PS4, número que está fixo no código dele. O porte entregava o contador do processador do PC (4,7 GHz nesta máquina), e todo intervalo parecia 5,9 vezes maior.
+- Agora o "contador de desempenho" anda a 800 MHz e o "relógio da placa" conta nanossegundos (os fatos vêm do código do build antigo e da análise do executável; a conversão é escrita aqui).
+- Medida, com a opção nova `--gpu_watch_word` no endereço do nível de resolução das partículas (cidade parada, save 10, 60 s): com o relógio antigo o nível saiu de zero em 2 de 3.600 quadros; com o novo, em nenhum. O nível geral de qualidade do jogo ficou em zero nos dois casos. O efeito deve ser maior em cenas com muitas partículas; falta medir numa luta.
+
 ### 18/11/2026 — Faixas sobre a cena e Delsin "transparente": corrigidos
 - Sintoma: em algumas vistas do cais aparecia uma placa clara e semitransparente por cima do Delsin e da caixa azul, com riscos horizontais que atravessavam a tela; o Delsin parecia meio transparente.
 - Como foi achado: a sonda por etapa mostrou que a faixa nasce no desenho das partículas (a névoa sobre a água), não na água nem no reflexo. Três defeitos se somavam:

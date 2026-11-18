@@ -18,6 +18,7 @@
 #include "gpu/geometry_view.h"
 #include "gpu/renderer.h"
 #include "kernel/equeue.h"
+#include "kernel/time.h"
 #include "libs/gnm_census.h"
 #include "libs/gnm_pm4.h"
 #include "libs/videoout.h"
@@ -122,6 +123,26 @@ void Write64(u64 address, u64 value) {
     }
 }
 
+// The time-stamp counter turned into ticks of a clock of `rate` ticks a second.
+u64 ClockTicks(u64 rate) {
+    static const u64 tsc_rate = Kernel::Time::TscFrequency();
+    const u64 now = __rdtsc();
+    if (tsc_rate == 0) {
+        return now;
+    }
+    return now / tsc_rate * rate + now % tsc_rate * rate / tsc_rate; // no overflow below 18 GHz
+}
+
+// The two clocks the GPU can stamp into the game's memory (EOP, RELEASE_MEM and COPY_DATA).
+// The "GPU clock" counts nanoseconds. The "performance counter" counts the GPU core's clock, the
+// one sceGnmGetGpuCoreClockFrequency names: 800 MHz on the console this port presents itself as
+// (the game has that number built in and divides by it). The game stamps the start and the end
+// of its particle pass and of the whole frame with the performance counter and, when the pass
+// seems too long, draws its particles into a picture of half or a quarter of the size; with the
+// processor's own counter (several GHz) every pass looked about six times longer than it was.
+u64 GpuClock() { return Config::Get().gpu_clock_as_ps4 ? ClockTicks(1'000'000'000) : __rdtsc(); }
+u64 GpuPerformanceCounter() { return Config::Get().gpu_clock_as_ps4 ? ClockTicks(800'000'000) : __rdtsc(); }
+
 // What EOP and RELEASE_MEM write, chosen by their 3-bit selector.
 void WriteSelected(u32 selector, u64 address, u32 data_low, u32 data_high) {
     switch (selector) {
@@ -133,9 +154,11 @@ void WriteSelected(u32 selector, u64 address, u32 data_low, u32 data_high) {
     case 2:
         Write64(address, Address(data_low, data_high));
         break;
-    case 3: // GPU clock
-    case 4: // performance counter
-        Write64(address, __rdtsc());
+    case 3:
+        Write64(address, GpuClock());
+        break;
+    case 4:
+        Write64(address, GpuPerformanceCounter());
         break;
     default:
         LOG_WARN(kLog, "end-of-pipe data selector %u is not known", selector);
@@ -336,7 +359,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             } else if (source == 5) {
                 value = Address(body[1], body[2]);
             } else if (source == 9) {
-                value = __rdtsc();
+                value = GpuClock();
             } else {
                 break; // registers and counters we do not model
             }

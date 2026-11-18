@@ -9,6 +9,7 @@
 #include "core/guest_thread.h"
 #include "hle/hle.h"
 #include "kernel/errors.h"
+#include "kernel/time.h"
 #include "kernel/sync_internal.h"
 
 // Clocks of the PS4 kernel.
@@ -309,4 +310,7 @@ HLE_FUNCTION("libkernel", "sceKernelConvertLocaltimeToUtc", sceKernelConvertLoca
 HLE_FUNCTION("libkernel", "getrusage", Getrusage);
 
 } // namespace
+
+u64 TscFrequency() { return sceKernelGetTscFrequency(); }
+
 } // namespace Kernel::Time
