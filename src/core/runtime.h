@@ -41,6 +41,10 @@ struct Settings {
     u32 gpu_watch_x = 0, gpu_watch_y = 0; // every frame, log the mean colour of this part of the final
     u32 gpu_watch_w = 0, gpu_watch_h = 0; // picture (1920x1080 places; w = 0: off): flicker over time
     bool gpu_watch_textures = false; // log every texture sent again because the game changed its bytes
+    bool gpu_whole_attributes = true; // pixel programs: an interpolated attribute that is turned into
+                                      // an integer is first made the whole number it is next to (a
+                                      // record number arrives as 123.99999 from the card's
+                                      // interpolation, exact from the PS4's); 0 shows the flicker
     bool gpu_honor_waits = false; // test: a WAIT_REG_MEM on a memory word not met yet makes the
                                   // walker wait for it (up to 200 ms), then look at the game's
                                   // memory again (off: the word is written after the call returns)
@@ -55,6 +59,16 @@ struct Settings {
                                  // second of the run instead of a frame number (give them any value)
     u32 gpu_probe_x = ~0u;       // with gpu_trace: log what every pass left at this pixel of the
     u32 gpu_probe_y = ~0u;       // pictures it drew into (given for a 1920x1080 picture; scaled)
+    u32 gpu_probe_frames = 1;    // with gpu_probe: that many frames in a row (to compare a frame
+                                 // that flickered with its neighbours, pass by pass)
+    u64 gpu_probe_ps = 0;        // with gpu_probe_frames: after every draw with this pixel program,
+                                 // log the first words of its buffers as the game's memory has them
+                                 // and as the card's copy had them when the draw ran
+    u32 gpu_probe_table = ~0u;   // with gpu_probe_ps: also one record of the buffer whose words start
+                                 // at this word of the pixel program's table of extended user data;
+    u32 gpu_probe_index = 0;     // the record's number is this word of the first per-instance record
+                                 // (the buffer in the vertex program's user data registers 4..7)
+    bool gpu_probe_card = true;  // with gpu_probe_ps: also the card's side (0: only the game's)
     u32 gpu_skip_pass = 0;       // leave out the draws of this pass (numbered as gpu_trace lists them)
     u32 gpu_skip_pass_to = 0;    // with gpu_skip_pass: leave out every pass from that one to this one
     u32 gpu_trace = 0;           // log what the GPU view does with each pass of this frame

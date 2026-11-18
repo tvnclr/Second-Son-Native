@@ -586,6 +586,11 @@ struct State {
         u32 swap; // the picture's component order in the game's memory (0 = as written)
     };
     std::vector<Probe> probes;
+    struct ProbeLater { // gpu_probe_table: a record to log again when the frame ends
+        u64 address;
+        u32 pass, draw;
+    };
+    std::vector<ProbeLater> probe_later;
     std::vector<Gcn::BufferWords> vertex_words; // of the draw being looked at (VertexFor)
     std::vector<Target*> pass_reads; // the game's pictures the last draw read as textures
     VkBuffer probe_buffer = VK_NULL_HANDLE;
@@ -3369,6 +3374,7 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, bool z_minus_w_to
         LOG_DEBUG(kLog, "vertex program %#llx: %zu words of SPIR-V", draw.program, variant.spirv.size());
         if (Config::Get().shader_dump) {
             DumpShader("vs", draw.program, key, variant.spirv);
+            DumpCode("gcn", "vs", draw.program);
         }
         if (Config::Get().translator_check) {
             CompareWithInterpreter(s, draw, z_minus_w_to_w, formats_known ? &words : nullptr);
@@ -3714,6 +3720,8 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     setup.early_tests = (s.ctx[0x203] & 0x1C7) == 0 && (s.ctx[0x2DC] & 1) == 0 ? 1 : 0;
     key = Mix(Mix(Mix(Mix(key, setup.input_layout), setup.export_formats), setup.targets), setup.sampler_degamma);
     key = Mix(key, setup.early_tests);
+    setup.whole_attributes = Config::Get().gpu_whole_attributes ? 1 : 0;
+    key = Mix(key, setup.whole_attributes);
     struct Found {
         Target* target;
         u32 aspect;
@@ -3790,6 +3798,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
                       variant.reads_textures ? ", some texture reads give zero" : "");
             if (Config::Get().shader_dump) {
                 DumpShader("ps", address, key, variant.spirv);
+                DumpCode("gcn", "ps", address);
             }
         }
     }
@@ -3997,7 +4006,9 @@ void DrawOne(State& s, u64 index_address, u32 index_count);
 // logged when the frame is shown. `draw` is 0 when the pass ends, or the number of the draw just
 // recorded (gpu_trace_pass looks after every draw of its pass).
 void ProbePass(State& s, u32 draw) {
-    if (s.frame != Chosen(s, Config::Get().gpu_trace) || Config::Get().gpu_probe_x == ~0u || s.broken ||
+    const u64 first = Chosen(s, Config::Get().gpu_trace);
+    const u64 frames = std::max(1u, Config::Get().gpu_probe_frames); // gpu_probe_frames: that many in a row
+    if (first == 0 || s.frame < first || s.frame >= first + frames || Config::Get().gpu_probe_x == ~0u || s.broken ||
         s.probes.size() + kMaxTargets + 1 > kMostProbes) {
         return;
     }
@@ -4045,6 +4056,133 @@ void ProbePass(State& s, u32 draw) {
         Vk::vkCmdCopyImageToBuffer(s.commands, picture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                    s.probe_buffer, 1, &region);
         s.probes.push_back({s.pass_number, draw, picture->address, picture->format, x, y, picture->swap});
+    }
+}
+
+void ProbeTable(State& s, u32 draw);
+
+// gpu_probe_ps: after a draw with that pixel program, in the frames gpu_probe looks at: the first
+// words of every buffer its user data names, as the game's memory has them now (logged here) and
+// as the card's copy of the memory has them when the batch runs (copied to the probe buffer,
+// logged when the frame is shown). They differ when the bytes reached the card late or wrong.
+void ProbeMemory(State& s, u32 draw) {
+    const u64 wanted = Config::Get().gpu_probe_ps;
+    const u64 first = Chosen(s, Config::Get().gpu_trace);
+    const u64 frames = std::max(1u, Config::Get().gpu_probe_frames);
+    if (wanted == 0 || first == 0 || s.frame < first || s.frame >= first + frames || s.broken) {
+        return;
+    }
+    const u64 pixel = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+                      (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
+    if (pixel != wanted || !s.recording) {
+        return;
+    }
+    if (s.probe_buffer == VK_NULL_HANDLE) {
+        void* data = nullptr;
+        if (CreateHostBuffer(s, 16 * kMostProbes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.probe_buffer, &data, true)) {
+            s.probe_data = static_cast<const u8*>(data);
+        }
+    }
+    if (s.probe_buffer == VK_NULL_HANDLE) {
+        return;
+    }
+    // The pixel program's user data, then the vertex program's: every four registers that hold a
+    // buffer. 256 bytes of each (16 probe places), enough for a whole per-instance record.
+    constexpr u32 kBytes = 256;
+    for (u32 stage = 0; stage < 2; ++stage) {
+        const u32* user_data = stage == 0 ? &s.sh[Pm4::kShPgmLoPs + 4] : &s.sh[0x04C];
+        for (u32 reg = 0; reg + 4 <= 16; reg += 4) {
+            const u32* w = user_data + reg;
+            const u64 base = w[0] | (static_cast<u64>(w[1] & 0xFF) << 32);
+            if ((base & 3) != 0 || base < s.memory_base || base + kBytes > s.memory_base + s.memory_size ||
+                w[2] == 0 || (w[1] & 0xFF00) != 0 || s.probes.size() + kBytes / 16 > kMostProbes) {
+                continue; // not a buffer
+            }
+            const u32* d = reinterpret_cast<const u32*>(base);
+            std::string text;
+            // The game's side: all the records, up to 1088 bytes (five instances of 212 bytes).
+            const u64 all = static_cast<u64>((w[1] >> 16) & 0x3FFF) * w[2];
+            const u32 words = static_cast<u32>(std::clamp<u64>(all, kBytes, 1088) / 4);
+            for (u32 i = 0; i < words && base + 4ull * i + 4 <= s.memory_base + s.memory_size; ++i) {
+                char part[12];
+                std::snprintf(part, sizeof(part), " %08x", d[i]);
+                text += part;
+            }
+            LOG_INFO(kLog, "probe memory, frame %llu pass %u draw %u: %s register %u names the buffer at %#llx "
+                           "(stride %u, %u records); the game's memory has%s",
+                     s.frame, s.pass_number, draw, stage == 0 ? "pixel" : "vertex", reg, base, (w[1] >> 16) & 0x3FFF,
+                     w[2], text.c_str());
+            if (!Config::Get().gpu_probe_card) {
+                continue; // only the game's side: the copy below ends the pass's scope, which changes timing
+            }
+            EndScope(s);
+            VkBufferCopy region{};
+            region.srcOffset = base - s.memory_base;
+            region.dstOffset = 16 * s.probes.size();
+            region.size = kBytes;
+            Vk::vkCmdCopyBuffer(s.commands, s.memory, s.probe_buffer, 1, &region);
+            for (u32 part = 0; part < kBytes / 16; ++part) {
+                s.probes.push_back({s.pass_number, draw, base, VK_FORMAT_UNDEFINED, stage * 16 + reg, part, 0});
+            }
+        }
+    }
+    ProbeTable(s, draw);
+}
+
+// gpu_probe_table: with gpu_probe_ps, one record of a buffer the pixel program reaches through its
+// table of extended user data (the table's address is in user data registers 12 and 13; the
+// buffer's four words start at word gpu_probe_table of it). The record's number is taken from
+// word gpu_probe_index of the first record of the vertex program's buffer in registers 4..7 (a
+// per-instance record that carries it). Logged three times: the game's memory when the draw is
+// recorded, the card's copy when the draw runs, and the game's memory again when the frame ends.
+void ProbeTable(State& s, u32 draw) {
+    const u32 table_word = Config::Get().gpu_probe_table;
+    if (table_word == ~0u || s.probe_buffer == VK_NULL_HANDLE || s.probes.size() + 8 > kMostProbes) {
+        return;
+    }
+    const auto inside = [&s](u64 address, u64 bytes) {
+        return (address & 3) == 0 && address >= s.memory_base && address + bytes <= s.memory_base + s.memory_size;
+    };
+    const u32* pixel_data = &s.sh[Pm4::kShPgmLoPs + 4];
+    const u64 table = pixel_data[12] | (static_cast<u64>(pixel_data[13]) << 32);
+    const u32* instance_words = &s.sh[0x04C + 4];
+    const u64 instances = instance_words[0] | (static_cast<u64>(instance_words[1] & 0xFF) << 32);
+    if (!inside(table, 4ull * table_word + 16) || !inside(instances, 4ull * Config::Get().gpu_probe_index + 4)) {
+        return;
+    }
+    const u32* w = reinterpret_cast<const u32*>(table) + table_word;
+    const u64 base = w[0] | (static_cast<u64>(w[1] & 0xFF) << 32);
+    const u32 stride = (w[1] >> 16) & 0x3FFF;
+    const u32 index = reinterpret_cast<const u32*>(instances)[Config::Get().gpu_probe_index];
+    const u64 record = base + static_cast<u64>(index) * stride;
+    constexpr u32 kBytes = 128;
+    if (!inside(record, kBytes)) {
+        LOG_INFO(kLog, "probe table, frame %llu pass %u draw %u: buffer at %#llx, stride %u, %u records, record %u "
+                       "is outside the memory", s.frame, s.pass_number, draw, base, stride, w[2], index);
+        return;
+    }
+    const u32* d = reinterpret_cast<const u32*>(record);
+    std::string text;
+    for (u32 i = 0; i < kBytes / 4; ++i) {
+        char part[12];
+        std::snprintf(part, sizeof(part), " %08x", d[i]);
+        text += part;
+    }
+    LOG_INFO(kLog, "probe table, frame %llu pass %u draw %u: buffer at %#llx, stride %u, %u records, record %u at "
+                   "%#llx; when recorded the game's memory has%s",
+             s.frame, s.pass_number, draw, base, stride, w[2], index, record, text.c_str());
+    s.probe_later.push_back({record, s.pass_number, draw});
+    if (!Config::Get().gpu_probe_card) {
+        return;
+    }
+    EndScope(s);
+    VkBufferCopy region{};
+    region.srcOffset = record - s.memory_base;
+    region.dstOffset = 16 * s.probes.size();
+    region.size = kBytes;
+    Vk::vkCmdCopyBuffer(s.commands, s.memory, s.probe_buffer, 1, &region);
+    for (u32 part = 0; part < kBytes / 16; ++part) {
+        s.probes.push_back({s.pass_number, draw, record, VK_FORMAT_UNDEFINED, 32, part, 0});
     }
 }
 
@@ -4391,6 +4529,7 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     if (traced) {
         ProbePass(s, number);
     }
+    ProbeMemory(s, number);
     s.trace_pixel = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
                     (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
     s.trace_vertex = (static_cast<u64>(s.sh[0x048]) << 8) | (static_cast<u64>(s.sh[0x049] & 0xFF) << 40);
@@ -6451,6 +6590,28 @@ void Present(State& s) {
         float number;
         std::memcpy(&value, b, 8);
         std::memcpy(&number, b, 4);
+        if (probe.format == VK_FORMAT_UNDEFINED) { // gpu_probe_ps: a buffer's words in the card's copy
+            if (probe.y == 0) {
+                std::string text;
+                for (u32 w = 0; w < 64; ++w) {
+                    u32 word;
+                    std::memcpy(&word, b + 4 * w, 4);
+                    char part[12];
+                    std::snprintf(part, sizeof(part), " %08x", word);
+                    text += part;
+                }
+                if (probe.x == 32) {
+                    LOG_INFO(kLog, "probe table, frame %llu pass %u draw %u: record at %#llx; the card's copy had%s",
+                             s.frame, probe.pass, probe.draw, probe.address, text.substr(0, 9 * 32).c_str());
+                } else {
+                    LOG_INFO(kLog, "probe memory, frame %llu pass %u draw %u: %s register %u names the buffer at "
+                                   "%#llx; the card's copy had%s",
+                             s.frame, probe.pass, probe.draw, probe.x < 16 ? "pixel" : "vertex", probe.x & 15,
+                             probe.address, text.c_str());
+                }
+            }
+            continue;
+        }
         if (probe.draw != 0) { // after a draw: only the draws that changed the pixel are worth a line
             const auto last = seen.find(probe.address);
             const bool same = last != seen.end() && last->second == value;
@@ -6464,11 +6625,23 @@ void Present(State& s) {
             std::snprintf(draw, sizeof(draw), " after draw %u", probe.draw);
         }
         LOG_INFO(kLog, "probe %3u%s: %#llx (format %d, order %u) at %u,%u: bytes %02x %02x %02x %02x %02x %02x "
-                       "%02x %02x, as a float %g",
+                       "%02x %02x, as a float %g (frame %llu)",
                  probe.pass, draw, probe.address, static_cast<int>(probe.format), probe.swap, probe.x, probe.y,
-                 b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], number);
+                 b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], number, s.frame);
     }
     s.probes.clear();
+    for (const State::ProbeLater& later : s.probe_later) {
+        const u32* d = reinterpret_cast<const u32*>(later.address);
+        std::string text;
+        for (u32 i = 0; i < 32; ++i) {
+            char part[12];
+            std::snprintf(part, sizeof(part), " %08x", d[i]);
+            text += part;
+        }
+        LOG_INFO(kLog, "probe table, frame %llu pass %u draw %u: record at %#llx; at the frame's end the game's "
+                       "memory has%s", s.frame, later.pass, later.draw, later.address, text.c_str());
+    }
+    s.probe_later.clear();
     if (s.depth_copy_pass != 0) { // the depth picture of a pass, as grey: black is 0, white the largest value
         const size_t count = static_cast<size_t>(s.depth_copy_width) * s.depth_copy_height;
         float largest = 0.0f;

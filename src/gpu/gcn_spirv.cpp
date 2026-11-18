@@ -1186,6 +1186,7 @@ private:
     }
     void SetV(u32 n, Id value) {
         n &= 255;
+        attribute_held_[n] = false;
         if (exec_dynamic_) {
             value = Sel(Active(), value, V(n));
         }
@@ -1576,8 +1577,8 @@ private:
         case kVMovB32: SetV(d, a); return true;
         case kVCvtF32I32: SetV(d, AsU(m.Op(spv::OpConvertSToF, t_float_, {AsI(a)}))); return true;
         case kVCvtF32U32: SetV(d, AsU(m.Op(spv::OpConvertUToF, t_float_, {a}))); return true;
-        case kVCvtU32F32: SetV(d, FloatToUint(a)); return true;
-        case kVCvtI32F32: SetV(d, FloatToInt(a)); return true;
+        case kVCvtU32F32: SetV(d, FloatToUint(WholeIfAttribute(a))); return true;
+        case kVCvtI32F32: SetV(d, FloatToInt(WholeIfAttribute(a))); return true;
         case kVNotB32: SetV(d, Not(a)); return true;
         default: break;
         }
@@ -2305,7 +2306,27 @@ private:
             }
         }
         SetV(d, AsU(m.Op(spv::OpCompositeExtract, t_float_, {m.Load(t_vec4_, input_[location]), channel})));
+        attribute_held_[d & 255] = true;
         return true;
+    }
+
+    // The operand of a float-to-integer conversion that reads an interpolated attribute as it came.
+    // The PS4's GPU interpolates as P0 + (P1 - P0) * i + (P2 - P0) * j, so a value that is the same
+    // at the three corners (a record number a vertex program hands over as a float) arrives exact.
+    // The card interpolates another way and may deliver 123.99999 for 124; cut to an integer, that
+    // names the record before (the lighting of another object: seen as flicker). So a value within
+    // a few thousandths of a percent of a whole number becomes that whole number first.
+    Id WholeIfAttribute(Id value) {
+        const bool held = conversion_source_ < 256 && attribute_held_[conversion_source_];
+        if (stage_ != Stage::Pixel || setup_ == nullptr || setup_->whole_attributes == 0 || !held) {
+            return value;
+        }
+        const Id f = AsF(value);
+        const Id whole = FloatExt(GLSLstd450Round, f);
+        const Id away = FloatExt(GLSLstd450FAbs, FBin(spv::OpFSub, f, whole));
+        const Id size = m.Ext(GLSLstd450NMax, t_float_, {FloatExt(GLSLstd450FAbs, f), Cf(1.0f)});
+        const Id near = Cmp(spv::OpFOrdLessThanEqual, away, FBin(spv::OpFMul, size, Cf(1.0f / 4096.0f)));
+        return Sel(near, AsU(whole), value);
     }
 
     Id PushedWord(u32 member, u32 index) {
@@ -3035,7 +3056,9 @@ private:
                 // modelled: its own value, which is the same when the wave agrees on it.
                 SetS((w >> 17) & 0x7F, Operand(w & 0x1FF, in));
             } else if (!EmitWideVop1((w >> 9) & 0xFF, (w >> 17) & 0xFF, w & 0x1FF, in)) {
+                conversion_source_ = (w & 0x1FF) >= 256 ? (w & 0x1FF) - 256 : ~0u;
                 known = EmitVop1((w >> 9) & 0xFF, (w >> 17) & 0xFF, Operand(w & 0x1FF, in));
+                conversion_source_ = ~0u;
             }
             break;
         case Format::Vopc:
@@ -3801,6 +3824,8 @@ private:
     Id position_[4] = {}, parameter_[32][4] = {};
     u32 parameters_ = 0;
     bool exec_dynamic_ = false;
+    bool attribute_held_[256] = {}; // pixel programs: the register holds an interpolated attribute, untouched
+    u32 conversion_source_ = ~0u;   // the vector register the one-operand instruction being emitted reads
     Id also_needed_ = 0; // a second condition for the writes WhenActive guards (0 = none)
     bool reads_textures_ = false;
     bool stores_formatted_ = false;

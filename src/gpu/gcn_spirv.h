@@ -206,6 +206,9 @@ struct PixelSetup {
     u32 early_tests;       // 1: the game says this draw's program neither kills pixels nor changes
                            // depth, stencil or coverage (DB_SHADER_CONTROL): depth and stencil are
                            // tested and written before the program runs, hidden pixels cost nothing
+    u32 whole_attributes;  // 1: an interpolated attribute turned into an integer is first made the
+                           // whole number it is next to (the PS4 interpolates a value that is the
+                           // same at the three corners exactly; the card may not)
     u8 texture_kind[kMaxProgramTextures]; // per texture: one of the kinds below
 };
 inline constexpr u8 kTextureNone = 0;  // reads of it give zero

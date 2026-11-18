@@ -268,6 +268,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_trace_pass_to) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_save_all") {
         return ParseBool(value, &s.gpu_save_all) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_probe_frames") {
+        return ParseU32(value, &s.gpu_probe_frames) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_watch_x") {
         return ParseU32(value, &s.gpu_watch_x) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_watch_y") {
@@ -276,6 +278,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_watch_w) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_watch_h") {
         return ParseU32(value, &s.gpu_watch_h) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_whole_attributes") {
+        return ParseBool(value, &s.gpu_whole_attributes) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_honor_waits") {
         return ParseBool(value, &s.gpu_honor_waits) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_sync_whole_always") {
@@ -308,6 +312,14 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_textures_ahead) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_spirv_salt") {
         return ParseU32(value, &s.gpu_spirv_salt) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_probe_table") {
+        return ParseU32(value, &s.gpu_probe_table) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_probe_index") {
+        return ParseU32(value, &s.gpu_probe_index) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_probe_card") {
+        return ParseBool(value, &s.gpu_probe_card) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_probe_ps") {
+        return ParseU64(value, &s.gpu_probe_ps) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_trace_dispatch") {
         return ParseU64(value, &s.gpu_trace_dispatch) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_cross_every") {

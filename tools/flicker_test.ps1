@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The flicker test: the port stands still in front of the cardboard box at the dock (test save 03,
+# the camera turned at second 22) and logs the mean colour of the box every frame; the test passes
+# when no frame's brightness leaves and comes back (tools\watch_dips.py), in every run.
+#
+#   .\tools\flicker_test.ps1                # three runs of 75 s
+#   .\tools\flicker_test.ps1 -Runs 1 -A @('--gpu_whole_attributes=0')   # shows the defect again
+#
+# Uses its own user folder (local\user-test) and logs (local\logs\tests, out\flicker-N.log).
+param([int]$Runs = 3, [int]$Seconds = 75, [string]$Save = "03-comeco-do-jogo", [string[]]$A = @(),
+      [string]$Exe = "build\RelWithDebInfo\ssn.exe")
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+$open = Get-Process ssn, ssn_a, ssn_b, ssn_c, shadPS4 -ErrorAction SilentlyContinue
+if ($open) {
+    "NOT RUN: a game is open (" + (($open | ForEach-Object ProcessName) -join ", ") + ")"
+    exit 3
+}
+New-Item -ItemType Directory -Force out, local\logs\tests | Out-Null
+$failed = 0
+for ($run = 1; $run -le $Runs; $run++) {
+    $user = "local\user-test\savedata\CUSA00004"
+    Get-ChildItem $user -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+    New-Item -ItemType Directory -Force $user | Out-Null
+    Copy-Item "local\test-saves\$Save\CUSA00004\*" $user -Recurse -Force
+    & $Exe --window=1 --gpu_view=1 --sound=0 --timeout_seconds=$Seconds --user_dir=local\user-test `
+        --log_file=local\logs\tests\ssn.log --pad_turn=22 --pad_turn_ms=1650 `
+        --gpu_watch_x=250 --gpu_watch_y=640 --gpu_watch_w=160 --gpu_watch_h=90 @A > "out\flicker-$run.out" 2>&1
+    Copy-Item local\logs\tests\ssn.log "out\flicker-$run.log" -Force
+    $lines = python tools\watch_dips.py "out\flicker-$run.log"
+    $code = $LASTEXITCODE
+    "run ${run}: " + ($lines | Select-Object -First 1)
+    if ($code -ne 0) {
+        $failed++
+        $lines | Select-Object -Skip 1 -First 5
+    }
+}
+if ($failed -eq 0) { "PASS: no flicker in $Runs run(s)"; exit 0 }
+"FAIL: $failed of $Runs run(s) flickered"
+exit 1
