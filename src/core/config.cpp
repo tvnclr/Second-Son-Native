@@ -340,6 +340,17 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU64(value, &s.gpu_probe_ps) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_trace_dispatch") {
         return ParseU64(value, &s.gpu_trace_dispatch) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_cache_name") {
+        if (value.empty() || value.find_first_of(L"\\/:.") != std::wstring::npos) {
+            return SetResult::BadValue; // a plain folder name
+        }
+        s.gpu_cache_name = value;
+    } else if (key == L"gpu_scan_hold") {
+        return ParseBool(value, &s.gpu_scan_hold) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_scan_programs") {
+        return ParseBool(value, &s.gpu_scan_programs) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_attack_every") {
+        return ParseU32(value, &s.pad_attack_every) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_cross_every") {
         return ParseU32(value, &s.pad_cross_every) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"sound") {

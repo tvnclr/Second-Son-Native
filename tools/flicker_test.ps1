@@ -16,6 +16,16 @@ if ($open) {
     "NOT RUN: a game is open (" + (($open | ForEach-Object ProcessName) -join ", ") + ")"
     exit 3
 }
+# Another program using the graphics card (a game the owner is playing) makes every time measured
+# here wrong, and this run would make that game stutter: not run then.
+$busy = (Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage' -ErrorAction SilentlyContinue).CounterSamples |
+    Where-Object { $_.CookedValue -gt 25 } | Sort-Object CookedValue -Descending | Select-Object -First 1
+if ($busy) {
+    $id = [int]($busy.InstanceName -replace '^pid_(\d+)_.*', '$1')
+    $name = (Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName
+    "NOT RUN: the graphics card is in use ({0:N0}% by {1})" -f $busy.CookedValue, $name
+    exit 3
+}
 New-Item -ItemType Directory -Force out, local\logs\tests | Out-Null
 $failed = 0
 for ($run = 1; $run -le $Runs; $run++) {

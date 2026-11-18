@@ -203,6 +203,24 @@ void Read(State* out) {
             out->buttons |= kCross;
         }
     }
+    const u32 attack = Config::Get().pad_attack_every; // test runs without hands: the powers, in turn
+    if (attack != 0) {
+        const u64 ms = Log::Milliseconds();
+        if (ms >= 1000ull * attack && ms % (1000ull * attack) < 400) {
+            switch (ms / (1000ull * attack) % 7) {
+            case 0: out->r2 = 0xFF; break;
+            case 1: out->buttons |= kSquare; break;
+            case 2: out->buttons |= kCircle; break;
+            case 3: out->buttons |= kTriangle; break;
+            case 4: out->buttons |= kR1; break;
+            case 5:
+                out->l2 = 0xFF;
+                out->r2 = 0xFF;
+                break;
+            default: out->buttons |= kDown; break;
+            }
+        }
+    }
     if (out->l2 >= kTriggerPressed) {
         out->buttons |= kL2;
     }

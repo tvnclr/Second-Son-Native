@@ -25,6 +25,7 @@
 #include "base/log.h"
 #include "base/png.h"
 #include "core/addrspace.h"
+#include "host/window.h"
 #include "core/runtime.h"
 #include "gpu/gcn_interp.h"
 #include "gpu/gcn_spirv.h"
@@ -198,6 +199,7 @@ struct Prepared {
     u64 hash = 0;
     std::wstring file;      // empty: made in this run (record below, or by the game's thread)
     std::vector<u8> record; // a record seen ahead in a command buffer (ForeseeDispatch)
+    bool scanned = false;   // ... or rather found in the game's memory before any dispatch (TakeScanned)
     bool kept = false;      // that record is in local\cache now (the game's thread, once it took it)
     // Set by whoever ran it, before the state becomes kDone.
     VkPipeline pipeline = VK_NULL_HANDLE; // null: the copy could not be read, translated or made
@@ -436,6 +438,23 @@ struct State {
     u32 prepared_used = 0, prepared_waited = 0, copies_used = 0, records_kept = 0;
     std::set<u64> foreseen; // ForeseeDispatch: program and register combinations looked at
     u32 foreseen_queued = 0, foreseen_used = 0;
+    // Compute programs found in the game's memory before their first dispatch (ProgramScanner):
+    // the pages the game wrote, waiting to be looked through, and the records found in them,
+    // waiting for the game's thread (TakeScanned). Both under scan_lock.
+    SRWLOCK scan_lock = SRWLOCK_INIT;
+    CONDITION_VARIABLE scan_wake = CONDITION_VARIABLE_INIT;
+    std::vector<std::pair<u64, u64>> scan_ranges; // addresses [start, end)
+    std::vector<std::array<u32, 7>> scan_found;
+    bool scan_started = false;
+    std::atomic<u64> scan_bytes{0}, scan_microseconds{0}, scan_passes{0};
+    std::atomic<u32> scan_done{0};      // of the programs sent to the helpers: made (or failed)
+    std::atomic<bool> holding{false};   // the game's thread is waiting for them (HoldForPrograms)
+    CONDITION_VARIABLE hold_wake = CONDITION_VARIABLE_INIT; // the helpers that only work meanwhile
+    u32 holds = 0;                      // times the game was held for more than 50 ms
+    double hold_ms = 0;
+    u32 scan_records = 0, scan_queued = 0, scan_used = 0; // records taken; new programs of them; used
+    double scan_take_ms = 0;                               // the game's thread's time taking them
+    u32 scan_sh[kSpaceSize] = {};                          // the registers of a record, for ForeseeDispatch
     double foresee_ms = 0; // the game's thread's time walking command buffers ahead
     // Hitches (frames over 50 ms): compute pipelines made on the game's thread, and the totals at
     // the start of the frame, to tell what the frame spent.
@@ -1645,6 +1664,7 @@ bool EnsureMemory(State& s) {
 
 void BeginRecording(State& s);
 void EndScope(State& s);
+void QueueScan(State& s, const std::vector<VkBufferCopy>& regions);
 void ComputeBarrier(State& s);
 
 // An indirect draw of quads (DrawOne): BuildQuadProgram turns each of its draws into an indexed
@@ -1988,6 +2008,9 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     }
     if (regions.empty()) {
         return 0;
+    }
+    if (Config::Get().gpu_scan_programs && Config::Get().gpu_shader_cache && !Config::Get().shader_dump) {
+        QueueScan(s, regions); // compute programs the game has just loaded: made before their first use
     }
     if (!s.late_flags.empty()) {
         // A page the game wrote lies in a buffer that a batch sent ahead writes too: what that
@@ -2815,7 +2838,7 @@ u64 RecordHashAt(const std::vector<u8>& record) {
     return hash;
 }
 
-std::wstring CacheFolder() { return Config::Get().root_dir + L"\\local\\cache\\compute"; }
+std::wstring CacheFolder() { return Config::Get().root_dir + L"\\local\\cache\\" + Config::Get().gpu_cache_name; }
 
 // Keeps a record for the next runs: written under another name first, so that a run stopped
 // halfway never leaves a file whose name does not match what is in it.
@@ -2905,6 +2928,9 @@ void RunPrepared(State& s, Prepared& p) {
     QueryPerformanceFrequency(&frequency);
     s.prepare_microseconds.fetch_add(static_cast<u64>((end.QuadPart - start.QuadPart) * 1000000 / frequency.QuadPart),
                                      std::memory_order_relaxed);
+    if (p.scanned) {
+        s.scan_done.fetch_add(1, std::memory_order_relaxed);
+    }
     p.state.store(Prepared::kDone, std::memory_order_release);
     p.state.notify_all();
 }
@@ -2926,13 +2952,29 @@ bool TakePrepared(State& s, Prepared& p) {
     return waited;
 }
 
-DWORD WINAPI PipelineHelper(void*) {
-    SetThreadDescription(GetCurrentThread(), L"pipeline helper");
+// `only_held` (not null): one of the extra helpers that work only while the game's thread waits
+// for programs (HoldForPrograms): the game's own threads are idle then, so their processors are free.
+DWORD WINAPI PipelineHelper(void* only_held) {
+    SetThreadDescription(GetCurrentThread(), only_held != nullptr ? L"pipeline helper (held)" : L"pipeline helper");
     State& s = GetState();
     LARGE_INTEGER frequency;
     QueryPerformanceFrequency(&frequency);
     for (;;) {
         AcquireSRWLockExclusive(&s.jobs_lock);
+        if (only_held != nullptr) {
+            while (!s.holding.load(std::memory_order_relaxed) || s.prepare_jobs.empty()) {
+                SleepConditionVariableSRW(&s.hold_wake, &s.jobs_lock,
+                                          s.holding.load(std::memory_order_relaxed) ? 20 : INFINITE, 0);
+            }
+            Prepared* const prepared = s.prepare_jobs.front();
+            s.prepare_jobs.pop_front();
+            ReleaseSRWLockExclusive(&s.jobs_lock);
+            u8 queued = Prepared::kQueued;
+            if (prepared->state.compare_exchange_strong(queued, Prepared::kRunning, std::memory_order_acq_rel)) {
+                RunPrepared(s, *prepared);
+            }
+            continue;
+        }
         while (s.foresee_jobs.empty() && s.translate_jobs.empty() && s.jobs.empty() && s.prepare_jobs.empty()) {
             SleepConditionVariableSRW(&s.jobs_wake, &s.jobs_lock, INFINITE, 0);
         }
@@ -2999,6 +3041,14 @@ void StartHelpers(State& s) {
         const HANDLE thread = CreateThread(nullptr, 0, &PipelineHelper, nullptr, 0, nullptr);
         if (thread != nullptr) {
             SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
+            CloseHandle(thread);
+        }
+    }
+    // While the game is held for its programs (HoldForPrograms) the rest of the processors help too.
+    const u32 extra = system.dwNumberOfProcessors > s.helpers + 2 ? system.dwNumberOfProcessors - s.helpers - 2 : 0;
+    for (u32 i = 0; i < extra && i < 16; ++i) {
+        const HANDLE thread = CreateThread(nullptr, 0, &PipelineHelper, &s.holding, 0, nullptr);
+        if (thread != nullptr) {
             CloseHandle(thread);
         }
     }
@@ -5284,7 +5334,9 @@ Gcn::ComputeSetup ComputeSetupOf(const u32* sh, const ComputeProgram& program) {
 // handed over. A program with no textures (its translation then depends only on the registers)
 // that no run has made yet is made by the helpers from now on, together with the other new ones
 // of the buffer, instead of one after the other when the walk reaches each.
-void ForeseeDispatch(State& s, const u32* sh) {
+// `soon`: the game is about to dispatch it (the helpers take it before anything else); false: it
+// was found in the game's memory (TakeScanned) and may never run, so it waits behind the draws.
+void ForeseeDispatch(State& s, const u32* sh, bool soon = true) {
     const u64 address = (static_cast<u64>(sh[Pm4::kShComputePgmLo]) << 8) |
                         (static_cast<u64>(sh[Pm4::kShComputePgmLo + 1] & 0xFF) << 40);
     if (address == 0) {
@@ -5313,12 +5365,333 @@ void ForeseeDispatch(State& s, const u32* sh) {
     p->hash = hash;
     p->record = std::move(record);
     Prepared* const job = s.prepared.emplace(hash, std::move(p)).first->second.get();
-    ++s.foreseen_queued;
+    job->scanned = !soon;
+    ++(soon ? s.foreseen_queued : s.scan_queued);
     StartHelpers(s);
     AcquireSRWLockExclusive(&s.jobs_lock);
-    s.foresee_jobs.push_back(job); // the game needs it in a moment: before anything else
+    if (soon) {
+        s.foresee_jobs.push_back(job); // the game needs it in a moment: before anything else
+    } else {
+        s.prepare_jobs.push_back(job); // some day, maybe: behind the pipelines of draws
+    }
     ReleaseSRWLockExclusive(&s.jobs_lock);
     WakeConditionVariable(&s.jobs_wake);
+}
+
+// ---- compute programs found before their first use ----------------------------------------------
+//
+// A compute program's pipeline takes the driver from a few tenths of a second to over a second
+// the first time, and a dispatch cannot be left out, so the game stops: every new effect (a
+// power's smoke, an explosion) froze the picture the first time it showed. The game itself knows
+// all its compute programs long before it runs them: when it loads a scene it fills a record
+// for each, the seven registers a dispatch sets:
+//   PGM_LO (the code's address / 256), PGM_HI (0), RSRC1, RSRC2, threads along x, y, z
+// which is everything a translation depends on for a program that reads no textures. So the
+// pages the game writes (SyncMemory has their list anyway) are looked through, on a thread of
+// their own, for seven words like that whose first one leads to the code of a compute program;
+// the game's thread hands each to ForeseeDispatch, and the helpers make the pipelines while the
+// scene is still loading. By the time the effect shows, its programs are ready.
+
+// Whether the code of a compute program starts at `code`: its first instruction, and its
+// description (kind 4, compute) where that instruction says it is. The page may be gone.
+bool StartsComputeProgram(u64 code) {
+    __try {
+        const u32* words = reinterpret_cast<const u32*>(code);
+        if (words[0] != 0xBEEB03FFu || words[1] >= (1u << 20)) {
+            return false;
+        }
+        const u8* description = reinterpret_cast<const u8*>(code + (static_cast<u64>(words[1]) + 1) * 8);
+        u32 kind = 0;
+        std::memcpy(&kind, description + 8, 4);
+        return std::memcmp(description, "OrbShdr", 7) == 0 && ((kind >> 2) & 0xF) == 4;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Looks through [start, end) for records of compute programs; up to `room` go to `found`.
+// `next` receives where to go on (the end, unless the room ran out). A page that went away ends
+// the look at this range.
+u32 ScanForRecords(u64 start, u64 end, u64 low, u64 high, u32 (*found)[7], u32 room, u64* next) {
+    u32 count = 0;
+    *next = end;
+    __try {
+        for (u64 at = start; at + 28 <= end; at += 4) {
+            const u32* w = reinterpret_cast<const u32*>(at);
+            if (w[1] != 0 || w[4] - 1 >= 1024 || w[5] - 1 >= 1024 || w[6] - 1 >= 1024) {
+                continue; // nearly everything ends here
+            }
+            const u64 code = static_cast<u64>(w[0]) << 8;
+            if (code < low || code + 64 > high || w[4] * w[5] * w[6] > 4096 || !StartsComputeProgram(code)) {
+                continue;
+            }
+            if (count == room) {
+                *next = at;
+                break;
+            }
+            std::memcpy(found[count++], w, 28);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return count;
+}
+
+// Counts the descriptions of compute programs in [start, end) that `seen` does not hold yet (by
+// address): new code the game has just loaded. A page that went away ends the look.
+u32 ScanForCode(u64 start, u64 end, u64* places, u32 room) {
+    u32 count = 0;
+    __try {
+        for (u64 at = start; at + 12 <= end && count < room; at += 4) {
+            const u32* w = reinterpret_cast<const u32*>(at);
+            // "OrbS", "hdr" and a version; then the kind in bits 2..5 (4: compute)
+            if (w[0] == 0x5362724Fu && (w[1] & 0x00FFFFFFu) == 0x00726468u && ((w[2] >> 2) & 0xF) == 4) {
+                places[count++] = at;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return count;
+}
+
+// The scanner's thread. The records lie in the memory the game keeps for itself (the card never
+// sees it, so SyncMemory has no list of its written pages), and a record may be filled before
+// its code is loaded. So: the pages the game wrote in the card's part of the memory are looked
+// through for the descriptions of compute programs; when new code has shown up, all of the
+// game's own memory is looked through for records a little later (a quarter of a second, then a
+// second, then three more, in case the records come after the code), which takes about 0.2 s of
+// this thread per gigabyte and a half. Every ten seconds once more, in case something was missed.
+DWORD WINAPI ProgramScanner(void*) {
+    SetThreadDescription(GetCurrentThread(), L"program scanner");
+    State& s = GetState();
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
+    std::set<std::array<u32, 7>> handed; // each record once
+    std::set<u64> code_seen;             // descriptions of compute programs, by address
+    std::vector<std::pair<u64, u64>> ranges;
+    constexpr u32 kRoom = 1024;
+    static u32 found[kRoom][7];
+    static u64 places[kRoom];
+    constexpr u64 kNever = ~0ull;
+    u64 new_code_at = kNever, last_pass = 0;
+    u32 passes_since_code = 3;
+    for (;;) {
+        AcquireSRWLockExclusive(&s.scan_lock);
+        if (s.scan_ranges.empty()) {
+            SleepConditionVariableSRW(&s.scan_wake, &s.scan_lock, 250, 0);
+        }
+        ranges.swap(s.scan_ranges);
+        ReleaseSRWLockExclusive(&s.scan_lock);
+        LARGE_INTEGER begin, done;
+        QueryPerformanceCounter(&begin);
+        const u64 low = s.memory_base, high = s.memory_base + s.memory_size;
+        u64 bytes = 0;
+        bool new_code = false;
+        for (const auto& [start, end] : ranges) {
+            bytes += end - start;
+            const u64 stop = end + 8 < high ? end + 8 : high;
+            for (u64 at = start; at + 12 <= stop;) {
+                const u32 count = ScanForCode(at, stop, places, kRoom);
+                for (u32 i = 0; i < count; ++i) {
+                    new_code = code_seen.insert(places[i]).second || new_code;
+                }
+                at = count == kRoom ? places[kRoom - 1] + 4 : stop;
+            }
+        }
+        ranges.clear();
+        const u64 now = GetTickCount64();
+        if (new_code) {
+            new_code_at = now;
+            passes_since_code = 0;
+        }
+        // When the game's own memory is due: 250 ms, 1250 ms and 4250 ms after the last new code,
+        // and every ten seconds.
+        static constexpr u64 kAfter[3] = {250, 1250, 4250};
+        const bool after_code = passes_since_code < 3 && new_code_at != kNever &&
+                                now >= new_code_at + kAfter[passes_since_code];
+        if (low != 0 && (after_code || now >= last_pass + 10000)) {
+            passes_since_code += after_code ? 1 : 0;
+            last_pass = now;
+            u32 records = 0;
+            u64 at = AddrSpace::kArenaBase;
+            const u64 arena_end = AddrSpace::kArenaBase + AddrSpace::kArenaSize;
+            while (at < arena_end) {
+                MEMORY_BASIC_INFORMATION place{};
+                if (VirtualQuery(reinterpret_cast<const void*>(at), &place, sizeof(place)) == 0) {
+                    break;
+                }
+                const u64 region = reinterpret_cast<u64>(place.BaseAddress);
+                u64 region_end = region + place.RegionSize;
+                region_end = region_end < arena_end ? region_end : arena_end;
+                const bool readable = place.State == MEM_COMMIT && (place.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0;
+                if (readable && !(region >= low && region < high)) { // the game's own: not the card's part
+                    const u64 part_end = region < low && region_end > low ? low : region_end;
+                    bytes += part_end - at;
+                    constexpr u64 kPiece = 1ull << 20; // a page that goes away costs one piece at most
+                    for (u64 piece = at; piece < part_end; piece += kPiece) {
+                        const u64 piece_end = piece + kPiece + 24 < part_end ? piece + kPiece + 24 : part_end;
+                        u64 from = piece;
+                        while (from + 28 <= piece_end) {
+                            u64 next = piece_end;
+                            const u32 count = ScanForRecords(from, piece_end, low, high, found, kRoom, &next);
+                            if (count != 0) {
+                                AcquireSRWLockExclusive(&s.scan_lock);
+                                for (u32 i = 0; i < count; ++i) {
+                                    std::array<u32, 7> record;
+                                    std::memcpy(record.data(), found[i], 28);
+                                    if (handed.insert(record).second) {
+                                        s.scan_found.push_back(record);
+                                        ++records;
+                                    }
+                                }
+                                ReleaseSRWLockExclusive(&s.scan_lock);
+                            }
+                            from = next;
+                        }
+                    }
+                }
+                at = region_end > at ? region_end : at + 0x1000;
+            }
+            s.scan_passes.fetch_add(1, std::memory_order_relaxed);
+            if (records != 0) {
+                LOG_INFO(kLog, "the scanner found %u new records of compute programs in the game's own memory (%zu "
+                               "programs' code seen so far)", records, code_seen.size());
+            }
+        }
+        QueryPerformanceCounter(&done);
+        s.scan_bytes.fetch_add(bytes, std::memory_order_relaxed);
+        s.scan_microseconds.fetch_add(
+            static_cast<u64>((done.QuadPart - begin.QuadPart) * 1000000 / frequency.QuadPart),
+            std::memory_order_relaxed);
+    }
+}
+
+// The pages the game wrote (as SyncMemory found them, offsets into the memory) go to the scanner.
+void QueueScan(State& s, const std::vector<VkBufferCopy>& regions) {
+    if (!s.scan_started) {
+        s.scan_started = true;
+        const HANDLE thread = CreateThread(nullptr, 0, &ProgramScanner, nullptr, 0, nullptr);
+        if (thread != nullptr) {
+            SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
+            CloseHandle(thread);
+        }
+    }
+    AcquireSRWLockExclusive(&s.scan_lock);
+    for (const VkBufferCopy& region : regions) {
+        s.scan_ranges.push_back({s.memory_base + region.dstOffset, s.memory_base + region.dstOffset + region.size});
+    }
+    ReleaseSRWLockExclusive(&s.scan_lock);
+    WakeConditionVariable(&s.scan_wake);
+}
+
+// Once a frame, on the game's thread: the records the scanner found become programs for the
+// helpers to make (ForeseeDispatch checks each: a program that reads textures, or one already
+// made or listed, is left alone). At most about a millisecond a frame.
+void TakeScanned(State& s, bool all = false) {
+    if (!s.scan_started) {
+        return;
+    }
+    LARGE_INTEGER frequency, start, now;
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&start);
+    for (;;) {
+        std::array<u32, 7> record;
+        AcquireSRWLockExclusive(&s.scan_lock);
+        const bool any = !s.scan_found.empty();
+        if (any) {
+            record = s.scan_found.back();
+            s.scan_found.pop_back();
+        }
+        ReleaseSRWLockExclusive(&s.scan_lock);
+        if (!any) {
+            break;
+        }
+        s.scan_sh[Pm4::kShComputePgmLo] = record[0];
+        s.scan_sh[Pm4::kShComputePgmLo + 1] = record[1];
+        s.scan_sh[Pm4::kShComputeRsrc1] = record[2];
+        s.scan_sh[Pm4::kShComputeRsrc1 + 1] = record[3];
+        for (u32 k = 0; k < 3; ++k) {
+            s.scan_sh[Pm4::kShComputeNumThreadX + k] = record[4 + k];
+        }
+        ++s.scan_records;
+        ForeseeDispatch(s, s.scan_sh, false);
+        QueryPerformanceCounter(&now);
+        if (!all && (now.QuadPart - start.QuadPart) * 1000 > frequency.QuadPart) {
+            break; // the rest next frame
+        }
+    }
+    QueryPerformanceCounter(&now);
+    s.scan_take_ms += static_cast<double>(now.QuadPart - start.QuadPart) * 1000.0 /
+                      static_cast<double>(frequency.QuadPart);
+}
+
+// The game waits here, at the end of a frame, until every compute program found in its memory
+// has its pipeline: with nothing kept by the driver yet (the first start, a new driver, a new
+// version of this program) that is minutes of the processors' work, and without the wait every
+// dispatch that came before its program was ready froze the picture on its own, effect after
+// effect. With the driver's cache it is a blink. The scenes' programs show up while the scene
+// loads, so the wait falls on the loading screen; the window's title says how far it is.
+void HoldForPrograms(State& s) {
+    if (!s.scan_started || !Config::Get().gpu_scan_hold) {
+        return;
+    }
+    const auto pending = [&s] {
+        AcquireSRWLockExclusive(&s.scan_lock);
+        const bool found = !s.scan_found.empty();
+        ReleaseSRWLockExclusive(&s.scan_lock);
+        return found || s.scan_done.load(std::memory_order_relaxed) < s.scan_queued;
+    };
+    if (!pending()) {
+        return;
+    }
+    LARGE_INTEGER start;
+    QueryPerformanceCounter(&start);
+    const u32 done_before = s.scan_done.load(std::memory_order_relaxed);
+    s.holding.store(true, std::memory_order_relaxed);
+    WakeAllConditionVariable(&s.hold_wake);
+    ULONGLONG last_title = 0;
+    while (pending()) {
+        TakeScanned(s, true);
+        Prepared* job = nullptr; // this thread makes them too
+        AcquireSRWLockExclusive(&s.jobs_lock);
+        if (!s.prepare_jobs.empty()) {
+            job = s.prepare_jobs.front();
+            s.prepare_jobs.pop_front();
+        }
+        ReleaseSRWLockExclusive(&s.jobs_lock);
+        u8 queued = Prepared::kQueued;
+        if (job != nullptr) {
+            if (job->state.compare_exchange_strong(queued, Prepared::kRunning, std::memory_order_acq_rel)) {
+                RunPrepared(s, *job);
+            }
+        } else {
+            Sleep(1);
+        }
+        const ULONGLONG now = GetTickCount64();
+        const double so_far = MillisecondsSince(start);
+        if (so_far > 300 && now - last_title >= 500) {
+            last_title = now;
+            wchar_t title[200];
+            std::swprintf(title, std::size(title),
+                          L"Second Son Native \u2014 preparando os efeitos: %u de %u (demora s\u00f3 na primeira vez)",
+                          s.scan_done.load(std::memory_order_relaxed), s.scan_queued);
+            Host::Window::SetTitle(title);
+        }
+        if (so_far > 20.0 * 60.0 * 1000.0) {
+            LOG_WARN(kLog, "gave up holding the game for its compute programs after 20 minutes (%u of %u made)",
+                     s.scan_done.load(std::memory_order_relaxed), s.scan_queued);
+            break;
+        }
+    }
+    s.holding.store(false, std::memory_order_relaxed);
+    const double ms = MillisecondsSince(start);
+    s.hold_ms += ms;
+    if (ms > 50) {
+        ++s.holds;
+        LOG_INFO(kLog, "frame %llu: the game was held for %.1f s while %u compute programs found in its memory were "
+                       "made (%u of %u ready now), so that no effect waits for its program later",
+                 s.frame, ms / 1000.0, s.scan_done.load(std::memory_order_relaxed) - done_before,
+                 s.scan_done.load(std::memory_order_relaxed), s.scan_queued);
+    }
 }
 
 // Walks a command buffer for its compute dispatches (ForeseeDispatch), with its own copy of the
@@ -6402,7 +6775,8 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             variant.stored = prepared->stored;
             ++s.compute_translated;
             const bool ahead = !prepared->record.empty();
-            ++(ahead ? s.foreseen_used : prepared->file.empty() ? s.copies_used : s.prepared_used);
+            ++(ahead ? (prepared->scanned ? s.scan_used : s.foreseen_used)
+                     : prepared->file.empty() ? s.copies_used : s.prepared_used);
             if (ahead && !prepared->kept) {
                 prepared->kept = true; // the next runs prepare it at start
                 s.records_kept += KeepRecord(prepared->uses_address ? record_hash_at : record_hash, record) ? 1 : 0;
@@ -6767,6 +7141,8 @@ void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions) {
 
 void Present(State& s) {
     Flush(s, 6);
+    TakeScanned(s);
+    HoldForPrograms(s);
     if (s.traced_written != 0) { // gpu_trace_dispatch: what the program wrote, once it is back in the game's pages
         const float* values = reinterpret_cast<const float*>(s.traced_written);
         std::string text, bits;
@@ -7071,6 +7447,13 @@ void LogReport() {
                    "taken by the game; looking ahead took %.0f ms (%.3f ms a frame)",
              s.foreseen_queued, s.foreseen_used, s.foresee_ms,
              s.total_frames != 0 ? s.foresee_ms / static_cast<double>(s.total_frames) : 0.0);
+    LOG_INFO(kLog, "compute programs found in the game's memory before their first use: %u records, %u new programs "
+                   "sent to the helpers, %u of them taken by the game; %llu MiB looked through in %.0f ms on the "
+                   "scanner's thread (%llu times all of the game's own memory); handing them over took %.0f ms of "
+                   "the game's thread; the game was held %u time(s) for them, %.1f s in all",
+             s.scan_records, s.scan_queued, s.scan_used, s.scan_bytes.load() >> 20,
+             static_cast<double>(s.scan_microseconds.load()) / 1000.0, s.scan_passes.load(), s.scan_take_ms, s.holds,
+             s.hold_ms / 1000.0);
     LOG_INFO(kLog, "occlusion: %llu queries of the game, %llu draws counted, %llu results seen visible, "
                    "%zu different queries, %llu counts lost",
              s.occlusion_queries, s.occlusion_draws, s.occlusion_visible, s.occlusion_count.size(),

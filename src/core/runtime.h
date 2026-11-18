@@ -113,6 +113,13 @@ struct Settings {
                                      // switch in a loop that picks the next block, the older form)
     bool gpu_shader_cache = true;   // compute programs the game ran before are kept in local\cache and
                                     // made ready by helper threads at start (renderer.cpp, Prepared)
+    std::wstring gpu_cache_name = L"compute"; // the folder under local\cache that keeps the compute
+                                              // programs (test runs: another name starts empty)
+    bool gpu_scan_hold = true;      // ... and the game waits at the end of a frame until they are made
+                                    // (the title says how far it is; 0: they are made in the background)
+    bool gpu_scan_programs = true;  // compute programs are found in the game's memory when a scene loads
+                                    // (the records the game keeps of them) and made by the helper
+                                    // threads before their first use (renderer.cpp, ProgramScanner)
     bool gpu_translate_ahead = true; // vertex and pixel programs are translated by the helper threads
                                      // while the game goes on (their draws wait, as for pipelines)
     bool gpu_textures_ahead = true;  // a new texture's pixels are put in row order by the helper
@@ -120,6 +127,9 @@ struct Settings {
     u32 gpu_spirv_salt = 0;         // test runs: every translated program differs by an unused number, so
                                     // the driver makes every pipeline from scratch (Gcn::SetSalt)
     u64 gpu_trace_dispatch = 0;     // with gpu_trace: list the textures this compute program reads
+    u32 pad_attack_every = 0;       // test runs: from this second on, every that many seconds one of the
+                                    // attack buttons is held for 0.4 s, in turn: R2, square, circle,
+                                    // triangle, R1, L1 + R2, d-pad down (powers and their effects)
     u32 pad_cross_every = 0;        // test runs: from this second on, cross is pressed for a quarter of a
                                     // second every that many seconds (0 = never)
     bool sound = true;              // the game's sound goes to the PC's speakers (0: silent test runs)
