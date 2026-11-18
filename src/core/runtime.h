@@ -43,6 +43,10 @@ struct Settings {
     bool gpu_watch_textures = false; // log every texture sent again because the game changed its bytes
     bool gpu_clock_as_ps4 = true;      // the clocks the GPU stamps into the game's memory tick as the
                                        // PS4's (nanoseconds; 800 MHz), not as this processor's counter
+    bool gpu_targets_by_format = true; // of the pictures at one address and size, a texture takes the one
+                                       // of its own format (0: the one drawn last, as before 18/11/2026:
+                                       // the lighting program then wrote its light into an 8-bit picture)
+    bool gpu_barrier_every_dispatch = false; // test: every dispatch waits for the writes of the ones before it
     bool gpu_dma_census = false;       // log the large memory-to-memory copies the GPU is asked for
     u64 gpu_watch_word = 0;            // log this 32-bit word of the game's memory whenever it changes
     u64 gpu_watch_word2 = 0;           // (seen once a frame), and every 600 frames: two of them

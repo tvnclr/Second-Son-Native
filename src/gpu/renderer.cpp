@@ -3668,13 +3668,24 @@ Target* DepthTarget(State& s, u32 width, u32 height, u32* layer) {
 // The picture a texture descriptor points at, if the game has drawn one there: the one of that
 // size drawn into last. `aspect` says what of it the texture is.
 Target* FindTarget(State& s, Textures::Shape& shape, u32* aspect) {
+    // The game uses one block of its memory for several pictures in a frame (the lighting in 16-bit
+    // floats, later the final picture in 8 bits, at the same address and size): the picture kept
+    // in the texture's own format is the one meant, whichever was drawn last. Without one, the
+    // one drawn last (a depth picture read as numbers, a picture read through another format).
     Target* best = nullptr;
+    bool best_matches = false;
     const auto range = s.by_address.equal_range(shape.address);
     for (auto it = range.first; it != range.second; ++it) {
         Target* t = it->second;
-        if (t->width == shape.width && t->height == shape.height &&
-            (best == nullptr || t->written > best->written)) {
+        if (t->width != shape.width || t->height != shape.height) {
+            continue;
+        }
+        const bool matches = Config::Get().gpu_targets_by_format && !t->depth &&
+                             shape.format != VK_FORMAT_UNDEFINED && t->format == shape.format;
+        if (best == nullptr || (matches && !best_matches) ||
+            (matches == best_matches && t->written > best->written)) {
             best = t;
+            best_matches = matches;
         }
     }
     shape.base_layer = 0;
@@ -6308,7 +6319,12 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         for (const Gcn::ImageUse& use : program.info.uses) {
             f.written = f.written || (use.texture == static_cast<s16>(i) && (use.how & Gcn::kUseStore) != 0);
         }
-        if (f.written && f.target == nullptr) {
+        // A picture of another format at that address is another use of the same memory: writing
+        // 16-bit float light into the 8-bit final picture would cut every dark value to zero.
+        const bool other_format = f.written && f.target != nullptr && !f.target->depth &&
+                                  Config::Get().gpu_targets_by_format && f.shape.format != VK_FORMAT_UNDEFINED &&
+                                  f.target->format != f.shape.format;
+        if (f.written && (f.target == nullptr || other_format)) {
             f.target = NewWritten(s, f.shape);
             f.aspect = kAspectColour;
         }
@@ -6570,7 +6586,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     constexpr u32 kWaitForDispatchesBefore[] = {0x03E4B72Eu};
     const bool consumer = std::find(std::begin(kWaitForDispatchesBefore), std::end(kWaitForDispatchesBefore),
                                     program.info.hash) != std::end(kWaitForDispatchesBefore);
-    if (s.sync_asked || consumer) {
+    if (s.sync_asked || consumer || Config::Get().gpu_barrier_every_dispatch) {
         ComputeBarrier(s);
     }
     MarkTime(s, true);
@@ -6620,6 +6636,31 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     if (tracing) {
         LOG_INFO(kLog, "trace     dispatch of %#llx over %ux%ux%u groups: run", address, groups_x, groups_y,
                  groups_z);
+    }
+    if (tracing && Config::Get().gpu_trace_dispatch == address && Config::Get().gpu_probe_x != ~0u &&
+        s.probe_buffer != VK_NULL_HANDLE) {
+        // gpu_probe with gpu_trace_dispatch: what the program left at the pixel of every picture it
+        // writes, right after it ran (logged as "after draw 9999"; the pictures may be drawn into
+        // again later in the frame).
+        for (size_t i = 0; i < textures.size(); ++i) {
+            const Found& f = found_targets[i];
+            if (f.target == nullptr || !f.written || f.target->depth || s.probes.size() + 1 > kMostProbes) {
+                continue;
+            }
+            Target& picture = *f.target;
+            MoveTo(s.commands, picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            const u32 x = static_cast<u32>(static_cast<u64>(Config::Get().gpu_probe_x) * picture.width / kWidth);
+            const u32 y = static_cast<u32>(static_cast<u64>(Config::Get().gpu_probe_y) * picture.height / kHeight);
+            VkBufferImageCopy region{};
+            region.bufferOffset = 16 * s.probes.size();
+            region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageOffset = VkOffset3D{static_cast<s32>(x < picture.width ? x : picture.width - 1),
+                                            static_cast<s32>(y < picture.height ? y : picture.height - 1), 0};
+            region.imageExtent = VkExtent3D{1, 1, 1};
+            Vk::vkCmdCopyImageToBuffer(s.commands, picture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                       s.probe_buffer, 1, &region);
+            s.probes.push_back({s.pass_number, 9999, picture.address, picture.format, x, y, picture.swap});
+        }
     }
     if (check) {
         RecordCheckOutputs(s, *check);

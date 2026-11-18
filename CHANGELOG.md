@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 18/11/2026 — A luz calculada pela placa ia para uma imagem de 8 bits
+- O jogo usa o mesmo bloco de memória para várias imagens ao longo do quadro. No endereço `0x10fdde0000` ficam, com o mesmo tamanho, a imagem de luz em ponto flutuante de 16 bits (escrita pelo programa de computação que ilumina a cena) e, mais tarde, a imagem final de 8 bits. O porte escolhia a imagem só pelo endereço e pelo tamanho, ficando com a desenhada por último: o programa de iluminação gravava a luz na imagem de 8 bits. Todo valor pequeno (sombra, interior) virava zero ou um degrau de 1/255.
+- Agora, entre as imagens do mesmo endereço e tamanho, a textura fica com a que tem o formato dela; e um programa de computação que escreve numa textura de outro formato ganha uma imagem própria. Sem imagem do mesmo formato, vale a regra antiga (é assim que a profundidade é lida como número).
+- Como foi achado: uma sonda nova mostra o que um programa de computação deixou num ponto logo depois de rodar; ela mostrou a luz saindo numa imagem de formato de 8 bits.
+- Medido: no cais, o tanque grande na sombra passou de 83% para 95% do brilho do build antigo, e o guindaste subiu nos tons escuros; na enfermaria aparecem detalhes que antes eram pretos (vigas do teto, moletom, cortinas). Conferência do tradutor no save 06 sem nenhuma mensagem de validação (685 programas de vértice batem, 1.648 módulos aprovados); teste do pisca-pisca `PASS`.
+- Ainda em aberto: o piso do cais na sombra (67% do build antigo) e, na enfermaria, caixas e mesa mais claras e lavadas que no build antigo. Descartado por medida: a espera entre programas de computação e os dois atalhos de tradução de computação não mudam o resultado. A tabela de cores 3D de 32×32×32 que a enfermaria usa está na memória do jogo e é suave (não explica a diferença).
+- Os saves de cena também abrem no porte: a cena do caderno (save 11) aparece com legenda e os vídeos desenhados da Fetch (saves 17 e 31) tocam.
+
 ### 18/11/2026 — Céu e sombras: o que foi medido
 - "Céu em manchas" (anotado em 16/11 a partir de capturas): não é defeito do porte. Medido na imagem final: trechos iguais têm em média 2,8 pixels e mais de 80% dos degraus mudam de sentido, ou seja, o ruído fino que o jogo aplica está lá; ampliado duas vezes, o céu é liso. As manchas apareciam só no visualizador usado para olhar as capturas, que reduz as cores da imagem. O mesmo vale para as fotos do F7 do build antigo.
 - Comparação por regiões da mesma vista do cais (build antigo × porte, mediana do brilho de 0 a 255): tanque pequeno ao sol 130 × 128, árvores 109 × 110, céu 201 × 207; piso na sombra 27 × 18, tanque grande 43 × 36, guindaste 52 × 45. As áreas claras batem; as sombras saem mais escuras no porte. Causa ainda não achada (item no README).
