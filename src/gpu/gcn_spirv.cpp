@@ -362,6 +362,7 @@ void FindResources(Program* out) {
             case Format::Sop2: {
                 const u32 op = (in.w0 >> 23) & 0x7F;
                 const bool one_word = op == Sop2::kSAddU32 || op == Sop2::kSSubU32 || op == Sop2::kSAddI32 ||
+                                      op == Sop2::kSAddcU32 || op == Sop2::kSSubbU32 ||
                                       op == Sop2::kSSubI32 || op == Sop2::kSMinI32 || op == Sop2::kSMinU32 ||
                                       op == Sop2::kSMaxI32 || op == Sop2::kSMaxU32 || op == Sop2::kSCselectB32 ||
                                       op == Sop2::kSAndB32 || op == Sop2::kSOrB32 || op == Sop2::kSXorB32 ||
@@ -1580,6 +1581,7 @@ private:
         case kVCvtU32F32: SetV(d, FloatToUint(WholeIfAttribute(a))); return true;
         case kVCvtI32F32: SetV(d, FloatToInt(WholeIfAttribute(a))); return true;
         case kVNotB32: SetV(d, Not(a)); return true;
+        case kVBfrevB32: SetV(d, m.Op(spv::OpBitReverse, t_uint_, {a})); return true; // the bits in reverse order
         default: break;
         }
         const Id result = FloatVop1(op, AsF(a));
@@ -1859,6 +1861,18 @@ private:
         switch (op) {
         case kSAddU32: r = Add(a, b); SetScc(Cmp(spv::OpULessThan, r, a)); break;
         case kSSubU32: r = Sub(a, b); SetScc(Cmp(spv::OpUGreaterThan, b, a)); break;
+        case kSAddcU32: { // with the carry of the add before it (the high half of a 64-bit sum)
+            const Id partial = Add(a, b);
+            r = Add(partial, Bit(Scc()));
+            SetScc(BoolOr(Cmp(spv::OpULessThan, partial, a), Cmp(spv::OpULessThan, r, partial)));
+            break;
+        }
+        case kSSubbU32: { // and with the borrow of the subtraction before it
+            const Id partial = Sub(a, b);
+            r = Sub(partial, Bit(Scc()));
+            SetScc(BoolOr(Cmp(spv::OpUGreaterThan, b, a), Cmp(spv::OpUGreaterThan, r, partial)));
+            break;
+        }
         case kSAddI32:
             r = Add(a, b);
             SetScc(NotZero(Shr(And(Not(Xor(a, b)), Xor(a, r)), Cu(31))));

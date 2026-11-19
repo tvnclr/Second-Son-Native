@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Três instruções novas no tradutor
+- O tradutor de shaders passou a entender `v_bfrev_b32` (inverte a ordem dos bits de um número) e as somas e subtrações "com vai-um" `s_addc_u32` e `s_subb_u32` (a metade de cima de uma conta de 64 bits). Com isso, dois dos programas que o censo de 18/11 mostrou como recusados passam a ser traduzidos: um de pixel e um de computação. No jogo inteiro sobram 16 recusados (11 de pixel, 5 de computação), contra 18.
+- Opções novas para o censo: `--scan_dump_a=N` e `--scan_dump_b=N` (o nome do programa, em decimal) gravam a tradução desses programas em `local\captures\spirv-packs`, para passar no `spirv-val`.
+- Conferido: os dois programas novos passam no `spirv-val`; rodada padrão no save 06 com 693 de 693 programas de vértice batendo com o interpretador, 205 de computação comparados (165 batem, 40 diferem só em valores que dependem de arredondamento), zero mensagens da camada de validação e 1.657 módulos aprovados no `spirv-val`; teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas.
+
 ### 18/11/2026 — Censo do tradutor sobre o jogo inteiro
 - Até aqui só se sabia o que o tradutor de shaders recusa nas cenas que já foram rodadas. Agora `--scan_packs=1 --scan_translate=1` passa pelo tradutor todos os programas dos 1.621 pacotes do jogo, sem placa de vídeo e sem iniciar o jogo (32 s nesta máquina), e lista o que é recusado, programa por programa e somado por motivo. O código dos recusados fica em `local\captures\refused-packs` para estudo com `tools\gcndis.py`.
 - Resultado na versão 1.07 (10.374 programas, o mesmo total contado em 16/11): de 8.049 programas de computação, 6 recusados; de 1.986 de pixel, 12 recusados; dos 339 de vértice, 30 traduzem inteiros e 309 param na chamada da rotina que busca os vértices (ela vem da memória do jogo, não é recusa; só o trecho antes da chamada é conferido).

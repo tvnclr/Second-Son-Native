@@ -117,6 +117,8 @@ struct Settings {
                                      // switch in a loop that picks the next block, the older form)
     bool gpu_shader_cache = true;   // compute programs the game ran before are kept in local\cache and
                                     // made ready by helper threads at start (renderer.cpp, Prepared)
+    u32 scan_dump_a = 0, scan_dump_b = 0; // with scan_translate: the SPIR-V of the programs of these names
+                                    // (hashes) goes to local\captures\spirv-packs, for spirv-val
     bool scan_translate = false;    // with scan_packs: every program of the packs goes through the
                                     // translator, and what it refuses is logged (renderer.cpp, CheckPackProgramsNow)
     bool scan_packs = false;        // only read the game's shader packs and say what is in them

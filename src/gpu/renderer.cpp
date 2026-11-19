@@ -3520,6 +3520,22 @@ void CheckPackProgramsNow() {
                           const Gcn::Translation* translation) {
         ++stage.programs;
         if (ok) {
+            if (translation != nullptr && (config.scan_dump_a == hash || config.scan_dump_b == hash) && hash != 0) {
+                // scan_dump_a, scan_dump_b: the translation of these programs, for spirv-val.
+                const std::wstring spirv_folder = config.root_dir + L"\\local\\captures\\spirv-packs";
+                std::error_code ignored;
+                std::filesystem::create_directories(spirv_folder, ignored);
+                wchar_t name[64];
+                std::swprintf(name, std::size(name), L"\\%hs_%08x_%u.spv", stage.letters, hash, bytes);
+                const HANDLE file = CreateFileW((spirv_folder + name).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                                FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (file != INVALID_HANDLE_VALUE) {
+                    DWORD written = 0;
+                    WriteFile(file, translation->spirv.data(), static_cast<DWORD>(translation->spirv.size() * 4),
+                              &written, nullptr);
+                    CloseHandle(file);
+                }
+            }
             if (translation != nullptr) {
                 stage.words += translation->spirv.size();
                 stage.instructions += translation->instructions;

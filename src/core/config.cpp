@@ -344,6 +344,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU64(value, &s.gpu_probe_ps) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_trace_dispatch") {
         return ParseU64(value, &s.gpu_trace_dispatch) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"scan_dump_a") {
+        return ParseU32(value, &s.scan_dump_a) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"scan_dump_b") {
+        return ParseU32(value, &s.scan_dump_b) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"scan_translate") {
         return ParseBool(value, &s.scan_translate) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"scan_packs") {
