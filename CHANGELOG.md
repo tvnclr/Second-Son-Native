@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Objetos que aparecem atrasados ao andar: agora são as texturas novas
+- Andando pela cidade (save 10, `--pad_walk=40`), objetos novos às vezes aparecem 1 a 3 quadros depois. Medido duas vezes, com o mesmo build:
+  - na primeira rodada depois do build, centenas de desenhos esperam pelo pipeline (os mapas de sombra dos objetos novos), porque cada build novo refaz o cache;
+  - na segunda rodada, o mesmo passeio: só 5 desenhos esperaram por pipeline em 2 minutos. O resto esperou por texturas novas que o jogo acabou de carregar e que um ajudante do porte ainda estava desembaralhando (o PS4 guarda as texturas em blocos): 85, 20, 11, 6 e 5 desenhos em momentos diferentes.
+- O próximo passo para tirar esse atraso é desembaralhar as texturas mais depressa (por exemplo, na própria placa). O README foi atualizado com isso.
+
 ### 19/11/2026 — Rodadas longas com o build do dia: estável
 - Depois das mudanças do dia (estado por desenho, a tabela das imagens, o recorte de janela, as janelas de save, o controle preso durante elas), duas rodadas de 10 minutos, com uma foto por minuto e a memória da placa anotada a cada 30 s:
   - cidade (save 10), o Delsin andando e olhando em volta o tempo todo: 60 quadros por segundo do começo ao fim (3.575 a 3.605 quadros por minuto), a memória da placa subindo de 6,0 para 6,7 GB enquanto partes novas da cidade carregavam e parada em 6.743 MB do minuto 7 ao 10;
