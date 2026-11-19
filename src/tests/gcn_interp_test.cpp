@@ -783,6 +783,56 @@ int main() {
                    WordIs(memory, data, 50, Rounding::Exact) && WordIs(memory, data + 4, 51, Rounding::Exact),
                "each thread reads back its own place of the shared memory");
     }
+    { // ds_write2_b64 and ds_read2_b64: two 64-bit values at once, the offsets counted in 8 bytes
+      // (here 0 and 2: bytes 0 and 16 after each thread's 32-byte place).
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024);
+        const u32 write2 = (0b110110u << 26) | (Gcn::Ds::kDsWrite2B64 << 18) | (2u << 8);
+        const u32 read2 = (0b110110u << 26) | (Gcn::Ds::kDsRead2B64 << 18) | (2u << 8);
+        const Code code = Join({{Vop2(Gcn::Vop2::kVLshlrevB32, 2, Int(5), 0),       // v2 = thread * 32
+                                 Vop2(Gcn::Vop2::kVAddI32, 4, Int(10), 0),          // v4..v7 = thread + 10, 20, 30, 40
+                                 Vop2(Gcn::Vop2::kVAddI32, 5, Int(20), 0),
+                                 Vop2(Gcn::Vop2::kVAddI32, 6, Int(30), 0),
+                                 Vop2(Gcn::Vop2::kVAddI32, 7, Int(40), 0),
+                                 write2, 2u | (4u << 8) | (6u << 16),               // v[4:5] at +0, v[6:7] at +16
+                                 read2, 2u | (8u << 24),                             // v8..v11 back
+                                 Vop2(Gcn::Vop2::kVLshlrevB32, 12, Int(4), 0)},     // v12 = thread * 16
+                                Mubuf(Mubufs::kBufferStoreDword, 8, 0, 12, false, true),
+                                Mubuf(Mubufs::kBufferStoreDword, 9, 4, 12, false, true),
+                                Mubuf(Mubufs::kBufferStoreDword, 10, 8, 12, false, true),
+                                Mubuf(Mubufs::kBufferStoreDword, 11, 12, 12, false, true), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        Expect(RunThreads(run, memory, 2) == RunStatus::Ok && WordIs(memory, data, 10, Rounding::Exact) &&
+                   WordIs(memory, data + 4, 20, Rounding::Exact) && WordIs(memory, data + 8, 30, Rounding::Exact) &&
+                   WordIs(memory, data + 12, 40, Rounding::Exact) && WordIs(memory, data + 28, 41, Rounding::Exact),
+               "ds_write2_b64 and ds_read2_b64 move two 64-bit values, offsets in 8 bytes");
+    }
+    { // The exact division's three steps (numbers in the usual range): v_div_scale_f32 passes its
+      // first operand through and clears the flag in VCC; v_div_fmas_f32 is a fused multiply-add;
+      // v_div_fixup_f32 gives numerator / denominator. 3 / 4 = 0.75.
+        Gcn::ComputeRun run;
+        Describe(run, data, 0, 1024);
+        const auto vop3 = [](u32 op, u32 dst_bits, u32 a, u32 b, u32 c) {
+            return Code{(0b110100u << 26) | (op << 17) | dst_bits, a | (b << 9) | (c << 18)};
+        };
+        const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 1, kLiteral), 0x40400000u, // v1 = 3.0
+                                 Vop1(Gcn::Vop1::kVMovB32, 2, 246)},                // v2 = 4.0
+                                vop3(Gcn::Vop3::kVDivScaleF32, (106u << 8) | 3, V(2), V(2), V(1)), // v3, vcc
+                                vop3(Gcn::Vop3::kVDivFmasF32, 4, V(1), V(2), V(3)),                // v4 = 3*4 + 4
+                                vop3(Gcn::Vop3::kVDivFixupF32, 5, V(4), V(2), V(1)),               // v5 = 3 / 4
+                                Mubuf(Mubufs::kBufferStoreDword, 3, 0), Mubuf(Mubufs::kBufferStoreDword, 4, 4),
+                                Mubuf(Mubufs::kBufferStoreDword, 5, 8), {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        const Gcn::RunReport report = Gcn::RunComputeThread(run, none, none, 0, memory);
+        const Gcn::ComputeMemory::Word* scaled = Written(memory, data);
+        const Gcn::ComputeMemory::Word* fmas = Written(memory, data + 4);
+        const Gcn::ComputeMemory::Word* fixed = Written(memory, data + 8);
+        Expect(report.status == RunStatus::Ok && scaled != nullptr && scaled->value == 0x40800000u && fmas != nullptr &&
+                   fmas->value == 0x41800000u && fixed != nullptr && fixed->value == 0x3F400000u,
+               "v_div_scale_f32, v_div_fmas_f32 and v_div_fixup_f32 give 4, 16 and 3 / 4");
+    }
     { // Thread 1 reads the word thread 0 wrote: threads talking through the shared memory.
         Gcn::ComputeRun run;
         const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 2, Int(0)), Vopc(kCmpxEqU32, kZero, 0)},

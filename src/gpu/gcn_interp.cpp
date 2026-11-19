@@ -810,6 +810,19 @@ bool RunVop3(Machine& m, u32 w0, u32 w1) {
         m.SetS((w0 >> 8) & 0x7F, sum < product && m.Active() ? 1 : 0);
         return true;
     }
+    if (op == kVDivScaleF32) {
+        // The first step of the GPU's exact division, as the translator does it: numbers in the
+        // usual range are not scaled, so the first operand goes through (with its sign modifier)
+        // and the flag that would ask v_div_fmas_f32 to undo a scaling is off. VOP3b: bits 8..14
+        // name that flag's register, so there is no abs or clamp.
+        u32 value = m.Operand(w1 & 0x1FF);
+        if (((w1 >> 29) & 1) != 0) {
+            value ^= 0x80000000u;
+        }
+        m.SetV(d, value);
+        m.SetS((w0 >> 8) & 0x7F, 0);
+        return true;
+    }
     const u32 abs_bits = (w0 >> 8) & 7;
     const bool clamp = ((w0 >> 11) & 1) != 0;
     const u32 neg_bits = w1 >> 29;
@@ -881,6 +894,8 @@ bool RunVop3(Machine& m, u32 w0, u32 w1) {
     case kVMadF32:
     case kVMadLegacyF32: float_result(MulAdd(fa, fb, fc)); return true;
     case kVFmaF32: float_result(std::fma(fa, fb, fc)); return true; // fused: one rounding
+    case kVDivFmasF32: float_result(std::fma(fa, fb, fc)); return true; // its scaling is never made (kVDivScaleF32)
+    case kVDivFixupF32: float_result(fc / fb); return true; // numerator / denominator, special cases too
     case kVMin3F32: float_result(std::fmin(fa, std::fmin(fb, fc))); return true;
     case kVMax3F32: float_result(std::fmax(fa, std::fmax(fb, fc))); return true;
     case kVMed3F32: float_result(std::fmax(std::fmin(fa, fb), std::fmin(std::fmax(fa, fb), fc))); return true;
@@ -1679,27 +1694,57 @@ bool RunShared(Machine& m, u32 w0, u32 w1) {
         }
         return true;
     case kDsWrite2B32:
+    case kDsWrite2st64B32:
+    case kDsWrite2B64:
+    case kDsWrite2st64B64: {
+        // Two values at the address plus each offset, counted in the value's size (4 or 8 bytes),
+        // and 64 times that for the st64 forms.
+        const bool wide = op == kDsWrite2B64 || op == kDsWrite2st64B64;
+        const u32 step = (wide ? 2 : 1) * (op == kDsWrite2st64B32 || op == kDsWrite2st64B64 ? 64 : 1);
         if (m.Active()) {
-            write(index(base, offset0), data0);
-            write(index(base, offset1), data1);
+            write(index(base, offset0 * step), data0);
+            write(index(base, offset1 * step), data1);
+            if (wide) {
+                write(index(base, offset0 * step + 1), data0 + 1);
+                write(index(base, offset1 * step + 1), data1 + 1);
+            }
         }
         return true;
+    }
     case kDsReadB32: {
         const u32 value = read(index(at, 0));
         m.SetV(dst, value);
         return true;
     }
     case kDsReadB64:
-    case kDsRead2B32: {
-        const bool two_places = op == kDsRead2B32;
-        const u32 first = read(two_places ? index(base, offset0) : index(at, 0));
+    case kDsRead2B32:
+    case kDsRead2st64B32: {
+        const bool two_places = op != kDsReadB64;
+        const u32 step = op == kDsRead2st64B32 ? 64 : 1;
+        const u32 first = read(two_places ? index(base, offset0 * step) : index(at, 0));
         const Rounding first_rounding = m.result;
-        const u32 second = read(two_places ? index(base, offset1) : index(at, 1));
+        const u32 second = read(two_places ? index(base, offset1 * step) : index(at, 1));
         const Rounding second_rounding = m.result;
         m.result = first_rounding;
         m.SetV(dst, first);
         m.result = second_rounding;
         m.SetV(dst + 1, second);
+        return true;
+    }
+    case kDsRead2B64:
+    case kDsRead2st64B64: { // two 64-bit values, offsets in 8 bytes (64 times that for st64)
+        const u32 step = op == kDsRead2st64B64 ? 128 : 2;
+        const u32 places[4] = {offset0 * step, offset0 * step + 1, offset1 * step, offset1 * step + 1};
+        u32 values[4];
+        Rounding roundings[4];
+        for (u32 i = 0; i < 4; ++i) {
+            values[i] = read(index(base, places[i]));
+            roundings[i] = m.result;
+        }
+        for (u32 i = 0; i < 4; ++i) {
+            m.result = roundings[i];
+            m.SetV(dst + i, values[i]);
+        }
         return true;
     }
     default: return false; // the shared memory's atomics: not yet

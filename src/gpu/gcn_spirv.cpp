@@ -1621,6 +1621,19 @@ private:
         if (op >= 384 && EmitWideVop1(op - 384, d, w1 & 0x1FF, in)) {
             return true;
         }
+        if (op == kVDivScaleF32) {
+            // The first step of the GPU's exact division (v_div_fmas_f32 and v_div_fixup_f32 come
+            // after it): numbers in the usual range are not scaled, so the first operand goes
+            // through (with its sign modifier) and the flag that would ask v_div_fmas_f32 to undo a
+            // scaling is off. VOP3b: bits 8..14 name that flag's register, so no abs or clamp.
+            Id value = Operand(w1 & 0x1FF, in);
+            if (((w1 >> 29) & 1) != 0) {
+                value = AsU(m.Op(spv::OpFNegate, t_float_, {AsF(value)}));
+            }
+            SetV(d, value);
+            SetS((w0 >> 8) & 0x7F, MaskWord(m.ConstBool(false)));
+            return true;
+        }
         if (op == kVMadU64U32) {
             // Two 32-bit numbers multiplied, plus a 64-bit one; the result takes two registers and
             // the carry out of it goes to the scalar register bits 8..14 name.
@@ -1724,6 +1737,12 @@ private:
         case kVMadF32:
         case kVMadLegacyF32: float_result(MulAdd(fa(), fb(), fc())); return true;
         case kVFmaF32: float_result(m.Ext(GLSLstd450Fma, t_float_, {fa(), fb(), fc()})); return true; // fused
+        case kVDivFmasF32: // the scaling it would undo is never made (kVDivScaleF32): a fused multiply-add
+            float_result(m.Ext(GLSLstd450Fma, t_float_, {fa(), fb(), fc()}));
+            return true;
+        case kVDivFixupF32: // the quotient checked for zeros, infinities and not-a-numbers: the division
+            float_result(FBin(spv::OpFDiv, fc(), fb()));
+            return true;
         case kVMin3F32: float_result(minimum(fa(), minimum(fb(), fc()))); return true;
         case kVMax3F32: float_result(maximum(fa(), maximum(fb(), fc()))); return true;
         case kVMed3F32:
@@ -2824,22 +2843,49 @@ private:
             });
             return true;
         }
-        case kDsWrite2B32: {
+        case kDsWrite2B32:
+        case kDsWrite2st64B32:
+        case kDsWrite2B64:
+        case kDsWrite2st64B64: {
+            // Two values at the address plus each offset, counted in the value's size (4 or 8
+            // bytes), and 64 times that for the st64 forms.
+            const bool wide = op == kDsWrite2B64 || op == kDsWrite2st64B64;
+            const u32 step = (wide ? 2 : 1) * (op == kDsWrite2st64B32 || op == kDsWrite2st64B64 ? 64 : 1);
             const Id first = V(data0), second = V(data1);
+            const Id first_high = wide ? V(data0 + 1) : 0, second_high = wide ? V(data1 + 1) : 0;
             WhenActive([&] {
-                m.Store(SharedPointer(base, offset0), first);
-                m.Store(SharedPointer(base, offset1), second);
+                m.Store(SharedPointer(base, offset0 * step), first);
+                m.Store(SharedPointer(base, offset1 * step), second);
+                if (wide) {
+                    m.Store(SharedPointer(base, offset0 * step + 1), first_high);
+                    m.Store(SharedPointer(base, offset1 * step + 1), second_high);
+                }
             });
             return true;
         }
         case kDsReadB32: SetV(dst, m.Load(t_uint_, SharedPointer(at, 0))); return true;
         case kDsReadB64:
-        case kDsRead2B32: {
-            const bool two_places = op == kDsRead2B32;
-            const Id first = m.Load(t_uint_, two_places ? SharedPointer(base, offset0) : SharedPointer(at, 0));
-            const Id second = m.Load(t_uint_, two_places ? SharedPointer(base, offset1) : SharedPointer(at, 1));
+        case kDsRead2B32:
+        case kDsRead2st64B32: {
+            const bool two_places = op != kDsReadB64;
+            const u32 step = op == kDsRead2st64B32 ? 64 : 1;
+            const Id first = m.Load(t_uint_, two_places ? SharedPointer(base, offset0 * step) : SharedPointer(at, 0));
+            const Id second = m.Load(t_uint_, two_places ? SharedPointer(base, offset1 * step) : SharedPointer(at, 1));
             SetV(dst, first);
             SetV(dst + 1, second);
+            return true;
+        }
+        case kDsRead2B64:
+        case kDsRead2st64B64: { // two 64-bit values, offsets in 8 bytes (64 times that for st64)
+            const u32 step = op == kDsRead2st64B64 ? 128 : 2;
+            const u32 places[4] = {offset0 * step, offset0 * step + 1, offset1 * step, offset1 * step + 1};
+            Id values[4];
+            for (u32 i = 0; i < 4; ++i) {
+                values[i] = m.Load(t_uint_, SharedPointer(base, places[i]));
+            }
+            for (u32 i = 0; i < 4; ++i) {
+                SetV(dst + i, values[i]);
+            }
             return true;
         }
         default: break;
