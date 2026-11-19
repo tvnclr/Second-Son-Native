@@ -671,6 +671,11 @@ struct State {
     VkViewport set_viewport{};
     VkRect2D set_scissor{};
     VkPipeline set_pipeline = VK_NULL_HANDLE;
+    PipelineKey set_key{}; // the key of set_pipeline
+    // Over the pace's 50 frames, why the pipeline changed: 0 both programs, 1 only blending or the
+    // write mask, 2 only the kind of primitive, 3 only the pictures' formats, 4 the rest (a new
+    // batch...), 5 only the vertex program, 6 only the pixel program.
+    u64 pace_bind_reasons[7] = {};
     // Batches that write the game's memory and were sent ahead (gpu_late_writes): the parts of
     // the flags buffer whose flagged pieces are still to be copied back to the game's pages
     // (CopyBack), and whether anything sent still has such writes to make. While it has, the
@@ -6660,6 +6665,17 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     ++s.pace_recorded;
     if (pipeline != s.set_pipeline) {
         Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        const PipelineKey& was = s.set_key;
+        const u32 reason = s.set_pipeline == VK_NULL_HANDLE                                  ? 4
+                           : key.vertex != was.vertex && key.pixel != was.pixel             ? 0
+                           : key.vertex != was.vertex                                       ? 5
+                           : key.pixel != was.pixel                                         ? 6
+                           : key.blend != was.blend || key.write_mask != was.write_mask     ? 1
+                           : key.topology != was.topology                                   ? 2
+                           : key.formats != was.formats || key.depth != was.depth           ? 3
+                                                                                            : 4;
+        ++s.pace_bind_reasons[reason];
+        s.set_key = key;
         s.set_pipeline = pipeline;
         ++s.pace_pipeline_binds;
     }
@@ -10084,10 +10100,17 @@ void OnFlip() {
             LOG_INFO(kLog, "pace, full waits inside the looks in 50 frames: %u for a page in a buffer a batch on its way "
                            "writes, %u for room to stage pages", s.pace_late_met, s.pace_stage_waits);
             LOG_INFO(kLog, "pace, recording: %.0f draws a frame, their state changed %.0f times (%.0f calls), %.0f "
-                           "pipelines bound",
+                           "pipelines bound (because of: both programs %.0f, only the vertex program %.0f, only the pixel "
+                           "program %.0f, only blending or the write mask %.0f, only the primitive %.0f, only the formats "
+                           "%.0f, other %.0f)",
                      static_cast<double>(s.pace_recorded) / 50, static_cast<double>(s.pace_state_sets) / 50,
-                     static_cast<double>(s.pace_state_calls) / 50, static_cast<double>(s.pace_pipeline_binds) / 50);
+                     static_cast<double>(s.pace_state_calls) / 50, static_cast<double>(s.pace_pipeline_binds) / 50,
+                     static_cast<double>(s.pace_bind_reasons[0]) / 50, static_cast<double>(s.pace_bind_reasons[5]) / 50,
+                     static_cast<double>(s.pace_bind_reasons[6]) / 50, static_cast<double>(s.pace_bind_reasons[1]) / 50,
+                     static_cast<double>(s.pace_bind_reasons[2]) / 50, static_cast<double>(s.pace_bind_reasons[3]) / 50,
+                     static_cast<double>(s.pace_bind_reasons[4]) / 50);
             s.pace_recorded = s.pace_state_sets = s.pace_state_calls = s.pace_pipeline_binds = 0;
+            std::memset(s.pace_bind_reasons, 0, sizeof(s.pace_bind_reasons));
             s.pace_looks = s.pace_looked_pages = 0;
             s.pace_late_met = s.pace_stage_waits = 0;
             std::string sites;

@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Por que o pipeline muda: quase sempre é outro material
+- Na cidade a placa troca de pipeline umas 1.100 vezes por quadro, e cada troca custa ao driver. A ideia era juntar pipelines que só diferem na mistura de cores ou na máscara de escrita, deixando essas partes para cada desenho (o recurso "extended dynamic state 3" das placas novas).
+- Medido antes de mexer: a linha `pace, recording:` do log agora diz o que mudou em cada troca. Na cidade, de 1.107 trocas por quadro: 950 mudam os dois programas (outro material), 115 só o programa de pixel, 13 só o de vértice, 4 só os formatos, 0 só a mistura ou a máscara, 25 outras (o começo de cada lote). No túnel com combate: 572 trocas, 543 por programa, 1 só pela mistura.
+- Conclusão: deixar a mistura por conta de cada desenho não tiraria nenhuma troca; a ideia foi descartada sem escrever o código. As trocas vêm da ordem dos desenhos do próprio jogo (um material depois do outro), que o porte não pode mudar.
+
 ### 19/11/2026 — Varredura dos menus do jogo com botões simulados
 - Com `--pad_script` e fotos da janela (`tools\shots.ps1`), no save 10: o mapa (aberto com OPTIONS) e as abas trocadas com R2 (poderes, perfil do Delsin, mapa), os detalhes do mapa (mapa grande com a vista de satélite) e dos poderes (o vídeo de demonstração do poder tocando, a descrição, "LOCKED"), o menu de opções rolado até o fim, Save Game, Load Game e New Game.
 - Tudo desenhado certo depois das correções do dia (o recorte das listas). Nenhum defeito novo.
