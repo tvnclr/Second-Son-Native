@@ -4,6 +4,17 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — A conferência de memória legível de cada recurso ficou quase de graça
+- Antes de ler um recurso (textura, buffer, tabela), o porte confere se aquele endereço pertence a um trecho da memória do jogo que existe de verdade. Isso acontece umas 12 mil vezes por quadro, e cada vez trancava a lista de trechos da memória do jogo e procurava nela.
+- Agora cada thread lembra os últimos trechos que achou. Eles continuam valendo até o jogo mapear, cortar ou soltar algum trecho; então tudo é procurado de novo.
+- Medido no túnel com combate (`--cpu_samples`): a leitura dos recursos caiu de 0,60 para 0,29 ms por quadro, e o tempo do porte tratando os comandos de 11,7 para 11,3 ms. O quadro quase não mudou (14,27 para 14,20 ms), porque o jogo espera a placa terminar tudo a cada quadro.
+- O que a mesma medida mostrou para o próximo passo: o quadro sai em 87 lotes para a placa, muitos com um desenho só. A cada marca que o jogo põe nos comandos ("a placa chegou até aqui"), o porte manda o que gravou, com a memória que aqueles desenhos leram. Mandar os lotes e olhar a memória custam juntos uns 3,4 ms por quadro.
+- Conferido:
+  - rodada com a conferência do tradutor e a validação do Vulkan no save 06: os 692 programas de vértice batem com o interpretador;
+  - dos 205 programas de computação, 38 diferem só em arredondamento, e não houve nenhum aviso de número absurdo;
+  - zero mensagens de validação;
+  - `spirv-val` sem erro nos 1.650 programas gerados.
+
 ### 19/11/2026 — Ferramenta que mostra onde o porte gasta o tempo, e a olhada na memória fora do caminho do quadro
 - Primeiro, uma comparação com o build de antes de hoje (`61df2bb`), na mesma rodada do túnel com combate: no mesmo ponto do jogo (umas 3.600 imagens desenhadas por quadro), a thread do porte usou 9,6–10,1 ms de processador por quadro no build antigo e 9,4–9,6 ms no atual. As mudanças de hoje não deixaram o porte mais lento. Os 10,7 ms vistos antes eram de um trecho mais pesado (4.800 desenhos por quadro), a que o build atual chega antes porque começa mais rápido. O custo cresce com o número de desenhos: uns 2 microssegundos de processador por desenho (640 desenhos: 3,3 ms; 3.600: 9,5 ms; 4.800: 10,7 ms).
 - Ferramenta nova de teste: `--cpu_samples=1000 --cpu_samples_at=50`. A partir do segundo 50, ela olha mil vezes por segundo onde está a thread que lê os comandos do jogo. No fim da rodada, escreve no log as funções onde a thread mais estava (o tempo dela mesma e o tempo contando tudo o que ela chamou, em ms por quadro) e os lugares do código do jogo onde ela mais estava, com quem os chamou. As pilhas inteiras vão para `local\captures\cpu-samples.txt`. O medidor do próprio Windows precisa de administrador; esta ferramenta não precisa.

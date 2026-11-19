@@ -31,6 +31,10 @@ struct Mapping {
 
 // The mapping that holds `address`, if any.
 bool Find(u64 address, Mapping* out);
+// Whether [address, address + size) lies inside one mapping with memory behind it. The renderer
+// asks this for every resource of every draw: each thread remembers the last few ranges it
+// found, which hold until a mapping is cut, removed or added (then all are asked about again).
+bool Readable(u64 address, u64 size);
 // Every mapping, ordered by address (a copy).
 std::vector<Mapping> All();
 // One line per mapping at Info, for the end-of-run report.

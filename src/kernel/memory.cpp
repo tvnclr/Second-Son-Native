@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "kernel/memory.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -56,6 +57,10 @@ State& GetState() {
     return *state;
 }
 
+// Counts the changes to the list of mappings (cut, removed, added): the ranges Readable
+// remembers hold only while it stays the same.
+std::atomic<u64> g_mapping_changes{1};
+
 bool IsPowerOfTwo(u64 value) {
     return value != 0 && (value & (value - 1)) == 0;
 }
@@ -92,10 +97,12 @@ void SplitAt(State& state, u64 address) {
     }
     low.size = address - low.address;
     state.mappings.emplace(address, high);
+    g_mapping_changes.fetch_add(1, std::memory_order_release);
 }
 
 // Forgets the mappings inside [address, address + size). Caller holds the lock.
 void EraseRange(State& state, u64 address, u64 size) {
+    g_mapping_changes.fetch_add(1, std::memory_order_release);
     SplitAt(state, address);
     SplitAt(state, address + size);
     auto it = state.mappings.lower_bound(address);
@@ -191,6 +198,7 @@ s32 Map(u64* in_out, u64 size, u32 prot, u32 flags, u64 alignment, s64 direct_of
     mapping.reserved_only = reserve_only;
     std::snprintf(mapping.name, sizeof(mapping.name), "%s", name != nullptr ? name : "");
     state.mappings[address] = mapping;
+    g_mapping_changes.fetch_add(1, std::memory_order_release);
     *in_out = address;
     LOG_DEBUG(kLog, "mapped %#llx..%#llx prot %#x flags %#x %s%s \"%s\"", address, address + size,
               prot, flags, reserve_only ? "(range only) " : "",
@@ -463,6 +471,32 @@ bool Find(u64 address, Mapping* out) {
     if (out != nullptr) {
         *out = it->second;
     }
+    return true;
+}
+
+bool Readable(u64 address, u64 size) {
+    struct Known {
+        u64 start = 0, end = 0, changes = 0;
+    };
+    thread_local Known known[4];
+    thread_local u32 next = 0;
+    const u64 end = address + size;
+    if (end < address) {
+        return false;
+    }
+    // Read before the lookup: a change made during it leaves the range remembered here already
+    // out of date, so it is looked up again next time.
+    const u64 changes = g_mapping_changes.load(std::memory_order_acquire);
+    for (const Known& k : known) {
+        if (k.changes == changes && address >= k.start && end <= k.end) {
+            return true;
+        }
+    }
+    Mapping mapping;
+    if (!Find(address, &mapping) || mapping.reserved_only || end > mapping.address + mapping.size) {
+        return false;
+    }
+    known[next++ & 3] = Known{mapping.address, mapping.address + mapping.size, changes};
     return true;
 }
 

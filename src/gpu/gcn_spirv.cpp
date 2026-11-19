@@ -72,9 +72,7 @@ bool Readable(u64 address, u64 size) {
     if (const CodeImage* image = t_code_image) {
         return address >= image->address && size <= image->size && address - image->address <= image->size - size;
     }
-    Kernel::Memory::Mapping mapping;
-    return Kernel::Memory::Find(address, &mapping) && !mapping.reserved_only &&
-           address + size <= mapping.address + mapping.size;
+    return Kernel::Memory::Readable(address, size);
 }
 
 bool ReadBytes(u64 address, void* out, u64 size) {

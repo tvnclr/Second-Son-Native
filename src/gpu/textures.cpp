@@ -222,9 +222,7 @@ std::vector<Level> LevelsOf(const Description& d, const Layout& layout) {
 }
 
 bool Readable(u64 address, u64 size) {
-    Kernel::Memory::Mapping mapping;
-    return Kernel::Memory::Find(address, &mapping) && !mapping.reserved_only &&
-           address + size <= mapping.address + mapping.size;
+    return Kernel::Memory::Readable(address, size);
 }
 
 // A number that changes when a texture's bytes in the game's memory change. Reading them all

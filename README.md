@@ -133,7 +133,8 @@ O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado
     - driver da placa: uns 3 ms.
   - **O jogo também espera:** a cada quadro ele espera a placa terminar tudo (1,3 ms no combate).
   - **Próximos ganhos:**
-    - cortar o custo por desenho: a conferência das texturas a cada desenho, a busca das imagens já desenhadas e a leitura dos recursos;
+    - mandar menos lotes por quadro: hoje são 87, muitos com um desenho só, porque cada marca que o jogo põe nos comandos corta um lote (mandar e olhar a memória custam uns 3,4 ms por quadro);
+    - cortar o custo por desenho: a conferência das texturas a cada desenho e a busca das imagens já desenhadas (a leitura dos recursos já ficou mais barata em 19/11);
     - cortar as perguntas pequenas ao Windows a cada lote (1,2 ms por quadro).
 
 0. Cor: comparado com o build antigo, o porte sai um pouco mais contrastado e saturado, com degraus em degradês suaves (céu, tanques do cais). Céu e nuvens são os mesmos. A imagem de luz (16 bits) chega lisa ao ajuste final de tons (no cais, a etapa 113), e a diferença nasce ali. Já conferidos e certos: a tabela de cor 3D, o ruído que disfarça faixas, a escrita da cor, os mapas cúbicos. Ainda em aberto: exposição (9,85 no cais) e os parâmetros de contraste e saturação. Atenção à referência: o build antigo troca o anti-serrilhado temporal do jogo pelo DLAA, aplicado depois do ajuste de tons e misturando quadros, o que suaviza degradês; as faixas do porte podem ser o visual do próprio PS4. Só uma imagem do PS4 decide. Sobram 4 texturas lidas como zero, no arranjo "2D em blocos" (pilhas que nenhuma etapa desenha; vêm dos arquivos do jogo). (Marco 4.)
