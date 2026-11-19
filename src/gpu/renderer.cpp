@@ -5382,7 +5382,7 @@ u64 PixelTranslationKey(u64 address, const Gcn::PixelSetup& setup) {
     }
     hash = Mix(Mix(Mix(Mix(hash, setup.input_layout), setup.export_formats), setup.targets), setup.sampler_degamma);
     hash = Mix(Mix(Mix(Mix(hash, setup.early_tests), setup.dual_source), setup.linear_attributes), setup.whole_attributes);
-    hash = Mix(Mix(Mix(hash, setup.debug_attribute), setup.debug_register), setup.debug_at);
+    hash = Mix(Mix(Mix(Mix(hash, setup.debug_attribute), setup.debug_register), setup.debug_at), setup.debug_end_register);
     for (const u8 kind : setup.texture_kind) {
         hash = Mix(hash, kind);
     }
@@ -5539,11 +5539,12 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         if (Config::Get().gpu_debug_reg < 254) {
             setup.debug_register = Config::Get().gpu_debug_reg + 1;
             setup.debug_at = Config::Get().gpu_debug_at != 0 ? Config::Get().gpu_debug_at + 1 : 0;
+            setup.debug_end_register = Config::Get().gpu_debug_end < 254 ? Config::Get().gpu_debug_end + 1 : 0;
         } else if ((program.info.attributes & (1u << (Config::Get().gpu_debug_attr & 31))) != 0) {
             setup.debug_attribute = (Config::Get().gpu_debug_attr & 31) + 1;
         }
     }
-    key = Mix(Mix(Mix(key, setup.debug_attribute), setup.debug_register), setup.debug_at);
+    key = Mix(Mix(Mix(Mix(key, setup.debug_attribute), setup.debug_register), setup.debug_at), setup.debug_end_register);
     struct Found {
         Target* target;
         u32 aspect;

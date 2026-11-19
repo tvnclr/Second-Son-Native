@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Respingos da chuva ainda claros: o que está errado é o chão escuro
+- O dono conferiu a chuva no build antigo, no mesmo save: ela aparece bem de leve. No porte, depois da correção das partículas, os riscos conferem, mas ainda aparecem pontos brancos pequenos no chão (os respingos), uns dez a cada 12 quadros.
+- Medido no programa da chuva: os respingos leem a figura certa (figuras 123 a 126 de um álbum de 200, com desenho, não brancas) e valem de 0,005 a 0,035 na imagem da cena. O chão em volta vale 0,0027 e o céu 0,06. Ou seja: o respingo não é forte; é o asfalto que está escuro demais. No build antigo o asfalto molhado reflete o céu e as poças ficam claras, e o respingo some no meio delas.
+- Conclusão: o próximo defeito a atacar é o reflexo do céu no chão molhado (o "asfalto preto"), que também é o que mais difere das fotos do build antigo, junto com o céu e a névoa brancos demais.
+- Anotado para essa busca: no quadro rastreado nenhuma etapa desenha os mapas de sombra do sol (pilha de 2048×2048) nem as máscaras de sombra em tela cheia, e os programas de computação só escrevem duas imagens (a da cena e uma de 512×512).
+- Ferramenta: `--gpu_debug_end=N` (com `--gpu_debug_ps` e `--gpu_debug_at`) grava, como terceiro valor, o registrador N no fim do programa.
+
 ### 19/11/2026 — Chuva em discos brancos e fumaça em faixas: toda partícula lia o registro 0 e a figura 0
 - O que o dono mostrou: na cidade, quando a chuva começa, pingos como discos brancos no chão e riscos claros demais; no túnel, faixas claras sobre o corpo do Delsin.
 - A causa: o programa de vértice das partículas entrega ao programa de pixel, para cada partícula, dois números inteiros: qual registro ela usa (transparência, recorte, qual álbum de figuras) e qual figura do álbum. Esse dado vem marcado como "plano" (o mesmo valor no quadrilátero todo, sem interpolar). O registrador do PS4 que descreve esse dado (`SPI_PS_INPUT_CNTL`, valor `0x427`) tem um bit que o porte lia como "use um valor fixo no lugar"; esse bit só vale isso quando o dado não é plano. Resultado: todas as partículas do jogo que usam esse caminho liam o registro 0 e a figura 0, em vez dos seus.

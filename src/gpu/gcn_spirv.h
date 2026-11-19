@@ -237,6 +237,8 @@ struct PixelSetup {
                            // program ends (0: none)
     u32 debug_at;          // with debug_register: 1 + the byte offset of an instruction; the registers are
                            // the ones it left (zero where it did not run) instead (0: at the end)
+    u32 debug_end_register; // with debug_at: the third value is this register + 1 as the program ends
+                            // instead (0: the third caught one), to tell pixels apart by a final value
     u8 texture_kind[kMaxProgramTextures]; // per texture: one of the kinds below
 };
 inline constexpr u8 kTextureNone = 0;  // reads of it give zero

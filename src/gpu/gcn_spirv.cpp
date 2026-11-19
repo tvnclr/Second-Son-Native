@@ -3845,6 +3845,9 @@ private:
                     values[i] = setup_->debug_at != 0 ? AsF(m.Load(t_uint_, DebugValue(i)))
                                                       : AsF(V((setup_->debug_register - 1 + i) & 0xFF));
                 }
+                if (setup_->debug_at != 0 && setup_->debug_end_register != 0) {
+                    values[2] = AsF(V((setup_->debug_end_register - 1) & 0xFF));
+                }
             } else {
                 const u32 location = setup_->input_control[(setup_->debug_attribute - 1) & 31] & 0x1F;
                 if (input_[location] == 0) {
