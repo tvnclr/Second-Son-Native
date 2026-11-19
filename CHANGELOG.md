@@ -4,6 +4,17 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — A causa do congelamento achada e corrigida: memória "quente" escrita no meio de uma chamada
+- **O defeito:** as partes "quentes" da memória (escritas nos últimos quadros) eram olhadas uma vez só, no começo de cada chamada do jogo, e nunca entravam na lista do que cada lote pede. Se outra thread do jogo escrevia numa delas entre dois lotes da mesma chamada, a placa lia a versão velha até a chamada seguinte. Foi o que aconteceu com os dados de partículas de um efeito de ataque: com perguntas mais estreitas (`--gpu_sync_gap=2`), os programas novos do efeito leram dados velhos e a placa travou. Com o padrão (16), as perguntas largas passavam por cima dessas partes por acaso.
+- **A correção:** as partes quentes que os programas de um lote apontam agora também entram na lista do lote. `--gpu_ask_hot=0` volta ao jeito antigo.
+- **Teste de regressão:** túnel com combate (save 06, `--pad_attack_every=3`) com `--gpu_sync_gap=2`. Antes da correção, o jogo congelou nas 4 rodadas, por volta do segundo 37. Depois dela, as rodadas foram até o fim.
+- **O que foi descartado no caminho:** ler mais de cada tabela e perguntar a cada lote só sobre as partes frias. Com isso sozinho o jogo ainda congelava.
+- **Custo:** nenhum no túnel (12,60 ms por quadro, contra 12,58). Na cidade, 0,17 ms por quadro (13,87 contra 13,70).
+- Com a correção, perguntas estreitas ou largas dão o mesmo resultado. O padrão continua 16.
+- **Conferido:**
+  - teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas;
+  - validação do Vulkan com zero mensagens em 85 s de túnel com combate, sem a placa ser reiniciada.
+
 ### 19/11/2026 — Relatório de travamento, e o congelamento com perguntas estreitas investigado
 - Quando a imagem para por 10 s, o log já dizia onde estava cada thread do jogo. Agora diz também:
   - se a placa terminou tudo o que recebeu;

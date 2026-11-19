@@ -1842,8 +1842,13 @@ void Touch(State& s, u64 start, u64 bytes) {
     u64 last = (start - s.memory_base + bytes) / kSyncChunk;
     last = last < s.chunk_heat.size() ? last : s.chunk_heat.size() - 1;
     last = last - first > 1024 ? first + 1024 : last; // a size that makes no sense: its start will do
+    // Hot parts too (gpu_ask_hot): they are looked at once, when a call of the game starts, and another
+    // thread of the game may write them before a later batch of the same call. Tunnel combat, 19/11/2026:
+    // particle data written that way reached the card late, and with narrower questions
+    // (gpu_sync_gap=2) the card got stuck on it; the wide questions had only passed over it by chance.
+    const bool hot_too = Config::Get().gpu_ask_hot;
     for (u64 n = first; n <= last; ++n) {
-        if (s.chunk_heat[n] == 0 && s.chunk_asked[n] != s.sync_batch) {
+        if ((s.chunk_heat[n] == 0 || hot_too) && s.chunk_asked[n] != s.sync_batch) {
             s.chunk_asked[n] = s.sync_batch; // once per batch
             s.asked_chunks.push_back(static_cast<u32>(n));
         }
