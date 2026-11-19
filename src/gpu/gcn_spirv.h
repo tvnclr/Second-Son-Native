@@ -252,6 +252,11 @@ struct ComputeSetup {
     // branch is decided by the whole group (GroupAny), as the wave decides it, so that all threads
     // reach those barriers together. The card's subgroups are only 32 threads on NVIDIA.
     bool lockstep = false;
+    // Test runs (gpu_debug_cs): 1 + the byte offset of an instruction in the program, and 1 + the
+    // first of three registers caught right after it; the program's texture writes then store
+    // them (log2(1 + |x|) with x's sign, and 4096 fourth) instead of its colours. 0: off.
+    u32 debug_at = 0;
+    u32 debug_register = 0;
 };
 // A compute program: it reads and writes the game's memory and textures. One invocation is one
 // thread of a group; its memory writes are word-sized and aligned.

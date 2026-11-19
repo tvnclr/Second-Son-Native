@@ -402,6 +402,26 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         wchar_t* end = nullptr;
         s.gpu_show = std::wcstoull(value.c_str(), &end, 16);
         return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_debug_cs" || key == L"gpu_debug_at") {
+        wchar_t* end = nullptr;
+        const u64 number = std::wcstoull(value.c_str(), &end, 16);
+        if (end == value.c_str() || *end != 0) {
+            return SetResult::BadValue;
+        }
+        if (key == L"gpu_debug_cs") {
+            s.gpu_debug_cs = number;
+        } else {
+            s.gpu_debug_at = static_cast<u32>(number);
+        }
+        return SetResult::Ok;
+    } else if (key == L"gpu_dump_texture") {
+        wchar_t* end = nullptr;
+        s.gpu_dump_texture = std::wcstoull(value.c_str(), &end, 16);
+        return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_zero_texture") {
+        wchar_t* end = nullptr;
+        s.gpu_zero_texture = std::wcstoull(value.c_str(), &end, 16);
+        return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_debug_ps") {
         wchar_t* end = nullptr;
         s.gpu_debug_ps = std::wcstoull(value.c_str(), &end, 16);

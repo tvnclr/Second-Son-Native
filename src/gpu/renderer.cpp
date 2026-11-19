@@ -4578,8 +4578,12 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
                                 : f.aspect == kAspectStencil ? Gcn::kTextureUint
                                 : f.shape.type == 13          ? Gcn::kTextureArray
                                                               : Gcn::kTexture2D;
+        const bool zeroed = Config::Get().gpu_zero_texture != 0 && f.shape.address == Config::Get().gpu_zero_texture;
+        if (zeroed) {
+            setup.texture_kind[i] = Gcn::kTextureNone; // test runs: what this texture brings to the picture
+        }
         key = Mix(key, setup.texture_kind[i]);
-        if (setup.texture_kind[i] == Gcn::kTextureNone) {
+        if (setup.texture_kind[i] == Gcn::kTextureNone && !zeroed) {
             static std::set<u64> noted; // which program reads a texture that reads as zero, once
             if (noted.insert(f.shape.address).second) {
                 LOG_WARN(kLog, "pixel program %#llx reads the texture at %#llx (%ux%u, type %u) as zero: it is "
@@ -7469,6 +7473,11 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     }
     key = Mix(Mix(Mix(key, setup.group_number_axes), setup.first_system_register), setup.shared_words);
     key = Mix(key, setup.lockstep ? 1 : 0);
+    if (Config::Get().gpu_debug_cs == address && Config::Get().gpu_debug_reg < 254) { // test runs
+        setup.debug_at = Config::Get().gpu_debug_at + 1;
+        setup.debug_register = Config::Get().gpu_debug_reg + 1;
+    }
+    key = Mix(Mix(key, setup.debug_at), setup.debug_register);
     struct Found {
         Target* target;
         u32 aspect;
@@ -7515,6 +7524,9 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                                 : f.aspect == kAspectStencil ? Gcn::kTextureUint
                                 : f.shape.type == 13          ? Gcn::kTextureArray
                                                               : Gcn::kTexture2D;
+        if (Config::Get().gpu_zero_texture != 0 && f.shape.address == Config::Get().gpu_zero_texture) {
+            setup.texture_kind[i] = Gcn::kTextureNone; // test runs: what this texture brings to the picture
+        }
         key = Mix(key, setup.texture_kind[i]);
         if (s.frame == Chosen(s, Config::Get().gpu_trace) && Config::Get().gpu_trace_dispatch == address) {
             LOG_INFO(kLog, "trace dispatch %#llx: texture %zu at %#llx, %ux%u, type %u, format %u/%u, %s, kind %u",
@@ -7536,7 +7548,8 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         // the pipeline the helpers prepared from it when an earlier run kept it.
         std::vector<u8> record;
         u64 record_hash = 0, record_hash_at = 0; // RecordHash, RecordHashAt
-        if (Config::Get().gpu_shader_cache) {
+        if (Config::Get().gpu_shader_cache && setup.debug_at == 0) { // gpu_debug_cs: its own translation
+
             if (const u32 code_bytes = CodeBytes(address); code_bytes != 0) {
                 record = RecordOf(address, setup, reinterpret_cast<const u8*>(address), code_bytes);
                 record_hash = RecordHash(record);

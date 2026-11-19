@@ -1408,6 +1408,16 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     entry->address = d.address;
     entry->bytes = total;
     std::copy(std::begin(marks), std::end(marks), std::begin(entry->marks));
+    if (Config::Get().gpu_dump_texture != 0 && Config::Get().gpu_dump_texture == d.address) {
+        // Test runs: the texture's bytes as the game keeps them, each time it is sent.
+        wchar_t name[96];
+        std::swprintf(name, std::size(name), L"\\local\\captures\\tex-%llx-%llu.bin",
+                      static_cast<unsigned long long>(d.address), static_cast<unsigned long long>(frame_));
+        if (FILE* file = _wfopen((Config::Get().root_dir + name).c_str(), L"wb")) {
+            std::fwrite(reinterpret_cast<const void*>(d.address), 1, static_cast<size_t>(total), file);
+            std::fclose(file);
+        }
+    }
     if (again) {
         LOG_DEBUG(kLog, "texture %u: %#llx, %ux%u, sent again: the game changed it", slot, d.address, d.width,
                   d.height);

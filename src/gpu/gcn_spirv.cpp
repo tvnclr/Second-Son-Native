@@ -193,6 +193,7 @@ struct ImageSite {
 
 struct Program {
     Stage stage = Stage::Vertex;
+    u64 start = 0; // the address of its first instruction (compute programs; gpu_debug_cs)
     std::map<u64, ImageSite> sites; // by the texture read's address
     std::map<u64, s16> load_buffers; // by a buffer load's address: its index in resources.read_buffers
     ProgramResources resources;
@@ -2645,6 +2646,17 @@ private:
         for (u32 i = 0; i < 4; ++i) {
             parts[i] = ((mask >> i) & 1) != 0 ? AsF(V(vdata + next++)) : Cf(0.0f);
         }
+        if (compute_ != nullptr && compute_->debug_at != 0) {
+            // gpu_debug_cs: the caught registers instead, as log2(1 + |x|) with x's sign, and 4096
+            // as the fourth value to tell the written pixels from the others.
+            for (u32 i = 0; i < 3; ++i) {
+                const Id x = AsF(m.Load(t_uint_, DebugValue(i)));
+                const Id size = FloatExt(GLSLstd450Log2, FBin(spv::OpFAdd, FloatExt(GLSLstd450FAbs, x), Cf(1.0f)));
+                parts[i] = m.Op(spv::OpSelect, t_float_, {Cmp(spv::OpFOrdLessThan, x, Cf(0.0f)),
+                                                          m.Op(spv::OpFNegate, t_float_, {size}), size});
+            }
+            parts[3] = Cf(4096.0f);
+        }
         const Id colour = m.Op(spv::OpCompositeConstruct, t_vec4_, {parts[0], parts[1], parts[2], parts[3]});
         WhenActive([&] {
             const Id image = m.Load(written_type_,
@@ -3175,6 +3187,20 @@ private:
         if (!known) {
             Fail("instruction not translated", in);
         }
+        if (compute_ != nullptr && compute_->debug_at != 0 && in.address == p_.start + compute_->debug_at - 1) {
+            // gpu_debug_cs: three registers as this instruction left them, for the program's stores.
+            for (u32 i = 0; i < 3; ++i) {
+                m.Store(DebugValue(i), V((compute_->debug_register - 1 + i) & 0xFF));
+            }
+        }
+    }
+
+    // gpu_debug_cs: the registers caught after the chosen instruction (zero where it did not run).
+    Id DebugValue(u32 i) {
+        if (debug_values_[i] == 0) {
+            debug_values_[i] = m.Local(t_uint_, Cu(0));
+        }
+        return debug_values_[i];
     }
 
     // The caller stores the block's values (StoreBlockValues) when control goes on to another
@@ -3961,6 +3987,7 @@ private:
     const std::vector<BufferWords>* known_buffers_ = nullptr;
     Id global_store_ = 0;
     Id frag_coord_ = 0; // FragCoordInput
+    Id debug_values_[3] = {}; // gpu_debug_cs (DebugValue)
     std::map<u32, Id> lane_slots_; // (vector register << 8 | lane) -> the variable standing for it
     Id position_out_ = 0, read_word_ = 0, load_element_ = 0, mul_extended_type_ = 0;
     Id scalar_[128] = {}, vector_[256] = {}, scc_ = 0;
@@ -4116,6 +4143,7 @@ Translation TranslateComputeProgram(u64 program, const ComputeSetup& setup) {
     Translation out;
     Program discovered;
     discovered.stage = Stage::Compute;
+    discovered.start = program;
     if (!Discover(program, nullptr, &discovered)) {
         out.error = discovered.error;
         return out;
