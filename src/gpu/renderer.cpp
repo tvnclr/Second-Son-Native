@@ -5382,7 +5382,7 @@ u64 PixelTranslationKey(u64 address, const Gcn::PixelSetup& setup) {
     }
     hash = Mix(Mix(Mix(Mix(hash, setup.input_layout), setup.export_formats), setup.targets), setup.sampler_degamma);
     hash = Mix(Mix(Mix(Mix(hash, setup.early_tests), setup.dual_source), setup.linear_attributes), setup.whole_attributes);
-    hash = Mix(Mix(hash, setup.debug_attribute), setup.debug_register);
+    hash = Mix(Mix(Mix(hash, setup.debug_attribute), setup.debug_register), setup.debug_at);
     for (const u8 kind : setup.texture_kind) {
         hash = Mix(hash, kind);
     }
@@ -5491,7 +5491,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     u32 needed = 0; // vertex parameters the program reads
     for (u32 n = 0; n < 32; ++n) {
         if ((program.info.attributes & (1u << n)) != 0) {
-            setup.input_control[n] = s.ctx[0x191 + n] & 0x73F;
+            setup.input_control[n] = Gcn::PixelInputControl(s.ctx[0x191 + n], Config::Get().gpu_flat_parameters);
             key = Mix(key, setup.input_control[n] | (static_cast<u64>(n) << 32));
             if ((setup.input_control[n] & 0x20) == 0) {
                 needed |= 1u << (setup.input_control[n] & 0x1F);
@@ -5538,11 +5538,12 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     if (Config::Get().gpu_debug_ps == address) { // test runs: see what the program is handed, or computes
         if (Config::Get().gpu_debug_reg < 254) {
             setup.debug_register = Config::Get().gpu_debug_reg + 1;
+            setup.debug_at = Config::Get().gpu_debug_at != 0 ? Config::Get().gpu_debug_at + 1 : 0;
         } else if ((program.info.attributes & (1u << (Config::Get().gpu_debug_attr & 31))) != 0) {
             setup.debug_attribute = (Config::Get().gpu_debug_attr & 31) + 1;
         }
     }
-    key = Mix(Mix(key, setup.debug_attribute), setup.debug_register);
+    key = Mix(Mix(Mix(key, setup.debug_attribute), setup.debug_register), setup.debug_at);
     struct Found {
         Target* target;
         u32 aspect;
@@ -6189,6 +6190,13 @@ void TraceDraw(State& s, u64 index_address, u32 index_count, u32 number) {
                    "generic %#x %#x, viewport 0 %#x %#x, mode control %#x",
              s.ctx[0x00C], s.ctx[0x00D], s.ctx[0x080], s.ctx[0x081], s.ctx[0x082], s.ctx[0x083], s.ctx[0x084],
              s.ctx[0x085], s.ctx[0x090], s.ctx[0x091], s.ctx[0x094], s.ctx[0x095], s.ctx[0x292]);
+    // What feeds the pixel program's attributes (SPI_PS_INPUT_CNTL_n: bits 0..4 the vertex parameter,
+    // bit 5 a constant instead, bit 10 flat) and which weights it starts with.
+    LOG_INFO(kLog, "    pixel inputs: vertex outputs %#x, weights enabled %#x, address %#x, in control %#x, "
+                   "barycentric control %#x; attributes 0..15: %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x",
+             s.ctx[0x1B1], s.ctx[0x1B3], s.ctx[0x1B4], s.ctx[0x1B6], s.ctx[0x1B8], s.ctx[0x191], s.ctx[0x192],
+             s.ctx[0x193], s.ctx[0x194], s.ctx[0x195], s.ctx[0x196], s.ctx[0x197], s.ctx[0x198], s.ctx[0x199],
+             s.ctx[0x19A], s.ctx[0x19B], s.ctx[0x19C], s.ctx[0x19D], s.ctx[0x19E], s.ctx[0x19F], s.ctx[0x1A0]);
     if (vertex == 0 || index_count == 0 || !EnsureMemory(s)) {
         return;
     }

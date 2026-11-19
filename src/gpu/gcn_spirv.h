@@ -196,8 +196,24 @@ bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
                         std::vector<std::array<u32, 4>>* written = nullptr);
 
 // The GPU state a pixel program's translation depends on.
+// What feeds one attribute of a pixel program, from its register (SPI_PS_INPUT_CNTL_n): bits 0..4
+// the vertex parameter, bit 5 a constant instead (bits 8..9 say which), bit 10 flat (the value the
+// first vertex gave, not interpolated). Bit 5 counts only without bit 10: a flat attribute reads
+// its parameter all the same. The game's particle programs hand each particle's record number and
+// its figure in the atlas to the pixel program that way (0x427: parameter 7, flat); read as a
+// constant (until 19/11/2026) every particle used record 0 and figure 0: rain drops were white
+// discs and smoke came in wide bright bands. `flat_reads_parameter` false: as before (a test).
+inline constexpr u32 PixelInputControl(u32 reg, bool flat_reads_parameter = true) {
+    const u32 control = reg & 0x73F;
+    return flat_reads_parameter && (control & 0x420) == 0x420 ? control & ~0x20u : control;
+}
+static_assert(PixelInputControl(0x427) == 0x407);        // flat with bit 5: parameter 7 is read
+static_assert(PixelInputControl(0x020) == 0x020);        // not flat: the constant
+static_assert(PixelInputControl(0x407) == 0x407);        // flat without bit 5: as it is
+static_assert(PixelInputControl(0x427, false) == 0x427); // the test option: as before
+
 struct PixelSetup {
-    u32 input_control[32]; // per attribute: which vertex parameter feeds it (SPI_PS_INPUT_CNTL_n)
+    u32 input_control[32]; // per attribute: what feeds it (PixelInputControl); bit 5: a constant
     u32 input_layout;      // which registers hold what at the start (SPI_PS_INPUT_ADDR)
     u32 export_formats;    // how packed colours are encoded, 4 bits a target (SPI_SHADER_COL_FORMAT)
     u32 targets;           // bit n: colour target n exists; colours for the others are dropped
@@ -219,6 +235,8 @@ struct PixelSetup {
                            // fourth, to tell its pixels from the others (0: its own colours)
     u32 debug_register;    // the same for three registers from this one + 1 on, as they are when the
                            // program ends (0: none)
+    u32 debug_at;          // with debug_register: 1 + the byte offset of an instruction; the registers are
+                           // the ones it left (zero where it did not run) instead (0: at the end)
     u8 texture_kind[kMaxProgramTextures]; // per texture: one of the kinds below
 };
 inline constexpr u8 kTextureNone = 0;  // reads of it give zero

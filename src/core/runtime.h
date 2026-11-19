@@ -58,6 +58,9 @@ struct Settings {
                                       // colour counts as zero, as before 18/11/2026)
     bool gpu_linear_attributes = true; // pixel programs: attributes interpolated with the screen-space
                                        // weights go straight on the screen (0: as before 18/11/2026)
+    bool gpu_flat_parameters = true;  // pixel programs: a flat attribute reads its vertex parameter also when
+                                      // the register's "a constant instead" bit is set (0: the constant, as
+                                      // before 19/11/2026: every particle read record 0)
     bool gpu_whole_attributes = true; // pixel programs: an interpolated attribute that is turned into
                                       // an integer is first made the whole number it is next to (a
                                       // record number arrives as 123.99999 from the card's
@@ -97,7 +100,8 @@ struct Settings {
     u32 gpu_debug_reg = 999;     // or, below 254, those of three registers from this one on at its end
     u64 gpu_debug_cs = 0;        // the compute program at this address (hexadecimal) writes, in its
     u32 gpu_debug_at = 0;        // pictures, registers gpu_debug_reg.. as the instruction at this byte
-                                 // offset (hexadecimal) left them
+                                 // offset (hexadecimal) left them; with gpu_debug_ps too (0: as the
+                                 // pixel program ends)
     u32 gpu_trace = 0;           // log what the GPU view does with each pass of this frame
     u32 gpu_trace_pass = 0;      // with gpu_trace: also log every draw of this pass (the registers
                                  // that decide what it does, and where its vertices end up)

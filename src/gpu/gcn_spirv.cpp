@@ -191,7 +191,7 @@ struct ImageSite {
 
 struct Program {
     Stage stage = Stage::Vertex;
-    u64 start = 0; // the address of its first instruction (compute programs; gpu_debug_cs)
+    u64 start = 0; // the address of its first instruction (compute and pixel programs; gpu_debug_at)
     std::map<u64, ImageSite> sites; // by the texture read's address
     std::map<u64, s16> load_buffers; // by a buffer load's address: its index in resources.read_buffers
     ProgramResources resources;
@@ -3231,10 +3231,13 @@ private:
         if (!known) {
             Fail("instruction not translated", in);
         }
-        if (compute_ != nullptr && compute_->debug_at != 0 && in.address == p_.start + compute_->debug_at - 1) {
-            // gpu_debug_cs: three registers as this instruction left them, for the program's stores.
+        // gpu_debug_cs, and gpu_debug_ps with gpu_debug_at: three registers as this instruction left
+        // them, for the program's stores (compute) or in place of its colour (pixel).
+        const u32 debug_at = compute_ != nullptr ? compute_->debug_at : setup_ != nullptr ? setup_->debug_at : 0;
+        if (debug_at != 0 && in.address == p_.start + debug_at - 1) {
+            const u32 first = compute_ != nullptr ? compute_->debug_register : setup_->debug_register;
             for (u32 i = 0; i < 3; ++i) {
-                m.Store(DebugValue(i), V((compute_->debug_register - 1 + i) & 0xFF));
+                m.Store(DebugValue(i), V((first - 1 + i) & 0xFF));
             }
         }
     }
@@ -3839,7 +3842,8 @@ private:
             Id values[3];
             if (setup_->debug_register != 0) {
                 for (u32 i = 0; i < 3; ++i) {
-                    values[i] = AsF(V((setup_->debug_register - 1 + i) & 0xFF));
+                    values[i] = setup_->debug_at != 0 ? AsF(m.Load(t_uint_, DebugValue(i)))
+                                                      : AsF(V((setup_->debug_register - 1 + i) & 0xFF));
                 }
             } else {
                 const u32 location = setup_->input_control[(setup_->debug_attribute - 1) & 31] & 0x1F;
@@ -4203,6 +4207,7 @@ Translation TranslatePixelProgram(u64 program, const PixelSetup& setup) {
     Translation out;
     Program discovered;
     discovered.stage = Stage::Pixel;
+    discovered.start = program; // gpu_debug_ps with gpu_debug_at
     if (!Discover(program, nullptr, &discovered)) {
         out.error = discovered.error;
         return out;

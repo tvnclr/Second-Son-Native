@@ -328,6 +328,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_dual_source) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_linear_attributes") {
         return ParseBool(value, &s.gpu_linear_attributes) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_flat_parameters") {
+        return ParseBool(value, &s.gpu_flat_parameters) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_whole_attributes") {
         return ParseBool(value, &s.gpu_whole_attributes) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_honor_waits") {
