@@ -188,6 +188,8 @@ struct Settings {
     bool gpu_flush_submits = false; // send the recorded commands to the card at the end of every
                                     // submission of the game, not only where the game can see it
     bool gpu_times = false;      // measure the card's time per pass and log the costliest ones
+    bool gpu_program_times = false; // with gpu_times: the card's time of every compute program, each one run
+                                    // alone (the clock read before and after it), logged with the passes
                                  // with the frame line that comes every ten seconds
     u32 cpu_samples = 0;         // test runs: look this many times a second at where the walker's
                                  // thread is and, at the end, log the functions it was found in

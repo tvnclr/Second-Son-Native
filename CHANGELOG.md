@@ -4,6 +4,16 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — O tempo de cada programa de computação na placa
+- Opção nova de teste: `--gpu_program_times=1`, junto com `--gpu_times=1`. O porte lê o relógio da placa logo antes e logo depois de cada programa de computação, e a cada 10 s o log lista os 20 programas que mais custaram: tempo por quadro, quantas vezes rodaram e quanto custa cada vez. Como a leitura do relógio faz cada programa esperar os anteriores, o tempo é o de cada programa sozinho.
+- Medido no túnel com combate (4,0 ms de computação por quadro, 675 programas rodados por quadro):
+  - a iluminação (`CE1675E0`): 2,56 ms numa única vez;
+  - `C73C37C1`: 0,52 ms (2,7 vezes de 195 µs);
+  - `64AD2129`: 0,32 ms numa vez (um filtro de tela inteira);
+  - os 509 programas pequenos (`5B1E2375`) somam só 0,23 ms (0,5 µs cada).
+  - O custo do começo do quadro, então, não vem das centenas de programas pequenos, e sim de três programas pesados.
+- O código traduzido da iluminação foi olhado: 1.423 instruções do PS4 viram uns 70 mil números de SPIR-V. Cada instrução vira a conta mais uma escolha que mantém o valor antigo nas pistas desligadas. Não há variáveis indexadas nem nada fora do comum. Achar onde a placa perde tempo ali exige o medidor de shaders da NVIDIA (Nsight Graphics, que está instalado). Ele foi tentado pela linha de comando e ficou parado sem nenhuma mensagem, até com um programa trivial: deve estar esperando alguma confirmação na tela (licença, firewall do Windows).
+
 ### 19/11/2026 — Texturas: só conferir se mudaram as que estão em memória escrita
 - Para saber se o jogo mudou uma textura, o porte lia 64 pontos dos bytes dela uma vez por quadro, para cada textura usada. Na cidade eram umas 1.650 leituras por quadro (0,7 ms), e só umas 8 achavam mudança.
 - Agora o porte anota, para cada pedaço de 256 KiB da memória do jogo, o quadro da última escrita conhecida ali. Entram as páginas que as olhadas na memória acham escritas e o que a placa escreve de volta na memória do jogo; essas últimas contam como escritas dois quadros adiante, porque os bytes chegam até o fim do quadro seguinte. Uma textura cuja memória ninguém escreveu desde a última conferência não é lida de novo.

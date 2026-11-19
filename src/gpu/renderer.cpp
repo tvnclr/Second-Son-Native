@@ -587,7 +587,12 @@ struct State {
     struct TimeMark {
         u32 pass;
         bool compute;
+        u64 program = 0; // gpu_program_times: the compute program that runs from this reading to the next
     };
+    // gpu_program_times: per compute program, the card's time and dispatches since the last report
+    std::unordered_map<u64, std::pair<double, u32>> program_time;
+    std::unordered_map<u64, u32> program_names; // its name in the game's shader files (ProgramInfo::hash)
+    u64 program_time_frames = 0;
     VkQueryPool time_pool = VK_NULL_HANDLE;
     std::vector<TimeMark> time_marks;                 // of the batch being recorded
     // The batches of commands. One is being recorded (`batch`; `commands` and `time_pool` are
@@ -2311,18 +2316,18 @@ void ComputeBarrier(State& s) {
     ++s.frame_compute_barriers;
 }
 
-void MarkTime(State& s, bool compute, bool force = false) {
+void MarkTime(State& s, bool compute, bool force = false, u64 program = 0) {
     if (s.time_pool == VK_NULL_HANDLE || !s.recording || s.time_marks.size() >= kTimeMarks) {
         return;
     }
     if (!force && !s.time_marks.empty() && s.time_marks.back().pass == s.pass_number &&
-        s.time_marks.back().compute == compute) {
+        s.time_marks.back().compute == compute && s.time_marks.back().program == 0) {
         return;
     }
     EndScope(s); // the clock is read between draws, not inside a scope: the card works tile by tile there
     Vk::vkCmdWriteTimestamp(s.commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, s.time_pool,
                             static_cast<u32>(s.time_marks.size()));
-    s.time_marks.push_back({s.pass_number, compute});
+    s.time_marks.push_back({s.pass_number, compute, program});
 }
 
 // gpu_times: the readings of a batch that has run, added to the frame's sums.
@@ -2339,6 +2344,11 @@ void TakeTimes(State& s, VkQueryPool pool, const std::vector<State::TimeMark>& m
         const double ms = static_cast<double>(ticks[i + 1] - ticks[i]) * s.g->timestamp_period / 1.0e6;
         s.pass_time[{marks[i].pass, marks[i].compute}] += ms;
         s.frame_card_ms += ms;
+        if (marks[i].program != 0) {
+            auto& [program_ms, count] = s.program_time[marks[i].program];
+            program_ms += ms;
+            ++count;
+        }
     }
 }
 
@@ -8425,6 +8435,13 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             }
         }
     }
+    // gpu_program_times (with gpu_times): the card's clock is read right before and right after the
+    // dispatch, which makes each one wait for the ones before it: the times are each program alone.
+    const bool timed_alone = Config::Get().gpu_program_times && s.time_marks.size() + 3 < kTimeMarks;
+    if (timed_alone) {
+        MarkTime(s, true, true, address);
+        s.program_names[address] = program.info.hash;
+    }
     const VkDescriptorSet sets[3] = {s.memory_set, s.texture_set, written_set};
     Vk::vkCmdBindDescriptorSets(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 3, sets, 0, nullptr);
     Vk::vkCmdPushConstants(s.commands, s.layout, kAllStages, 0, sizeof(constants), &constants);
@@ -8435,6 +8452,9 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         ++s.frame_indirect;
     } else {
         Vk::vkCmdDispatch(s.commands, groups_x, groups_y, groups_z);
+    }
+    if (timed_alone) {
+        MarkTime(s, true, true);
     }
     ++s.recorded_draws;
     ++s.frame_dispatches;
@@ -9712,6 +9732,29 @@ void OnFlip() {
                 LOG_INFO(kLog, "    pass %3u, %s: %6.2f ms for %u %s, %u starts of drawing", what.first,
                          what.second ? "compute" : "draws  ", ms, s.pass_work[what],
                          what.second ? "dispatches" : "draws", what.second ? 0 : s.pass_scopes[what.first]);
+            }
+            if (!s.program_time.empty() && s.frame > s.program_time_frames) { // gpu_program_times
+                const double frames = static_cast<double>(s.frame - s.program_time_frames);
+                std::vector<std::pair<double, u64>> programs;
+                double all = 0.0;
+                u64 dispatches = 0;
+                for (const auto& [program, time] : s.program_time) {
+                    programs.push_back({time.first, program});
+                    all += time.first;
+                    dispatches += time.second;
+                }
+                std::sort(programs.begin(), programs.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+                LOG_INFO(kLog, "compute programs alone on the card since the last report: %.2f ms a frame in %.0f dispatches "
+                               "a frame, %zu programs; the costliest:",
+                         all / frames, static_cast<double>(dispatches) / frames, programs.size());
+                for (size_t i = 0; i < programs.size() && i < 20; ++i) {
+                    const auto& time = s.program_time[programs[i].second];
+                    LOG_INFO(kLog, "    %#llx (%08X): %6.3f ms a frame, %5.1f dispatches a frame, %6.1f us each",
+                             programs[i].second, s.program_names[programs[i].second], time.first / frames,
+                             static_cast<double>(time.second) / frames, 1000.0 * time.first / time.second);
+                }
+                s.program_time.clear();
+                s.program_time_frames = s.frame;
             }
         }
     }
