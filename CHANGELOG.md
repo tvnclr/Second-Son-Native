@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Capturas nas rodadas de teste, e a esquina da cidade conferida
+- Ferramenta nova, `tools\shots.ps1`: roda um save de teste e guarda imagens do que a janela do porte mostra, em segundos escolhidos (`-At 30,50,66`) ou de tantos em tantos segundos (`-From 20 -Every 5`), em `out\<nome>-<segundo>.png`. Motivo (observação do dono): as rodadas de combate mediam só travadas e não guardavam imagem, então um defeito de imagem passava sem ser visto. A imagem é pedida à própria janela do porte; nada mais que esteja na tela entra nela.
+- Relato do dono (18/11): na cidade, janelas "sem fundo" (pretas) e carros brancos. Conferido no save de teste 10, que carrega na mesma esquina (loja "Poem Tree"): no build de hoje as janelas do prédio de pedra aparecem acesas e os carros com cor, tanto com tudo guardado (aos 30, 50 e 66 s) quanto numa primeira partida de todas (cache novo: a primeira imagem da cena, depois do aviso "preparando os desenhos da cena", já vem inteira). A imagem do relato era de antes da correção de 18/11 que só mostra a cena quando ela está inteira, ou de uma versão anterior.
+- Ainda aberto nessa esquina, à espera de comparação com o build antigo no mesmo ponto: vidros escuros no prédio branco da esquerda e nos prédios do fundo, céu e névoa muito brancos, pingos de chuva como discos brancos opacos, asfalto muito preto.
+
 ### 19/11/2026 — Três instruções novas no tradutor
 - O tradutor de shaders passou a entender `v_bfrev_b32` (inverte a ordem dos bits de um número) e as somas e subtrações "com vai-um" `s_addc_u32` e `s_subb_u32` (a metade de cima de uma conta de 64 bits). Com isso, dois dos programas que o censo de 18/11 mostrou como recusados passam a ser traduzidos: um de pixel e um de computação. No jogo inteiro sobram 16 recusados (11 de pixel, 5 de computação), contra 18.
 - Opções novas para o censo: `--scan_dump_a=N` e `--scan_dump_b=N` (o nome do programa, em decimal) gravam a tradução desses programas em `local\captures\spirv-packs`, para passar no `spirv-val`.
