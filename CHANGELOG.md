@@ -4,6 +4,15 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Marco 5: o menu de carregar funciona, e as janelas de save perguntam a você
+- Antes: escolher Load Game no menu do jogo não carregava nada. O jogo pergunta pela janela de saves do sistema (no PS4, desenhada pelo console por cima do jogo), e o porte respondia OK na hora sem dizer qual save foi escolhido. O jogo ficava parado no menu.
+- Agora o porte abre uma janela própria por cima da do jogo:
+  - a lista de saves para carregar, para salvar por cima (com a linha "novo save") ou para apagar, com a data e o texto que o jogo guardou em cada um (onde está a história e a porcentagem), e o foco onde o jogo pede (o save mais novo, por exemplo);
+  - as perguntas do jogo e do sistema ("salvar antes de carregar?", "salvar por cima deste save?"), com Sim e Não. Antes era sempre Sim, sem você ver.
+- A janela responde ao controle (para cima e para baixo, X confirma, círculo volta), ao teclado (setas, Enter, Esc) e ao mouse. Enquanto ela está aberta o jogo espera, como no PS4. Ela só pega o teclado se a janela do jogo estava com ele, então os testes sem mãos não tiram o teclado do que você estiver usando.
+- Testado no save 10 com botões simulados: Load Game, "salvar antes?" Sim, escolher onde salvar, "por cima?" Sim, escolher o save a carregar: o jogo carrega o save escolhido e volta à cena. Também com Não (vai direto à lista) e Voltar (não carrega nada).
+- Para testes sem mãos: `--save_dialog_window=0` volta às respostas na hora (agora escolhendo o save em que o jogo põe o foco); `--pad_script=40:options,43:triangle,46:down,49:cross` aperta botões em segundos marcados (250 ms, ou o tempo dado em `segundo:botão:ms`); e `tools\shots.ps1` também fotografa a janela de pergunta do porte quando ela está aberta (`out\<nome>-<segundo>-question.png`).
+
 ### 19/11/2026 — Tentativa: os comandos da placa numa thread própria (desfeita)
 - A ideia: o porte processa os comandos da placa dentro da chamada do jogo (uns 10 ms dos 13,3 ms do quadro na cidade). Numa thread própria, o jogo seguiria com o trabalho dele enquanto isso, como no build antigo.
 - O que o jogo faz a cada quadro (lido nas pilhas da amostragem): manda o trabalho de computação, espera a placa terminar tudo e só então manda o quadro de desenho e a troca de tela. O trabalho próprio dele nessa thread é pequeno (cerca de 1,5 ms por quadro), então é só isso que poderia correr junto.

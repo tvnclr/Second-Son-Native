@@ -20,6 +20,7 @@
 #include "core/runtime.h"
 #include "hle/hle.h"
 #include "kernel/vfs.h"
+#include "libs/savedata.h"
 #include "libs/syslib_util.h"
 
 namespace {
@@ -982,3 +983,27 @@ PS4_ABI s32 sceSaveDataSaveIcon(const MountPoint* mount_point, const Icon* icon)
 HLE_FUNCTION("libSceSaveData", "sceSaveDataSaveIcon", sceSaveDataSaveIcon);
 
 } // namespace
+
+namespace Libs::SaveData {
+
+Shown Describe(const std::string& dir_name) {
+    Shown shown;
+    if (dir_name.empty() || dir_name.size() >= kDirNameSize || !IsSafeName(dir_name, false)) {
+        return shown;
+    }
+    const std::wstring root = TitleRoot(kTitleId);
+    const std::wstring dir = root + L"\\" + Widen(dir_name);
+    if (root.empty() || !DirectoryExists(dir)) {
+        return shown;
+    }
+    shown.exists = true;
+    const Psf psf = ReadPsf(ParamPath(dir));
+    shown.title = PsfText(psf, "MAINTITLE");
+    shown.sub_title = PsfText(psf, "SUBTITLE");
+    shown.detail = PsfText(psf, "DETAIL");
+    shown.user_param = PsfNumber(psf, "SAVEDATA_LIST_PARAM");
+    shown.mtime = FileTimeToUnix(NewestWrite(dir));
+    return shown;
+}
+
+} // namespace Libs::SaveData

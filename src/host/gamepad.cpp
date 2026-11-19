@@ -6,6 +6,8 @@
 #include <Xinput.h>
 
 #include <mutex>
+#include <string>
+#include <vector>
 
 #include "base/log.h"
 #include "core/runtime.h"
@@ -163,6 +165,63 @@ void ReadMouse(State* out) {
 
 } // namespace
 
+// pad_script: the presses it lists, read from the setting once.
+struct Press {
+    u64 from_ms, to_ms;
+    u32 button;
+    bool l2, r2;
+};
+const std::vector<Press>& ScriptedPresses() {
+    static const std::vector<Press> presses = [] {
+        struct Name {
+            const wchar_t* name;
+            u32 button;
+        };
+        static constexpr Name kNames[] = {
+            {L"cross", kCross}, {L"circle", kCircle}, {L"square", kSquare},     {L"triangle", kTriangle},
+            {L"options", kOptions}, {L"touchpad", kTouchPad}, {L"up", kUp},  {L"down", kDown},
+            {L"left", kLeft},   {L"right", kRight},   {L"l1", kL1},             {L"r1", kR1},
+            {L"l2", kL2},       {L"r2", kR2},         {L"l3", kL3},             {L"r3", kR3}};
+        std::vector<Press> list;
+        const std::wstring& script = Config::Get().pad_script;
+        size_t at = 0;
+        while (at < script.size()) {
+            size_t end = script.find(L',', at);
+            if (end == std::wstring::npos) {
+                end = script.size();
+            }
+            const std::wstring entry = script.substr(at, end - at);
+            at = end + 1;
+            const size_t colon = entry.find(L':');
+            if (colon == std::wstring::npos) {
+                LOG_WARN("host.gamepad", "pad_script: '%ls' has no button", entry.c_str());
+                continue;
+            }
+            const size_t second_colon = entry.find(L':', colon + 1);
+            const std::wstring button = entry.substr(colon + 1, second_colon == std::wstring::npos
+                                                                     ? std::wstring::npos
+                                                                     : second_colon - colon - 1);
+            const double second = _wtof(entry.substr(0, colon).c_str());
+            const u64 ms = second_colon == std::wstring::npos ? 250 : _wtoi(entry.substr(second_colon + 1).c_str());
+            const Name* found = nullptr;
+            for (const Name& n : kNames) {
+                found = found == nullptr && button == n.name ? &n : found;
+            }
+            if (found == nullptr) {
+                LOG_WARN("host.gamepad", "pad_script: unknown button '%ls'", button.c_str());
+                continue;
+            }
+            const u64 from = static_cast<u64>(second * 1000.0);
+            list.push_back(Press{from, from + ms, found->button, found->button == kL2, found->button == kR2});
+        }
+        if (!list.empty()) {
+            LOG_INFO("host.gamepad", "pad_script: %zu presses", list.size());
+        }
+        return list;
+    }();
+    return presses;
+}
+
 void Read(State* out) {
     *out = State{};
     Devices& d = GetDevices();
@@ -218,6 +277,16 @@ void Read(State* out) {
                 out->r2 = 0xFF;
                 break;
             default: out->buttons |= kDown; break;
+            }
+        }
+    }
+    if (!Config::Get().pad_script.empty()) { // test runs without hands: buttons at given moments
+        const u64 ms = Log::Milliseconds();
+        for (const Press& press : ScriptedPresses()) {
+            if (ms >= press.from_ms && ms < press.to_ms) {
+                out->buttons |= press.button;
+                out->l2 = press.l2 ? 0xFF : out->l2;
+                out->r2 = press.r2 ? 0xFF : out->r2;
             }
         }
     }

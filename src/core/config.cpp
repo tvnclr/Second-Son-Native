@@ -412,6 +412,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         }
         s.mouse_sensitivity = static_cast<float>(number);
         return SetResult::Ok;
+    } else if (key == L"save_dialog_window") {
+        return ParseBool(value, &s.save_dialog_window) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_script") {
+        s.pad_script = value;
     } else if (key == L"pad_walk") {
         return ParseU32(value, &s.pad_walk) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_turn") {

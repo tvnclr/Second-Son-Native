@@ -23,6 +23,8 @@ void SetTitle(const wchar_t* title);
 bool Minimized();
 // The window is the one the keyboard types into.
 bool Focused();
+// The window (an HWND), or null before Create.
+void* Handle();
 // The mouse's movement since the last call, in its own counts, and its buttons (bit 0 left, bit 1
 // right), while the window holds it (a click in the window takes it, Alt gives it back).
 void TakeMouse(s32* dx, s32* dy, u32* buttons);

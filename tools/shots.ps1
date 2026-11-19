@@ -41,6 +41,25 @@ public static class PortWindow {
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out RECT rect);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out RECT rect);
+    public delegate bool EachWindow(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EachWindow each, IntPtr data);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetClassNameW(IntPtr window, System.Text.StringBuilder name, int room);
+    // The window of this kind (class) that the process opened, or zero.
+    public static IntPtr Find(uint process, string kind) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((window, data) => {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            var name = new System.Text.StringBuilder(256);
+            GetClassNameW(window, name, name.Capacity);
+            if (owner == process && name.ToString() == kind) { found = window; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
 }
 '@
 [void][PortWindow]::SetProcessDPIAware()
@@ -74,6 +93,20 @@ foreach ($second in $At) {
     if ($ok) { $bitmap.Save($path, [System.Drawing.Imaging.ImageFormat]::Png) }
     $graphics.Dispose(); $bitmap.Dispose()
     "second ${second}: " + $(if ($ok) { "out\$Name-$second.png" } else { "the window gave no picture" }) + " | $($game.MainWindowTitle)"
+    # A question the port asks in a window of its own (host\choice_dialog.cpp): its picture too.
+    $question = [PortWindow]::Find([uint32]$game.Id, "SecondSonNativeQuestion")
+    if ($question -ne [IntPtr]::Zero) {
+        $rect = New-Object PortWindow+RECT
+        [void][PortWindow]::GetWindowRect($question, [ref]$rect)
+        $bitmap = New-Object System.Drawing.Bitmap ($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top)
+        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+        $dc = $graphics.GetHdc()
+        $ok = [PortWindow]::PrintWindow($question, $dc, 2) # the whole window, frame included
+        $graphics.ReleaseHdc($dc)
+        if ($ok) { $bitmap.Save((Join-Path $root "out\$Name-$second-question.png"), [System.Drawing.Imaging.ImageFormat]::Png) }
+        $graphics.Dispose(); $bitmap.Dispose()
+        "second ${second}: the port's question window: out\$Name-$second-question.png"
+    }
 }
 $game.WaitForExit()
 Copy-Item local\logs\tests\ssn.log "out\$Name.log" -Force

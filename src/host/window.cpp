@@ -242,6 +242,10 @@ bool Focused() {
     return g_hwnd != nullptr && GetForegroundWindow() == g_hwnd;
 }
 
+void* Handle() {
+    return g_hwnd;
+}
+
 void TakeMouse(s32* dx, s32* dy, u32* buttons) {
     *dx = g_mouse_dx.exchange(0);
     *dy = g_mouse_dy.exchange(0);
