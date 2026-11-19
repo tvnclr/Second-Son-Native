@@ -88,9 +88,11 @@ constexpr u32 kQuadPatternQuads = 1u << 18; // quads the fixed pattern covers
                                           // (the game has runs of a dozen one-dispatch batches)
 constexpr u64 kStageBytes = 128ull << 20; // room for the written pages on their way into the card, twice
 constexpr u64 kSyncChunk = 256ull << 10;  // the grain of the "hot" parts of the game's memory
-constexpr u16 kSyncHeat = 60;             // frames a part stays hot after a write
-constexpr u64 kSyncGap = 16;              // quiet chunks one question about written pages may span between
-                                          // two parts: a question costs microseconds, a page nanoseconds
+// gpu_sync_heat: frames a part stays hot after a write (60 until 19/11/2026).
+u16 SyncHeat() { return static_cast<u16>(Config::Get().gpu_sync_heat); }
+// gpu_sync_gap: quiet chunks one question about written pages may span between two parts asked about
+// (fewer questions, but every page of the gap is walked by Windows too).
+u64 SyncGap() { return Config::Get().gpu_sync_gap; }
 constexpr u32 kWidth = 1920; // the game's own picture size
 constexpr u32 kHeight = 1080;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
@@ -403,6 +405,7 @@ struct State {
     u64 frame_ticks_start = 0;
     double pace_part_ms[8] = {};
     double pace_sync_part_ms[3] = {}; // of finding written pages: the whole look, hot parts, parts asked for
+    u64 pace_looks = 0, pace_looked_pages = 0; // questions to Windows on the walker's thread, and pages they spanned
     LARGE_INTEGER inside_start{};                    // a submission of the game's is being walked since then
     double frame_inside_ms = 0, pace_inside_ms = 0; // time the game's submissions spent in here
     u32 flush_reasons[8] = {};  // batches sent this frame, by what made them go (FlushFor)
@@ -1987,11 +1990,13 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     // only through an address inside a buffer) that is written and used inside the same frame
     // reaches the card one frame late.
     const auto look = [&](u64 start, u64 size) {
+        ++s.pace_looks;
+        s.pace_looked_pages += (size + 0xFFF) / 0x1000;
         for (;;) {
             const size_t count = AddrSpace::TakeWrittenPages(start, size, s.sync_pages.data(), s.sync_pages.size());
             for (size_t i = 0; i < count; ++i) {
                 const u64 offset = s.sync_pages[i] - s.memory_base;
-                s.chunk_heat[offset / kSyncChunk] = kSyncHeat;
+                s.chunk_heat[offset / kSyncChunk] = SyncHeat();
                 s.chunk_written[offset / kSyncChunk] = s.frame;
                 if (!regions.empty() && regions.back().srcOffset + regions.back().size == offset) {
                     regions.back().size += 0x1000; // the page after the last one: one longer copy
@@ -2106,8 +2111,8 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
             --s.chunk_heat[n];
             const u64 start = n * kSyncChunk;
             const u64 end = start + kSyncChunk < s.memory_size ? start + kSyncChunk : s.memory_size;
-            if (!s.hot_runs.empty() && start - s.hot_runs.back().second <= kSyncGap * kSyncChunk) {
-                s.hot_runs.back().second = end; // a quiet gap: one question for both parts (see kSyncGap)
+            if (!s.hot_runs.empty() && start - s.hot_runs.back().second <= SyncGap() * kSyncChunk) {
+                s.hot_runs.back().second = end; // a quiet gap: one question for both parts (see SyncGap())
             } else {
                 s.hot_runs.push_back({start, end});
             }
@@ -2124,7 +2129,7 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
         std::sort(s.asked_chunks.begin(), s.asked_chunks.end());
         for (size_t i = 0; i < s.asked_chunks.size();) {
             size_t j = i + 1;
-            while (j < s.asked_chunks.size() && s.asked_chunks[j] <= s.asked_chunks[j - 1] + 1 + kSyncGap) {
+            while (j < s.asked_chunks.size() && s.asked_chunks[j] <= s.asked_chunks[j - 1] + 1 + SyncGap()) {
                 ++j;
             }
             const u64 start = s.asked_chunks[i] * kSyncChunk;
@@ -8591,7 +8596,7 @@ void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions) {
     s.whole_pending = false;
     const std::vector<u64> pages = s.whole_pages.get();
     for (const u64 offset : pages) {
-        s.chunk_heat[offset / kSyncChunk] = kSyncHeat;
+        s.chunk_heat[offset / kSyncChunk] = SyncHeat();
         s.chunk_written[offset / kSyncChunk] = s.frame;
         if (!regions.empty() && regions.back().srcOffset + regions.back().size == offset) {
             regions.back().size += 0x1000;
@@ -8609,7 +8614,7 @@ void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions) {
         --s.chunk_heat[n];
         const u64 start = n * kSyncChunk;
         const u64 end = start + kSyncChunk < s.memory_size ? start + kSyncChunk : s.memory_size;
-        if (!s.hot_runs.empty() && start - s.hot_runs.back().second <= kSyncGap * kSyncChunk) {
+        if (!s.hot_runs.empty() && start - s.hot_runs.back().second <= SyncGap() * kSyncChunk) {
             s.hot_runs.back().second = end;
         } else {
             s.hot_runs.push_back({start, end});
@@ -9824,9 +9829,12 @@ void OnFlip() {
                      s.pace_part_ms[2] / 50, s.pace_part_ms[3] / 50, s.pace_part_ms[4] / 50,
                      s.pace_part_ms[5] / 50, s.pace_part_ms[6] / 50);
             LOG_INFO(kLog, "pace, finding written pages: the whole look %.1f ms, the hot parts %.1f ms, the "
-                           "parts asked for %.1f ms, taking the bytes and the rest %.1f ms",
+                           "parts asked for %.1f ms, taking the bytes and the rest %.1f ms; %.0f questions a frame on "
+                           "this thread over %.0f pages",
                      s.pace_sync_part_ms[0] / 50, s.pace_sync_part_ms[1] / 50, s.pace_sync_part_ms[2] / 50,
-                     (s.pace_sync_ms - s.pace_sync_part_ms[0] - s.pace_sync_part_ms[1] - s.pace_sync_part_ms[2]) / 50);
+                     (s.pace_sync_ms - s.pace_sync_part_ms[0] - s.pace_sync_part_ms[1] - s.pace_sync_part_ms[2]) / 50,
+                     static_cast<double>(s.pace_looks) / 50, static_cast<double>(s.pace_looked_pages) / 50);
+            s.pace_looks = s.pace_looked_pages = 0;
             std::string sites;
             for (u32 n = 0; n < 10; ++n) {
                 if (s.pace_wait_site_ms[n] >= 0.05 * 50) {

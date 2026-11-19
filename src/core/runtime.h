@@ -124,6 +124,10 @@ struct Settings {
     bool gpu_hold_marks = true;     // an end-of-pipe or end-of-shader write of the command stream
                                     // (a fence the game reads) waits for the next batch sent instead
                                     // of cutting the batch there (0: each cuts it, as before 19/11/2026)
+    u32 gpu_sync_gap = 16;          // quiet parts of 256 KiB one question about written pages may span
+                                    // between two parts asked about (fewer questions, more pages each)
+    u32 gpu_sync_heat = 60;         // frames a part of the memory stays "hot" after a write was found
+                                    // there (looked at on every call of the game)
     u32 gpu_piece_draws = 256;      // a batch that reaches this many draws and dispatches goes to the
                                     // card at once, so the card starts on long passes early (0 = off)
     bool gpu_wave_votes = true;     // compute programs decide branches per subgroup, as the GPU does

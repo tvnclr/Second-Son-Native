@@ -4,6 +4,15 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — As perguntas sobre a memória escrita, medidas (e um aviso)
+- A linha do log sobre achar as páginas escritas agora diz quantas perguntas ao Windows a thread do porte fez por quadro e quantas páginas elas cobriram. Na cidade (save 10): 441 perguntas por quadro, cobrindo umas 375 mil páginas (1,5 GB de endereços).
+- Duas opções novas de teste, com os valores de sempre como padrão:
+  - `--gpu_sync_heat=N` (padrão 60): por quantos quadros um pedaço de memória escrito continua "quente" e é olhado a cada chamada do jogo;
+  - `--gpu_sync_gap=N` (padrão 16): quantos pedaços de 256 KiB sem nada pedido uma pergunta pode atravessar para juntar duas partes pedidas.
+- Medido na cidade: com `--gpu_sync_heat=4` ou `12`, nada mudou no quadro. Com `--gpu_sync_gap=2` foram 585 perguntas sobre 273 mil páginas, e o quadro ficou 0,14 ms mais curto.
+- **Aviso:** no túnel com combate, com `--gpu_sync_gap=2`, o jogo congelou duas vezes no mesmo ponto (quadro ~2.849, segundo ~37), parado no laço em que ele espera a placa terminar. Com 16 a mesma rodada vai até o fim. Então há dados que o jogo escreve e a placa lê no mesmo quadro, alcançados por um endereço dentro de outro dado, que hoje só chegam a tempo porque as perguntas largas também passam por cima deles. O padrão continua 16. Achar que dados são esses ficou para depois: a auditoria (`--gpu_sync_whole_always=1`) deixa o jogo lento demais para chegar a esse ponto em 50 s.
+- Também medido: pedaços maiores de lote (`--gpu_piece_draws=512` ou `1024`) não ajudaram na cidade (13,81 e 14,21 ms, contra 13,70 com 256): a placa começa mais tarde e o jogo espera mais no fim do quadro.
+
 ### 19/11/2026 — O tempo de cada programa de computação na placa
 - Opção nova de teste: `--gpu_program_times=1`, junto com `--gpu_times=1`. O porte lê o relógio da placa logo antes e logo depois de cada programa de computação, e a cada 10 s o log lista os 20 programas que mais custaram: tempo por quadro, quantas vezes rodaram e quanto custa cada vez. Como a leitura do relógio faz cada programa esperar os anteriores, o tempo é o de cada programa sozinho.
 - Medido no túnel com combate (4,0 ms de computação por quadro, 675 programas rodados por quadro):
