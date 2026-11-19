@@ -256,6 +256,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_frame_ahead) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_card_copies") {
         return ParseBool(value, &s.gpu_card_copies) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_card_fills") {
+        return ParseBool(value, &s.gpu_card_fills) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_hold_marks") {
         return ParseBool(value, &s.gpu_hold_marks) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_late_writes") {

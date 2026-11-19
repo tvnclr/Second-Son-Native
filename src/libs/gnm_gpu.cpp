@@ -49,6 +49,7 @@ namespace {
 
 constexpr const char* kLog = "gpu";
 constexpr u32 kMaxNesting = 8;
+constexpr u32 kSmallCardFill = 4096; // gpu_card_fills: fills up to this size are made by the card
 
 struct State {
     std::mutex lock; // one command stream at a time
@@ -517,7 +518,13 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 // Only between places the game has mapped: the card writes the game's own pages too.
                 const u64 at_to = Address(body[3], body[4]);
                 const u64 at_from = source == 2 ? 0 : Address(body[1], body[2]);
-                const bool pending = destination == 1 || source == 1 ||
+                // gpu_card_fills: a small fill of the game's memory goes to the card too, so it does
+                // not cut the batch (tunnel combat, 19/11/2026: 36 fills of 256 bytes a frame, one
+                // before each particle system, each cut a batch). The game's pages get the bytes
+                // once the batch has run, as on the PS4, where the GPU fills them when it gets there.
+                const bool small_fill = source == 2 && destination == 0 && bytes <= kSmallCardFill &&
+                                        Config::Get().gpu_card_fills;
+                const bool pending = destination == 1 || source == 1 || small_fill ||
                                      Renderer::WritesPending(source == 2 ? at_to : at_from, bytes);
                 const auto held_over = [&](u64 at, u64 count) {
                     for (const State::Late& mark : state.held) {

@@ -4,6 +4,23 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Os zeramentos pequenos que o jogo pede à placa: feitos pela placa, sem cortar lotes
+- Depois da mudança anterior, o que mais cortava lotes no combate eram 36 pedidos por quadro para a placa zerar 256 bytes da memória do jogo, um antes de cada sistema de partículas. O porte fazia esses zeramentos no processador, e antes de cada um mandava o lote, para que os desenhos anteriores ainda vissem os bytes antigos.
+- Agora um zeramento pequeno (até 4 KiB) vai para a placa, na ordem dos comandos, como já era feito com as cópias de contadores das partículas. A placa escreve os zeros na cópia dela e nas páginas do jogo quando chega naquele ponto, como no PS4.
+- Isso trouxe uma espera nova: quando o jogo escreve outra coisa na mesma página, o porte esperava a placa terminar o zeramento antes de pegar a página (1,3 ms por quadro). Agora ele pega a página sem os bytes que a placa ainda vai escrever. O resultado final é o mesmo de antes com a espera, sem a espera.
+- `--gpu_card_fills=0` volta ao jeito antigo nas duas partes.
+- Medido no túnel com combate:
+  - lotes por quadro: de 67 para 31;
+  - quadro: de 13,6 para 12,85 ms (de 73 para 78 quadros por segundo);
+  - tempo do porte: de 10,9 para 10,0 ms por quadro;
+  - trabalho da placa: 10,0–10,1 ms por quadro (sem mudança).
+  - O porte e a placa agora levam quase o mesmo tempo por quadro: daqui em diante os ganhos precisam vir dos dois lados.
+- Somando os passos de hoje, no mesmo trecho do combate o quadro passou de 14,2–15,7 ms para 12,85 ms.
+- Conferido:
+  - teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas;
+  - validação do Vulkan com zero mensagens em 85 s de túnel com combate;
+  - imagens do tiro carregado (faíscas e fogo) e da fumaça sem defeito à vista.
+
 ### 19/11/2026 — Menos lotes por quadro: as marcas de "fim de etapa" esperam o próximo lote
 - O jogo põe nos comandos marcas que dizem "a placa chegou até aqui": um valor gravado na memória quando a placa termina uma etapa (fim do desenho, fim dos programas), e às vezes um aviso para o sistema. Até aqui, cada marca dessas cortava o lote na hora: o porte mandava para a placa o que tinha gravado, junto com a memória que aqueles desenhos leem, e só então escrevia a marca. No combate do túnel isso dava 27 lotes a mais por quadro, muitos com um desenho só.
 - Agora a marca espera o próximo lote que for para a placa por qualquer motivo, o fim da submissão do jogo ou a troca de quadro. Só depois que esse lote leva a memória que os desenhos leem é que o jogo vê a marca, então ele continua sem poder reaproveitar um buffer antes da hora. No PS4 a própria placa só consegue ler de volta uma marca dessas depois de uma espera; por isso os desenhos que vêm depois dela não veem diferença.

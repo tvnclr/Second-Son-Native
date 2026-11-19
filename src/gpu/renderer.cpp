@@ -1869,6 +1869,37 @@ void TouchFrom(State& s, const u32* data) {
 void FinishAll(State& s);
 void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions);
 
+// Removes from the copies (sorted, disjoint, srcOffset == dstOffset) the bytes of the ranges in
+// `out` ([first, second) offsets of the card's copy), splitting a copy where a range falls inside.
+void LeaveOut(std::vector<VkBufferCopy>& regions, const std::vector<std::pair<u64, u64>>& out) {
+    std::vector<VkBufferCopy> kept;
+    kept.reserve(regions.size() + out.size());
+    std::vector<std::pair<u64, u64>> pieces, next;
+    for (const VkBufferCopy& region : regions) {
+        pieces.assign(1, {region.dstOffset, region.dstOffset + region.size});
+        for (const auto& [from, to] : out) {
+            next.clear();
+            for (const auto& [start, end] : pieces) {
+                if (to <= start || from >= end) {
+                    next.push_back({start, end});
+                    continue;
+                }
+                if (start < from) {
+                    next.push_back({start, from});
+                }
+                if (to < end) {
+                    next.push_back({to, end});
+                }
+            }
+            pieces.swap(next);
+        }
+        for (const auto& [start, end] : pieces) {
+            kept.push_back(VkBufferCopy{start, start, end - start});
+        }
+    }
+    regions.swap(kept);
+}
+
 // Brings the card's copy of the game's memory up to date: records into `into` the copies of the
 // pages the game wrote since the last time; that batch of commands has to run before the one
 // about to be sent. The pages' bytes are taken now, into a staging buffer the card copies from,
@@ -2144,11 +2175,20 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
                 }
             }
         }
-        if (meets) {
+        if (meets && Config::Get().gpu_card_fills) {
+            // Those bytes are left out instead of waiting for that batch: the card writes them
+            // itself, in its copy and in the game's page, in order; the rest of the page goes now.
+            // The end is the same as after the wait (the card's bytes over whatever was there).
+            // Waiting cost 1.3 ms a frame in tunnel combat once small fills went to the card.
+            LeaveOut(regions, s.late_copied);
+        } else if (meets) {
             ++s.frame_late_met;
             WaitSite site(s, 8);
             FinishAll(s);
         }
+    }
+    if (regions.empty()) {
+        return 0; // all of it left out
     }
     u64 total = 0;
     for (const VkBufferCopy& region : regions) {
