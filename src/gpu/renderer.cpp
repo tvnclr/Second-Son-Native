@@ -237,6 +237,13 @@ struct Target {
     bool fresh = true;       // nothing drawn yet: zeroed on first use
     u64 written = 0;         // the draw counter when it was last drawn into
     u64 written_in_frame = 0;
+    // Draws left out while their pipeline was made (NoteWaiting): the last frame in which the game
+    // asked to draw into this picture, and how many of that frame's draws were left out. When the
+    // game does not draw into it again in the very next frame, the picture stays without them for
+    // longer (in the tunnel and the city: two shadow pictures drawn in turns, a frame each, and a
+    // chain of small ones drawn every eighth frame; none that is drawn once and never again).
+    u64 asked_in_frame = 0;
+    u32 left_out_then = 0;
     std::map<u64, TextureView> texture_views;
     std::map<u32, VkImageView> written_views; // by level, for compute programs that write it
     std::unique_ptr<Target> copy; // read in its place while it is being drawn into
@@ -501,6 +508,22 @@ struct State {
 
     // Of the frame being drawn: draws done, and draws left out by reason.
     u32 frame_draws = 0, frame_clears = 0, frame_waiting = 0, frame_no_vertex = 0, frame_no_pixel = 0;
+    // Draws left out while a helper made their program or pipeline: since the last 10 s line and in
+    // all, the frames that had any, and those into a picture the game did not draw into again in
+    // the next frame (missing there for longer than a frame).
+    u64 waiting_draws = 0, waiting_draws_before = 0, waiting_lost = 0, waiting_lost_before = 0;
+    u32 waiting_frames = 0, waiting_frames_before = 0;
+    u64 last_waiting_frame = 0;
+    u32 waiting_lost_notes = 0;
+    // ... by what the draw waited for: its vertex program, its pixel program, a texture's pixels, its pipeline.
+    u64 waiting_cause[4] = {}, waiting_cause_before[4] = {};
+    u32 frame_waiting_cause[4] = {};
+    // HoldForDraws: the helpers' jobs for draws (translations and pipelines) handed over and done;
+    // frames not shown because many of their draws were left out, and the waits for those jobs.
+    std::atomic<u32> draw_jobs_queued{0}, draw_jobs_done{0};
+    bool hide_frame = false;
+    u32 hidden_run = 0, frames_hidden = 0, draw_holds = 0, waiting_frame_notes = 0;
+    double draw_hold_ms = 0;
     u32 frame_nothing = 0, frame_other = 0, frame_stand_in = 0;
     u32 frame_submits = 0;      // batches of commands sent to the card and waited for
     double frame_submit_ms = 0; // time spent sending them and waiting
@@ -2958,6 +2981,46 @@ bool TakePrepared(State& s, Prepared& p) {
 
 // `only_held` (not null): one of the extra helpers that work only while the game's thread waits
 // for programs (HoldForPrograms): the game's own threads are idle then, so their processors are free.
+// One job of the draws, a translation before a pipeline (a pipeline waits for its programs). Called
+// with jobs_lock held and one of the two queues not empty; gives the lock back.
+void RunDrawJob(State& s) {
+    LARGE_INTEGER frequency, start, end;
+    QueryPerformanceFrequency(&frequency);
+    if (!s.translate_jobs.empty()) {
+        const std::function<void()> translate = std::move(s.translate_jobs.front());
+        s.translate_jobs.pop_front();
+        ReleaseSRWLockExclusive(&s.jobs_lock);
+        QueryPerformanceCounter(&start);
+        translate();
+        QueryPerformanceCounter(&end);
+        s.translate_microseconds.fetch_add(
+            static_cast<u64>((end.QuadPart - start.QuadPart) * 1000000 / frequency.QuadPart),
+            std::memory_order_relaxed);
+        s.draw_jobs_done.fetch_add(1, std::memory_order_release);
+        return;
+    }
+    const Job job = s.jobs.front();
+    s.jobs.pop_front();
+    ReleaseSRWLockExclusive(&s.jobs_lock);
+    QueryPerformanceCounter(&start);
+    const VkPipeline pipeline = MakePipeline(s, job.key);
+    QueryPerformanceCounter(&end);
+    s.driver_microseconds.fetch_add(
+        static_cast<u64>((end.QuadPart - start.QuadPart) * 1000000 / frequency.QuadPart),
+        std::memory_order_relaxed);
+    if (pipeline == VK_NULL_HANDLE) {
+        LOG_WARN(kLog, "the card did not take a pair of translated programs; their draws are "
+                       "left out");
+        s.refused.fetch_add(1, std::memory_order_relaxed);
+        job.pipeline->state.store(Pipeline::kRefused, std::memory_order_release);
+    } else {
+        s.made.fetch_add(1, std::memory_order_relaxed);
+        job.pipeline->pipeline.store(pipeline, std::memory_order_relaxed);
+        job.pipeline->state.store(Pipeline::kReady, std::memory_order_release);
+    }
+    s.draw_jobs_done.fetch_add(1, std::memory_order_release);
+}
+
 DWORD WINAPI PipelineHelper(void* only_held) {
     SetThreadDescription(GetCurrentThread(), only_held != nullptr ? L"pipeline helper (held)" : L"pipeline helper");
     State& s = GetState();
@@ -2966,9 +3029,14 @@ DWORD WINAPI PipelineHelper(void* only_held) {
     for (;;) {
         AcquireSRWLockExclusive(&s.jobs_lock);
         if (only_held != nullptr) {
-            while (!s.holding.load(std::memory_order_relaxed) || s.prepare_jobs.empty()) {
+            while (!s.holding.load(std::memory_order_relaxed) ||
+                   (s.prepare_jobs.empty() && s.translate_jobs.empty() && s.jobs.empty())) {
                 SleepConditionVariableSRW(&s.hold_wake, &s.jobs_lock,
                                           s.holding.load(std::memory_order_relaxed) ? 20 : INFINITE, 0);
+            }
+            if (!s.translate_jobs.empty() || !s.jobs.empty()) { // the draws' (HoldForDraws)
+                RunDrawJob(s);
+                continue;
             }
             Prepared* const prepared = s.prepare_jobs.front();
             s.prepare_jobs.pop_front();
@@ -2983,17 +3051,7 @@ DWORD WINAPI PipelineHelper(void* only_held) {
             SleepConditionVariableSRW(&s.jobs_wake, &s.jobs_lock, INFINITE, 0);
         }
         if (s.foresee_jobs.empty() && !s.translate_jobs.empty()) {
-            // A program of a draw: its pipeline waits for it.
-            const std::function<void()> translate = std::move(s.translate_jobs.front());
-            s.translate_jobs.pop_front();
-            ReleaseSRWLockExclusive(&s.jobs_lock);
-            LARGE_INTEGER start, end;
-            QueryPerformanceCounter(&start);
-            translate();
-            QueryPerformanceCounter(&end);
-            s.translate_microseconds.fetch_add(
-                static_cast<u64>((end.QuadPart - start.QuadPart) * 1000000 / frequency.QuadPart),
-                std::memory_order_relaxed);
+            RunDrawJob(s); // a program of a draw: its pipeline waits for it
             continue;
         }
         if (!s.foresee_jobs.empty() || s.jobs.empty()) {
@@ -3009,27 +3067,7 @@ DWORD WINAPI PipelineHelper(void* only_held) {
             }
             continue;
         }
-        const Job job = s.jobs.front();
-        s.jobs.pop_front();
-        ReleaseSRWLockExclusive(&s.jobs_lock);
-
-        LARGE_INTEGER start, end;
-        QueryPerformanceCounter(&start);
-        const VkPipeline pipeline = MakePipeline(s, job.key);
-        QueryPerformanceCounter(&end);
-        s.driver_microseconds.fetch_add(
-            static_cast<u64>((end.QuadPart - start.QuadPart) * 1000000 / frequency.QuadPart),
-            std::memory_order_relaxed);
-        if (pipeline == VK_NULL_HANDLE) {
-            LOG_WARN(kLog, "the card did not take a pair of translated programs; their draws are "
-                           "left out");
-            s.refused.fetch_add(1, std::memory_order_relaxed);
-            job.pipeline->state.store(Pipeline::kRefused, std::memory_order_release);
-        } else {
-            s.made.fetch_add(1, std::memory_order_relaxed);
-            job.pipeline->pipeline.store(pipeline, std::memory_order_relaxed);
-            job.pipeline->state.store(Pipeline::kReady, std::memory_order_release);
-        }
+        RunDrawJob(s);
     }
 }
 
@@ -3061,6 +3099,7 @@ void StartHelpers(State& s) {
 
 void QueuePipeline(State& s, Job job) {
     StartHelpers(s);
+    s.draw_jobs_queued.fetch_add(1, std::memory_order_release);
     AcquireSRWLockExclusive(&s.jobs_lock);
     s.jobs.push_back(job);
     ReleaseSRWLockExclusive(&s.jobs_lock);
@@ -3075,6 +3114,7 @@ bool TranslateAhead() {
 
 void QueueTranslation(State& s, std::function<void()> translate) {
     StartHelpers(s);
+    s.draw_jobs_queued.fetch_add(1, std::memory_order_release);
     AcquireSRWLockExclusive(&s.jobs_lock);
     s.translate_jobs.push_back(std::move(translate));
     ReleaseSRWLockExclusive(&s.jobs_lock);
@@ -4944,6 +4984,43 @@ u32 BeginOcclusion(State& s, u64 vertex, u64 pixel, u64 target) {
     return slot;
 }
 
+// A draw asked for a picture (drawn or left out): settles what the frame before left open.
+void NoteAsked(State& s, Target& target) {
+    if (target.asked_in_frame == s.frame) {
+        return;
+    }
+    if (target.left_out_then != 0 && target.asked_in_frame + 1 != s.frame) {
+        s.waiting_lost += target.left_out_then; // the game let a frame pass without drawing into it
+        if (s.waiting_lost_notes < 200) {
+            ++s.waiting_lost_notes;
+            LOG_INFO(kLog, "frame %llu: %u draws into the picture at %#llx (%ux%u, %s, Vulkan format %d) were left "
+                           "out in frame %llu while their pipeline was made, and the game next drew into it %llu "
+                           "frames later",
+                     s.frame, target.left_out_then, target.address, target.width, target.height,
+                     target.depth ? "depth" : "colour", static_cast<int>(target.format), target.asked_in_frame,
+                     s.frame - target.asked_in_frame);
+        }
+    }
+    target.left_out_then = 0;
+    target.asked_in_frame = s.frame;
+}
+
+// A draw is left out because a helper is still making its program or its pipeline.
+void NoteWaiting(State& s, const Scope& scope, u32 cause) {
+    ++s.frame_waiting;
+    ++s.waiting_draws;
+    ++s.waiting_cause[cause];
+    ++s.frame_waiting_cause[cause];
+    Target* target = scope.depth;
+    for (u32 n = kMaxTargets; n-- != 0;) {
+        target = scope.colours[n] != nullptr ? scope.colours[n] : target;
+    }
+    if (target != nullptr) {
+        NoteAsked(s, *target);
+        ++target->left_out_then;
+    }
+}
+
 void DrawOne(State& s, u64 index_address, u32 index_count) {
     if (s.broken) {
         return;
@@ -5128,7 +5205,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         return;
     }
     if (vertex->state.load(std::memory_order_acquire) != kTranslated) {
-        ++s.frame_waiting; // a helper is translating it (gpu_translate_ahead)
+        NoteWaiting(s, scope, 0); // a helper is translating it (gpu_translate_ahead)
         return;
     }
     Gcn::ShaderConstants constants{};
@@ -5145,7 +5222,8 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         return;
     }
     if ((pixel != nullptr && pixel->state.load(std::memory_order_acquire) != kTranslated) || textures_waiting) {
-        ++s.frame_waiting; // a helper is translating it, or putting a texture's pixels in order
+        // A helper is translating it, or putting a texture's pixels in order.
+        NoteWaiting(s, scope, pixel != nullptr && pixel->state.load(std::memory_order_acquire) != kTranslated ? 1 : 2);
         return;
     }
     if (pixel == nullptr && any_colour && !stand_in) {
@@ -5182,9 +5260,20 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     }
     const u8 state = found->second.state.load(std::memory_order_acquire);
     if (state != Pipeline::kReady) {
-        s.frame_waiting += state == Pipeline::kWaiting ? 1 : 0;
-        s.frame_other += state == Pipeline::kWaiting ? 0 : 1;
+        if (state == Pipeline::kWaiting) {
+            NoteWaiting(s, scope, 3);
+        } else {
+            ++s.frame_other;
+        }
         return;
+    }
+    for (u32 n = 0; n < kMaxTargets; ++n) {
+        if (scope.colours[n] != nullptr) {
+            NoteAsked(s, *scope.colours[n]);
+        }
+    }
+    if (scope.depth != nullptr) {
+        NoteAsked(s, *scope.depth);
     }
     const VkPipeline pipeline = found->second.pipeline.load(std::memory_order_relaxed);
     part(4);
@@ -5831,6 +5920,90 @@ void HoldForPrograms(State& s) {
                  s.frame, ms / 1000.0, s.scan_done.load(std::memory_order_relaxed) - done_before,
                  s.scan_done.load(std::memory_order_relaxed), s.scan_queued);
     }
+}
+
+// A frame with many of its draws left out is not shown, and the game waits here until the helpers
+// have made what those draws wait for. A draw whose program or pipeline is still being made is
+// left out (the game does not wait at the draw, and the helpers make many at once); when a scene
+// loads that is hundreds of draws at once, for about thirty frames even with everything in the
+// driver's cache, and the scene showed up piece by piece while the game already ran. Now the
+// picture on the screen stays as it was, the game stands still, all the processors make the
+// missing programs and pipelines, and the next frame has them: a blink with the driver's cache,
+// seconds the first time a scene is ever loaded (the window's title then says how far it is).
+// A few draws left out in an otherwise whole frame (a new effect in the middle of play) change
+// nothing here: the frame is shown and the game goes on. It starts with a frame that has an
+// eighth or more of its draws (and at least 48) waiting for a program or a pipeline, and goes on
+// until a frame has fewer than 16 waiting. Draws that wait for a texture's pixels do not count:
+// that is not the helpers' work, and textures come and go all through play.
+// True: this frame is not to be shown.
+//
+// Tunnel, warm (18/11/2026): the scene's first four frames had 4963, 3046, 1478 and 249 of about
+// 5350 draws left out, and were shown; now none of the four is.
+bool HoldForDraws(State& s) {
+    const u32 asked = s.frame_draws + s.frame_waiting;
+    const u32 waiting = s.frame_waiting_cause[0] + s.frame_waiting_cause[1] + s.frame_waiting_cause[3];
+    const bool starts = waiting >= 48 && waiting * 8 >= asked;
+    if (!Config::Get().gpu_draw_hold || !(starts || (s.hidden_run != 0 && waiting >= 16))) {
+        s.hidden_run = 0;
+        return false;
+    }
+    if (++s.hidden_run > 240) { // never a dark screen for good: something keeps its draws waiting
+        if (s.hidden_run == 241) {
+            LOG_WARN(kLog, "frame %llu: 240 frames in a row with many draws left out (%u of %u in this one); "
+                           "they are shown as they are from now on",
+                     s.frame, waiting, asked);
+        }
+        return false;
+    }
+    ++s.frames_hidden;
+    const auto pending = [&s] {
+        return s.draw_jobs_done.load(std::memory_order_acquire) < s.draw_jobs_queued.load(std::memory_order_acquire);
+    };
+    if (!pending()) {
+        return true; // what its draws wait for is not a helper's job (a texture's pixels): the next frame
+    }
+    LARGE_INTEGER start;
+    QueryPerformanceCounter(&start);
+    const u32 done_before = s.draw_jobs_done.load(std::memory_order_acquire);
+    s.holding.store(true, std::memory_order_relaxed);
+    WakeAllConditionVariable(&s.hold_wake);
+    ULONGLONG last_title = 0;
+    while (pending()) {
+        AcquireSRWLockExclusive(&s.jobs_lock); // this thread makes them too
+        if (!s.translate_jobs.empty() || !s.jobs.empty()) {
+            RunDrawJob(s);
+        } else {
+            ReleaseSRWLockExclusive(&s.jobs_lock);
+            Sleep(1);
+        }
+        const ULONGLONG now = GetTickCount64();
+        const double so_far = MillisecondsSince(start);
+        if (so_far > 300 && now - last_title >= 500) {
+            last_title = now;
+            wchar_t title[200];
+            std::swprintf(title, std::size(title),
+                          L"Second Son Native \u2014 preparando os desenhos da cena: %u de %u (demora s\u00f3 na "
+                          L"primeira vez)",
+                          s.draw_jobs_done.load(std::memory_order_relaxed) - done_before,
+                          s.draw_jobs_queued.load(std::memory_order_relaxed) - done_before);
+            Host::Window::SetTitle(title);
+        }
+        if (so_far > 5.0 * 60.0 * 1000.0) {
+            LOG_WARN(kLog, "gave up holding the game for its draws' pipelines after 5 minutes");
+            break;
+        }
+    }
+    s.holding.store(false, std::memory_order_relaxed);
+    const double ms = MillisecondsSince(start);
+    s.draw_hold_ms += ms;
+    ++s.draw_holds;
+    if (ms > 50) {
+        LOG_INFO(kLog, "frame %llu: %u of its %u draws were left out; the game was held for %.2f s while %u programs "
+                       "and pipelines of draws were made, and the frame is not shown",
+                 s.frame, waiting, asked, ms / 1000.0,
+                 s.draw_jobs_done.load(std::memory_order_relaxed) - done_before);
+    }
+    return true;
 }
 
 // Walks a command buffer for its compute dispatches (ForeseeDispatch), with its own copy of the
@@ -7282,6 +7455,7 @@ void Present(State& s) {
     Flush(s, 6);
     TakeScanned(s);
     HoldForPrograms(s);
+    s.hide_frame = HoldForDraws(s);
     if (s.traced_written != 0) { // gpu_trace_dispatch: what the program wrote, once it is back in the game's pages
         const float* values = reinterpret_cast<const float*>(s.traced_written);
         std::string text, bits;
@@ -7420,7 +7594,7 @@ void Present(State& s) {
         }
     }
     Host::Presenter::Target window;
-    const bool show = Host::Presenter::AcquireTarget(&window);
+    const bool show = !s.hide_frame && Host::Presenter::AcquireTarget(&window);
     if (!show && !save) {
         return;
     }
@@ -7573,6 +7747,20 @@ void LogReport() {
              s.total_frames != 0 ? static_cast<double>(s.total_draws) / s.total_frames : 0.0,
              s.vertex_translated, s.pixel_translated, s.vertex_failed, s.pixel_failed, s.made.load(),
              s.refused.load(), s.targets.size());
+    {
+        u64 lost = s.waiting_lost; // and what the last frames left open
+        for (const Target& target : s.targets) {
+            if (target.left_out_then != 0 && target.asked_in_frame + 1 < s.frame) {
+                lost += target.left_out_then;
+            }
+        }
+        LOG_INFO(kLog, "draws left out while their pipeline was made: %llu in %u frames, the last in frame %llu; "
+                       "%llu of them into a picture the game did not draw into again in the next frame; "
+                       "%u frames with many left out were not shown, and the game was held %u time(s) for them, "
+                       "%.2f s in all",
+                 s.waiting_draws, s.waiting_frames, s.last_waiting_frame, lost, s.frames_hidden, s.draw_holds,
+                 s.draw_hold_ms / 1000.0);
+    }
     LOG_INFO(kLog, "compute: %llu dispatches run; %u programs translated, %u not; %.0f ms of the game's "
                    "thread spent making their pipelines",
              s.total_dispatches, s.compute_translated, s.compute_failed, s.compute_create_ms);
@@ -8102,8 +8290,26 @@ void OnFlip() {
     s.total_frames += 1;
     const ULONGLONG now = GetTickCount64();
     const u32 left_out = s.frame_waiting + s.frame_no_vertex + s.frame_no_pixel + s.frame_other;
+    if (s.frame_waiting != 0) {
+        ++s.waiting_frames;
+        s.last_waiting_frame = s.frame;
+    }
     if (now - s.last_log >= 10000) {
         s.last_log = now;
+        if (s.waiting_draws != s.waiting_draws_before) {
+            LOG_INFO(kLog, "frame %llu: since the last of these lines %llu draws were left out while their pipeline "
+                           "was made, in %u frames (%llu of them into a picture the game did not draw into again in "
+                           "the next frame); they waited for: vertex program %llu, pixel program %llu, a "
+                           "texture's pixels %llu, pipeline %llu; %u pipelines made so far",
+                     s.frame, s.waiting_draws - s.waiting_draws_before, s.waiting_frames - s.waiting_frames_before,
+                     s.waiting_lost - s.waiting_lost_before, s.waiting_cause[0] - s.waiting_cause_before[0],
+                     s.waiting_cause[1] - s.waiting_cause_before[1], s.waiting_cause[2] - s.waiting_cause_before[2],
+                     s.waiting_cause[3] - s.waiting_cause_before[3], s.made.load());
+        }
+        std::memcpy(s.waiting_cause_before, s.waiting_cause, sizeof(s.waiting_cause));
+        s.waiting_draws_before = s.waiting_draws;
+        s.waiting_frames_before = s.waiting_frames;
+        s.waiting_lost_before = s.waiting_lost;
         LOG_INFO(kLog, "frame %llu: %u draws, %u clears and %u dispatches by the card, %u draws that "
                        "draw nothing; left out: %u waiting for a pipeline, %u without vertex program, "
                        "%u without pixel program, %u other, %u dispatches",
@@ -8309,6 +8515,14 @@ void OnFlip() {
     s.frame += 1;
     s.shown = nullptr;
     s.last_colour = nullptr;
+    if (s.frame_waiting >= 16 && s.waiting_frame_notes < 80) { // the frames with draws left out, one line each
+        ++s.waiting_frame_notes;
+        LOG_INFO(kLog, "frame %llu: %u draws drawn, %u left out (vertex program %u, pixel program %u, a texture's "
+                       "pixels %u, pipeline %u)%s",
+                 s.frame, s.frame_draws, s.frame_waiting, s.frame_waiting_cause[0], s.frame_waiting_cause[1],
+                 s.frame_waiting_cause[2], s.frame_waiting_cause[3], s.hide_frame ? "; not shown" : "");
+    }
+    std::memset(s.frame_waiting_cause, 0, sizeof(s.frame_waiting_cause));
     s.frame_draws = s.frame_clears = s.frame_waiting = s.frame_no_vertex = s.frame_no_pixel = 0;
     s.frame_nothing = s.frame_other = s.frame_stand_in = 0;
     s.total_dispatches += s.frame_dispatches;

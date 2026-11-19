@@ -119,6 +119,9 @@ struct Settings {
                                               // programs (test runs: another name starts empty)
     bool gpu_pack_programs = true;  // the compute programs of the game's files are put into the cache
                                     // once (gpu/shader_packs.h), so that the start prepares them all
+    bool gpu_draw_hold = true;      // a frame with many draws left out (their pipelines are being made:
+                                    // a scene's first frames) is not shown, and the game waits until
+                                    // they are made (renderer.cpp, HoldForDraws)
     bool gpu_scan_hold = true;      // ... and the game waits at the end of a frame until they are made
                                     // (the title says how far it is; 0: they are made in the background)
     bool gpu_scan_programs = true;  // when the game's files could not be read for them: compute programs

@@ -349,6 +349,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         s.gpu_cache_name = value;
     } else if (key == L"gpu_pack_programs") {
         return ParseBool(value, &s.gpu_pack_programs) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_draw_hold") {
+        return ParseBool(value, &s.gpu_draw_hold) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_scan_hold") {
         return ParseBool(value, &s.gpu_scan_hold) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_scan_programs") {
