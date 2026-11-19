@@ -7,9 +7,10 @@
 #include "host/vk.h"
 
 // The window's side of Vulkan: the instance, the device and the pictures that reach the screen.
-// On its own it shows a test screen (a colour that turns with the game's flip counter, so a glance
-// at the window tells whether the game's frame loop is alive) or a picture made on the CPU. Once
-// the renderer takes the window over, the pictures come from it, one for each flip of the game.
+// On its own it shows black (while the game starts and before the renderer has a picture: the
+// window title counts the game's flips, so it still tells whether the game's frame loop is alive)
+// or a picture made on the CPU. Once the renderer takes the window over, the pictures come from
+// it, one for each flip of the game.
 namespace Host::Presenter {
 
 // Opens the window (Config: display), sets up Vulkan on the best graphics card and starts the
@@ -20,7 +21,7 @@ bool Start(std::string* error);
 inline constexpr u32 kPictureWidth = 1280;
 inline constexpr u32 kPictureHeight = 720;
 
-// Replaces the test screen with a picture made on the CPU: kPictureWidth x kPictureHeight pixels,
+// Replaces the black screen with a picture made on the CPU: kPictureWidth x kPictureHeight pixels,
 // rows from the top, each pixel 0xAARRGGBB. The pixels are copied; the next presented frame shows
 // them. Does nothing when there is no window.
 void ShowPicture(const u32* pixels);
@@ -52,7 +53,7 @@ struct Graphics {
 };
 const Graphics* GetGraphics();
 
-// From here on the calling thread is the only one that uses the queue: the test screen stops.
+// From here on the calling thread is the only one that uses the queue: the black screen stops.
 void TakeOver();
 // The window image the next picture goes into. The caller fills `image` in a command buffer that
 // waits for `acquired` and signals `rendered`, leaves it in the layout for presenting and then

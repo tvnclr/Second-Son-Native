@@ -19,7 +19,6 @@ namespace {
 constexpr const char* kLog = "presenter";
 constexpr u32 kWindowWidth = kPictureWidth;
 constexpr u32 kWindowHeight = kPictureHeight;
-constexpr u64 kFlipsPerColourTurn = 600; // the test colour goes round once every 10 s of game
 
 struct Context {
     Window::Info window;
@@ -581,17 +580,6 @@ bool CreatePictureBuffer(Context& c, std::string* error) {
     return true;
 }
 
-// A fully saturated colour for a position on the colour wheel (0..1).
-VkClearColorValue WheelColour(float turn) {
-    const float two_pi = 6.2831853f;
-    VkClearColorValue colour{};
-    colour.float32[0] = 0.5f + 0.5f * std::cos(two_pi * turn);
-    colour.float32[1] = 0.5f + 0.5f * std::cos(two_pi * (turn - 1.0f / 3.0f));
-    colour.float32[2] = 0.5f + 0.5f * std::cos(two_pi * (turn - 2.0f / 3.0f));
-    colour.float32[3] = 1.0f;
-    return colour;
-}
-
 void Barrier(VkCommandBuffer commands, VkImage image, VkImageLayout from, VkImageLayout to,
              VkAccessFlags from_access, VkAccessFlags to_access, VkPipelineStageFlags from_stage,
              VkPipelineStageFlags to_stage) {
@@ -608,8 +596,11 @@ void Barrier(VkCommandBuffer commands, VkImage image, VkImageLayout from, VkImag
                              &barrier);
 }
 
-// One picture: the test colour over the whole window. Returns false when presenting has to stop.
-bool PresentOne(Context& c, u64 flips) {
+// One picture: black over the whole window, or the CPU picture. Black, and not a colour, because
+// this is what the window shows while the game starts: until 19/11/2026 it was a test colour that
+// turned with the game's flips, red before the first one, which the owner took for an error
+// every time the port opened. Returns false when presenting has to stop.
+bool PresentOne(Context& c) {
     Vk::vkWaitForFences(c.device, 1, &c.frame_done, VK_TRUE, UINT64_MAX);
     u32 index = 0;
     VkResult result = Vk::vkAcquireNextImageKHR(c.device, c.swapchain, UINT64_MAX, c.image_acquired,
@@ -649,8 +640,7 @@ bool PresentOne(Context& c, u64 flips) {
         attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        attachment.clearValue.color =
-            WheelColour(static_cast<float>(flips % kFlipsPerColourTurn) / kFlipsPerColourTurn);
+        attachment.clearValue.color = VkClearColorValue{{0.0f, 0.0f, 0.0f, 1.0f}};
         VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
         rendering.renderArea = VkRect2D{{0, 0}, c.extent};
         rendering.layerCount = 1;
@@ -715,14 +705,14 @@ DWORD WINAPI PresentThread(void*) {
             Sleep(100); // the renderer presents; this thread only keeps the title up to date
         } else {
             AcquireSRWLockExclusive(&c.queue_lock);
-            const bool ok = c.taken_over.load(std::memory_order_acquire) || PresentOne(c, flips);
+            const bool ok = c.taken_over.load(std::memory_order_acquire) || PresentOne(c);
             ReleaseSRWLockExclusive(&c.queue_lock);
             if (!ok) {
                 return 1;
             }
             c.test_pictures.fetch_add(1, std::memory_order_relaxed);
             if (++presented == 1) {
-                LOG_INFO(kLog, "first picture presented (test screen)");
+                LOG_INFO(kLog, "first picture presented (black, while the game starts)");
             }
             // About one picture per refresh, waiting outside the lock. With MAILBOX or IMMEDIATE
             // nothing else paces this loop, and the lock was free only between two turns: the
@@ -740,7 +730,7 @@ DWORD WINAPI PresentThread(void*) {
                           L"Second Son Native \u2014 %ls \u2014 quadro %llu do jogo",
                           renderer_draws    ? status
                           : c.have_picture ? L"geometria do jogo (sem texturas)"
-                                           : L"tela de teste",
+                                           : L"carregando",
                           flips);
             Window::SetTitle(title);
             last_title_time = now;

@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Tela preta, e não vermelha, enquanto o jogo abre
+- O que o dono viu (relato de 19/11, com captura): toda vez que o porte abria, a janela ficava inteira vermelha por 1 a 2 s, com o título "tela de teste", e só depois a abertura seguia. Parecia um erro.
+- A causa: antes de o jogo entregar o primeiro quadro, a janela mostrava uma cor de teste que girava com o contador de quadros do jogo (uma sobra dos primeiros marcos, para ver se o jogo estava vivo); no quadro 0 essa cor é exatamente o vermelho da captura.
+- Agora a janela fica preta até o primeiro quadro do jogo, e o título diz "carregando" (o contador de quadros continua no título, que basta para ver se o jogo está vivo).
+- Conferido com `tools\shots.ps1 -From 1 -Every 1` no save 06: as imagens dos segundos 1 a 3 são pretas (média 0, 0, 0) e o título do segundo 1 é "carregando"; depois vêm as telas do próprio jogo.
+
 ### 19/11/2026 — O clarão do tiro carregado e as faixas laranja da fumaça: uma instrução lida errado
 - O que o dono viu (relatos de 18/11 e 19/11): o tiro carregado de fumaça (R2) virava um clarão branco que tomava o meio da tela, com manchas pretas dentro; e na cutscene do túnel a fumaça que o Delsin solta saía como faixas laranja largas e claras, onde a referência mostra fumaça escura e sutil.
 - A causa: no processador gráfico do PS4, a instrução que lê constantes (`s_load` e `s_buffer_load`, família SMRD) pode trazer, logo depois dela, um número de 32 bits que diz de onde ler. O tradutor de shaders, o interpretador que confere o tradutor e a ferramenta `tools\gcndis.py` não conheciam essa forma: tomavam o número como se fosse um registrador, liam a constante no lugar errado e ainda executavam o próprio número como se fosse uma instrução. Os programas de partículas do jogo usam essa forma para ler as curvas de intensidade; com a curva errada, a conta de brilho (2 elevado a um valor da curva) dava até 10^17. Algumas partículas da fumaça saíam com essa cor, o desfoque do jogo espalhava os pontos e o brilho (bloom) virava o clarão. No jogo inteiro, uns 850 pontos de programas de computação usam essa forma.
