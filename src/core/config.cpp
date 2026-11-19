@@ -371,6 +371,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.vblank_hz) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_attack_every") {
         return ParseU32(value, &s.pad_attack_every) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_r2_every") {
+        return ParseU32(value, &s.pad_r2_every) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_r2_ms") {
+        return ParseU32(value, &s.pad_r2_ms) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_cross_every") {
         return ParseU32(value, &s.pad_cross_every) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"sound") {

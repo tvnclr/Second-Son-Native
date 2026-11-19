@@ -221,6 +221,13 @@ void Read(State* out) {
             }
         }
     }
+    const u32 hold = Config::Get().pad_r2_every; // test runs without hands: a charged shot, held
+    if (hold != 0) {
+        const u64 ms = Log::Milliseconds();
+        if (ms >= 1000ull * hold && ms % (1000ull * hold) < Config::Get().pad_r2_ms) {
+            out->r2 = 0xFF;
+        }
+    }
     if (out->l2 >= kTriggerPressed) {
         out->buttons |= kL2;
     }

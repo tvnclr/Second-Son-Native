@@ -2716,6 +2716,51 @@ private:
         return m.Op(op, t_uint_, {pointer, Cu(1), Cu(0), value}); // scope: device; no ordering asked
     }
 
+    // The pixel's place on the screen, as the card gives it (one input for the whole program).
+    Id FragCoordInput() {
+        if (frag_coord_ == 0) {
+            frag_coord_ = m.Global(t_vec4_, spv::StorageClassInput);
+            m.Decorate(frag_coord_, spv::DecorationBuiltIn, {spv::BuiltInFragCoord});
+        }
+        return frag_coord_;
+    }
+
+    // ds_swizzle_b32 in its mode by fours: every lane takes the register of another lane of its
+    // group of four, named two bits a lane by the low byte of the offset. In a pixel program the
+    // four are the pixels of a quad (lane = x & 1, plus 2 for the lower row), and this is how the
+    // game's compiler writes screen-space derivatives: the value of the pixel at the right minus
+    // the one at the left, the lower minus the upper. The card gives no other pixel's value, but
+    // it gives the differences across the quad, so the neighbour's value is this pixel's plus or
+    // minus the difference: first along the row, then (of that) along the column. A value taken
+    // from the pixel itself stays exact; a neighbour's is right to the last bit or the one before,
+    // which a derivative does not notice. Register contents that are not float numbers would
+    // not survive this; the programs seen swizzle only what they then subtract.
+    bool EmitSwizzle(const Inst& in) {
+        if (stage_ != Stage::Pixel || (in.w0 & 0xFF00) != 0x8000) {
+            return false; // the modes by bit masks and by rotation: not seen
+        }
+        const u32 pattern = in.w0 & 0xFF, source = in.w1 & 0xFF, dst = in.w1 >> 24;
+        const Id coordinate = m.Load(t_vec4_, FragCoordInput());
+        const auto odd = [&](u32 component) {
+            const Id place = m.Op(spv::OpCompositeExtract, t_float_, {coordinate, component});
+            return And(m.Op(spv::OpConvertFToU, t_uint_, {place}), Cu(1));
+        };
+        const Id column = odd(0), row = odd(1);
+        const Id lane = Or(column, Shl(row, Cu(1)));
+        const Id from = And(Shr(Cu(pattern), Shl(lane, Cu(1))), Cu(3));
+        const Id from_column = And(from, Cu(1)), from_row = Shr(from, Cu(1));
+        const auto moved = [&](Id value, Id slope, Id mine, Id theirs) {
+            const Id other = m.Op(spv::OpSelect, t_float_,
+                                  {Cmp(spv::OpUGreaterThan, theirs, mine), FBin(spv::OpFAdd, value, slope),
+                                   FBin(spv::OpFSub, value, slope)});
+            return m.Op(spv::OpSelect, t_float_, {Cmp(spv::OpIEqual, theirs, mine), value, other});
+        };
+        const Id value = AsF(V(source));
+        const Id along = moved(value, m.Op(spv::OpDPdxFine, t_float_, {value}), column, from_column);
+        SetV(dst, AsU(moved(along, m.Op(spv::OpDPdyFine, t_float_, {along}), row, from_row)));
+        return true;
+    }
+
     // Instructions on the group's shared memory. The two-place forms count their offsets in
     // words; the others have one 16-bit offset in bytes.
     bool EmitShared(const Inst& in) {
@@ -2726,6 +2771,9 @@ private:
         const u32 op = (in.w0 >> 18) & 0xFF, offset0 = in.w0 & 0xFF, offset1 = (in.w0 >> 8) & 0xFF;
         const u32 addr = in.w1 & 0xFF, data0 = (in.w1 >> 8) & 0xFF, data1 = (in.w1 >> 16) & 0xFF;
         const u32 dst = in.w1 >> 24;
+        if (op == kDsSwizzleB32) {
+            return EmitSwizzle(in); // no memory at all: lanes hand registers to one another
+        }
         if (((in.w0 >> 17) & 1) != 0) {
             // The global store. Append and consume count the lanes that are active (here: one) in
             // or out of a counter and hand back what it held before; the upper half of M0 says
@@ -3814,9 +3862,7 @@ private:
         Id coordinate = 0;
         const auto position = [&](u32 component) {
             if (coordinate == 0) {
-                const Id input = m.Global(t_vec4_, spv::StorageClassInput);
-                m.Decorate(input, spv::DecorationBuiltIn, {spv::BuiltInFragCoord});
-                coordinate = m.Load(t_vec4_, input);
+                coordinate = m.Load(t_vec4_, FragCoordInput());
             }
             return m.Op(spv::OpCompositeExtract, t_float_, {coordinate, component});
         };
@@ -3873,6 +3919,7 @@ private:
     Id memory_type_ = 0, host_memory_ = 0, written_flags_ = 0, written_lines_ = 0, t_byte_ = 0, byte_pointer_ = 0;
     const std::vector<BufferWords>* known_buffers_ = nullptr;
     Id global_store_ = 0;
+    Id frag_coord_ = 0; // FragCoordInput
     std::map<u32, Id> lane_slots_; // (vector register << 8 | lane) -> the variable standing for it
     Id position_out_ = 0, read_word_ = 0, load_element_ = 0, mul_extended_type_ = 0;
     Id scalar_[128] = {}, vector_[256] = {}, scc_ = 0;

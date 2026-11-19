@@ -150,6 +150,8 @@ struct Settings {
     u32 pad_attack_every = 0;       // test runs: from this second on, every that many seconds one of the
                                     // attack buttons is held for 0.4 s, in turn: R2, square, circle,
                                     // triangle, R1, L1 + R2, d-pad down (powers and their effects)
+    u32 pad_r2_every = 0;           // test runs: from this second on, every that many seconds R2 is held
+    u32 pad_r2_ms = 3000;           // for this long (a charged shot: its effect stays on the screen)
     u32 pad_cross_every = 0;        // test runs: from this second on, cross is pressed for a quarter of a
                                     // second every that many seconds (0 = never)
     bool sound = true;              // the game's sound goes to the PC's speakers (0: silent test runs)
