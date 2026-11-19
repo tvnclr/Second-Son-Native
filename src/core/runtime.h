@@ -182,6 +182,10 @@ struct Settings {
                                     // submission of the game, not only where the game can see it
     bool gpu_times = false;      // measure the card's time per pass and log the costliest ones
                                  // with the frame line that comes every ten seconds
+    u32 cpu_samples = 0;         // test runs: look this many times a second at where the walker's
+                                 // thread is and, at the end, log the functions it was found in
+                                 // most (core/sampler.cpp; 0 = off)
+    u32 cpu_samples_at = 0;      // the looks start at this second of the run (0: at the first frame)
     bool gpu_stand_in = false;   // draw with the stand-in pixel program instead of the game's
     bool gpu_compute = true;     // run the game's compute programs on the card
     bool translator_check = false; // compare each translated vertex program with the interpreter

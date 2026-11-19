@@ -4,6 +4,22 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Ferramenta que mostra onde o porte gasta o tempo, e a olhada na memória fora do caminho do quadro
+- Primeiro, uma comparação com o build de antes de hoje (`61df2bb`), na mesma rodada do túnel com combate: no mesmo ponto do jogo (umas 3.600 imagens desenhadas por quadro), a thread do porte usou 9,6–10,1 ms de processador por quadro no build antigo e 9,4–9,6 ms no atual. As mudanças de hoje não deixaram o porte mais lento. Os 10,7 ms vistos antes eram de um trecho mais pesado (4.800 desenhos por quadro), a que o build atual chega antes porque começa mais rápido. O custo cresce com o número de desenhos: uns 2 microssegundos de processador por desenho (640 desenhos: 3,3 ms; 3.600: 9,5 ms; 4.800: 10,7 ms).
+- Ferramenta nova de teste: `--cpu_samples=1000 --cpu_samples_at=50`. A partir do segundo 50, ela olha mil vezes por segundo onde está a thread que lê os comandos do jogo. No fim da rodada, escreve no log as funções onde a thread mais estava (o tempo dela mesma e o tempo contando tudo o que ela chamou, em ms por quadro) e os lugares do código do jogo onde ela mais estava, com quem os chamou. As pilhas inteiras vão para `local\captures\cpu-samples.txt`. O medidor do próprio Windows precisa de administrador; esta ferramenta não precisa.
+- O que a ferramenta achou: a "olhada na memória inteira" (perguntar ao Windows quais páginas, dos 3,6 GB de memória do jogo, foram escritas desde o quadro anterior; leva de 2,1 a 2,8 ms) devia correr numa thread auxiliar enquanto o jogo prepara o quadro seguinte. Mas desde 18/11, quando o fim do quadro deixou de esperar a placa, ela começava logo antes do último lote do quadro, e esse lote esperava por ela na hora: 1,9 ms parado em todo quadro. Um teste à parte mostrou que dividir essa pergunta entre várias threads não adianta, porque o Windows responde uma de cada vez (com 1, 2, 4 ou 8 threads, sempre de 2,1 a 2,8 ms).
+- Agora ela começa depois do último lote e corre enquanto a imagem vai para a janela e o jogo prepara o quadro seguinte. Medido no túnel com combate (save 06, `--vblank_hz=240`): a espera por ela caiu de 1,8–2,0 para 0,4–0,6 ms por quadro, o tempo do porte por quadro caiu de 1,2 a 1,4 ms, e o quadro ficou de 0,3 a 1,0 ms mais curto (no trecho mais pesado, de 14,9–15,7 para 14,0–14,5 ms). Na cidade (save 10, parado, uns 4.700 desenhos por quadro), contra o build antigo: o quadro passou de 15,3–16,1 para 14,8–15,1 ms.
+- Por que o quadro não caiu tudo o que o porte economizou: depois de entregar o quadro, o jogo espera a placa terminar tudo o que foi mandado. É um laço que relê um contador escrito pela placa, com pausas de 50 microssegundos; a ferramenta achou esse laço no código do jogo. Como o porte agora devolve o controle mais cedo, uma parte do ganho virou espera pela placa. Daqui em diante, cada milissegundo a menos no porte vira quase um milissegundo a menos no quadro, enquanto a placa acompanhar.
+- Para onde vai o tempo hoje no combate (14,3 ms por quadro):
+  - 11,7 ms com o porte tratando os comandos do jogo:
+    - desenhos: 6,2 ms, dos quais 3,0 escolhendo os programas de pixel;
+    - olhar a memória: 2,4 ms, metade disso dentro do próprio Windows;
+    - programas de computação: 1,9 ms;
+    - driver da placa: uns 3 ms.
+  - 1,3 ms com o jogo esperando a placa.
+  - 1 ms com o jogo trabalhando.
+- Conferido: teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas.
+
 ### 19/11/2026 — Traduções dos programas de vértice guardadas também: a cena aparece inteira de uma vez
 - Faltavam as traduções dos programas de vértice, que ainda faziam uns 4.300 desenhos esperarem na carga da cidade. Agora elas também são guardadas em `local\cache\<nome>\translations`, com um nome que junta o código do programa, o código da rotina que ele chama para ler os vértices (até o retorno dela), os formatos dos dados que ele lê e a marca do executável do porte.
 - Medido na cidade (save 10), duas rodadas seguidas: na segunda, na janela da carga, esperou 1 desenho por programa de vértice (eram 4.347), nenhum por programa de pixel (eram 3.090), nenhum por textura e nenhum por pipeline; 893 traduções de vértice, 948 de pixel e 976 pipelines vieram do que a rodada anterior guardou. Da segunda vez em diante, a cena aparece inteira de uma vez.

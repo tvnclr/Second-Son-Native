@@ -31,6 +31,7 @@
 #include "host/window.h"
 #include "kernel/time.h"
 #include "core/runtime.h"
+#include "core/sampler.h"
 #include "gpu/gcn_interp.h"
 #include "gpu/gcn_spirv.h"
 #include "gpu/spirv.h"
@@ -8597,6 +8598,11 @@ void PresentAhead(State& s) {
     if (s.recording) {
         Flush(s, 4);
     }
+    // The look at the whole memory for the next frame starts only now, after the frame's last
+    // batch, and runs while the picture goes to the window and the game prepares the next frame.
+    // Started before that batch (as from 18/11 to 19/11/2026), the batch's own look at the memory
+    // waited for it at once: about 2 ms of every frame.
+    s.sync_whole_due = !EarlyWholeLook(s);
     s.present_target = nullptr;
     if (show && !s.broken) {
         Host::Presenter::PresentTarget(window);
@@ -8667,12 +8673,12 @@ void Present(State& s) {
         }
     }
     s.textures.NewFrame();
-    s.sync_whole_due = !EarlyWholeLook(s);
-    if (s.broken) {
+    if (ahead && !s.broken) {
+        PresentAhead(s); // it starts the look at the whole memory itself, after the frame's last batch
         return;
     }
-    if (ahead) {
-        PresentAhead(s);
+    s.sync_whole_due = !EarlyWholeLook(s);
+    if (s.broken) {
         return;
     }
     std::map<u64, u64> seen; // per picture, the value its last per-draw probe had
@@ -9499,6 +9505,7 @@ void NoteWrite(u64 address, u64 bytes) {
 }
 
 void OnFlip() {
+    Sampler::OnFrame(); // cpu_samples: the looks at this thread start with its first frame
     State& s = GetState();
     if (s.broken) {
         return;
