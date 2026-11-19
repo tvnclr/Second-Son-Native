@@ -5,6 +5,7 @@
 
 #include <Xinput.h>
 
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -220,6 +221,23 @@ const std::vector<Press>& ScriptedPresses() {
         return list;
     }();
     return presses;
+}
+
+// 0: the game has the controller; 1: a question of the port's has it; 2: the question ended and
+// the game gets it back once nothing is pressed.
+std::atomic<int> g_held_by_system{0};
+
+void HeldBySystem(bool held) {
+    g_held_by_system.store(held ? 1 : 2);
+}
+
+bool AtRestForGame(const State& now) {
+    int held = g_held_by_system.load();
+    if (held == 2 && now.buttons == 0 && now.l2 < kTriggerPressed && now.r2 < kTriggerPressed) {
+        g_held_by_system.compare_exchange_strong(held, 0);
+        return false;
+    }
+    return held != 0;
 }
 
 void Read(State* out) {

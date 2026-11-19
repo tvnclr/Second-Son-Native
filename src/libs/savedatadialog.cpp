@@ -26,6 +26,7 @@
 #include "core/runtime.h"
 #include "hle/hle.h"
 #include "host/choice_dialog.h"
+#include "host/gamepad.h"
 #include "libs/savedata.h"
 #include "libs/syslib_util.h"
 
@@ -328,9 +329,11 @@ PS4_ABI s32 sceSaveDataDialogOpen(const void* param) {
         return 0;
     }
     g_status = kRunning;
+    Host::Gamepad::HeldBySystem(true);
     const u32 mode = g_mode;
     std::thread([asked = std::move(asked), mode, opened] {
         const Host::ChoiceDialog::Answer answer = Host::ChoiceDialog::Ask(asked.question);
+        Host::Gamepad::HeldBySystem(false);
         std::lock_guard lock(g_mutex);
         if (opened != g_opened || g_status != kRunning) {
             return; // the game ended the dialog meanwhile

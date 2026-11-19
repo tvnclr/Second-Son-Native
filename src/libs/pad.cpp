@@ -224,6 +224,9 @@ PS4_ABI s32 scePadReadState(s32 handle, PadData* data) {
     if (port.has_controller) {
         Host::Gamepad::State hands;
         Host::Gamepad::Read(&hands);
+        if (Host::Gamepad::AtRestForGame(hands)) {
+            hands = Host::Gamepad::State{}; // a question of the port's has the controller
+        }
         data->buttons = hands.buttons;
         data->left_stick = {hands.left_x, hands.left_y};
         data->right_stick = {hands.right_x, hands.right_y};

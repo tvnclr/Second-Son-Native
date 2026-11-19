@@ -270,6 +270,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_deliver_late) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_flush_submits") {
         return ParseBool(value, &s.gpu_flush_submits) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_window_scissor") {
+        return ParseBool(value, &s.gpu_window_scissor) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_ask_hot") {
         return ParseBool(value, &s.gpu_ask_hot) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_ask_every_batch") {

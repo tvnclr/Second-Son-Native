@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Menus: a lista não vaza mais do painel, e o controle não passa pela janela de save
+- A lista do menu de opções (Options and Saves), quando rola, aparecia por cima do título "OPTIONS" e abaixo da borda do painel. Rastreando o quadro do menu (agora o rastreio mostra todos os recortes de cada desenho), os desenhos da lista usam o recorte de janela do PS4 (window scissor: de y 225 a 987 na tela de 1920x1080, a área da lista). O porte só usava os recortes de tela, genérico e da primeira viewport. Agora usa também o de janela, com o deslocamento de janela como o PS4 aplica (fato conferido no código do build antigo). A lista fica dentro do painel. `--gpu_window_scissor=0` volta ao jeito antigo.
+- Enquanto a janela de save do porte estava aberta, os botões também chegavam ao jogo: o "para cima" que escolhia a linha na janela também subia o cursor do menu do jogo. Agora, como no PS4, o jogo vê o controle parado enquanto a janela está aberta, e só volta a recebê-lo depois que todos os botões forem soltos (o X que confirmou não chega ao jogo).
+- Testado: o menu rolado até o fim fica recortado no painel; salvar pelo menu (Save Game, novo save) mantém o cursor do jogo no lugar; cidade e túnel com a mesma imagem de antes; validação do Vulkan com zero mensagens no túnel com combate; teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas.
+
 ### 19/11/2026 — Marco 5: o menu de carregar funciona, e as janelas de save perguntam a você
 - Antes: escolher Load Game no menu do jogo não carregava nada. O jogo pergunta pela janela de saves do sistema (no PS4, desenhada pelo console por cima do jogo), e o porte respondia OK na hora sem dizer qual save foi escolhido. O jogo ficava parado no menu.
 - Agora o porte abre uma janela própria por cima da do jogo:

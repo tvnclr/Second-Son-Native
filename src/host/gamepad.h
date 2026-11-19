@@ -21,4 +21,11 @@ struct State {
 
 void Read(State* out);
 
+// While the port asks the player something in a window of its own (a system dialog of the PS4),
+// the game sees the controller at rest, as on the PS4; it gets it back once every button and
+// trigger is let go after the question ends (the press that answered does not reach the game).
+void HeldBySystem(bool held);
+// For a read of the game's: whether it gets `now` or the controller at rest.
+bool AtRestForGame(const State& now);
+
 } // namespace Host::Gamepad

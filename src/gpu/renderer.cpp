@@ -5467,20 +5467,29 @@ bool IsScenePass(const State& s) {
 // has written (zero) cuts nothing.
 VkRect2D ScissorOf(const State& s, u32 width, u32 height) {
     s32 x0 = 0, y0 = 0, x1 = static_cast<s32>(width), y1 = static_cast<s32>(height);
-    const auto cut = [&](u32 top_left, u32 bottom_right) {
+    // The window offset (0x080) moves the window, generic and viewport scissors, unless the
+    // scissor's own bit 31 says not to.
+    const s32 offset_x = static_cast<s16>(s.ctx[0x080] & 0xFFFF), offset_y = static_cast<s16>(s.ctx[0x080] >> 16);
+    const auto cut = [&](u32 top_left, u32 bottom_right, bool moved) {
         if (bottom_right == 0) {
             return;
         }
-        const s32 left = top_left & 0x7FFF, top = (top_left >> 16) & 0x7FFF;
-        const s32 right = bottom_right & 0x7FFF, bottom = (bottom_right >> 16) & 0x7FFF;
+        const bool offset = moved && (top_left >> 31) == 0;
+        const s32 dx = offset ? offset_x : 0, dy = offset ? offset_y : 0;
+        const s32 left = static_cast<s32>(top_left & 0x7FFF) + dx, top = static_cast<s32>((top_left >> 16) & 0x7FFF) + dy;
+        const s32 right = static_cast<s32>(bottom_right & 0x7FFF) + dx;
+        const s32 bottom = static_cast<s32>((bottom_right >> 16) & 0x7FFF) + dy;
         x0 = left > x0 ? left : x0;
         y0 = top > y0 ? top : y0;
         x1 = right < x1 ? right : x1;
         y1 = bottom < y1 ? bottom : y1;
     };
-    cut(s.ctx[0x00C], s.ctx[0x00D]);
-    cut(s.ctx[0x090], s.ctx[0x091]);
-    cut(s.ctx[0x094], s.ctx[0x095]);
+    cut(s.ctx[0x00C], s.ctx[0x00D], false); // the screen scissor
+    if (Config::Get().gpu_window_scissor) {
+        cut(s.ctx[0x081], s.ctx[0x082], true); // the window scissor: the menus cut their lists with it
+    }
+    cut(s.ctx[0x090], s.ctx[0x091], true); // the generic scissor
+    cut(s.ctx[0x094], s.ctx[0x095], true); // the first viewport's
     if (x1 < x0) {
         x1 = x0;
     }
@@ -5929,6 +5938,10 @@ void TraceDraw(State& s, u64 index_address, u32 index_count, u32 number) {
              s.ctx[0x091], s.ctx[0x010], s.ctx[0x011]);
     LOG_INFO(kLog, "    colour target 0 at %#llx: info %#x, view %#x, export formats %#x, shader mask %#x",
              static_cast<u64>(s.ctx[0x318]) << 8, s.ctx[0x31C], s.ctx[0x31B], s.ctx[0x1C5], s.ctx[0x08F]);
+    LOG_INFO(kLog, "    scissors: screen %#x %#x, window offset %#x, window %#x %#x, clip rule %#x, clip rect 0 %#x %#x, "
+                   "generic %#x %#x, viewport 0 %#x %#x, mode control %#x",
+             s.ctx[0x00C], s.ctx[0x00D], s.ctx[0x080], s.ctx[0x081], s.ctx[0x082], s.ctx[0x083], s.ctx[0x084],
+             s.ctx[0x085], s.ctx[0x090], s.ctx[0x091], s.ctx[0x094], s.ctx[0x095], s.ctx[0x292]);
     if (vertex == 0 || index_count == 0 || !EnsureMemory(s)) {
         return;
     }
