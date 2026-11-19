@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Varredura dos menus do jogo com botões simulados
+- Com `--pad_script` e fotos da janela (`tools\shots.ps1`), no save 10: o mapa (aberto com OPTIONS) e as abas trocadas com R2 (poderes, perfil do Delsin, mapa), os detalhes do mapa (mapa grande com a vista de satélite) e dos poderes (o vídeo de demonstração do poder tocando, a descrição, "LOCKED"), o menu de opções rolado até o fim, Save Game, Load Game e New Game.
+- Tudo desenhado certo depois das correções do dia (o recorte das listas). Nenhum defeito novo.
+- New Game pergunta "salvar antes de começar um novo jogo?". Com Não, o jogo começa o jogo novo, e os saves automáticos passam a ser dele: é o comportamento do próprio jogo, igual no PS4. A cópia de segurança do porte (`local\user\savedata-backup`) guarda os saves anteriores.
+
 ### 19/11/2026 — Revisão do código do dia: uma tecla segurada não responde mais as janelas de save
 - O código novo do dia passou por uma revisão independente só de leitura: quatro revisores, um por área (janelas de save, controle, desenho e ferramentas), e cada achado conferido por outro que tentava derrubá-lo. O desenho (estado por desenho, a tabela das imagens, o recorte de janela) passou sem achado.
 - Achado sério, confirmado e corrigido: segurando Enter, a repetição automática do teclado respondia as janelas seguintes sem você ver. O jogo abre a próxima pergunta poucos milissegundos depois da anterior. Assim, um Enter segurado depois de "salvar antes de carregar?" escolhia o save em foco e confirmava "salvar por cima": dava para perder o conteúdo de um save. O controle já estava protegido (o botão precisa ser apertado com a janela aberta). Agora o teclado também: só conta uma tecla apertada com a janela aberta, e as setas continuam repetindo para andar na lista. Provado com a tecla mandada direto à janela: no código anterior, um Enter de tecla segurada respondeu "Sim" na hora; agora é ignorado, e um Enter novo responde.
