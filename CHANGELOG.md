@@ -4,7 +4,7 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
-### 19/11/2026 — A cena só aparece quando está inteira (objetos surgindo um a um na carga)
+### 18/11/2026 — A cena só aparece quando está inteira (objetos surgindo um a um na carga)
 - Relato do dono: quando um save carrega, a cena aparece ainda sendo montada, com os objetos surgindo um a um ("não carrega como um jogo deveria").
 - Causa, medida antes de mexer: um desenho cujo programa ou pipeline ainda está sendo feito pelas threads auxiliares é deixado de fora (o jogo não espera, para não travar). Na carga de uma cena são milhares de uma vez. Túnel, com tudo já guardado pelo driver: os 4 primeiros quadros da cena saíam com 4.963, 3.046, 1.478 e 249 dos cerca de 5.350 desenhos de fora. Na primeira vez de todas (driver compilando tudo), a cena levava uns 6,5 s para se completar, com o jogo já rodando.
 - Mudança: um quadro com muitos desenhos de fora (um oitavo ou mais, e pelo menos 48, esperando programa ou pipeline) não é mostrado; o jogo fica parado no fim desse quadro enquanto todos os núcleos terminam o que falta, e isso segue até um quadro vir praticamente inteiro (menos de 16 de fora). A tela fica com a imagem anterior (a de carregamento) e o título da janela diz "preparando os desenhos da cena: N de M" quando demora.
