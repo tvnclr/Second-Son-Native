@@ -49,12 +49,24 @@ struct Totals {
     std::vector<std::wstring> refused_names; // the first few
 };
 
+// A program of another stage: its code with the description after it, and the stage as the
+// description names it (0 pixel, 1 vertex; the rest are the geometry and tessellation stages).
+struct OtherProgram {
+    const u8* code = nullptr; // valid during the call only
+    u32 bytes = 0;
+    u32 kind = 0;
+    u32 hash = 0;
+};
+
 // Reads every pack under `game_folder`, with the files of `update_folder` (may be empty) in the
 // place of the game's own of the same path, as the game sees them, on a few threads. `found` is
 // called for every compute program, one call at a time (not on the caller's thread). `progress`,
-// when given, is called now and then with the packs done and their number.
+// when given, is called now and then with the packs done and their number. `other`, when given,
+// is called the same way for the programs of the other stages (of every pack, also those with no
+// compute program).
 Totals Scan(const std::wstring& game_folder, const std::wstring& update_folder,
             const std::function<void(const ComputeProgram&)>& found,
-            const std::function<void(u32, u32)>& progress = {});
+            const std::function<void(u32, u32)>& progress = {},
+            const std::function<void(const OtherProgram&)>& other = {});
 
 } // namespace Gpu::ShaderPacks

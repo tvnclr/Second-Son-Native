@@ -109,6 +109,7 @@ int wmain(int argc, wchar_t** argv) {
               ParseLevel(config.log_level));
 
     if (config.scan_packs) { // a look at the game's shader packs, nothing else
+        SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS); // hours of reading: stay out of the way
         std::map<std::array<u32, 3>, u64> shapes;
         std::set<std::pair<u32, u32>> programs;
         const Gpu::ShaderPacks::Totals totals = Gpu::ShaderPacks::Scan(
@@ -127,6 +128,9 @@ int wmain(int argc, wchar_t** argv) {
             std::printf("  left alone: %ls\n", name.c_str());
         }
         Gpu::Renderer::KeepPackPrograms(); // and into the cache, as the first start does
+        if (config.scan_translate) {
+            Gpu::Renderer::CheckPackPrograms();
+        }
         Log::Flush();
         return 0;
     }

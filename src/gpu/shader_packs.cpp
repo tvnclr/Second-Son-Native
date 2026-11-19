@@ -21,10 +21,11 @@ u32 Word(const u8* data, u64 at) {
     return value;
 }
 
-struct Block { // a compute program's code in the file
+struct Block { // a program's code in the file
     u64 offset;
     u32 bytes; // with the description
     u32 hash;
+    u32 kind = 4;
 };
 
 struct Header {
@@ -36,7 +37,7 @@ struct Header {
 // The compute programs' code: every description of kind 4, and the code before it. The code
 // starts with "s_mov_b32 vcc_hi, literal" (0xBEEB03FF, literal), and the literal says where the
 // description is: (literal + 1) * 8 bytes after the code's start.
-void FindBlocks(const u8* data, u64 size, std::vector<Block>* blocks) {
+void FindBlocks(const u8* data, u64 size, std::vector<Block>* blocks, std::vector<Block>* others = nullptr) {
     static const u8 kMark[7] = {'O', 'r', 'b', 'S', 'h', 'd', 'r'};
     const u8* at = data;
     const u8* const end = data + size;
@@ -47,14 +48,18 @@ void FindBlocks(const u8* data, u64 size, std::vector<Block>* blocks) {
         }
         const u64 description = static_cast<u64>(at - data);
         ++at;
-        if (std::memcmp(data + description, kMark, sizeof(kMark)) != 0 ||
-            ((Word(data, description + 8) >> 2) & 0xF) != 4) {
+        if (std::memcmp(data + description, kMark, sizeof(kMark)) != 0) {
+            continue;
+        }
+        const u32 kind = (Word(data, description + 8) >> 2) & 0xF;
+        if (kind != 4 && others == nullptr) {
             continue;
         }
         const u64 lowest = description > (1u << 20) ? description - (1u << 20) : 0;
         for (u64 code = description >= 8 ? description - 8 : 0; code >= lowest && code + 8 <= description; code -= 4) {
             if (Word(data, code) == 0xBEEB03FFu && (static_cast<u64>(Word(data, code + 4)) + 1) * 8 == description - code) {
-                blocks->push_back({code, static_cast<u32>(description + 28 - code), Word(data, description + 16)});
+                (kind == 4 ? blocks : others)
+                    ->push_back({code, static_cast<u32>(description + 28 - code), Word(data, description + 16), kind});
                 break;
             }
             if (code < 4) {
@@ -125,7 +130,8 @@ bool Map(const std::wstring& path, Mapped* out) {
 } // namespace
 
 Totals Scan(const std::wstring& game_folder, const std::wstring& update_folder,
-            const std::function<void(const ComputeProgram&)>& found, const std::function<void(u32, u32)>& progress) {
+            const std::function<void(const ComputeProgram&)>& found, const std::function<void(u32, u32)>& progress,
+            const std::function<void(const OtherProgram&)>& other) {
     LARGE_INTEGER frequency, start, done;
     QueryPerformanceFrequency(&frequency);
     QueryPerformanceCounter(&start);
@@ -153,17 +159,18 @@ Totals Scan(const std::wstring& game_folder, const std::wstring& update_folder,
     std::mutex lock; // totals, and one call of `found` at a time
     std::atomic<u32> next{0}, finished{0};
     const auto work = [&] {
-        std::vector<Block> blocks;
+        std::vector<Block> blocks, others;
         std::vector<Header> headers;
         std::unordered_set<u32> sizes;
         for (u32 n = next.fetch_add(1); n < paths.size(); n = next.fetch_add(1)) {
             Mapped pack;
             blocks.clear();
+            others.clear();
             headers.clear();
             sizes.clear();
             bool refused = false;
             if (Map(paths[n], &pack)) {
-                FindBlocks(pack.data, pack.size, &blocks);
+                FindBlocks(pack.data, pack.size, &blocks, other ? &others : nullptr);
                 if (!blocks.empty()) {
                     for (const Block& block : blocks) {
                         sizes.insert(block.bytes);
@@ -181,6 +188,9 @@ Totals Scan(const std::wstring& game_folder, const std::wstring& update_folder,
             }
             std::lock_guard<std::mutex> guard(lock);
             totals.bytes += pack.size;
+            for (const Block& block : others) {
+                other(OtherProgram{pack.data + block.offset, block.bytes, block.kind, block.hash});
+            }
             if (!blocks.empty()) {
                 ++totals.with_programs;
                 if (refused) {

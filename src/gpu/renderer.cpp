@@ -3482,6 +3482,201 @@ bool KeepPackProgramsNow() {
     return complete;
 }
 
+// A census of the translator over the whole game (scan_packs with scan_translate): every compute,
+// pixel and vertex program of the game's shader packs is handed to the translator here, with no
+// card and no game running, and what it refuses is logged, program by program and summed by
+// reason. The runs of the game only ever show the programs of the scenes played.
+// Compute programs get the registers of their pack's header and two-dimensional textures; pixel
+// programs a plain state (every attribute from the vertex parameter of the same number, 16-bit
+// float colours to eight targets, two-dimensional textures); vertex programs none of the game's
+// memory, so one that calls its fetch routine through a register stops there (the call's address
+// reads as 0: "the program runs into unmapped memory at 0", counted apart): only what comes
+// before the call is looked at.
+//
+// Version 1.07 of the game, 18/11/2026: 8049 compute programs, 6 refused (v_div_scale_f32 in 2,
+// ds_write2_b64 in 1, s_addc_u32 in 1, and 2 with an operand numbered 249 that takes a second
+// word and that no table read so far names); 1986 pixel programs, 12 refused (ds_swizzle_b32 in
+// 10, ds_append in 1, v_bfrev_b32 in 1); 339 vertex programs, 309 of them stop at the call of
+// their fetch routine and the other 30 translate. 10374 programs in all, as counted on 16/11.
+// The code of the refused ones goes to local\captures\refused-packs (tools/gcndis.py reads it).
+void CheckPackProgramsNow() {
+    const Config::Settings& config = Config::Get();
+    struct Stage {
+        const char* name;
+        const char* letters;
+        u32 programs = 0, refused = 0, stopped_at_call = 0, own_address = 0, fallback_flow = 0;
+        u64 words = 0, instructions = 0;
+    };
+    Stage stages[3] = {{"compute", "cs"}, {"pixel", "ps"}, {"vertex", "vs"}};
+    std::map<std::string, u32> reasons; // a refusal without its place, and how many programs
+    std::map<u32, u32> other_kinds;
+    std::set<u64> seen;
+    static u32 sh[kSpaceSize];
+    u32 dumped = 0;
+    double ms = 0;
+    constexpr u64 kPlace = AddrSpace::kArenaBase;
+    const std::wstring folder = config.root_dir + L"\\local\\captures\\refused-packs";
+    const auto note = [&](Stage& stage, u32 hash, const u8* code, u32 bytes, bool ok, const std::string& error,
+                          const Gcn::Translation* translation) {
+        ++stage.programs;
+        if (ok) {
+            if (translation != nullptr) {
+                stage.words += translation->spirv.size();
+                stage.instructions += translation->instructions;
+                stage.own_address += translation->uses_address ? 1 : 0;
+                stage.fallback_flow += translation->flow_fallback.empty() ? 0 : 1;
+            }
+            return;
+        }
+        if (&stage == &stages[2] && (error.find("jump to an address computed at run time") != std::string::npos ||
+                                     error.find("runs into unmapped memory at 0") != std::string::npos)) {
+            ++stage.stopped_at_call;
+            return;
+        }
+        ++stage.refused;
+        // The reason without the place: "... (instruction 0x12345678 at 0x1000000abc)".
+        std::string reason = error;
+        const size_t at = reason.find(" at 0x");
+        if (at != std::string::npos) {
+            const size_t close = reason.find(')', at);
+            reason.erase(at, close == std::string::npos ? std::string::npos : close - at);
+        }
+        ++reasons[std::string(stage.name) + ": " + reason];
+        LOG_WARN(kLog, "pack census: %s program %08X (%u bytes) is refused: %s", stage.name, hash, bytes,
+                 error.c_str());
+        if (dumped < 400) {
+            ++dumped;
+            std::error_code ignored;
+            std::filesystem::create_directories(folder, ignored);
+            wchar_t name[64];
+            std::swprintf(name, std::size(name), L"\\%hs_%08x_%u.bin", stage.letters, hash, bytes);
+            const HANDLE file = CreateFileW((folder + name).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                            FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file != INVALID_HANDLE_VALUE) {
+                DWORD written = 0;
+                WriteFile(file, code, bytes, &written, nullptr);
+                CloseHandle(file);
+            }
+        }
+    };
+    const auto timed = [&ms](const auto& work) {
+        LARGE_INTEGER start, end, frequency;
+        QueryPerformanceCounter(&start);
+        work();
+        QueryPerformanceCounter(&end);
+        QueryPerformanceFrequency(&frequency);
+        ms += static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart);
+    };
+    const Gpu::ShaderPacks::Totals totals = Gpu::ShaderPacks::Scan(
+        config.game_base_dir, config.game_patch_dir,
+        [&](const Gpu::ShaderPacks::ComputeProgram& program) {
+            u64 key = program.hash;
+            for (const u32 part : {program.bytes, program.resources2, program.threads[0], program.threads[1],
+                                   program.threads[2]}) {
+                key = (key ^ part) * 0x100000001B3ull;
+            }
+            if (!seen.insert(key).second) {
+                return;
+            }
+            timed([&] {
+                const Gcn::CodeImage image{kPlace, program.code, program.bytes};
+                Gcn::SetCodeImage(&image);
+                ComputeProgram analysed;
+                analysed.info = Gcn::AnalyzeProgram(kPlace);
+                if (!analysed.info.ok || analysed.info.resources.textures.size() > Gcn::kMaxProgramTextures) {
+                    note(stages[0], program.hash, program.code, program.bytes, false,
+                         analysed.info.ok ? "more textures than a program can have here" : analysed.info.error, nullptr);
+                } else {
+                    sh[Pm4::kShComputeRsrc1] = program.resources1;
+                    sh[Pm4::kShComputeRsrc1 + 1] = program.resources2;
+                    for (u32 k = 0; k < 3; ++k) {
+                        sh[Pm4::kShComputeNumThreadX + k] = program.threads[k];
+                    }
+                    Gcn::ComputeSetup setup = ComputeSetupOf(sh, analysed);
+                    for (size_t i = 0; i < analysed.info.resources.textures.size(); ++i) {
+                        setup.texture_kind[i] = Gcn::kTexture2D;
+                    }
+                    const Gcn::Translation translation = Gcn::TranslateComputeProgram(kPlace, setup);
+                    note(stages[0], program.hash, program.code, program.bytes, translation.ok, translation.error,
+                         &translation);
+                }
+                Gcn::SetCodeImage(nullptr);
+            });
+        },
+        {},
+        [&](const Gpu::ShaderPacks::OtherProgram& program) {
+            if (program.kind > 1) {
+                ++other_kinds[program.kind];
+                return;
+            }
+            if (!seen.insert((static_cast<u64>(program.hash) << 32 | program.bytes) ^ (program.kind + 1) * 0x9E3779B97F4A7C15ull)
+                     .second) {
+                return;
+            }
+            timed([&] {
+                const Gcn::CodeImage image{kPlace, program.code, program.bytes};
+                Gcn::SetCodeImage(&image);
+                if (program.kind == 0) {
+                    const Gcn::ProgramInfo info = Gcn::AnalyzeProgram(kPlace);
+                    if (!info.ok || info.resources.textures.size() > Gcn::kMaxProgramTextures) {
+                        note(stages[1], program.hash, program.code, program.bytes, false,
+                             info.ok ? "more textures than a program can have here" : info.error, nullptr);
+                    } else {
+                        Gcn::PixelSetup setup{};
+                        for (u32 n = 0; n < 32; ++n) {
+                            setup.input_control[n] = n;
+                        }
+                        setup.input_layout = 0x2;           // perspective weights at the pixel's centre
+                        setup.export_formats = 0x44444444;  // 16-bit float, four components, every target
+                        setup.targets = 0xFF;
+                        setup.linear_attributes = 1;
+                        setup.whole_attributes = 1;
+                        for (size_t i = 0; i < info.resources.textures.size(); ++i) {
+                            setup.texture_kind[i] = Gcn::kTexture2D;
+                        }
+                        const Gcn::Translation translation = Gcn::TranslatePixelProgram(kPlace, setup);
+                        note(stages[1], program.hash, program.code, program.bytes, translation.ok, translation.error,
+                             &translation);
+                    }
+                } else {
+                    static const u32 kNoUserData[16] = {};
+                    const Gcn::Translation translation = Gcn::TranslateVertexProgram(kPlace, kNoUserData, false);
+                    note(stages[2], program.hash, program.code, program.bytes, translation.ok, translation.error,
+                         &translation);
+                }
+                Gcn::SetCodeImage(nullptr);
+            });
+        });
+    LOG_INFO(kLog, "pack census: %u packs read (%llu MiB); %.1f s of translation", totals.files, totals.bytes >> 20,
+             ms / 1000.0);
+    for (const Stage& stage : stages) {
+        LOG_INFO(kLog, "pack census: %s programs: %u different ones, %u refused%s; translated: %llu words of SPIR-V "
+                       "from %llu instructions, %u read their own address, %u with their flow as one switch in a loop",
+                 stage.name, stage.programs, stage.refused,
+                 &stage == &stages[2]
+                     ? (", " + std::to_string(stage.stopped_at_call) +
+                        " stop at the call of their fetch routine (not a refusal: its address comes from the game)")
+                           .c_str()
+                     : "",
+                 stage.words, stage.instructions, stage.own_address, stage.fallback_flow);
+    }
+    for (const auto& [kind, count] : other_kinds) {
+        LOG_INFO(kLog, "pack census: %u programs of stage kind %u (geometry or tessellation: not looked at)", count,
+                 kind);
+    }
+    std::vector<std::pair<u32, std::string>> sorted;
+    for (const auto& [reason, count] : reasons) {
+        sorted.push_back({count, reason});
+    }
+    std::sort(sorted.begin(), sorted.end(), std::greater<>());
+    for (size_t i = 0; i < sorted.size() && i < 60; ++i) {
+        LOG_INFO(kLog, "pack census: %5u programs: %s", sorted[i].first, sorted[i].second.c_str());
+    }
+    if (sorted.size() > 60) {
+        LOG_INFO(kLog, "pack census: and %zu more reasons", sorted.size() - 60);
+    }
+}
+
 void StartPrepare(State& s) {
     if (!Config::Get().gpu_shader_cache || Config::Get().shader_dump) {
         return;
@@ -8168,6 +8363,8 @@ const int g_report = (Runtime::AddShutdownReport(&LogReport), 0);
 } // namespace
 
 void KeepPackPrograms() { (void)KeepPackProgramsNow(); }
+
+void CheckPackPrograms() { CheckPackProgramsNow(); }
 
 bool Enabled() {
     static const bool configured = [] {

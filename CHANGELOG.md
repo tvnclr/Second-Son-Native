@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 18/11/2026 — Censo do tradutor sobre o jogo inteiro
+- Até aqui só se sabia o que o tradutor de shaders recusa nas cenas que já foram rodadas. Agora `--scan_packs=1 --scan_translate=1` passa pelo tradutor todos os programas dos 1.621 pacotes do jogo, sem placa de vídeo e sem iniciar o jogo (32 s nesta máquina), e lista o que é recusado, programa por programa e somado por motivo. O código dos recusados fica em `local\captures\refused-packs` para estudo com `tools\gcndis.py`.
+- Resultado na versão 1.07 (10.374 programas, o mesmo total contado em 16/11): de 8.049 programas de computação, 6 recusados; de 1.986 de pixel, 12 recusados; dos 339 de vértice, 30 traduzem inteiros e 309 param na chamada da rotina que busca os vértices (ela vem da memória do jogo, não é recusa; só o trecho antes da chamada é conferido).
+- O que falta, no jogo inteiro: nos programas de pixel, `ds_swizzle_b32` (10 programas: leitura do valor do pixel vizinho, usada para derivadas), `ds_append` (1) e `v_bfrev_b32` (1); nos de computação, `v_div_scale_f32` (2), `ds_write2_b64` (1), `s_addc_u32` (1) e um operando de número 249 que leva uma segunda palavra e que nenhuma tabela lida até agora nomeia (2). São os próximos itens do tradutor (README).
+- Tamanho das traduções: 229,6 milhões de palavras de SPIR-V para os programas de computação (28,5 mil por programa, em média), o que explica boa parte dos 118 s de preparo da primeira partida.
+
 ### 18/11/2026 — O porte não espera mais a placa no fim de cada quadro
 - Até aqui, no fim de cada quadro o porte parava até a placa de vídeo terminar tudo, e só então começava o quadro seguinte. No túnel a placa trabalha uns 11 ms por quadro e o porte 3 ms: os dois se revezavam em vez de trabalhar juntos, e o quadro levava 14,5 ms.
 - Agora a cópia da imagem para a janela é gravada junto com os últimos comandos do quadro e vai para a placa sem espera; a janela mostra a imagem quando a placa chega lá. O porte segue direto para o quadro seguinte e só espera o quadro anterior a este, ou seja, a placa nunca fica mais de um quadro atrás.
