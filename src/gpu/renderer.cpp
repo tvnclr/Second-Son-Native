@@ -100,6 +100,12 @@ constexpr u32 kLargestSide = 8192;
 constexpr u32 kMostLayers = 64;
 constexpr u32 kMostStackedLayers = 2048; // of a picture whose layers the game draws at their own addresses
 constexpr u32 kAspectColour = 0, kAspectDepth = 1, kAspectStencil = 2;
+// Where SetDrawState keeps what each of its calls last set (three words a call; a face's stencil
+// takes four calls: operations, compare mask, write mask, reference).
+constexpr u32 kSetDepthTest = 0, kSetDepthWrite = 3, kSetDepthCompare = 6, kSetStencilTest = 9, kSetFrontStencil = 12,
+              kSetBackStencil = 24, kSetCull = 36, kSetFrontFace = 39, kSetDepthBiasOn = 42, kSetDepthBias = 45,
+              kSetBlendConstants = 48, kSetFeedback = 54, kSetDepthBoundsOn = 57, kSetDepthBounds = 60,
+              kDrawStateValues = 63;
 constexpr VkShaderStageFlags kAllStages =
     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 constexpr u32 kCheckVertices = 255; // vertices compared per program by translator_check
@@ -653,6 +659,9 @@ struct State {
     // the viewport and scissor, the pipeline): a draw repeats only what changes. All pipelines
     // leave the same state open, so what was set stays set from draw to draw.
     u32 set_state[16] = {};
+    // What each dynamic state call of SetDrawState last set in this command buffer (the call's
+    // values packed in words); valid while state_is_set.
+    u32 set_values[kDrawStateValues] = {};
     bool scope_feedback = false; // a colour picture of the open scope is in the feedback-loop layout
     bool state_is_set = false, view_is_set = false;
     VkViewport set_viewport{};
@@ -667,6 +676,9 @@ struct State {
     u32 frame_late = 0;       // batches sent that way this frame
     u32 frame_late_met = 0;   // times a page the game wrote lay in a buffer such a batch writes
     u32 pace_late_met = 0, pace_stage_waits = 0; // the same over the pace's 50 frames; waits for room to stage
+    // Over the pace's 50 frames: draws recorded, times the whole dynamic state was set again (about
+    // 20 calls each), pipelines bound.
+    u64 pace_recorded = 0, pace_state_sets = 0, pace_state_calls = 0, pace_pipeline_binds = 0;
     u32 frame_settles[2] = {}; // full waits asked for: by a copy of the command stream, by a call's end
     std::string batch_notes;        // gpu_times: what this frame's batches were
     u32 frame_ahead = 0;            // batches sent ahead this frame
@@ -5498,11 +5510,36 @@ void SetDrawState(State& s, const Scope& scope) {
         return;
     }
     std::memcpy(s.set_state, now, sizeof(now));
+    // Of the calls below, only those whose values differ from what this command buffer last set
+    // are made (a draw usually changes one or two of them); a new command buffer sets them all.
+    const bool all = !s.state_is_set;
     s.state_is_set = true;
-    Vk::vkCmdSetDepthTestEnable(c, (control >> 1) & 1);
-    Vk::vkCmdSetDepthWriteEnable(c, writable ? (control >> 2) & 1 : 0);
-    Vk::vkCmdSetDepthCompareOp(c, static_cast<VkCompareOp>((control >> 4) & 7)); // same numbering
-    Vk::vkCmdSetStencilTestEnable(c, control & 1);
+    ++s.pace_state_sets;
+    const auto differs = [&](u32 n, u32 a, u32 b = 0, u32 d = 0) {
+        u32* const last = &s.set_values[n];
+        if (!all && last[0] == a && last[1] == b && last[2] == d) {
+            return false;
+        }
+        last[0] = a;
+        last[1] = b;
+        last[2] = d;
+        ++s.pace_state_calls;
+        return true;
+    };
+    const u32 depth_test = (control >> 1) & 1, depth_write = writable ? (control >> 2) & 1 : 0;
+    const u32 depth_compare = (control >> 4) & 7; // same numbering
+    if (differs(kSetDepthTest, depth_test)) {
+        Vk::vkCmdSetDepthTestEnable(c, depth_test);
+    }
+    if (differs(kSetDepthWrite, depth_write)) {
+        Vk::vkCmdSetDepthWriteEnable(c, depth_write);
+    }
+    if (differs(kSetDepthCompare, depth_compare)) {
+        Vk::vkCmdSetDepthCompareOp(c, static_cast<VkCompareOp>(depth_compare));
+    }
+    if (differs(kSetStencilTest, control & 1)) {
+        Vk::vkCmdSetStencilTestEnable(c, control & 1);
+    }
     const u32 operations = s.ctx[0x10B];
     const bool two_sided = ((control >> 7) & 1) != 0;
     for (u32 face = 0; face < 2; ++face) {
@@ -5511,32 +5548,58 @@ void SetDrawState(State& s, const Scope& scope) {
         const u32 values = s.ctx[back ? 0x10D : 0x10C];
         const u32 fail = (operations >> shift) & 0xF, pass = (operations >> (shift + 4)) & 0xF;
         const u32 depth_fail = (operations >> (shift + 8)) & 0xF;
+        const u32 compare = (control >> (back ? 20 : 8)) & 7;
         const VkStencilFaceFlags which = face == 0 ? VK_STENCIL_FACE_FRONT_BIT : VK_STENCIL_FACE_BACK_BIT;
-        Vk::vkCmdSetStencilOp(c, which, StencilOperation(fail), StencilOperation(pass),
-                              StencilOperation(depth_fail),
-                              static_cast<VkCompareOp>((control >> (back ? 20 : 8)) & 7));
-        Vk::vkCmdSetStencilCompareMask(c, which, (values >> 8) & 0xFF);
-        Vk::vkCmdSetStencilWriteMask(c, which, writable ? (values >> 16) & 0xFF : 0);
+        const u32 base = face == 0 ? kSetFrontStencil : kSetBackStencil;
+        if (differs(base, fail | (pass << 4) | (depth_fail << 8) | (compare << 12))) {
+            Vk::vkCmdSetStencilOp(c, which, StencilOperation(fail), StencilOperation(pass),
+                                  StencilOperation(depth_fail), static_cast<VkCompareOp>(compare));
+        }
+        const u32 compare_mask = (values >> 8) & 0xFF, write_mask = writable ? (values >> 16) & 0xFF : 0;
+        if (differs(base + 3, compare_mask)) {
+            Vk::vkCmdSetStencilCompareMask(c, which, compare_mask);
+        }
+        if (differs(base + 6, write_mask)) {
+            Vk::vkCmdSetStencilWriteMask(c, which, write_mask);
+        }
         // The GPU has one value for the test and one for "replace"; Vulkan has one for both.
         const bool writes_other = fail == 4 || pass == 4 || depth_fail == 4;
-        Vk::vkCmdSetStencilReference(c, which, writes_other ? values >> 24 : values & 0xFF);
+        const u32 reference = writes_other ? values >> 24 : values & 0xFF;
+        if (differs(base + 9, reference)) {
+            Vk::vkCmdSetStencilReference(c, which, reference);
+        }
     }
     const u32 polygon = s.ctx[0x205];
-    Vk::vkCmdSetCullMode(c, polygon & 3); // same bits: front, back
-    Vk::vkCmdSetFrontFace(c, ((polygon >> 2) & 1) != 0 ? VK_FRONT_FACE_CLOCKWISE
-                                                       : VK_FRONT_FACE_COUNTER_CLOCKWISE);
-    Vk::vkCmdSetDepthBiasEnable(c, ((polygon >> 11) & 3) != 0 ? VK_TRUE : VK_FALSE);
-    Vk::vkCmdSetDepthBias(c, F(s.ctx[0x2E1]), F(s.ctx[0x2DF]), F(s.ctx[0x2E0]) / 16.0f);
-    const float constant[4] = {F(s.ctx[0x105]), F(s.ctx[0x106]), F(s.ctx[0x107]), F(s.ctx[0x108])};
-    Vk::vkCmdSetBlendConstants(c, constant);
-    if (s.g->feedback_loop) {
+    if (differs(kSetCull, polygon & 3)) {
+        Vk::vkCmdSetCullMode(c, polygon & 3); // same bits: front, back
+    }
+    if (differs(kSetFrontFace, (polygon >> 2) & 1)) {
+        Vk::vkCmdSetFrontFace(c, ((polygon >> 2) & 1) != 0 ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
+    }
+    const u32 bias_on = ((polygon >> 11) & 3) != 0 ? 1 : 0;
+    if (differs(kSetDepthBiasOn, bias_on)) {
+        Vk::vkCmdSetDepthBiasEnable(c, bias_on != 0 ? VK_TRUE : VK_FALSE);
+    }
+    if (differs(kSetDepthBias, s.ctx[0x2E1], s.ctx[0x2DF], s.ctx[0x2E0])) {
+        Vk::vkCmdSetDepthBias(c, F(s.ctx[0x2E1]), F(s.ctx[0x2DF]), F(s.ctx[0x2E0]) / 16.0f);
+    }
+    if (differs(kSetBlendConstants, s.ctx[0x105], s.ctx[0x106], s.ctx[0x107]) |
+        differs(kSetBlendConstants + 3, s.ctx[0x108])) {
+        const float constant[4] = {F(s.ctx[0x105]), F(s.ctx[0x106]), F(s.ctx[0x107]), F(s.ctx[0x108])};
+        Vk::vkCmdSetBlendConstants(c, constant);
+    }
+    if (s.g->feedback_loop && differs(kSetFeedback, s.scope_feedback ? 1 : 0)) {
         Vk::vkCmdSetAttachmentFeedbackLoopEnableEXT(c, s.scope_feedback ? VK_IMAGE_ASPECT_COLOR_BIT
                                                                          : VK_IMAGE_ASPECT_NONE);
     }
     if (s.g->depth_bounds) {
-        const auto unit = [](float value) { return !(value > 0.0f) ? 0.0f : value > 1.0f ? 1.0f : value; };
-        Vk::vkCmdSetDepthBoundsTestEnable(c, (control >> 3) & 1);
-        Vk::vkCmdSetDepthBounds(c, unit(F(s.ctx[0x008])), unit(F(s.ctx[0x009])));
+        if (differs(kSetDepthBoundsOn, (control >> 3) & 1)) {
+            Vk::vkCmdSetDepthBoundsTestEnable(c, (control >> 3) & 1);
+        }
+        if (differs(kSetDepthBounds, s.ctx[0x008], s.ctx[0x009])) {
+            const auto unit = [](float value) { return !(value > 0.0f) ? 0.0f : value > 1.0f ? 1.0f : value; };
+            Vk::vkCmdSetDepthBounds(c, unit(F(s.ctx[0x008])), unit(F(s.ctx[0x009])));
+        }
     }
 }
 
@@ -6571,9 +6634,11 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     }
     s.view_is_set = true;
     Vk::vkCmdPushConstants(s.commands, s.layout, kAllStages, 0, sizeof(constants), &constants);
+    ++s.pace_recorded;
     if (pipeline != s.set_pipeline) {
         Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         s.set_pipeline = pipeline;
+        ++s.pace_pipeline_binds;
     }
     const u32 instances = s.instances == 0 ? 1 : s.instances;
     const u64 pixel_program = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
@@ -9995,6 +10060,11 @@ void OnFlip() {
                      static_cast<double>(s.pace_looks) / 50, static_cast<double>(s.pace_looked_pages) / 50);
             LOG_INFO(kLog, "pace, full waits inside the looks in 50 frames: %u for a page in a buffer a batch on its way "
                            "writes, %u for room to stage pages", s.pace_late_met, s.pace_stage_waits);
+            LOG_INFO(kLog, "pace, recording: %.0f draws a frame, their state changed %.0f times (%.0f calls), %.0f "
+                           "pipelines bound",
+                     static_cast<double>(s.pace_recorded) / 50, static_cast<double>(s.pace_state_sets) / 50,
+                     static_cast<double>(s.pace_state_calls) / 50, static_cast<double>(s.pace_pipeline_binds) / 50);
+            s.pace_recorded = s.pace_state_sets = s.pace_state_calls = s.pace_pipeline_binds = 0;
             s.pace_looks = s.pace_looked_pages = 0;
             s.pace_late_met = s.pace_stage_waits = 0;
             std::string sites;

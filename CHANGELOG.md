@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Menos comandos de estado por desenho
+- Na cidade, a cada quadro o porte grava uns 4.700 desenhos. Quando um desenho muda qualquer coisa do estado (teste de profundidade, máscara, referência e operações do stencil, faces escondidas, desvio de profundidade, cores de mistura), o porte mandava de novo os 20 comandos desse estado ao driver, mesmo que só um tivesse mudado. Isso acontecia umas 560 vezes por quadro: cerca de 11.300 comandos.
+- Agora ele guarda o que já mandou e só manda o que mudou: cerca de 1.600 comandos por quadro.
+- Cidade parada (save 10, três rodadas de cada): de 13,7 a 13,9 ms por quadro para 13,3 a 13,6 ms (média de 13,8 para 13,4 ms; de 72 para 74 quadros por segundo). O tempo de gravar os comandos caiu de 1,4 para 1,2 ms por quadro. O túnel com combate não muda (12,44 ms), porque ali o limite é a placa.
+- A linha de ritmo do log ganhou uma linha nova (`pace, recording:`) com os desenhos gravados por quadro, quantas vezes o estado mudou, quantos comandos isso custou e quantas trocas de pipeline houve (1.100 por quadro na cidade).
+- Conferido: validação do Vulkan com zero mensagens na cidade, o teste da caixa (`toolslicker_test.ps1`) com PASS nas três rodadas e a imagem do túnel normal.
+
 ### 19/11/2026 — Os pingos de chuva como discos brancos: é o que o jogo pede (e rastreio novo)
 - Na cidade (save 10), os pontinhos brancos redondos no chão molhado e os riscos da chuva que cai saem do mesmo programa de partículas. Seguindo o que ele lê:
   - enquanto roda, o jogo monta um álbum de 180 figuras de 64×64 (com os tamanhos menores de cada uma), copiando cada figura de uma imagem de efeito, e refaz umas 120 figuras por segundo;
