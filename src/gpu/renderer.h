@@ -67,6 +67,13 @@ void OnCallEnd();
 // A submission of the game's starts or ends being walked: the time between the two is spent in
 // here, the rest of a frame is the game's own (the pace report of the setting gpu_times).
 void OnSubmitTime(bool starting);
+// A copy (or a fill with a 32-bit value) that the command stream asks the GPU for, made by the
+// card at this point of the stream, with no wait. An end is the game's memory (an address) or
+// the GPU's global store (`from_store` / `to_store`: a byte offset into it). False: not done
+// (the card is not drawing, an end is outside what the card holds, the ends overlap, a fill
+// that is not whole words): the caller then does it itself after OnSubmitEnd(true) and Settle().
+bool CopyOnCard(bool from_store, u64 from, bool to_store, u64 to, u32 bytes);
+bool FillOnCard(bool to_store, u64 to, u32 bytes, u32 value);
 // The GPU's global store as the card holds it (Gcn::kGlobalStoreWords words), for the packets
 // that fill it or copy from it; null when the card is not drawing. Call OnSubmitEnd first.
 u8* GlobalStore();

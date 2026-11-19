@@ -99,6 +99,8 @@ struct Settings {
     bool gpu_vertex_formats = true; // translate vertex programs for the formats their buffers have
     bool gpu_async = true;          // let the card work on a batch while the game prepares the next
                                     // one, where nothing has to be read back right after it
+    bool gpu_card_copies = true;    // the copies and fills the command stream asks the GPU for are made
+                                    // by the card, in order, instead of here after a wait for the card
     bool gpu_late_writes = true;    // batches that write the game's memory go ahead too; the
                                     // command stream's writes then wait until that memory is back
     u32 gpu_piece_draws = 256;      // a batch that reaches this many draws and dispatches goes to the
@@ -135,6 +137,10 @@ struct Settings {
     u32 gpu_spirv_salt = 0;         // test runs: every translated program differs by an unused number, so
                                     // the driver makes every pipeline from scratch (Gcn::SetSalt)
     u64 gpu_trace_dispatch = 0;     // with gpu_trace: list the textures this compute program reads
+    u32 gpu_copy_trace = 0;         // from this second on: the next 60 copies of the command streams that
+                                    // make the walker wait for the card, one log line each
+    u32 vblank_hz = 60;             // vertical blanks a second: 60 is the PS4's 59.94; more lets the game
+                                    // show more frames a second (libs/videoout.cpp)
     u32 pad_attack_every = 0;       // test runs: from this second on, every that many seconds one of the
                                     // attack buttons is held for 0.4 s, in turn: R2, square, circle,
                                     // triangle, R1, L1 + R2, d-pad down (powers and their effects)

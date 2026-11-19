@@ -252,6 +252,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_vertex_formats) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_async") {
         return ParseBool(value, &s.gpu_async) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_card_copies") {
+        return ParseBool(value, &s.gpu_card_copies) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_late_writes") {
         return ParseBool(value, &s.gpu_late_writes) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_early_whole_look") {
@@ -355,6 +357,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_scan_hold) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_scan_programs") {
         return ParseBool(value, &s.gpu_scan_programs) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_copy_trace") {
+        return ParseU32(value, &s.gpu_copy_trace) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"vblank_hz") {
+        return ParseU32(value, &s.vblank_hz) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_attack_every") {
         return ParseU32(value, &s.pad_attack_every) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_cross_every") {

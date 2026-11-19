@@ -144,6 +144,20 @@ void NoteCopy(u64 from, u64 to, u64 bytes) {
     packets = 1;
 }
 
+// gpu_copy_trace: from that second of the run on, the next 60 packets that make the walker wait
+// for the card before it copies or reads memory itself (DMA_DATA, COPY_DATA from memory), one
+// line each: what is copied from where to where.
+void TraceCopy(const char* what, bool compute, u64 from, u64 to, u64 bytes, u32 value) {
+    static u32 logged = 0;
+    const u32 from_second = Config::Get().gpu_copy_trace;
+    if (from_second == 0 || logged >= 60 || Log::Milliseconds() / 1000 < from_second) {
+        return;
+    }
+    ++logged;
+    LOG_INFO(kLog, "copy trace %u (%s stream): %s, %llu bytes, from %#llx to %#llx, value %#x", logged,
+             compute ? "a compute" : "the graphics", what, bytes, from, to, value);
+}
+
 // The time-stamp counter turned into ticks of a clock of `rate` ticks a second.
 u64 ClockTicks(u64 rate) {
     static const u64 tsc_rate = Kernel::Time::TscFrequency();
@@ -377,6 +391,8 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 }
                 settle(); // the word read may be one the card writes, or a write still held back
                 std::memcpy(&value, reinterpret_cast<const void*>(from), wide ? 8 : 4);
+                TraceCopy("COPY_DATA of a memory word", stream.compute, from, Address(body[3], body[4]), wide ? 8 : 4,
+                          static_cast<u32>(value));
             } else if (source == 5) {
                 value = Address(body[1], body[2]);
             } else if (source == 9) {
@@ -406,6 +422,29 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             if (destination > 1 || source > 2 || bytes == 0) {
                 break; // the remaining forms only warm the GPU's caches
             }
+            if ((render || compute_render) && Config::Get().gpu_card_copies) {
+                // The card does it where the stream stands: nothing to wait for (Renderer::CopyOnCard).
+                // Only between places the game has mapped (the card writes the game's own pages too),
+                // and into the game's memory only a few bytes: the counters that go back and forth
+                // every frame. A copy made by the card reaches the game's pages when its batch has
+                // run, and the larger copies are textures put together from the game's files when
+                // a scene loads (the particles' pictures), which the texture cache reads from those
+                // pages: they stay with the walker, after a wait, as before.
+                const u64 at_to = Address(body[3], body[4]);
+                const u64 at_from = source == 2 ? 0 : Address(body[1], body[2]);
+                const bool mapped = (destination == 1 || (bytes <= 64 && Writable(at_to, bytes))) &&
+                                    (source != 0 || Writable(at_from, bytes));
+                const bool done =
+                    !mapped       ? false
+                    : source == 2 ? Renderer::FillOnCard(destination == 1, at_to, bytes, body[1])
+                                  : Renderer::CopyOnCard(source == 1, at_from, destination == 1, at_to, bytes);
+                if (done) {
+                    TraceCopy(source == 2 ? "DMA fill, by the card" : "DMA copy, by the card", stream.compute,
+                              source == 2 ? 0 : Address(body[1], body[2]), at_to, bytes, source == 2 ? body[1] : 0);
+                    state.memory_writes.fetch_add(1, std::memory_order_relaxed);
+                    break;
+                }
+            }
             const u64 store_bytes = 4ull * Gcn::kGlobalStoreWords;
             u8* store = nullptr;
             if (destination == 1 || source == 1) {
@@ -432,6 +471,8 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             if (source == 2) {
                 settle();
                 const u32 value = body[1];
+                TraceCopy(destination == 1 ? "DMA fill of the global store" : "DMA fill of memory", stream.compute, 0,
+                          Address(body[3], body[4]), bytes, value);
                 for (u32 k = 0; k < bytes; ++k) {
                     to[k] = static_cast<u8>(value >> (8 * (k & 3)));
                 }
@@ -444,6 +485,10 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                     break;
                 }
                 settle();
+                TraceCopy(source == 1 ? "DMA copy from the global store"
+                          : destination == 1 ? "DMA copy into the global store"
+                                             : "DMA copy, memory to memory",
+                          stream.compute, at, Address(body[3], body[4]), bytes, 0);
                 std::memmove(to, from, bytes);
                 if (Config::Get().gpu_dma_census && source == 0 && destination == 0) {
                     NoteCopy(at, reinterpret_cast<u64>(to), bytes);

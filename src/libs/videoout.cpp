@@ -9,6 +9,7 @@
 
 #include "base/log.h"
 #include "core/addrspace.h"
+#include "core/runtime.h"
 #include "hle/hle.h"
 #include "kernel/equeue.h"
 #include "kernel/sync_internal.h"
@@ -44,7 +45,16 @@ constexpr s32 kErrorFlipQueueFull = static_cast<s32>(0x80290012);
 
 constexpr s32 kHandle = 1;
 constexpr u32 kMaxPendingFlips = 16;
-constexpr u64 kVblankPeriodNs = 16'683'350; // 59.94 Hz
+constexpr u64 kVblankPeriodNs = 16'683'350; // 59.94 Hz, the PS4's
+
+// The time between two vertical blanks: the PS4's, or what the vblank_hz setting asks for. The
+// game shows a frame at the first blank after it is finished and takes the time between frames
+// from its own clock, so more blanks a second let it draw more frames a second (the build this
+// port is compared with is played with 240).
+u64 VblankPeriodNs() {
+    const u32 hz = Config::Get().vblank_hz;
+    return hz == 0 || hz == 60 ? kVblankPeriodNs : 1'000'000'000ull / (hz < 20 ? 20 : hz > 1000 ? 1000 : hz);
+}
 constexpr u64 kFlipEventIdent = 0x6;        // what a flip event carries as its identifier
 
 struct BufferAttribute {
@@ -146,15 +156,16 @@ void VerticalBlank() {
 
 DWORD WINAPI VblankThread(void*) {
     SetThreadDescription(GetCurrentThread(), L"vertical blank");
-    u64 next = Kernel::Sync::MonotonicNs() + kVblankPeriodNs;
+    const u64 period = VblankPeriodNs();
+    u64 next = Kernel::Sync::MonotonicNs() + period;
     for (;;) {
         const u64 now = Kernel::Sync::MonotonicNs();
         if (next > now) {
             Kernel::Sync::SleepNs(next - now);
-        } else if (now - next > 10 * kVblankPeriodNs) {
+        } else if (now - next > 10 * period) {
             next = now; // the process was stopped for a while: do not replay the missed blanks
         }
-        next += kVblankPeriodNs;
+        next += period;
         VerticalBlank();
     }
 }
@@ -195,9 +206,8 @@ PS4_ABI s32 sceVideoOutOpen(s32 user, s32 bus_type, s32 index, const void* param
             CloseHandle(thread);
         }
     }
-    LOG_INFO(kLog, "sceVideoOutOpen(user %#x, parameters %p) -> handle %d; no window yet, flips "
-                   "are paced at 59.94 Hz",
-             user, parameters, kHandle);
+    LOG_INFO(kLog, "sceVideoOutOpen(user %#x, parameters %p) -> handle %d; flips are paced at %.2f Hz",
+             user, parameters, kHandle, 1e9 / static_cast<double>(VblankPeriodNs()));
     return kHandle;
 }
 

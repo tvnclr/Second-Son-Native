@@ -301,6 +301,11 @@ struct State {
     VkFence fence = VK_NULL_HANDLE;
     VkDescriptorSet memory_set = VK_NULL_HANDLE;
     u8* global_store = nullptr; // the GPU's global store, as the processor sees it
+    VkBuffer store_buffer = VK_NULL_HANDLE; // and its buffer on the card
+    // CardCopy: the parts of the game's memory (offsets, [start, end)) that copies of the batch
+    // being recorded write, and those of the batches sent ahead that have not run yet.
+    std::vector<std::pair<u64, u64>> batch_copied, late_copied;
+    u32 frame_card_copies = 0;
     VkDescriptorSet texture_set = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkShaderModule stand_in = VK_NULL_HANDLE;
@@ -1330,10 +1335,13 @@ bool Init(State& s) {
     // command stream fills and copies from (the counters of the buffers programs append to).
     void* store = nullptr;
     VkBuffer store_buffer = VK_NULL_HANDLE;
-    if (!CreateHostBuffer(s, 4ull * Gcn::kGlobalStoreWords, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &store_buffer,
-                          &store)) {
+    if (!CreateHostBuffer(s, 4ull * Gcn::kGlobalStoreWords,
+                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                              VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                          &store_buffer, &store)) {
         return false;
     }
+    s.store_buffer = store_buffer;
     s.global_store = static_cast<u8*>(store);
     std::memset(s.global_store, 0, 4ull * Gcn::kGlobalStoreWords);
     const VkDescriptorBufferInfo store_range{store_buffer, 0, VK_WHOLE_SIZE};
@@ -2061,6 +2069,25 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
             FinishAll(s);
         }
     }
+    if (!s.late_copied.empty()) {
+        // The same for the copies the card makes for the command stream (CardCopy): the game's own
+        // page gets the copied bytes only when the batch has run.
+        bool meets = false;
+        for (size_t i = 0; i < s.late_copied.size() && !meets; ++i) {
+            for (const VkBufferCopy& region : regions) {
+                if (region.dstOffset < s.late_copied[i].second &&
+                    region.dstOffset + region.size > s.late_copied[i].first) {
+                    meets = true;
+                    break;
+                }
+            }
+        }
+        if (meets) {
+            ++s.frame_late_met;
+            WaitSite site(s, 8);
+            FinishAll(s);
+        }
+    }
     u64 total = 0;
     for (const VkBufferCopy& region : regions) {
         total += region.size;
@@ -2171,6 +2198,7 @@ void TakeTimes(State& s, VkQueryPool pool, const std::vector<State::TimeMark>& m
 // (the flags were read back with the batches). Everything sent has to have run.
 void CopyBack(State& s) {
     s.late_writes = false;
+    s.late_copied.clear(); // the batches have run: the game's pages have what they copied
     if (s.late_flags.empty()) {
         return;
     }
@@ -2236,6 +2264,86 @@ void CopyBack(State& s) {
         s.wait_site = outer;
     }
     ranges.clear();
+}
+
+// A copy or a fill the command stream asks the GPU for (DMA_DATA), recorded for the card where the
+// stream stands. The walker used to do these itself, in the game's pages, which meant waiting
+// for the card every time (whatever was sent may write the source, the destination or the
+// store): four full waits a frame in the tunnel, 7.8 of its 15 ms, for the particle systems'
+// counters (the store's counter zeroed and copied out, four bytes each, and a 4-byte count of
+// every system copied from its buffer into a table). The card has the game's memory and the
+// store: it copies there, in order, and nothing waits.
+// A destination in the game's memory is written twice, in the card's copy and in the game's own
+// pages, so that the page is right whoever reads it and whichever way it is synchronised next;
+// the batch counts as one that writes memory (the stream's writes the game can see wait for it),
+// and a page of the game's that meets such a destination is not taken before the batch has run
+// (SyncMemory, late_copied).
+bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64 to, u32 bytes, u32 value) {
+    if (!s.enabled || s.broken || !Config::Get().gpu_card_copies || s.memory == VK_NULL_HANDLE ||
+        s.store_buffer == VK_NULL_HANDLE || bytes == 0) {
+        return false;
+    }
+    const auto place = [&s, bytes](bool store, u64 at, u64* offset) { // where it is in its buffer
+        if (store) {
+            *offset = at;
+            return at + bytes <= 4ull * Gcn::kGlobalStoreWords;
+        }
+        *offset = at - s.memory_base;
+        return at >= s.memory_base && at + bytes <= s.memory_base + s.memory_size;
+    };
+    u64 source = 0, destination = 0;
+    if (!place(to_store, to, &destination) || (!fill && !place(from_store, from, &source))) {
+        return false;
+    }
+    if (fill && ((destination | bytes) & 3) != 0) {
+        return false; // the card fills whole words
+    }
+    if (!fill && from_store == to_store && source < destination + bytes && destination < source + bytes) {
+        return false; // the two ends overlap
+    }
+    if (!fill && !from_store) {
+        Touch(s, from, bytes); // what the game wrote there itself reaches the card's copy first
+    }
+    if (!s.recording) {
+        BeginRecording(s);
+    }
+    EndScope(s);
+    VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    before.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
+                             &before, 0, nullptr, 0, nullptr);
+    const VkBuffer to_buffer = to_store ? s.store_buffer : s.memory;
+    const bool to_game_too = !to_store && s.memory != s.host_memory;
+    if (fill) {
+        Vk::vkCmdFillBuffer(s.commands, to_buffer, destination, bytes, value);
+        if (to_game_too) {
+            Vk::vkCmdFillBuffer(s.commands, s.host_memory, destination, bytes, value);
+        }
+    } else {
+        const VkBuffer from_buffer = from_store ? s.store_buffer : s.memory;
+        const VkBufferCopy region{source, destination, bytes};
+        Vk::vkCmdCopyBuffer(s.commands, from_buffer, to_buffer, 1, &region);
+        if (to_game_too) {
+            Vk::vkCmdCopyBuffer(s.commands, from_buffer, s.host_memory, 1, &region);
+        }
+    }
+    VkMemoryBarrier after{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    after.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    after.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT |
+                          VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT |
+                          VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT |
+                          VK_ACCESS_TRANSFER_WRITE_BIT;
+    Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
+                             &after, 0, nullptr, 0, nullptr);
+    if (!to_store) {
+        s.batch_writes = true; // the game may read it once it is told the batch has run
+        if (to_game_too) {
+            s.batch_copied.push_back({destination, destination + bytes});
+        }
+    }
+    ++s.frame_card_copies;
+    return true;
 }
 
 void ReadOcclusion(State& s, u32 batch_index);
@@ -2395,6 +2503,7 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
             ++s.frame_ahead;
             if (writes) { // what it writes goes back to the game's pages with the next wait
                 s.late_flags.insert(s.late_flags.end(), flag_ranges.begin(), flag_ranges.end());
+                s.late_copied.insert(s.late_copied.end(), s.batch_copied.begin(), s.batch_copied.end());
                 s.late_writes = true;
                 ++s.frame_late;
             }
@@ -2511,6 +2620,7 @@ void BeginRecording(State& s) {
     }
     s.batch_must_finish = false;
     s.batch_writes = false;
+    s.batch_copied.clear();
     s.state_is_set = s.view_is_set = false; // a new command buffer starts with nothing set
     s.set_pipeline = VK_NULL_HANDLE;
     s.recorded.clear();
@@ -8172,6 +8282,14 @@ u64 OcclusionDump(u64 address) {
     const auto found = s.occlusion_count.find(query);
     return query != 0 && found != s.occlusion_count.end() ? found->second.second : 0;
 }
+bool CopyOnCard(bool from_store, u64 from, bool to_store, u64 to, u32 bytes) {
+    return CardCopy(GetState(), false, from_store, from, to_store, to, bytes, 0);
+}
+
+bool FillOnCard(bool to_store, u64 to, u32 bytes, u32 value) {
+    return CardCopy(GetState(), true, false, 0, to_store, to, bytes, value);
+}
+
 bool WritesLate() {
     const State& s = GetState();
     return s.enabled && !s.broken && s.late_writes;
@@ -8338,9 +8456,10 @@ void OnFlip() {
         LOG_INFO(kLog, "frame %llu: %llu KiB written by compute programs copied back to the game's pages; "
                        "%u pieces the game had written too; %u batches that write memory sent without "
                        "waiting, %u times a page the game wrote lay in a buffer of theirs; full waits "
-                       "asked for: %u by copies of the command stream, %u by the end of a call",
+                       "asked for: %u by copies of the command stream, %u by the end of a call; %u copies of "
+                       "the command stream made by the card",
                  s.frame, s.frame_copied_back >> 10, s.frame_write_conflicts, s.frame_late, s.frame_late_met,
-                 s.frame_settles[0], s.frame_settles[1]);
+                 s.frame_settles[0], s.frame_settles[1], s.frame_card_copies);
         if (!s.batch_notes.empty()) {
             LOG_INFO(kLog, "frame %llu's batches: %s", s.frame, s.batch_notes.c_str());
         }
@@ -8492,6 +8611,7 @@ void OnFlip() {
     s.frame_copied_back = 0;
     s.frame_write_conflicts = 0;
     s.frame_late = s.frame_late_met = s.frame_settles[0] = s.frame_settles[1] = 0;
+    s.frame_card_copies = 0;
     s.frame_ahead = 0;
     s.batch_notes.clear();
     s.call_notes.clear();
