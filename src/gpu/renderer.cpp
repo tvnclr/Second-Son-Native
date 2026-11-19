@@ -136,6 +136,7 @@ struct PixelVariant {
     std::string error, flow_fallback; // set by whoever translated it
     bool reads_textures = false;
     bool dual_source = false; // translated for two-colour blending: its pipelines use the second colour
+    bool debug = false;       // gpu_debug_ps: writes an attribute's values instead of colours, unblended
     u32 instructions = 0, blocks = 0;
     bool noted = false;
 };
@@ -4555,6 +4556,14 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     key = Mix(key, setup.whole_attributes);
     setup.linear_attributes = Config::Get().gpu_linear_attributes ? 1 : 0;
     key = Mix(key, setup.linear_attributes);
+    if (Config::Get().gpu_debug_ps == address) { // test runs: see what the program is handed, or computes
+        if (Config::Get().gpu_debug_reg < 254) {
+            setup.debug_register = Config::Get().gpu_debug_reg + 1;
+        } else if ((program.info.attributes & (1u << (Config::Get().gpu_debug_attr & 31))) != 0) {
+            setup.debug_attribute = (Config::Get().gpu_debug_attr & 31) + 1;
+        }
+    }
+    key = Mix(Mix(key, setup.debug_attribute), setup.debug_register);
     struct Found {
         Target* target;
         u32 aspect;
@@ -4589,6 +4598,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
                                          std::forward_as_tuple()).first;
         PixelVariant& fresh = found->second;
         fresh.dual_source = setup.dual_source != 0;
+        fresh.debug = setup.debug_attribute != 0 || setup.debug_register != 0;
         const auto translate = [&fresh](u64 program_address, const Gcn::PixelSetup& program_setup) {
             Gcn::Translation translation = Gcn::TranslatePixelProgram(program_address, program_setup);
             fresh.spirv = std::move(translation.spirv);
@@ -5203,6 +5213,13 @@ void TraceDraw(State& s, u64 index_address, u32 index_count, u32 number) {
                 std::snprintf(where, sizeof(where), "s%u table, word", i);
                 buffer(where, n, w + n);
             }
+            std::string words; // as they are, for the descriptors the test above does not take for buffers
+            for (u32 n = 0; n < 32; ++n) {
+                char part[12];
+                std::snprintf(part, sizeof(part), " %08x", w[n]);
+                words += part;
+            }
+            LOG_INFO(kLog, "    s%u table at %#llx, words 0..31:%s", i, address, words.c_str());
         }
     }
     if (index_count <= 6) { // a screen-filling draw: what its pixel program is handed
@@ -5344,8 +5361,11 @@ void Draw(State& s, u64 index_address, u32 index_count) {
                            s.frame_no_vertex, s.frame_no_pixel, s.frame_other};
     const u32 trace_from = Config::Get().gpu_trace_pass;
     const u32 trace_to = Config::Get().gpu_trace_pass_to > trace_from ? Config::Get().gpu_trace_pass_to : trace_from;
-    const bool traced = s.frame == Chosen(s, Config::Get().gpu_trace) && trace_from != 0 &&
-                        s.pass_number >= trace_from && s.pass_number <= trace_to;
+    const u64 trace_target = Config::Get().gpu_trace_target;
+    const bool traced = s.frame == Chosen(s, Config::Get().gpu_trace) &&
+                        ((trace_from != 0 && s.pass_number >= trace_from && s.pass_number <= trace_to) ||
+                         (trace_target != 0 && (static_cast<u64>(s.ctx[0x318]) << 8) == trace_target &&
+                          ((s.ctx[0x08E] & 0xF) != 0)));
     u32 number = 1; // of this draw in its pass
     for (u32 count : s.trace_counts) {
         number += count;
@@ -5357,6 +5377,12 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     const u32 skip_to = Config::Get().gpu_skip_pass_to > skip_from ? Config::Get().gpu_skip_pass_to : skip_from;
     if (skip_from != 0 && s.pass_number >= skip_from && s.pass_number <= skip_to) {
         ++s.frame_other;
+        return;
+    }
+    if (Config::Get().gpu_skip_ps != 0 &&
+        ((static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) | (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40)) ==
+            Config::Get().gpu_skip_ps) {
+        ++s.frame_other; // gpu_skip_ps: the draws of this pixel program are left out (to find what draws a defect)
         return;
     }
     MarkTime(s, false);
@@ -5686,7 +5712,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         if (stand_in ? first : (pixel->targets & (1u << n)) != 0) {
             key.write_mask |= (stand_in ? 0xFu : mask) << (4 * n);
         }
-        if (!stand_in && ((s.ctx[0x1E0 + n] >> 30) & 1) != 0) {
+        if (!stand_in && !(pixel != nullptr && pixel->debug) && ((s.ctx[0x1E0 + n] >> 30) & 1) != 0) {
             key.blend[n] = s.ctx[0x1E0 + n] & 0x7FFFFFFF;
         }
         first = false;
@@ -7115,6 +7141,7 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
         bool by_rounding = false; // which threads write depends on rounding: differences are classed so
     };
     std::map<std::pair<u32, u8>, SetOf> sets;
+    u32 huge = 0; // words the card wrote that, read as floats, are beyond any sensible size
     for (const auto& [word_address, word] : check.memory.written) {
         const u64 offset = word_address - s.memory_base;
         while (offset >= check.outputs[range].second) {
@@ -7126,6 +7153,15 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
         std::memcpy(&b, before + position, 4);
         std::memcpy(&c, after + position, 4);
         const u32 e = word.value;
+        // A huge float in what a program wrote (the card and the interpreter may agree on it: a
+        // mistake both share, or one in the inputs): the first one of a program, and how many.
+        const float card_float = std::bit_cast<float>(c);
+        if (c != b && std::isfinite(card_float) && std::fabs(card_float) > 1e15f && huge++ == 0) {
+            LOG_WARN(kLog, "compute check: program %#llx (%08X) wrote %g (%08x) at %#llx; the interpreter has %g "
+                           "(%08x) there, it was %08x before",
+                     address, program.info.hash, card_float, c, static_cast<unsigned long long>(word_address),
+                     std::bit_cast<float>(e), e, b);
+        }
         // What the card wrote must be in the game's pages now (the copy back after the batch).
         Kernel::Memory::Mapping mapping;
         if (c != b && Kernel::Memory::Find(word_address, &mapping) && !mapping.reserved_only &&
@@ -7162,6 +7198,10 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
             rounding_differences += word.rounding != Gcn::Rounding::Exact ? 1 : 0;
             output_differences.push_back({word_address, e, c, b, word.rounding, word.writer, word.offset});
         }
+    }
+    if (huge > 1) {
+        LOG_WARN(kLog, "compute check: program %#llx (%08X) wrote %u such huge floats in all", address, program.info.hash,
+                 huge);
     }
     for (auto& [store, set] : sets) {
         std::vector<Seen>& mine = set.mine;
@@ -7762,6 +7802,30 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     if (tracing) {
         LOG_INFO(kLog, "trace     dispatch of %#llx over %ux%ux%u groups: run", address, groups_x, groups_y,
                  groups_z);
+        if (Config::Get().gpu_trace_buffers) { // its user data, and the tables they point at, as they are
+            const u32* data = &sh[0x240];
+            std::string words;
+            for (u32 n = 0; n < 16; ++n) {
+                char part[12];
+                std::snprintf(part, sizeof(part), " %08x", data[n]);
+                words += part;
+            }
+            LOG_INFO(kLog, "        user data:%s", words.c_str());
+            for (u32 i = 0; i + 1 < 16; ++i) {
+                const u64 table = data[i] | (static_cast<u64>(data[i + 1] & 0xFFFF) << 32);
+                if ((table & 3) != 0 || table < s.memory_base || table + 4 * 32 > s.memory_base + s.memory_size) {
+                    continue;
+                }
+                const u32* w = reinterpret_cast<const u32*>(table);
+                words.clear();
+                for (u32 n = 0; n < 32; ++n) {
+                    char part[12];
+                    std::snprintf(part, sizeof(part), " %08x", w[n]);
+                    words += part;
+                }
+                LOG_INFO(kLog, "        s%u table at %#llx, words 0..31:%s", i, table, words.c_str());
+            }
+        }
     }
     if (tracing && Config::Get().gpu_trace_dispatch == address && Config::Get().gpu_probe_x != ~0u &&
         s.probe_buffer != VK_NULL_HANDLE) {

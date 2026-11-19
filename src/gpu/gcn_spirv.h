@@ -213,6 +213,12 @@ struct PixelSetup {
     u32 whole_attributes;  // 1: an interpolated attribute turned into an integer is first made the
                            // whole number it is next to (the PS4 interpolates a value that is the
                            // same at the three corners exactly; the card may not)
+    u32 debug_attribute;   // test runs (gpu_debug_ps): 1 + the attribute whose first three values the
+                           // program writes to target 0 instead of its colours, each as log2(1 + |x|)
+                           // with the sign of x, so that any size can be read back, and 4096 as the
+                           // fourth, to tell its pixels from the others (0: its own colours)
+    u32 debug_register;    // the same for three registers from this one + 1 on, as they are when the
+                           // program ends (0: none)
     u8 texture_kind[kMaxProgramTextures]; // per texture: one of the kinds below
 };
 inline constexpr u8 kTextureNone = 0;  // reads of it give zero

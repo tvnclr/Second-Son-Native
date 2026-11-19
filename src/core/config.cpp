@@ -402,6 +402,22 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         wchar_t* end = nullptr;
         s.gpu_show = std::wcstoull(value.c_str(), &end, 16);
         return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_debug_ps") {
+        wchar_t* end = nullptr;
+        s.gpu_debug_ps = std::wcstoull(value.c_str(), &end, 16);
+        return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_debug_attr") {
+        return ParseU32(value, &s.gpu_debug_attr) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_debug_reg") {
+        return ParseU32(value, &s.gpu_debug_reg) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_skip_ps") {
+        wchar_t* end = nullptr;
+        s.gpu_skip_ps = std::wcstoull(value.c_str(), &end, 16);
+        return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_trace_target") {
+        wchar_t* end = nullptr;
+        s.gpu_trace_target = std::wcstoull(value.c_str(), &end, 16);
+        return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_compute") {
         return ParseBool(value, &s.gpu_compute) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_stand_in") {

@@ -518,7 +518,7 @@ Rounding SourceRounding(const Machine& m, u32 w) {
     }
     if ((w >> 27) == 0b11000) { // SMRD: the address's registers
         const u32 base = ((w >> 9) & 0x3F) * 2;
-        return computed({of(base), of(base + 1), ((w >> 8) & 1) != 0 ? Exact : of(w & 0xFF)});
+        return computed({of(base), of(base + 1), ((w >> 8) & 1) != 0 || (w & 0xFF) == 255 ? Exact : of(w & 0xFF)});
     }
     if (top6 == 0b110100) { // VOP3
         const u32 w1 = *m.pc;
@@ -1135,7 +1135,9 @@ bool RunSmrd(Machine& m, u32 w) {
     }
     u64 address = through_descriptor ? Describe(&m.s[base_reg]).base
                                      : m.Pair(base_reg) & 0xFFFFFFFFFFFCull;
-    address += immediate ? 4ull * offset : (m.s[offset & 127] & ~3u);
+    // Without an immediate offset, offset 255 names the 32-bit literal after the instruction: the
+    // offset in words (not a scalar register).
+    address += immediate ? 4ull * offset : offset == 255 ? 4ull * m.Literal() : (m.s[offset & 127] & ~3u);
     u32 values[16];
     if (!ReadData(m, address, values, 4 * count)) {
         return true;

@@ -134,6 +134,10 @@ Inst Decode(u64 address) {
         literal = (w & 0xFF) == 255 || ((w >> 8) & 0xFF) == 255;
     } else if ((w >> 27) == 0b11000) {
         in.format = Format::Smrd;
+        // Without an immediate offset, offset 255 is not a scalar register: a 32-bit literal
+        // follows, the offset in words (the PS4's GPU generation added it; the game's particle
+        // programs use it to reach their curve tables).
+        literal = ((w >> 8) & 1) == 0 && (w & 0xFF) == 255;
     } else if (top6 == 0b110100 || top6 == 0b111000 || top6 == 0b111010 || top6 == 0b111110 ||
                top6 == 0b111100) {
         in.format = top6 == 0b110100   ? Format::Vop3
@@ -334,8 +338,10 @@ void FindResources(Program* out) {
                                    op == Smrd::kSLoadDwordx16;
                 ProgramResources::Ref base;
                 s16 index = -2;
-                if (plain && immediate && run(base_reg, 2, &base)) {
-                    index = load_index(ProgramResources::Load{base.load, base.word, 4 * (in.w0 & 0xFF), count});
+                const bool literal_offset = !immediate && (in.w0 & 0xFF) == 255; // Decode
+                if (plain && (immediate || literal_offset) && run(base_reg, 2, &base)) {
+                    const u32 bytes = immediate ? 4 * (in.w0 & 0xFF) : 4 * in.literal;
+                    index = load_index(ProgramResources::Load{base.load, base.word, bytes, count});
                 }
                 if (index >= 0) {
                     for (u32 i = 0; i < count; ++i) {
@@ -2056,7 +2062,9 @@ private:
         if (!through_descriptor) {
             address = And(address, Cu(0xFFFFFFFCu));
         }
-        address = Add(address, immediate ? Cu(4 * offset) : And(S(offset), Cu(0xFFFFFFFCu)));
+        address = Add(address, immediate       ? Cu(4 * offset)
+                               : offset == 255 ? Cu(4 * in.literal) // the literal after it, in words (Decode)
+                                               : And(S(offset), Cu(0xFFFFFFFCu)));
         const Id index = Shr(Relative(address), Cu(2));
         Id values[16];
         for (u32 i = 0; i < count; ++i) {
@@ -3753,6 +3761,39 @@ private:
             const Id out = m.Global(t_float_, spv::StorageClassOutput);
             m.Decorate(out, spv::DecorationBuiltIn, {spv::BuiltInFragDepth});
             m.Store(out, AsF(m.Load(t_uint_, depth_)));
+        }
+        if (setup_->debug_attribute != 0 || setup_->debug_register != 0) {
+            // gpu_debug_ps: values the vertex program handed over for this pixel, or registers as
+            // the program left them, readable at any size (the colour target holds 16-bit floats);
+            // 4096 marks the pixels it wrote.
+            Id values[3];
+            if (setup_->debug_register != 0) {
+                for (u32 i = 0; i < 3; ++i) {
+                    values[i] = AsF(V((setup_->debug_register - 1 + i) & 0xFF));
+                }
+            } else {
+                const u32 location = setup_->input_control[(setup_->debug_attribute - 1) & 31] & 0x1F;
+                if (input_[location] == 0) {
+                    input_[location] = m.Global(t_vec4_, spv::StorageClassInput);
+                    m.Decorate(input_[location], spv::DecorationLocation, {location});
+                }
+                const Id value = m.Load(t_vec4_, input_[location]);
+                for (u32 i = 0; i < 3; ++i) {
+                    values[i] = m.Op(spv::OpCompositeExtract, t_float_, {value, i});
+                }
+            }
+            Id parts[3];
+            for (u32 i = 0; i < 3; ++i) {
+                const Id x = values[i];
+                const Id size = FloatExt(GLSLstd450Log2, FBin(spv::OpFAdd, FloatExt(GLSLstd450FAbs, x), Cf(1.0f)));
+                parts[i] = m.Op(spv::OpSelect, t_float_, {Cmp(spv::OpFOrdLessThan, x, Cf(0.0f)),
+                                                          m.Op(spv::OpFNegate, t_float_, {size}), size});
+            }
+            const Id out = m.Global(t_vec4_, spv::StorageClassOutput);
+            m.Decorate(out, spv::DecorationLocation, {0});
+            m.Store(out, m.Op(spv::OpCompositeConstruct, t_vec4_, {parts[0], parts[1], parts[2], Cf(4096.0f)}));
+            targets_ = 1;
+            return;
         }
         if (setup_->dual_source != 0) {
             // Two-colour blending of target 0: the export to target 1 is the second colour of the

@@ -97,6 +97,9 @@ def decode(words, i):
                 2 if l is not None else 1)
     if w >> 27 == 0b11000:
         op, d, base, imm, off = (w >> 22) & 0x1F, (w >> 15) & 0x7F, (w >> 9) & 0x3F, (w >> 8) & 1, w & 0xFF
+        if not imm and off == 255:  # a 32-bit literal follows: the offset in words
+            return (T.SMRD.get(op, f'smrd_{op}'), f's{d}, s[{base * 2}:{base * 2 + 1}], 0x{nxt:x} (literal)',
+                    2)
         source = f'0x{off:x}' if imm else operand(off, None)
         return T.SMRD.get(op, f'smrd_{op}'), f's{d}, s[{base * 2}:{base * 2 + 1}], {source}', 1
     if top6 == 0b110100:

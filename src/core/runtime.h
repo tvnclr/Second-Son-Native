@@ -88,10 +88,16 @@ struct Settings {
     bool gpu_probe_card = true;  // with gpu_probe_ps: also the card's side (0: only the game's)
     u32 gpu_skip_pass = 0;       // leave out the draws of this pass (numbered as gpu_trace lists them)
     u32 gpu_skip_pass_to = 0;    // with gpu_skip_pass: leave out every pass from that one to this one
+    u64 gpu_skip_ps = 0;         // leave out every draw with the pixel program at this address (hexadecimal)
+    u64 gpu_debug_ps = 0;        // the pixel program at this address (hexadecimal) writes, unblended, the
+    u32 gpu_debug_attr = 0;      // values of this attribute instead of its colours (as log2(1 + |x|)),
+    u32 gpu_debug_reg = 999;     // or, below 254, those of three registers from this one on at its end
     u32 gpu_trace = 0;           // log what the GPU view does with each pass of this frame
     u32 gpu_trace_pass = 0;      // with gpu_trace: also log every draw of this pass (the registers
                                  // that decide what it does, and where its vertices end up)
     u32 gpu_trace_pass_to = 0;   // with gpu_trace_pass: every pass from that one to this one
+    u64 gpu_trace_target = 0;    // with gpu_trace: also log every draw into the colour picture at this
+                                 // address (hexadecimal), whatever its pass number in that frame
     bool gpu_trace_buffers = false; // with gpu_trace_pass: also the buffers each vertex program is
                                     // handed, with their first words
     bool gpu_mirror = true;      // programs read a copy of the game's memory kept inside the card

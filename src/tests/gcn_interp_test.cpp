@@ -69,6 +69,10 @@ u32 SLoadDword(u32 sdst, u32 sbase_pair, u32 dword_offset) { // the offset field
     return (0b11000u << 27) | (Gcn::Smrd::kSLoadDword << 22) | (sdst << 15) | ((sbase_pair / 2) << 9) | (1u << 8) |
            dword_offset;
 }
+// The same with no immediate offset and offset 255: the next word is a literal, the offset in words.
+u32 SLoadDwordLiteral(u32 sdst, u32 sbase_pair) {
+    return (0b11000u << 27) | (Gcn::Smrd::kSLoadDword << 22) | (sdst << 15) | ((sbase_pair / 2) << 9) | 255u;
+}
 u32 Vop1(u32 op, u32 vdst, u32 src0) { return (0b0111111u << 25) | (vdst << 17) | (op << 9) | src0; }
 u32 Vop2(u32 op, u32 vdst, u32 src0, u32 vsrc1) { return (op << 25) | (vdst << 17) | (vsrc1 << 9) | src0; }
 u32 Vopc(u32 op, u32 src0, u32 vsrc1) { return (0b0111110u << 25) | (op << 17) | (vsrc1 << 9) | src0; }
@@ -215,6 +219,22 @@ int main() {
         Expect(Gcn::RunComputeThread(run, none, none, 9, memory).status == RunStatus::Ok &&
                    page->second->reader[index] == Gcn::ComputeMemory::kManyReaders,
                "a second thread reading the word is recorded");
+    }
+    { // A scalar load whose offset is the literal after it (offset field 255, no immediate): the
+      // literal counts words, and it is not run as an instruction (19/11/2026: read as register
+      // 255, it sent the game's particle programs to the wrong curve and their smoke to 10^17).
+        const u64 data = block + 0x2400;
+        std::memcpy(reinterpret_cast<void*>(data + 4 * 0x108), "\x78\x56\x34\x12", 4);
+        Gcn::ComputeRun run;
+        run.user_data[0] = static_cast<u32>(data);
+        run.user_data[1] = static_cast<u32>(data >> 32);
+        const Code code = {SLoadDwordLiteral(4, 0), 0x108u, SopcLiteral(Gcn::Sopc::kSCmpEqU32, 4), 0x12345678u,
+                           Sopp(Gcn::Sopp::kSCbranchScc0, 1), kEnd, kUnknown};
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        const Gcn::RunReport report = Gcn::RunComputeThread(run, none, none, 0, memory);
+        Expect(report.status == RunStatus::Ok && report.steps == 4,
+               "a scalar load with a literal offset reads the word that many words in, in one step");
     }
     { // Reads outside the card's range fail; past the page budget too.
         const u64 data = block + 0x3000;
