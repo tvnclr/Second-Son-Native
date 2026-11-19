@@ -10,7 +10,7 @@ O código original do jogo roda direto no processador do PC. Este projeto fornec
 
 ## Estado atual (16/11/2026)
 
-**Marcos 1, 2 e 3 concluídos; marcos 4 e 5 em andamento. O porte passa a abertura (com o vídeo), começa um jogo novo ou continua um save, e mostra o jogo: cais, enfermaria, túnel e cidade. Roda a 60 quadros por segundo (o limite do próprio jogo) na maior parte do tempo, também na cidade; numa rodada de 10 minutos andando pela cidade, a memória de vídeo ficou em ~6 GB e estável. Já tem som, vídeos, e controle (DualSense, controle de Xbox, ou teclado e mouse). As travadas de "primeira vez" dos efeitos (fumaça, partículas, poderes) acabaram em 18/11: o porte prepara todos os programas de computação a partir dos arquivos do jogo antes de o jogo começar (uns 2 minutos só na primeira partida, 1 segundo nas seguintes).**
+**Marcos 1, 2 e 3 concluídos; marcos 4 e 5 em andamento. O porte passa a abertura (com o vídeo), começa um jogo novo ou continua um save, e mostra o jogo: cais, enfermaria, túnel e cidade. Roda a 60 quadros por segundo (o limite do próprio jogo) na maior parte do tempo, também na cidade; em rodadas de 10 minutos (cidade andando, túnel com combate; refeitas em 19/11 com o build do dia), a memória de vídeo fica entre 6,4 e 6,7 GB e estável, sem travadas. Já tem som, vídeos, e controle (DualSense, controle de Xbox, ou teclado e mouse). As travadas de "primeira vez" dos efeitos (fumaça, partículas, poderes) acabaram em 18/11: o porte prepara todos os programas de computação a partir dos arquivos do jogo antes de o jogo começar (uns 2 minutos só na primeira partida, 1 segundo nas seguintes).**
 
 Num teste de 60 segundos o jogo:
 

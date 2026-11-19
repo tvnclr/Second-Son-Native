@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Rodadas longas com o build do dia: estável
+- Depois das mudanças do dia (estado por desenho, a tabela das imagens, o recorte de janela, as janelas de save, o controle preso durante elas), duas rodadas de 10 minutos, com uma foto por minuto e a memória da placa anotada a cada 30 s:
+  - cidade (save 10), o Delsin andando e olhando em volta o tempo todo: 60 quadros por segundo do começo ao fim (3.575 a 3.605 quadros por minuto), a memória da placa subindo de 6,0 para 6,7 GB enquanto partes novas da cidade carregavam e parada em 6.743 MB do minuto 7 ao 10;
+  - túnel com combate (save 06, os ataques apertados a cada 3 s): 60 quadros por segundo, a memória da placa entre 6.438 e 6.493 MB o tempo todo.
+- Nenhum erro, nenhuma travada, nenhum aviso além dos conhecidos da abertura (troféus, SSL). As fotos mostram as cenas certas.
+
 ### 19/11/2026 — Por que o pipeline muda: quase sempre é outro material
 - Na cidade a placa troca de pipeline umas 1.100 vezes por quadro, e cada troca custa ao driver. A ideia era juntar pipelines que só diferem na mistura de cores ou na máscara de escrita, deixando essas partes para cada desenho (o recurso "extended dynamic state 3" das placas novas).
 - Medido antes de mexer: a linha `pace, recording:` do log agora diz o que mudou em cada troca. Na cidade, de 1.107 trocas por quadro: 950 mudam os dois programas (outro material), 115 só o programa de pixel, 13 só o de vértice, 4 só os formatos, 0 só a mistura ou a máscara, 25 outras (o começo de cada lote). No túnel com combate: 572 trocas, 543 por programa, 1 só pela mistura.
