@@ -4,6 +4,20 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Os pingos de chuva como discos brancos: é o que o jogo pede (e rastreio novo)
+- Na cidade (save 10), os pontinhos brancos redondos no chão molhado e os riscos da chuva que cai saem do mesmo programa de partículas. Seguindo o que ele lê:
+  - enquanto roda, o jogo monta um álbum de 180 figuras de 64×64 (com os tamanhos menores de cada uma), copiando cada figura de uma imagem de efeito, e refaz umas 120 figuras por segundo;
+  - a chuva inteira (riscos e respingos) usa a figura 1 desse álbum, copiada de uma imagem que tem um único ponto, branco;
+  - o próprio programa da partícula recorta cada uma num círculo suave. Um ponto branco recortado em círculo é exatamente o que o jogo pede para os respingos; esticado, vira o risco da chuva.
+- Como foi provado: lendo como zero só essa imagem de um ponto (`--gpu_zero_texture=10dfd25f00`), somem os discos e os riscos; lendo como zero as outras três texturas que o programa usa, nada muda. Os discos mudam de lugar de um segundo para o outro (a simulação das gotas está rodando).
+- O build antigo, na mesma esquina, não mostra nem os discos nem os riscos: ali a chuva não aparece. O mais provável é um defeito do build antigo (a imagem de um ponto é de um tipo raro, de uma dimensão e comprimida), mas sem uma imagem do PS4 com chuva nesse lugar não dá para provar. O porte fica como está.
+- Tentativas que não mudaram nada e foram desfeitas: deixar o álbum ser lido também pelos tamanhos menores que o jogo desenha (funcionou, mas a imagem ficou igual) e aceitar mais de 64 camadas por imagem.
+- Ferramentas:
+  - `--gpu_trace_target=<endereço>` sem `--gpu_trace` registra os desenhos nessa imagem em todos os quadros (antes, só num quadro escolhido, e a montagem do álbum cai num quadro diferente a cada rodada);
+  - `--gpu_trace_target_to=<endereço>` estende o registro até esse endereço (as outras camadas e tamanhos da imagem);
+  - cada desenho registrado mostra a imagem de destino (endereço, formato, camada, formato de saída do programa);
+  - `tools\gcndis.py` mostra a constante das instruções `v_madak_f32`/`v_madmk_f32` e o destino das comparações.
+
 ### 19/11/2026 — Correção: as medidas da cidade variam meio milissegundo de uma rodada para outra
 - A mesma versão do porte, rodada três vezes na cidade (save 10, parado), deu 13,41, 13,85 e 13,91 ms por quadro. O trânsito, as pessoas e a chuva nunca se repetem igual, então o trabalho de cada rodada muda um pouco.
 - Por isso o ganho anotado para as cópias pequenas pela placa na cidade (de 13,87 para 13,41 ms) não está provado: pode ser em boa parte essa variação. O que se repetiu em todas as rodadas foi o fim das esperas completas por cópias e a placa trabalhando um pouco menos (de 9,22 para 8,96–9,12 ms por quadro). No túnel com combate a variação é menor (12,40 e 12,38 ms em duas rodadas).

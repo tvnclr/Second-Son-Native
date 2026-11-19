@@ -115,7 +115,8 @@ def decode(words, i):
             name = T.VOP1.get(op - 384, f'vop1_{op - 384}')
         l = words[i + 2] if 255 in (s0, s1, s2) and i + 2 < len(words) else None
         flags = ''.join(x for x, on in (('neg', nxt >> 29), ('abs', (w >> 8) & 7), ('clamp', (w >> 11) & 1)) if on)
-        text = f'v{d}, {operand(s0, l)}, {operand(s1, l)}, {operand(s2, l)}' + (f' [{flags}]' if flags else '')
+        destination = operand(d, None) if op < 256 else f'v{d}'  # a comparison writes a pair of scalars
+        text = f'{destination}, {operand(s0, l)}, {operand(s1, l)}, {operand(s2, l)}' + (f' [{flags}]' if flags else '')
         return name + '(3)', text, 3 if l is not None else 2
     if top6 == 0b110010:
         d, op, attr, chan, s = (w >> 18) & 0xFF, (w >> 16) & 3, (w >> 10) & 0x3F, (w >> 8) & 3, w & 0xFF
@@ -152,6 +153,9 @@ def decode(words, i):
         return T.VOPC.get(op, f'vopc_{op}'), f'{operand(s0, l)}, v{s1}', 2 if l is not None else 1
     if w >> 31 == 0:
         op, d, s1, s0 = (w >> 25) & 0x3F, (w >> 17) & 0xFF, (w >> 9) & 0xFF, w & 0x1FF
+        if op in (32, 33):  # v_madmk_f32, v_madak_f32: the constant K always follows
+            k = f'#0x{nxt:08x}' if nxt is not None else '#?'
+            return T.VOP2.get(op, f'vop2_{op}'), f'v{d}, {operand(s0, None)}, v{s1}, K {k}', 2
         l = lit(s0)
         return T.VOP2.get(op, f'vop2_{op}'), f'v{d}, {operand(s0, l)}, v{s1}', 2 if l is not None else 1
     return f'unknown_{w:08x}', '', 1

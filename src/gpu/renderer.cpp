@@ -5854,6 +5854,8 @@ void TraceDraw(State& s, u64 index_address, u32 index_count, u32 number) {
              F(s.ctx[0x10F]), F(s.ctx[0x110]), F(s.ctx[0x111]), F(s.ctx[0x112]), F(s.ctx[0x113]), F(s.ctx[0x114]),
              F(s.ctx[0x0B4]), F(s.ctx[0x0B5]), F(s.ctx[0x2DF]), F(s.ctx[0x2E0]), F(s.ctx[0x2E1]), s.ctx[0x090],
              s.ctx[0x091], s.ctx[0x010], s.ctx[0x011]);
+    LOG_INFO(kLog, "    colour target 0 at %#llx: info %#x, view %#x, export formats %#x, shader mask %#x",
+             static_cast<u64>(s.ctx[0x318]) << 8, s.ctx[0x31C], s.ctx[0x31B], s.ctx[0x1C5], s.ctx[0x08F]);
     if (vertex == 0 || index_count == 0 || !EnsureMemory(s)) {
         return;
     }
@@ -6087,10 +6089,13 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     const u32 trace_from = Config::Get().gpu_trace_pass;
     const u32 trace_to = Config::Get().gpu_trace_pass_to > trace_from ? Config::Get().gpu_trace_pass_to : trace_from;
     const u64 trace_target = Config::Get().gpu_trace_target;
-    const bool traced = s.frame == Chosen(s, Config::Get().gpu_trace) &&
-                        ((trace_from != 0 && s.pass_number >= trace_from && s.pass_number <= trace_to) ||
-                         (trace_target != 0 && (static_cast<u64>(s.ctx[0x318]) << 8) == trace_target &&
-                          ((s.ctx[0x08E] & 0xF) != 0)));
+    const u64 trace_target_to = std::max(Config::Get().gpu_trace_target_to, trace_target + 1);
+    const u64 colour_address = static_cast<u64>(s.ctx[0x318]) << 8;
+    const bool traced_frame = s.frame == Chosen(s, Config::Get().gpu_trace);
+    const bool traced = (traced_frame && trace_from != 0 && s.pass_number >= trace_from && s.pass_number <= trace_to) ||
+                        ((traced_frame || Config::Get().gpu_trace == 0) && trace_target != 0 &&
+                         colour_address >= trace_target && colour_address < trace_target_to &&
+                         (s.ctx[0x08E] & 0xF) != 0);
     u32 number = 1; // of this draw in its pass
     for (u32 count : s.trace_counts) {
         number += count;

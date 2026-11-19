@@ -103,7 +103,10 @@ struct Settings {
                                  // that decide what it does, and where its vertices end up)
     u32 gpu_trace_pass_to = 0;   // with gpu_trace_pass: every pass from that one to this one
     u64 gpu_trace_target = 0;    // with gpu_trace: also log every draw into the colour picture at this
-                                 // address (hexadecimal), whatever its pass number in that frame
+                                 // address (hexadecimal), whatever its pass number in that frame; without
+                                 // gpu_trace: those draws in every frame
+    u64 gpu_trace_target_to = 0; // with gpu_trace_target: every draw into a colour picture from that address
+                                 // up to this one (hexadecimal, not included): the layers and levels after it
     bool gpu_trace_buffers = false; // with gpu_trace_pass: also the buffers each vertex program is
                                     // handed, with their first words
     bool gpu_mirror = true;      // programs read a copy of the game's memory kept inside the card

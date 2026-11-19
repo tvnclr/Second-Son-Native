@@ -458,6 +458,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         wchar_t* end = nullptr;
         s.gpu_skip_ps = std::wcstoull(value.c_str(), &end, 16);
         return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_trace_target_to") {
+        wchar_t* end = nullptr;
+        s.gpu_trace_target_to = std::wcstoull(value.c_str(), &end, 16);
+        return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_trace_target") {
         wchar_t* end = nullptr;
         s.gpu_trace_target = std::wcstoull(value.c_str(), &end, 16);
