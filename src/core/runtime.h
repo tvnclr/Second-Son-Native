@@ -97,6 +97,7 @@ struct Settings {
                                  // local\captures\tex-<address>-<frame>.bin each time it is sent
     u64 gpu_debug_ps = 0;        // the pixel program at this address (hexadecimal) writes, unblended, the
     u32 gpu_debug_attr = 0;      // values of this attribute instead of its colours (as log2(1 + |x|)),
+    bool gpu_debug_int = false;  // with gpu_debug_cs: the caught registers hold whole numbers (written as such)
     u32 gpu_debug_end = 999;     // with gpu_debug_ps and gpu_debug_at: the third value is this register as the
                                  // program ends (to pick pixels by a final value, such as the alpha)
     u32 gpu_debug_reg = 999;     // or, below 254, those of three registers from this one on at its end

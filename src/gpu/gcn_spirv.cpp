@@ -2667,7 +2667,9 @@ private:
             // gpu_debug_cs: the caught registers instead, as log2(1 + |x|) with x's sign, and 4096
             // as the fourth value to tell the written pixels from the others.
             for (u32 i = 0; i < 3; ++i) {
-                const Id x = AsF(m.Load(t_uint_, DebugValue(i)));
+                // (gpu_debug_int, register number + 256: the caught words as whole numbers, not float bits.)
+                const Id caught = m.Load(t_uint_, DebugValue(i));
+                const Id x = compute_->debug_register > 256 ? m.Op(spv::OpConvertUToF, t_float_, {caught}) : AsF(caught);
                 const Id size = FloatExt(GLSLstd450Log2, FBin(spv::OpFAdd, FloatExt(GLSLstd450FAbs, x), Cf(1.0f)));
                 parts[i] = m.Op(spv::OpSelect, t_float_, {Cmp(spv::OpFOrdLessThan, x, Cf(0.0f)),
                                                           m.Op(spv::OpFNegate, t_float_, {size}), size});

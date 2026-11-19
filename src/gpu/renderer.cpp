@@ -8566,7 +8566,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     key = Mix(key, setup.lockstep ? 1 : 0);
     if (Config::Get().gpu_debug_cs == address && Config::Get().gpu_debug_reg < 254) { // test runs
         setup.debug_at = Config::Get().gpu_debug_at + 1;
-        setup.debug_register = Config::Get().gpu_debug_reg + 1;
+        setup.debug_register = Config::Get().gpu_debug_reg + 1 + (Config::Get().gpu_debug_int ? 256 : 0);
     }
     key = Mix(Mix(key, setup.debug_at), setup.debug_register);
     struct Found {

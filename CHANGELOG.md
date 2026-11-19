@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Chão molhado sem reflexo: o programa de iluminação nunca chega aos mapas de reflexo
+- Desligando uma etapa do quadro por vez (36 rodadas): a etapa 30 é a que molha as superfícies (sem ela o chão fica seco e fosco); nenhuma etapa separada põe o reflexo. Quem tem de pôr o reflexo do céu e dos prédios no asfalto molhado é o programa de computação que ilumina a cena, a partir dos mapas de reflexo do jogo.
+- Medido dentro desse programa: os trechos que leem os três mapas de reflexo nunca rodam no porte, em nenhum ponto da tela. O laço que percorre as caixas de reflexo é pulado inteiro. A proteção geral do programa passa; falta achar por que a contagem de caixas (ou o valor da memória compartilhada do grupo que o laço consulta) chega como zero. Nada corrigido ainda.
+- Ferramenta: `--gpu_debug_int=1` (com `--gpu_debug_cs`) grava os registradores capturados como números inteiros.
+
 ### 19/11/2026 — Respingos da chuva ainda claros: o que está errado é o chão escuro
 - O dono conferiu a chuva no build antigo, no mesmo save: ela aparece bem de leve. No porte, depois da correção das partículas, os riscos conferem, mas ainda aparecem pontos brancos pequenos no chão (os respingos), uns dez a cada 12 quadros.
 - Medido no programa da chuva: os respingos leem a figura certa (figuras 123 a 126 de um álbum de 200, com desenho, não brancas) e valem de 0,005 a 0,035 na imagem da cena. O chão em volta vale 0,0027 e o céu 0,06. Ou seja: o respingo não é forte; é o asfalto que está escuro demais. No build antigo o asfalto molhado reflete o céu e as poças ficam claras, e o respingo some no meio delas.
