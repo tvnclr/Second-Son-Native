@@ -524,7 +524,11 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 // once the batch has run, as on the PS4, where the GPU fills them when it gets there.
                 const bool small_fill = source == 2 && destination == 0 && bytes <= kSmallCardFill &&
                                         Config::Get().gpu_card_fills;
-                const bool pending = destination == 1 || source == 1 || small_fill ||
+                // The same for a small copy between two places of the game's memory (city, 19/11/2026:
+                // the particle systems' 4-byte counts copied into a table, about 150 a frame).
+                const bool small_copy = source == 0 && destination == 0 && bytes <= kSmallCardFill &&
+                                        Config::Get().gpu_card_fills;
+                const bool pending = destination == 1 || source == 1 || small_fill || small_copy ||
                                      Renderer::WritesPending(source == 2 ? at_to : at_from, bytes);
                 const auto held_over = [&](u64 at, u64 count) {
                     for (const State::Late& mark : state.held) {

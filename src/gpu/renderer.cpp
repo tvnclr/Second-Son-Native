@@ -317,6 +317,11 @@ struct State {
     // CardCopy: the parts of the game's memory (offsets, [start, end)) that copies of the batch
     // being recorded write, and those of the batches sent ahead that have not run yet.
     std::vector<std::pair<u64, u64>> batch_copied, late_copied;
+    // CardCopy: copies and fills recorded one after the other share their barriers (EndCopyRun closes
+    // the run); what each wrote (0 the card's copy, 1 the store, 2 the game's pages; start, end), for a
+    // later copy of the run that reads or writes it.
+    bool copy_run = false;
+    std::vector<std::array<u64, 3>> copy_run_written;
     u32 frame_card_copies = 0;
     u64 inside_cycles_start = 0, pace_inside_cycles = 0; // gpu_times: the walker's thread's own cycles
     double pace_send_ms = 0;                            // and the time in vkQueueSubmit for batches sent ahead
@@ -1791,7 +1796,30 @@ u32 QuadScratchLimit(const State& s) { return QuadScratchBase(s) + kQuadScratchI
 // An indirect draw of quads (DrawOne): BuildQuadProgram turns each of its draws into an indexed
 // draw of triangles, on the card, just before it (outside the draw's scope). The new arguments'
 // places go to State::quad_draw_args. False when there is no room or no program.
+// Closes a run of copies and fills the card makes for the command stream (CardCopy): everything
+// after this on the queue reads what they wrote, however it reads it. Called before any other work
+// is recorded in the batch: draws, dispatches, the quads' expansion, the batch's end.
+void EndCopyRun(State& s) {
+    if (!s.copy_run) {
+        return;
+    }
+    s.copy_run = false;
+    if (!s.recording) {
+        return;
+    }
+    EndScope(s);
+    VkMemoryBarrier after{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    after.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    after.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT |
+                          VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT |
+                          VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT |
+                          VK_ACCESS_TRANSFER_WRITE_BIT;
+    Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
+                             &after, 0, nullptr, 0, nullptr);
+}
+
 bool ExpandIndirectQuads(State& s, u64 index_address, u32 index_bytes) {
+    EndCopyRun(s);
     s.quad_draw_args.clear();
     const bool indexed = s.indirect_indexed;
     const u32 most = indexed ? s.index_max / 4 : kQuadPatternQuads;
@@ -2508,11 +2536,39 @@ bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64
         BeginRecording(s);
     }
     EndScope(s);
-    VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-    before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-    before.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-    Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
-                             &before, 0, nullptr, 0, nullptr);
+    // One barrier in front of a run of copies (what ran before them is seen), one after it
+    // (EndCopyRun); between two copies of the run only when the later one reads or writes bytes
+    // an earlier one wrote. The city asks for some 150 copies of 4 bytes a frame, one after the other.
+    const auto meets_run = [&s](u64 where, u64 start, u64 count) {
+        for (const auto& [place, from, to] : s.copy_run_written) {
+            if (place == where && start < to && from < start + count) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const u64 read_place = from_store ? 1 : 0, write_place = to_store ? 1 : 0;
+    if (!s.copy_run) {
+        VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        before.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
+                                 &before, 0, nullptr, 0, nullptr);
+        s.copy_run = true;
+        s.copy_run_written.clear();
+    } else if ((!fill && meets_run(read_place, source, bytes)) || meets_run(write_place, destination, bytes) ||
+               (!to_store && meets_run(2, destination, bytes))) {
+        VkMemoryBarrier between{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        between.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        between.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
+                                 &between, 0, nullptr, 0, nullptr);
+        s.copy_run_written.clear();
+    }
+    s.copy_run_written.push_back({write_place, destination, destination + bytes});
+    if (!to_store && s.memory != s.host_memory) { // its second copy, into the game's pages
+        s.copy_run_written.push_back({2ull, destination, destination + bytes});
+    }
     const VkBuffer to_buffer = to_store ? s.store_buffer : s.memory;
     const bool to_game_too = !to_store && s.memory != s.host_memory;
     if (fill) {
@@ -2528,14 +2584,6 @@ bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64
             Vk::vkCmdCopyBuffer(s.commands, from_buffer, s.host_memory, 1, &region);
         }
     }
-    VkMemoryBarrier after{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-    after.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    after.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT |
-                          VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT |
-                          VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT |
-                          VK_ACCESS_TRANSFER_WRITE_BIT;
-    Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
-                             &after, 0, nullptr, 0, nullptr);
     if (!to_store) {
         s.batch_writes = true; // the game may read it once it is told the batch has run
         if (to_game_too) {
@@ -2643,6 +2691,7 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
         return;
     }
     EndScope(s);
+    EndCopyRun(s);
     // What the batch's compute programs wrote into the card's copy of the game's memory has to
     // reach the game's pages. The programs flag the pieces they write; the flags of the buffers
     // they write through are read back with the batch, and the flagged pieces are copied after it.
@@ -2878,6 +2927,7 @@ void StartOcclusion(State& s) {
 }
 
 void BeginRecording(State& s) {
+    s.copy_run = false; // the run of the batch before closed with it
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Vk::vkResetCommandBuffer(s.commands, 0);
@@ -6161,6 +6211,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     if (s.broken) {
         return;
     }
+    EndCopyRun(s);
     u64 mark = __rdtsc();
     const auto part = [&](u32 n) { // gpu_times: the time since the last call goes to part n
         const u64 now = __rdtsc();
@@ -8093,6 +8144,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     if (s.broken || !Config::Get().gpu_compute) {
         return;
     }
+    EndCopyRun(s);
     const u64 address = (static_cast<u64>(sh[Pm4::kShComputePgmLo]) << 8) |
                         (static_cast<u64>(sh[Pm4::kShComputePgmLo + 1] & 0xFF) << 40);
     const bool tracing = s.frame == Chosen(s, Config::Get().gpu_trace);

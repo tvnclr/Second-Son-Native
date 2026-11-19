@@ -4,6 +4,18 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Cópias pequenas pela placa, com as barreiras agrupadas
+- Na cidade, o jogo pede umas 150 cópias de 4 bytes por quadro: as contagens de cada sistema de partículas, copiadas para uma tabela. O porte fazia essas cópias no processador, e às vezes tinha antes de esperar a placa terminar tudo.
+- Primeira tentativa: passar as cópias pequenas (até 4 KiB) entre partes da memória do jogo para a própria placa, como já acontecia com os zeramentos pequenos. As esperas sumiram, mas o quadro não mudou (cidade 13,87 para 13,82 ms), porque cada cópia feita pela placa vinha cercada de duas barreiras completas, que fazem a placa parar tudo. Essa tentativa foi desfeita.
+- Agora as cópias seguidas dividem as barreiras: uma no começo da sequência e outra antes do próximo desenho, do próximo programa de computação, da expansão das partículas ou do fim do lote. No meio da sequência só entra uma barreira quando uma cópia lê ou escreve bytes que outra anterior escreveu.
+- Com as duas coisas juntas (`--gpu_card_fills=0` volta tudo ao jeito antigo):
+  - cidade (save 10, parado): o quadro passou de 13,87 para 13,41 ms (de 72 para 75 quadros por segundo). A placa também ficou mais rápida (9,22 para 8,96 ms), porque deixou de parar a cada cópia, e o quadro mais lento caiu de 20 para 18 ms;
+  - túnel com combate: o quadro passou de 12,60 para 12,40 ms (81 quadros por segundo).
+- Conferido:
+  - teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas;
+  - validação do Vulkan com zero mensagens no túnel com combate (85 s) e na cidade (60 s);
+  - nenhum congelamento.
+
 ### 19/11/2026 — A causa do congelamento achada e corrigida: memória "quente" escrita no meio de uma chamada
 - **O defeito:** as partes "quentes" da memória (escritas nos últimos quadros) eram olhadas uma vez só, no começo de cada chamada do jogo, e nunca entravam na lista do que cada lote pede. Se outra thread do jogo escrevia numa delas entre dois lotes da mesma chamada, a placa lia a versão velha até a chamada seguinte. Foi o que aconteceu com os dados de partículas de um efeito de ataque: com perguntas mais estreitas (`--gpu_sync_gap=2`), os programas novos do efeito leram dados velhos e a placa travou. Com o padrão (16), as perguntas largas passavam por cima dessas partes por acaso.
 - **A correção:** as partes quentes que os programas de um lote apontam agora também entram na lista do lote. `--gpu_ask_hot=0` volta ao jeito antigo.

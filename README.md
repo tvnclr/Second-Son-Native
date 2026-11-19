@@ -124,8 +124,8 @@ O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado
   - **18/11:** saíram as esperas pela placa no meio do quadro e a espera do fim do quadro.
   - **19/11:** entrou uma ferramenta nova, `--cpu_samples=1000`, que mostra função por função onde a thread do porte gasta o tempo, sem precisar de administrador. A olhada na memória inteira voltou a correr enquanto o jogo prepara o quadro seguinte; antes, o último lote de cada quadro esperava por ela, 1,9 ms por quadro.
   - **Medido em 19/11, com 240:**
-    - túnel com combate: 80 quadros por segundo (12,55 ms por quadro, média do segundo 52 ao 80, com 3.600 a 4.800 desenhos). Ali o limite agora é a placa (10,2 ms por quadro);
-    - cidade parada (save 10, uns 4.700 desenhos): 73 quadros por segundo (13,7 ms; de manhã, no build anterior, eram 65). Ali o limite ainda é o porte (10,4 ms por quadro, contra 9,2 da placa).
+    - túnel com combate: 81 quadros por segundo (12,40 ms por quadro, média do segundo 52 ao 80, com 3.600 a 4.800 desenhos). Ali o limite agora é a placa (10,1 ms por quadro);
+    - cidade parada (save 10, uns 4.700 desenhos): 75 quadros por segundo (13,4 ms; de manhã, no build anterior, eram 65). Ali o limite ainda é o porte (10,3 ms por quadro, contra 9,0 da placa).
   - **Onde estava o limite (antes dos cortes de lotes):** uns 2 microssegundos de processador por desenho. No combate eram 11,7 ms dos 14,3 ms do quadro:
     - desenhos: 6,2 ms, dos quais 3,0 escolhendo os programas de pixel;
     - olhar a memória: 2,4 ms;
