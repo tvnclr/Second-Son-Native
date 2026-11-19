@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Texturas novas desembaralhadas pela placa (opção, desligada) e a ordem nova do trabalho
+- Nova opção `--gpu_card_textures=1`: uma textura nova, em vez de ser posta em ordem de linhas pelo processador (ou por um ajudante, com o desenho esperando), é desembaralhada pela própria placa, a partir da cópia da memória do jogo que ela guarda, no mesmo lote do desenho que a pede. Nada espera. As páginas da textura são conferidas antes do lote ir para a placa, para a cópia ter o que o jogo escreveu.
+- Vale para texturas planas (também em camadas) de 4, 8 ou 16 bytes por elemento, em linhas ou em blocos 8×8; as outras seguem o caminho de antes.
+- Conferido na cidade (save 10): 1.685 a 1.712 das cerca de 1.900 texturas passaram pela placa; validação do Vulkan com 0 mensagens; as fotos com e sem a opção no mesmo segundo mostram as mesmas texturas; as texturas reenviadas porque o jogo as mudou ficam no mesmo número (21.645 sem a opção, 21.846 com, em 105 s).
+- Fica desligada por padrão. Faltam medir se tira o atraso dos objetos ao andar e rodar o teste do pisca-pisca com ela ligada.
+- Pedido do dono em 19/11, com prints da chuva antes e depois de começar: primeiro deixar a imagem toda certa, depois otimizar. A ordem do trabalho passa a ser: a chuva (os pingos no chão e o brilho dos riscos), a névoa e o céu brancos demais na cidade, as janelas, e os outros defeitos de imagem abertos.
+
 ### 19/11/2026 — Objetos que aparecem atrasados ao andar: agora são as texturas novas
 - Andando pela cidade (save 10, `--pad_walk=40`), objetos novos às vezes aparecem 1 a 3 quadros depois. Medido duas vezes, com o mesmo build:
   - na primeira rodada depois do build, centenas de desenhos esperam pelo pipeline (os mapas de sombra dos objetos novos), porque cada build novo refaz o cache;

@@ -499,6 +499,52 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
     return Vk::vkCreateImageView(g.device, &view_info, nullptr, view) == VK_SUCCESS;
 }
 
+// A flat texture on the card with nothing in it yet (gpu_card_textures: the renderer fills it in
+// its batch). Its view as CreateImage's. Nothing is kept when a part fails.
+bool CreateEmptyImage(const Host::Presenter::Graphics& g, VkFormat format, u32 width, u32 height, u32 levels,
+                      u32 layers, u32 first_level, u32 first_layer, u32 shown_layers, VkComponentMapping mapping,
+                      VkImageView* view, VkImage* made, VkDeviceMemory* made_memory) {
+    VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    info.imageType = VK_IMAGE_TYPE_2D;
+    info.format = format;
+    info.extent = VkExtent3D{width, height, 1};
+    info.mipLevels = levels;
+    info.arrayLayers = layers;
+    info.samples = VK_SAMPLE_COUNT_1_BIT;
+    info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    VkImage image = VK_NULL_HANDLE;
+    if (Vk::vkCreateImage(g.device, &info, nullptr, &image) != VK_SUCCESS) {
+        return false;
+    }
+    VkMemoryRequirements needs{};
+    Vk::vkGetImageMemoryRequirements(g.device, image, &needs);
+    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocate.allocationSize = needs.size;
+    allocate.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    if (allocate.memoryTypeIndex == ~0u || Vk::vkAllocateMemory(g.device, &allocate, nullptr, &memory) != VK_SUCCESS) {
+        Vk::vkDestroyImage(g.device, image, nullptr);
+        return false;
+    }
+    VkImageViewCreateInfo view_info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    view_info.image = image;
+    view_info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    view_info.format = format;
+    view_info.components = mapping;
+    view_info.subresourceRange =
+        VkImageSubresourceRange{VK_IMAGE_ASPECT_COLOR_BIT, first_level, levels - first_level, first_layer, shown_layers};
+    if (Vk::vkBindImageMemory(g.device, image, memory, 0) != VK_SUCCESS ||
+        Vk::vkCreateImageView(g.device, &view_info, nullptr, view) != VK_SUCCESS) {
+        Vk::vkDestroyImage(g.device, image, nullptr);
+        Vk::vkFreeMemory(g.device, memory, nullptr);
+        return false;
+    }
+    *made = image;
+    *made_memory = memory;
+    return true;
+}
+
 // gpu_dump_textures: a texture's levels (first layer) read back from the card, side by side in
 // one picture, local\captures\tex-<address>-....png; and, for each level, how far it is from the
 // level before it made half as big (the mean difference of the colour channels, 0..255). A level
@@ -1175,6 +1221,29 @@ u32 Cache::Slot(const Gcn::TextureWords& texture, bool may_wait) {
     }
     if (Kind(texture) != Gcn::kTextureNone && (next < limit || !free.empty())) {
         const u32 slot = free.empty() ? next : free.back();
+        // gpu_card_textures: the card puts its pixels in order, in the batch of the draw that asks
+        // for it; nothing waits.
+        if (may_wait && !volume) {
+            QueryPerformanceCounter(&start);
+            const bool sent = CardUpload(texture, slot, &entry);
+            QueryPerformanceCounter(&end);
+            milliseconds_ += static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
+                             static_cast<double>(frequency.QuadPart);
+            if (sent) {
+                if (free.empty()) {
+                    ++next;
+                } else {
+                    free.pop_back();
+                }
+                entry.slot = slot;
+                entry.checked = frame_;
+                resident_bytes_ += entry.bytes;
+                ++uploaded_;
+                ++card_uploads_;
+                slots_[key] = entry;
+                return entry.slot;
+            }
+        }
         // The first new textures of a frame are sent here, as before: a texture whose descriptor
         // is new at every use (one written anew each frame) is then drawn every frame. Past
         // them (a scene's load) the rest goes to the helpers.
@@ -1350,6 +1419,79 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
     work.texture = texture;
     PutInOrder(work);
     return Send(work, slot, entry);
+}
+
+// Taken: flat textures (plain or layered) of 4, 8 or 16 bytes an element, in rows or in 8x8
+// tiles, that the renderer has room for in the batch being recorded. The rest go the usual way.
+bool Cache::CardUpload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
+    if (!setup_.card_upload || !setup_.card_fits || Config::Get().gpu_dump_textures != 0 ||
+        Config::Get().gpu_dump_texture != 0) {
+        return false;
+    }
+    const Description d = Describe(texture);
+    if ((d.type != kTypeTwoDimensional && d.type != kTypeLayers) ||
+        (d.arrangement != kArrangeRows && d.arrangement != kArrangeTiles) || d.first_level >= d.levels ||
+        d.first_layer + d.layers > d.stored_layers) {
+        return false;
+    }
+    const Layout layout = LayoutOf(d.data_format, d.number_format);
+    if (layout.format == VK_FORMAT_UNDEFINED || layout.biased ||
+        (layout.element_bytes != 4 && layout.element_bytes != 8 && layout.element_bytes != 16)) {
+        return false;
+    }
+    const std::vector<Level> levels = LevelsOf(d, layout);
+    Setup::CardJob job;
+    job.address = d.address;
+    job.total = levels.back().offset + levels.back().size * d.stored_layers;
+    job.element_bytes = layout.element_bytes;
+    job.block = layout.blocks ? 4 : 1;
+    job.tiled = d.arrangement == kArrangeTiles;
+    job.layers = d.stored_layers;
+    for (const Level& level : levels) {
+        job.levels.push_back(Setup::CardLevel{level.width, level.height, level.columns, level.rows,
+                                              level.stored_columns, level.offset, level.size});
+        job.out_bytes += ((static_cast<u64>(level.columns) * level.rows * layout.element_bytes + 15) & ~15ull) *
+                         d.stored_layers;
+    }
+    if (job.total > kLargestTexture || !Readable(d.address, job.total) || !setup_.card_fits(job)) {
+        return false;
+    }
+    const Host::Presenter::Graphics& g = *setup_.graphics;
+    const VkComponentMapping mapping{Component(d.select[0]), Component(d.select[1]), Component(d.select[2]),
+                                     Component(d.select[3])};
+    VkImageView view = VK_NULL_HANDLE;
+    if (!CreateEmptyImage(g, layout.format, levels[0].width, levels[0].height, d.levels, d.stored_layers,
+                          d.first_level, d.first_layer, d.layers, mapping, &view, &entry->image, &entry->memory)) {
+        return false;
+    }
+    job.image = entry->image;
+    // What the bytes look like now. The card reads them when the batch runs, after the copies of
+    // the pages the game wrote before then (the renderer has those pages asked about): a change
+    // in between shows at the next frame's comparison, which sends the texture again.
+    for (u32 phase = 0; phase < kMarkPhases; ++phase) {
+        entry->marks[phase] = Fingerprint(d.address, job.total, phase);
+    }
+    setup_.card_upload(job);
+    entry->address = d.address;
+    entry->bytes = job.total;
+    entry->view = view;
+    VkDescriptorImageInfo image{};
+    image.imageView = view;
+    image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet = setup_.descriptor_set;
+    write.dstBinding = 0;
+    write.dstArrayElement = slot;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    write.pImageInfo = &image;
+    Vk::vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
+    bytes_ += job.out_bytes;
+    LOG_DEBUG(kLog, "texture %u: %#llx, %ux%u, format %u/%u, arrangement %u, %u level(s), %llu bytes, put in row "
+                    "order by the card",
+              slot, d.address, d.width, d.height, d.data_format, d.number_format, d.arrangement, d.levels,
+              job.total);
+    return true;
 }
 
 bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
@@ -1537,9 +1679,9 @@ u32 Cache::SamplerSlot(const Gcn::SamplerWords& words, bool compare) {
 }
 
 void Cache::LogReport() const {
-    LOG_INFO(kLog, "textures: %zu seen, %u sent to the card and %u sent again after the game changed them "
-                   "(%llu MiB, %.0f ms), %u not usable; %zu samplers",
-             slots_.size(), uploaded_, refreshed_, bytes_ >> 20, milliseconds_, refused_,
+    LOG_INFO(kLog, "textures: %zu seen, %u sent to the card (%u of them put in row order by the card) and %u sent "
+                   "again after the game changed them (%llu MiB, %.0f ms), %u not usable; %zu samplers",
+             slots_.size(), uploaded_, card_uploads_, refreshed_, bytes_ >> 20, milliseconds_, refused_,
              sampler_slots_.size());
     LOG_INFO(kLog, "  of those ms: %.0f putting pixels in row order, %.0f making images and staging buffers (with "
                    "waits for copies in flight) and copying the pixels there: %.0f making staging buffers, %.0f "

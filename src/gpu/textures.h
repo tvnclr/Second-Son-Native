@@ -44,6 +44,27 @@ struct Setup {
     // there). A texture looked at since then is not read again for its marks (Changed). Empty:
     // always read.
     std::function<bool(u64 address, u64 bytes, u64 frames)> quiet;
+    // gpu_card_textures: a new texture's pixels put in row order by the card, from its copy of the
+    // game's memory, in the batch of the draw that asks for it (nothing waits, the processor does
+    // nothing with them). card_fits says whether the renderer can take the job now; card_upload
+    // records it. Empty: new textures go the usual way.
+    struct CardLevel {
+        u32 width, height;                 // pixels
+        u32 columns, rows, stored_columns; // elements
+        u64 offset, size;                  // bytes from the texture's address; one layer's size
+    };
+    struct CardJob {
+        VkImage image = VK_NULL_HANDLE; // new, with nothing in it yet; ends ready to be read
+        u64 address = 0, total = 0;     // the texture's bytes in the game's memory
+        u64 out_bytes = 0;              // the levels in row order, each layer 16-byte aligned
+        u32 element_bytes = 0;          // 4, 8 or 16
+        u32 block = 1;                  // pixels a side of an element (4 for block-compressed formats)
+        bool tiled = false;             // arrangement 13 (8x8 tiles); else rows
+        u32 layers = 1;
+        std::vector<CardLevel> levels;
+    };
+    std::function<bool(const CardJob&)> card_fits;
+    std::function<void(const CardJob&)> card_upload;
 };
 
 // What a texture is to a translated program: Gcn::kTextureNone when this module cannot put it
@@ -138,6 +159,9 @@ private:
     // image, to that one. In two parts: PutInOrder puts the pixels in row order (any thread),
     // Send gives them to the card (the caller's thread, which owns the queue).
     bool Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry);
+    // gpu_card_textures: a new texture handed to Setup::card_upload, with an image and a slot
+    // of its own; false: not one the card can take (it goes the usual way).
+    bool CardUpload(const Gcn::TextureWords& texture, u32 slot, Entry* entry);
     static void PutInOrder(Straightened& work);
     bool Send(Straightened& work, u32 slot, Entry* entry);
     // A pending texture's pixels are ready (or, `finish`, made ready here): sent, and the entry
@@ -209,6 +233,7 @@ private:
     std::map<std::array<u32, 4>, u32> kinds_;
     u64 bytes_ = 0;
     u32 uploaded_ = 0, refused_ = 0;
+    u32 card_uploads_ = 0; // of uploaded_: put in row order by the card (CardUpload)
     double milliseconds_ = 0;
     double straighten_ms_ = 0, prepare_ms_ = 0; // parts of it: putting pixels in row order; images and staging
 };

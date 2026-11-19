@@ -88,6 +88,7 @@ constexpr u32 kQuadScratchIndices = 16u << 20; // and for 8M triangle indices, t
 constexpr u32 kQuadPatternQuads = 1u << 18; // quads the fixed pattern covers
                                           // (the game has runs of a dozen one-dispatch batches)
 constexpr u64 kStageBytes = 128ull << 20; // room for the written pages on their way into the card, twice
+constexpr u64 kDetileBytes = 64ull << 20; // gpu_card_textures: room for textures put in row order, per batch
 constexpr u64 kSyncChunk = 256ull << 10;  // the grain of the "hot" parts of the game's memory
 // gpu_sync_heat: frames a part stays hot after a write (60 until 19/11/2026).
 u16 SyncHeat() { return static_cast<u16>(Config::Get().gpu_sync_heat); }
@@ -357,6 +358,12 @@ struct State {
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkShaderModule stand_in = VK_NULL_HANDLE;
     VkPipeline copy_back_pipeline = VK_NULL_HANDLE; // BuildCopyBackProgram
+    // gpu_card_textures: a texture's levels put in row order by the card (BuildDetileProgram), from
+    // the game's memory as the card holds it into this buffer (set 0, binding 6), then copied
+    // into the texture's image.
+    VkBuffer detile_buffer = VK_NULL_HANDLE;
+    VkPipeline detile_pipeline = VK_NULL_HANDLE;
+    u64 detile_used = 0; // of detile_buffer, by the batch being recorded
     Target blank;           // shown when a frame has no draws
     Target capture_picture; // gpu_save: the shown picture as 8-bit colours
     Textures::Cache textures;
@@ -1146,6 +1153,99 @@ std::vector<u32> BuildCopyBackProgram() {
     return m.Assemble();
 }
 
+// gpu_card_textures: one level (one layer) of a texture put into row order on the card. Thread
+// (x, y) copies element (x, y) from the game's memory as the card holds it (set 0, binding 0) to
+// the de-tiling buffer (binding 6), in rows of `columns` elements. The push constants: the
+// level's first word in the game's memory, the first word to write, columns, rows, the columns
+// the level is stored with, words an element (1, 2 or 4) and the arrangement (0 rows, 1 the 8x8
+// tiles of arrangement 13: element (x, y) of a tile lies at the interleaved bits of x and y).
+std::vector<u32> BuildDetileProgram() {
+    using Spirv::Id;
+    Spirv::Module m;
+    const Id t_void = m.Void(), t_uint = m.Uint(), t_bool = m.Bool();
+    const Id t_uvec3 = m.Vector(t_uint, 3);
+    const Id words = m.RuntimeArray(t_uint);
+    m.Decorate(words, spv::DecorationArrayStride, {4});
+    const Id block = m.Struct({words});
+    m.Decorate(block, spv::DecorationBlock);
+    m.MemberDecorate(block, 0, spv::DecorationOffset, {0});
+    const auto buffer = [&](u32 binding) {
+        const Id id = m.Global(block, spv::StorageClassStorageBuffer);
+        m.Decorate(id, spv::DecorationDescriptorSet, {0});
+        m.Decorate(id, spv::DecorationBinding, {binding});
+        return id;
+    };
+    const Id card = buffer(0), out = buffer(6);
+    const Id constants_type = m.Struct({t_uint, t_uint, t_uint, t_uint, t_uint, t_uint, t_uint});
+    m.Decorate(constants_type, spv::DecorationBlock);
+    for (u32 n = 0; n < 7; ++n) {
+        m.MemberDecorate(constants_type, n, spv::DecorationOffset, {4 * n});
+    }
+    const Id constants = m.Global(constants_type, spv::StorageClassPushConstant);
+    const Id global_in = m.Global(t_uvec3, spv::StorageClassInput);
+    m.Decorate(global_in, spv::DecorationBuiltIn, {spv::BuiltInGlobalInvocationId});
+    const Id word_pointer = m.Pointer(spv::StorageClassStorageBuffer, t_uint);
+    const Id constant_pointer = m.Pointer(spv::StorageClassPushConstant, t_uint);
+
+    const Id main = m.BeginFunction(t_void);
+    const auto constant = [&](u32 n) {
+        return m.Load(t_uint, m.Op(spv::OpAccessChain, constant_pointer, {constants, m.ConstU(n)}));
+    };
+    const Id source = constant(0), target = constant(1), columns = constant(2), rows = constant(3);
+    const Id stored = constant(4), element_words = constant(5), tiled = constant(6);
+    const Id id = m.Load(t_uvec3, global_in);
+    const Id x = m.Op(spv::OpCompositeExtract, t_uint, {id, 0});
+    const Id y = m.Op(spv::OpCompositeExtract, t_uint, {id, 1});
+    const auto op = [&](spv::Op code, Id a, Id b) { return m.Op(code, t_uint, {a, b}); };
+    const Id inside_x = m.Op(spv::OpULessThan, t_bool, {x, columns});
+    const Id inside_y = m.Op(spv::OpULessThan, t_bool, {y, rows});
+    const Id in_range = m.Op(spv::OpLogicalAnd, t_bool, {inside_x, inside_y});
+    const Id copy = m.NewId(), done = m.NewId();
+    m.Do(spv::OpSelectionMerge, {done, 0});
+    m.Do(spv::OpBranchConditional, {in_range, copy, done});
+    m.Label(copy);
+    const Id row_index = op(spv::OpIAdd, op(spv::OpIMul, y, stored), x);
+    const auto bit = [&](Id v, u32 from, u32 to) { // bit `from` of v moved to bit `to`
+        const Id one = op(spv::OpBitwiseAnd, op(spv::OpShiftRightLogical, v, m.ConstU(from)), m.ConstU(1));
+        return op(spv::OpShiftLeftLogical, one, m.ConstU(to));
+    };
+    Id inside = bit(x, 0, 0);
+    inside = op(spv::OpBitwiseOr, inside, bit(y, 0, 1));
+    inside = op(spv::OpBitwiseOr, inside, bit(x, 1, 2));
+    inside = op(spv::OpBitwiseOr, inside, bit(y, 1, 3));
+    inside = op(spv::OpBitwiseOr, inside, bit(x, 2, 4));
+    inside = op(spv::OpBitwiseOr, inside, bit(y, 2, 5));
+    const Id tile = op(spv::OpIAdd, op(spv::OpIMul, op(spv::OpShiftRightLogical, y, m.ConstU(3)),
+                                       op(spv::OpShiftRightLogical, stored, m.ConstU(3))),
+                       op(spv::OpShiftRightLogical, x, m.ConstU(3)));
+    const Id tile_index = op(spv::OpIAdd, op(spv::OpIMul, tile, m.ConstU(64)), inside);
+    const Id is_tiled = m.Op(spv::OpINotEqual, t_bool, {tiled, m.ConstU(0)});
+    const Id index = m.Op(spv::OpSelect, t_uint, {is_tiled, tile_index, row_index});
+    const Id from = op(spv::OpIAdd, source, op(spv::OpIMul, index, element_words));
+    const Id to = op(spv::OpIAdd, target,
+                     op(spv::OpIMul, op(spv::OpIAdd, op(spv::OpIMul, y, columns), x), element_words));
+    for (u32 k = 0; k < 4; ++k) {
+        const Id word_copy = m.NewId(), word_done = m.NewId();
+        const Id wanted = m.Op(spv::OpULessThan, t_bool, {m.ConstU(k), element_words});
+        m.Do(spv::OpSelectionMerge, {word_done, 0});
+        m.Do(spv::OpBranchConditional, {wanted, word_copy, word_done});
+        m.Label(word_copy);
+        const Id value = m.Load(t_uint, m.Op(spv::OpAccessChain, word_pointer,
+                                             {card, m.ConstU(0), op(spv::OpIAdd, from, m.ConstU(k))}));
+        m.Store(m.Op(spv::OpAccessChain, word_pointer, {out, m.ConstU(0), op(spv::OpIAdd, to, m.ConstU(k))}),
+                value);
+        m.Do(spv::OpBranch, {word_done});
+        m.Label(word_done);
+    }
+    m.Do(spv::OpBranch, {done});
+    m.Label(done);
+    m.Do(spv::OpReturn, {});
+    m.EndFunction();
+    m.EntryPoint(spv::ExecutionModelGLCompute, main, "main");
+    m.ExecutionMode(main, spv::ExecutionModeLocalSize, {8, 8, 1});
+    return m.Assemble();
+}
+
 // Where the line bytes of the pieces whose flags start at this byte of the flags are: a piece
 // (one flag word) has 256 lines, one byte each.
 u64 LineBytesAt(u64 flag_byte) {
@@ -1240,6 +1340,9 @@ bool SubmitAndWait(State& s, VkCommandBuffer commands, const Host::Presenter::Ta
 
 void QueueTranslation(State& s, std::function<void()> translate);
 
+bool CardTextureFits(const State& s, const Textures::Setup::CardJob& job);
+void RecordCardTexture(State& s, const Textures::Setup::CardJob& job);
+
 bool Init(State& s) {
     s.g = Host::Presenter::GetGraphics();
     if (s.g == nullptr) {
@@ -1306,9 +1409,10 @@ bool Init(State& s) {
     const VkShaderStageFlags texture_stages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
     // The game's memory as programs read it; the global store; the game's own pages, for
     // writes; the flags of the pieces of the memory programs wrote.
-    // (Binding 5: the scratch buffer of indirect draws of quads, BuildQuadProgram.)
-    VkDescriptorSetLayoutBinding memory_bindings[6] = {};
-    for (u32 n = 0; n < 6; ++n) {
+    // (Binding 5: the scratch buffer of indirect draws of quads, BuildQuadProgram; binding 6: the
+    // de-tiling buffer of BuildDetileProgram.)
+    VkDescriptorSetLayoutBinding memory_bindings[7] = {};
+    for (u32 n = 0; n < 7; ++n) {
         memory_bindings[n].binding = n;
         memory_bindings[n].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         memory_bindings[n].descriptorCount = 1;
@@ -1357,7 +1461,7 @@ bool Init(State& s) {
         texture_layout.pNext = &slot_info;
         texture_layout.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
     }
-    const VkDescriptorPoolSize pool_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6},
+    const VkDescriptorPoolSize pool_sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 7},
                                                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
                                                 Gcn::kTextureSlots + Gcn::kIntegerTextureSlots +
                                                     Gcn::kVolumeTextureSlots},
@@ -1476,6 +1580,12 @@ bool Init(State& s) {
             }
             return true;
         };
+    }
+    if (Config::Get().gpu_card_textures) {
+        // New textures put in row order on the card, in the batch being recorded (RecordCardTexture),
+        // once the de-tiling program is made (below; no texture is asked for before the start is over).
+        setup.card_fits = [&s](const Textures::Setup::CardJob& job) { return CardTextureFits(s, job); };
+        setup.card_upload = [&s](const Textures::Setup::CardJob& job) { RecordCardTexture(s, job); };
     }
     if (!s.textures.Start(setup)) {
         s.broken = true;
@@ -1793,6 +1903,56 @@ bool EnsureMemory(State& s) {
     if (s.quad_pipeline == VK_NULL_HANDLE) {
         LOG_WARN(kLog, "indirect draws of quads cannot be made into triangles on the card: they are left out");
     }
+    // gpu_card_textures: the de-tiling buffer (on the card) and its program. Binding 6 always
+    // gets a buffer (the quads' scratch when this one cannot be made): every binding of the set
+    // has to hold one.
+    VkBufferCreateInfo detile_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    detile_info.size = kDetileBytes;
+    detile_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    detile_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    bool detile_made = Config::Get().gpu_card_textures &&
+                       Vk::vkCreateBuffer(g.device, &detile_info, nullptr, &s.detile_buffer) == VK_SUCCESS;
+    if (detile_made) {
+        VkMemoryRequirements needs{};
+        Vk::vkGetBufferMemoryRequirements(g.device, s.detile_buffer, &needs);
+        VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        allocate.allocationSize = needs.size;
+        allocate.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        VkDeviceMemory block = VK_NULL_HANDLE;
+        detile_made = allocate.memoryTypeIndex != ~0u &&
+                      Vk::vkAllocateMemory(g.device, &allocate, nullptr, &block) == VK_SUCCESS &&
+                      Vk::vkBindBufferMemory(g.device, s.detile_buffer, block, 0) == VK_SUCCESS;
+    }
+    {
+        const VkDescriptorBufferInfo range{detile_made ? s.detile_buffer : s.quad_scratch, 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = s.memory_set;
+        write.dstBinding = 6;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo = &range;
+        if (range.buffer != VK_NULL_HANDLE) {
+            Vk::vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
+        }
+    }
+    if (detile_made) {
+        const VkShaderModule module = CreateModule(s, BuildDetileProgram());
+        if (module != VK_NULL_HANDLE) {
+            VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            info.stage.module = module;
+            info.stage.pName = "main";
+            info.layout = s.layout;
+            if (Vk::vkCreateComputePipelines(g.device, VK_NULL_HANDLE, 1, &info, nullptr, &s.detile_pipeline) !=
+                VK_SUCCESS) {
+                s.detile_pipeline = VK_NULL_HANDLE;
+            }
+            Vk::vkDestroyShaderModule(g.device, module, nullptr);
+        }
+    }
+    LOG_INFO(kLog, "textures put in row order %s",
+             s.detile_pipeline != VK_NULL_HANDLE ? "by the card (gpu_card_textures)" : "by the processor");
     StartPrepare(s); // the translator's settings are final now (SetLineFlags above)
     return true;
 }
@@ -1879,6 +2039,87 @@ bool ExpandIndirectQuads(State& s, u64 index_address, u32 index_bytes) {
                              0, nullptr, 0, nullptr);
     s.quad_draw_indexed = indexed;
     return true;
+}
+
+// gpu_card_textures: whether the texture of `job` can be put in row order on the card in the
+// batch being recorded: the de-tiling program exists, the texture's bytes lie in the memory the
+// card keeps a copy of, and the batch's part of the de-tiling buffer has room for its levels.
+bool CardTextureFits(const State& s, const Textures::Setup::CardJob& job) {
+    return s.detile_pipeline != VK_NULL_HANDLE && s.memory != VK_NULL_HANDLE && !s.broken &&
+           job.address >= s.memory_base && job.address + job.total <= s.memory_base + s.memory_size &&
+           (job.address - s.memory_base) % 4 == 0 && job.out_bytes <= kDetileBytes - s.detile_used;
+}
+
+// Records into the batch, ahead of the draw that asks for the texture: its levels put in row
+// order from the card's copy of the game's memory into the de-tiling buffer (BuildDetileProgram),
+// then copied into its new image, which ends ready to be read. The pages of its bytes are asked
+// about before the batch goes to the card, quiet or hot (must_look): the copy then holds what the
+// game wrote there before now.
+void RecordCardTexture(State& s, const Textures::Setup::CardJob& job) {
+    if (!s.recording) {
+        BeginRecording(s);
+    }
+    EndCopyRun(s);
+    EndScope(s);
+    if (s.memory != s.host_memory) {
+        s.must_look.push_back({job.address - s.memory_base, job.address - s.memory_base + job.total});
+    }
+    // What came before in the queue has written the copy of the memory, and is done reading the
+    // de-tiling buffer (copies of textures before this one, in this batch or the ones before).
+    VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    before.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                             1, &before, 0, nullptr, 0, nullptr);
+    Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, s.detile_pipeline);
+    Vk::vkCmdBindDescriptorSets(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.memory_set, 0,
+                                nullptr);
+    std::vector<VkBufferImageCopy> regions;
+    u64 at = s.detile_used;
+    for (u32 n = 0; n < static_cast<u32>(job.levels.size()); ++n) {
+        const Textures::Setup::CardLevel& level = job.levels[n];
+        const u64 bytes = static_cast<u64>(level.columns) * level.rows * job.element_bytes;
+        for (u32 layer = 0; layer < job.layers; ++layer) {
+            const u32 constants[7] = {
+                static_cast<u32>((job.address - s.memory_base + level.offset + level.size * layer) / 4),
+                static_cast<u32>(at / 4), level.columns, level.rows, level.stored_columns, job.element_bytes / 4,
+                job.tiled ? 1u : 0u};
+            Vk::vkCmdPushConstants(s.commands, s.layout, kAllStages, 0, sizeof(constants), constants);
+            Vk::vkCmdDispatch(s.commands, (level.columns + 7) / 8, (level.rows + 7) / 8, 1);
+            VkBufferImageCopy region{};
+            region.bufferOffset = at;
+            region.bufferRowLength = level.columns * job.block;
+            region.bufferImageHeight = level.rows * job.block;
+            region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, n, layer, 1};
+            region.imageExtent = VkExtent3D{level.width, level.height, 1};
+            regions.push_back(region);
+            at += (bytes + 15) & ~15ull;
+        }
+    }
+    s.detile_used = at;
+    VkMemoryBarrier written{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    written.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    written.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    VkImageMemoryBarrier image{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    image.srcAccessMask = 0;
+    image.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    image.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    image.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    image.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    image.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    image.image = job.image;
+    image.subresourceRange =
+        VkImageSubresourceRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+    Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
+                             &written, 0, nullptr, 1, &image);
+    Vk::vkCmdCopyBufferToImage(s.commands, s.detile_buffer, job.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               static_cast<u32>(regions.size()), regions.data());
+    image.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    image.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    image.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    image.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0,
+                             nullptr, 0, nullptr, 1, &image);
 }
 
 // Notes that programs about to run can read `bytes` of the game's memory at `start`: parts of it
@@ -2964,6 +3205,7 @@ void BeginRecording(State& s) {
     s.recording = true;
     s.in_scope = false;
     s.recorded_draws = 0;
+    s.detile_used = 0; // what batches before read of the de-tiling buffer is waited for (RecordCardTexture)
     if (s.flying.empty()) {
         s.quad_index_used = QuadIndexBase(s); // nothing recorded or on its way reads the quad indices any more
         s.quad_args_used = QuadArgsBase(s);   // nor the scratch of indirect quads

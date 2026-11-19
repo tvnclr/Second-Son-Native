@@ -128,6 +128,8 @@ struct Settings {
     bool gpu_hold_marks = true;     // an end-of-pipe or end-of-shader write of the command stream
                                     // (a fence the game reads) waits for the next batch sent instead
                                     // of cutting the batch there (0: each cuts it, as before 19/11/2026)
+    bool gpu_card_textures = false; // textures put in row order by the card, from its copy of the game's memory
+                                    // (0: by the processor, on helpers)
     bool gpu_window_scissor = true; // the window scissor cuts draws too (0: not, as before 19/11/2026: the lists
                                     // of the game's menus spilled out of their panels)
     bool gpu_ask_hot = true;        // the hot parts the programs point at are asked about too (0: only looked
