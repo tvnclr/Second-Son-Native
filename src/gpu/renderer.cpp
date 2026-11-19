@@ -74,16 +74,18 @@ using Host::Presenter::Graphics;
 
 constexpr const char* kLog = "gpu.render";
 constexpr u32 kSpaceSize = 0x400;
-constexpr u32 kQuadIndexWords = 1u << 20; // room for the triangle indices of the quads of one flush
+constexpr u32 kQuadIndexWords = 1u << 21; // room for the triangle indices of the quads of one flush, twice
+                                          // (two halves: StageBase and the functions after it)
 constexpr u32 kMostProbes = 16384;        // gpu_probe: pixels looked at in one frame
 constexpr u32 kTimeMarks = 512;           // gpu_times: readings of the card's clock in one batch
-constexpr u32 kBatches = 128;             // batches of commands: one recorded, the others may be ahead
+constexpr u32 kBatches = 512;             // batches of commands: one recorded, the others may be ahead
+                                          // (two frames of them with PresentAhead)
 constexpr u32 kOcclusionSlots = 32;       // occlusion query slots of each batch (OcclusionDump)
-constexpr u32 kQuadArgsWords = 5 * 4096;  // BuildQuadProgram: room for 4096 draws' arguments
-constexpr u32 kQuadScratchIndices = 8u << 20; // and for 8M triangle indices
+constexpr u32 kQuadArgsWords = 5 * 8192;  // BuildQuadProgram: room for 4096 draws' arguments, twice
+constexpr u32 kQuadScratchIndices = 16u << 20; // and for 8M triangle indices, twice
 constexpr u32 kQuadPatternQuads = 1u << 18; // quads the fixed pattern covers
                                           // (the game has runs of a dozen one-dispatch batches)
-constexpr u64 kStageBytes = 64ull << 20;  // room for the written pages on their way into the card
+constexpr u64 kStageBytes = 128ull << 20; // room for the written pages on their way into the card, twice
 constexpr u64 kSyncChunk = 256ull << 10;  // the grain of the "hot" parts of the game's memory
 constexpr u16 kSyncHeat = 60;             // frames a part stays hot after a write
 constexpr u64 kSyncGap = 16;              // quiet chunks one question about written pages may span between
@@ -311,9 +313,27 @@ struct State {
     u32 frame_card_copies = 0;
     u64 inside_cycles_start = 0, pace_inside_cycles = 0; // gpu_times: the walker's thread's own cycles
     double pace_send_ms = 0;                            // and the time in vkQueueSubmit for batches sent ahead
-    // A compute program that writes through a buffer whose place could not be followed was
-    // recorded or sent and has not run yet: any part of the memory may still be written (WritesPending).
-    bool unknown_writer = false;
+    // A compute program that writes through a buffer whose place could not be followed is in the
+    // batch being recorded, or in so many of the batches on their way: any part of the memory may
+    // still be written (WritesPending).
+    bool batch_unknown = false;
+    u32 flying_unknown = 0;
+    // PresentAhead. Per batch on its way (as `flying`): bit 0 it writes the game's memory, bit 1
+    // through a buffer of unknown place. The places of batches that are on their way. How many of
+    // the first batches on their way, and of the ranges kept for them, are of the frame before
+    // the one being recorded. Batches sent ahead so far, and how many of them are known to have
+    // run (for the walker's held-back writes). Which half of the staging and quad buffers the
+    // frame being recorded takes its room from. The window's picture the batch being sent fills.
+    std::vector<u8> flying_flags;
+    std::array<bool, kBatches> batch_busy{};
+    size_t prev_flying = 0, prev_late_flags = 0, prev_late_copied = 0;
+    u64 sent_count = 0, done_count = 0, prev_sent_count = 0;
+    u32 half = 0;
+    const Host::Presenter::Target* present_target = nullptr;
+    u64 frames_ahead = 0;
+    VkBuffer watch_buffer[2] = {}; // gpu_watch_* with PresentAhead: this frame's readback and the one before
+    const u8* watch_data[2] = {};
+    bool watch_due = false;        // the frame before this one has a readback to look at
     VkDescriptorSet texture_set = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkShaderModule stand_in = VK_NULL_HANDLE;
@@ -1709,6 +1729,19 @@ void EndScope(State& s);
 void QueueScan(State& s, const std::vector<VkBufferCopy>& regions);
 void ComputeBarrier(State& s);
 
+// The buffers a recording takes room from as it goes (the staging of the written pages, the
+// quads' indices and arguments) are two halves: a frame takes from one, the next frame from the
+// other, so that a frame can be recorded while the card still reads what the frame before it put
+// there (PresentAhead). Each "used" mark is a place in the whole buffer, inside the current half.
+u64 StageBase(const State& s) { return s.half * (kStageBytes / 2); }
+u64 StageLimit(const State& s) { return StageBase(s) + kStageBytes / 2; }
+u32 QuadIndexBase(const State& s) { return s.half * (kQuadIndexWords / 2); }
+u32 QuadIndexLimit(const State& s) { return QuadIndexBase(s) + kQuadIndexWords / 2; }
+u32 QuadArgsBase(const State& s) { return s.half * (kQuadArgsWords / 2); }
+u32 QuadArgsLimit(const State& s) { return QuadArgsBase(s) + kQuadArgsWords / 2; }
+u32 QuadScratchBase(const State& s) { return s.half * (kQuadScratchIndices / 2); }
+u32 QuadScratchLimit(const State& s) { return QuadScratchBase(s) + kQuadScratchIndices / 2; }
+
 // An indirect draw of quads (DrawOne): BuildQuadProgram turns each of its draws into an indexed
 // draw of triangles, on the card, just before it (outside the draw's scope). The new arguments'
 // places go to State::quad_draw_args. False when there is no room or no program.
@@ -1716,8 +1749,9 @@ bool ExpandIndirectQuads(State& s, u64 index_address, u32 index_bytes) {
     s.quad_draw_args.clear();
     const bool indexed = s.indirect_indexed;
     const u32 most = indexed ? s.index_max / 4 : kQuadPatternQuads;
-    if (s.quad_pipeline == VK_NULL_HANDLE || most == 0 || s.quad_args_used + 5 * s.indirect_count > kQuadArgsWords ||
-        (indexed && s.quad_scratch_indices_used + 6ull * most * s.indirect_count > kQuadScratchIndices)) {
+    if (s.quad_pipeline == VK_NULL_HANDLE || most == 0 ||
+        s.quad_args_used + 5 * s.indirect_count > QuadArgsLimit(s) ||
+        (indexed && s.quad_scratch_indices_used + 6ull * most * s.indirect_count > QuadScratchLimit(s))) {
         return false;
     }
     if (!s.recording) {
@@ -2100,9 +2134,9 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     for (const VkBufferCopy& region : regions) {
         total += region.size;
     }
-    const bool staged = s.stage != VK_NULL_HANDLE && total <= kStageBytes;
+    const bool staged = s.stage != VK_NULL_HANDLE && total <= kStageBytes / 2;
     if (staged) {
-        if (s.stage_used + total > kStageBytes) {
+        if (s.stage_used + total > StageLimit(s)) {
             WaitSite site(s, 8);
             FinishAll(s); // the card has to be done with what is staged before it is written over
         }
@@ -2207,7 +2241,6 @@ void TakeTimes(State& s, VkQueryPool pool, const std::vector<State::TimeMark>& m
 void CopyBack(State& s) {
     s.late_writes = false;
     s.late_copied.clear(); // the batches have run: the game's pages have what they copied
-    s.unknown_writer = false;
     if (s.late_flags.empty()) {
         return;
     }
@@ -2377,14 +2410,60 @@ void FinishAll(State& s) {
             TakeTimes(s, s.batches[n].time_pool, s.batches[n].marks);
             s.batches[n].marks.clear();
             ReadOcclusion(s, n);
+            s.batch_busy[n] = false;
         }
         s.flying.clear();
+        s.flying_flags.clear();
+        s.flying_unknown = 0;
     }
-    s.stage_used = 0;
+    s.prev_flying = s.prev_late_flags = s.prev_late_copied = 0;
+    s.done_count = s.sent_count;
+    s.stage_used = StageBase(s);
     // The quad indices are not given back here: a Flush may be between ending its batch and
     // sending it, and that batch still reads them. BeginRecording starts them again once nothing
     // sent is on its way.
     CopyBack(s);
+}
+
+// The batches of the frame before the one just sent are waited for (not the frame just sent),
+// and what was kept on their account is let go: their times and occlusion counts are read, their
+// places are free for new batches, and the parts of the memory they wrote count as written.
+// With this, the card finishes one frame while the next is being recorded (PresentAhead).
+void ReleasePrevious(State& s) {
+    if (s.prev_flying == 0) {
+        return;
+    }
+    {
+        WaitSite site(s, 1);
+        LARGE_INTEGER start, end, frequency;
+        QueryPerformanceCounter(&start);
+        Check(s, Vk::vkWaitForFences(s.g->device, 1, &s.batches[s.flying[s.prev_flying - 1]].fence, VK_TRUE, UINT64_MAX),
+              "vkWaitForFences"); // the last one of that frame: the queue runs them in order
+        QueryPerformanceCounter(&end);
+        QueryPerformanceFrequency(&frequency);
+        AddWait(s, static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart));
+    }
+    for (size_t i = 0; i < s.prev_flying; ++i) { // in the order they were sent
+        const u32 n = s.flying[i];
+        TakeTimes(s, s.batches[n].time_pool, s.batches[n].marks);
+        s.batches[n].marks.clear();
+        ReadOcclusion(s, n);
+        s.batch_busy[n] = false;
+        s.flying_unknown -= (s.flying_flags[i] & 2) != 0 ? 1 : 0;
+    }
+    s.flying.erase(s.flying.begin(), s.flying.begin() + static_cast<std::ptrdiff_t>(s.prev_flying));
+    s.flying_flags.erase(s.flying_flags.begin(), s.flying_flags.begin() + static_cast<std::ptrdiff_t>(s.prev_flying));
+    // With the card copying back by itself (the only way this is used) what those batches wrote
+    // is in the game's pages now.
+    s.late_flags.erase(s.late_flags.begin(), s.late_flags.begin() + static_cast<std::ptrdiff_t>(s.prev_late_flags));
+    s.late_copied.erase(s.late_copied.begin(), s.late_copied.begin() + static_cast<std::ptrdiff_t>(s.prev_late_copied));
+    s.prev_flying = s.prev_late_flags = s.prev_late_copied = 0;
+    s.done_count = s.prev_sent_count;
+    bool writes = false;
+    for (const u8 flags : s.flying_flags) {
+        writes = writes || (flags & 1) != 0;
+    }
+    s.late_writes = writes;
 }
 
 // Sends what was recorded to the card and waits for it, and for anything sent before.
@@ -2501,13 +2580,25 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
         submit.pCommandBuffers = synced != 0 ? both : &batch.commands;
         VkTimelineSemaphoreSubmitInfo raise{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
         const u64 next_mark = s.timeline_sent + 1;
+        VkSemaphore signals[2] = {};
+        u64 signal_values[2] = {};
+        u32 signal_count = 0;
         if (s.timeline != VK_NULL_HANDLE) {
-            raise.signalSemaphoreValueCount = 1;
-            raise.pSignalSemaphoreValues = &next_mark;
+            signals[signal_count] = s.timeline;
+            signal_values[signal_count++] = next_mark;
             submit.pNext = &raise;
-            submit.signalSemaphoreCount = 1;
-            submit.pSignalSemaphores = &s.timeline;
         }
+        const VkPipelineStageFlags window_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        if (s.present_target != nullptr) { // the frame's picture goes into the window with this batch (PresentAhead)
+            signals[signal_count++] = s.present_target->rendered;
+            submit.waitSemaphoreCount = 1;
+            submit.pWaitSemaphores = &s.present_target->acquired;
+            submit.pWaitDstStageMask = &window_stage;
+        }
+        raise.signalSemaphoreValueCount = signal_count;
+        raise.pSignalSemaphoreValues = signal_values;
+        submit.signalSemaphoreCount = signal_count;
+        submit.pSignalSemaphores = signals;
         Vk::vkResetFences(s.g->device, 1, &batch.fence);
         LARGE_INTEGER send_start, send_end, send_frequency;
         QueryPerformanceCounter(&send_start);
@@ -2531,8 +2622,12 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
             batch.marks = std::move(s.time_marks);
             s.time_marks.clear();
             s.flying.push_back(s.batch);
+            s.flying_flags.push_back(static_cast<u8>((writes ? 1 : 0) | (s.batch_unknown ? 2 : 0)));
+            s.flying_unknown += s.batch_unknown ? 1 : 0;
+            s.batch_busy[s.batch] = true;
+            ++s.sent_count;
             for (u32 n = 0; n < kBatches; ++n) { // recording goes on in a batch that is not on its way
-                if (std::find(s.flying.begin(), s.flying.end(), n) == s.flying.end()) {
+                if (!s.batch_busy[n]) {
                     s.batch = n;
                     break;
                 }
@@ -2542,7 +2637,7 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
         }
         return;
     }
-    const bool sent = SubmitAndWait(s, s.commands, nullptr, synced != 0 ? batch.sync : VK_NULL_HANDLE);
+    const bool sent = SubmitAndWait(s, s.commands, s.present_target, synced != 0 ? batch.sync : VK_NULL_HANDLE);
     if (sent) {
         TakeTimes(s, s.time_pool, s.time_marks);
         s.late_flags.insert(s.late_flags.end(), flag_ranges.begin(), flag_ranges.end());
@@ -2636,11 +2731,13 @@ void BeginRecording(State& s) {
     s.in_scope = false;
     s.recorded_draws = 0;
     if (s.flying.empty()) {
-        s.quad_index_used = 0; // nothing recorded or on its way reads the quad indices any more
-        s.quad_args_used = s.quad_scratch_indices_used = 0; // nor the scratch of indirect quads
+        s.quad_index_used = QuadIndexBase(s); // nothing recorded or on its way reads the quad indices any more
+        s.quad_args_used = QuadArgsBase(s);   // nor the scratch of indirect quads
+        s.quad_scratch_indices_used = QuadScratchBase(s);
     }
     s.batch_must_finish = false;
     s.batch_writes = false;
+    s.batch_unknown = false;
     s.batch_copied.clear();
     s.state_is_set = s.view_is_set = false; // a new command buffer starts with nothing set
     s.set_pipeline = VK_NULL_HANDLE;
@@ -3516,7 +3613,7 @@ void CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w,
     Flush(s); // the capture uses the queue: what was recorded goes first
     if (SyncMemory(s, s.sync) != 0) { // and it reads the card's copy of the game's memory
         SubmitAndWait(s, s.sync, nullptr);
-        s.stage_used = 0;
+        s.stage_used = StageBase(s);
     }
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -5253,7 +5350,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         }
         if (index_count == 4 && index_address == 0) {
             key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
-        } else if (index_count >= 4 && index_count % 4 == 0 && index_count / 4 * 6 <= kQuadIndexWords) {
+        } else if (index_count >= 4 && index_count % 4 == 0 && index_count / 4 * 6 <= kQuadIndexWords / 2) {
             quads = true; // indices made into the quad buffer, freed when nothing reads them (FinishAll)
             key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         } else {
@@ -5276,7 +5373,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
             }
             s.quad_index_data = static_cast<u32*>(data);
         }
-        if (s.quad_index_used + index_count / 4 * 6 > kQuadIndexWords) {
+        if (s.quad_index_used + index_count / 4 * 6 > QuadIndexLimit(s)) {
             Flush(s); // the draws recorded so far still read their indices from the buffer
         }
     }
@@ -7411,7 +7508,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     if (program.info.writes_memory) {
         s.compute_wrote = true;
         s.batch_writes = true; // the game may read what it writes once it is told the batch has run
-        s.unknown_writer = s.unknown_writer || program.info.resources.written_unknown;
+        s.batch_unknown = s.batch_unknown || program.info.resources.written_unknown;
     }
     if (s.memory != s.host_memory && !program.info.resources.written_unknown) {
         if (s.frame == Chosen(s, Config::Get().gpu_trace) && Config::Get().gpu_trace_dispatch == address &&
@@ -7583,8 +7680,141 @@ void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions) {
     }
 }
 
+// gpu_watch_*: the mean colour and the spread of the brightness of the watched part of a frame's
+// picture, from its readback (8-bit RGBA rows of kWidth pixels), one log line a frame
+// (tools/watch_dips.py reads them).
+void LogWatch(const u8* data, u64 frame) {
+    const Config::Settings& settings = Config::Get();
+    double sum[3] = {}, light_sum = 0, light_squares = 0;
+    for (u32 y = settings.gpu_watch_y; y < settings.gpu_watch_y + settings.gpu_watch_h; ++y) {
+        const u8* row = data + 4ull * (static_cast<u64>(y) * kWidth + settings.gpu_watch_x);
+        for (u32 x = 0; x < settings.gpu_watch_w; ++x) {
+            const double r = row[4 * x], g = row[4 * x + 1], b = row[4 * x + 2];
+            sum[0] += r;
+            sum[1] += g;
+            sum[2] += b;
+            const double light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            light_sum += light;
+            light_squares += light * light;
+        }
+    }
+    const double n = static_cast<double>(settings.gpu_watch_w) * settings.gpu_watch_h;
+    const double mean = light_sum / n;
+    const double spread = light_squares / n - mean * mean;
+    LOG_INFO(kLog, "watch frame %llu: mean colour %.1f %.1f %.1f, brightness spread %.1f", frame, sum[0] / n,
+             sum[1] / n, sum[2] / n, spread > 0 ? std::sqrt(spread) : 0.0);
+}
+
+// Whether this frame's end goes without waiting for the card (PresentAhead). Not when something
+// has to be read from the finished frame here (a picture saved or watched, probes, traces, the
+// checks against the interpreter), nor without the pieces the scheme rests on.
+bool FrameAhead(const State& s) {
+    const Config::Settings& c = Config::Get();
+    return c.gpu_frame_ahead && c.gpu_async && c.gpu_late_writes && s.copy_back_pipeline != VK_NULL_HANDLE &&
+           s.memory != VK_NULL_HANDLE && s.memory != s.host_memory && c.gpu_save == 0 && c.gpu_save_every == 0 &&
+           c.gpu_trace == 0 && c.gpu_probe_x == ~0u && !c.compute_check &&
+           !c.translator_check && !c.shader_dump && s.probes.empty() && s.traced_written == 0;
+}
+
+// The end of a frame without waiting for it: the copy of the frame's picture into the window is
+// recorded after the frame's last commands and goes to the card with them, the window shows it
+// when the card gets there, and the walker goes on to the next frame at once. It only waits for
+// the frame before this one (ReleasePrevious), so the card is never more than one frame behind.
+// Until 18/11/2026 the walker waited here for the whole frame: in the tunnel the card works
+// about 11 ms on a frame and the walker 3, and a frame took 14; an experiment without the wait
+// gave 12.
+void PresentAhead(State& s) {
+    Host::Presenter::Target window;
+    const bool show = !s.hide_frame && Host::Presenter::AcquireTarget(&window);
+    // gpu_watch_*: the watched part is read back with the frame too, into one of two buffers, and
+    // looked at when the frame has run: at the next frame's end (the flicker test runs this way).
+    const Config::Settings& settings = Config::Get();
+    const bool watch = settings.gpu_watch_w != 0 && settings.gpu_watch_h != 0 &&
+                       settings.gpu_watch_x + settings.gpu_watch_w <= kWidth &&
+                       settings.gpu_watch_y + settings.gpu_watch_h <= kHeight;
+    const u32 slot = static_cast<u32>(s.frame & 1);
+    if (watch && s.watch_buffer[slot] == VK_NULL_HANDLE) {
+        void* data = nullptr;
+        if (CreateHostBuffer(s, 4ull * kWidth * kHeight, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.watch_buffer[slot], &data,
+                             true)) {
+            s.watch_data[slot] = static_cast<const u8*>(data);
+        }
+    }
+    if (show || watch) {
+        if (!s.recording) {
+            BeginRecording(s);
+        }
+        EndScope(s);
+        Target* picture = s.snapshot_frame == s.frame ? s.snapshot.get() : s.shown != nullptr ? s.shown : s.last_colour;
+        if (picture == nullptr || picture->depth) { // nothing drawn in this frame: a dark picture
+            picture = &s.blank;
+            s.blank.fresh = false;
+            MoveTo(s.commands, s.blank, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+            const VkClearColorValue dark{{0.10f, 0.11f, 0.14f, 1.0f}};
+            const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            Vk::vkCmdClearColorImage(s.commands, s.blank.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dark, 1, &whole);
+        }
+        ClearFresh(s.commands, *picture);
+        MoveTo(s.commands, *picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        if (show) {
+            ImageBarrier(s.commands, window.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            Blit(s.commands, picture->image, VkExtent2D{picture->width, picture->height}, window.image,
+                 window.extent);
+            ImageBarrier(s.commands, window.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                         VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+            s.present_target = &window; // the batch waits for the window's picture and says when it is filled
+        }
+        if (watch && s.watch_data[slot] != nullptr) {
+            MoveTo(s.commands, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+            Blit(s.commands, picture->image, VkExtent2D{picture->width, picture->height}, s.capture_picture.image,
+                 VkExtent2D{kWidth, kHeight});
+            MoveTo(s.commands, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            VkBufferImageCopy region{};
+            region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = VkExtent3D{kWidth, kHeight, 1};
+            Vk::vkCmdCopyImageToBuffer(s.commands, s.capture_picture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                       s.watch_buffer[slot], 1, &region);
+        }
+    }
+    if (s.recording) {
+        Flush(s, 4);
+    }
+    s.present_target = nullptr;
+    if (show && !s.broken) {
+        Host::Presenter::PresentTarget(window);
+    }
+    ReleasePrevious(s);
+    if (s.flying.empty()) { // this frame was waited for after all: its watch is there too
+        if (watch && s.watch_data[slot] != nullptr) {
+            LogWatch(s.watch_data[slot], s.frame);
+        }
+        s.watch_due = false;
+    }
+    if (s.watch_due && s.watch_data[slot ^ 1] != nullptr) { // the frame before this one has run
+        LogWatch(s.watch_data[slot ^ 1], s.frame - 1);
+    }
+    s.watch_due = watch && !s.flying.empty();
+    // What is on its way now is this frame: the next frame's end waits for it.
+    s.prev_flying = s.flying.size();
+    s.prev_late_flags = s.late_flags.size();
+    s.prev_late_copied = s.late_copied.size();
+    s.prev_sent_count = s.sent_count;
+    // The next frame takes its room from the other halves, which the frame before this one used:
+    // nothing reads them any more.
+    s.half ^= 1;
+    s.stage_used = StageBase(s);
+    s.quad_index_used = QuadIndexBase(s);
+    s.quad_args_used = QuadArgsBase(s);
+    s.quad_scratch_indices_used = QuadScratchBase(s);
+    ++s.frames_ahead;
+}
+
 void Present(State& s) {
-    Flush(s, 6);
+    const bool ahead = FrameAhead(s);
+    if (!ahead) {
+        Flush(s, 6);
+    }
     TakeScanned(s);
     HoldForPrograms(s);
     s.hide_frame = HoldForDraws(s);
@@ -7622,6 +7852,10 @@ void Present(State& s) {
     s.textures.NewFrame();
     s.sync_whole_due = !EarlyWholeLook(s);
     if (s.broken) {
+        return;
+    }
+    if (ahead) {
+        PresentAhead(s);
         return;
     }
     std::map<u64, u64> seen; // per picture, the value its last per-draw probe had
@@ -7780,25 +8014,8 @@ void Present(State& s) {
     if (show) {
         Host::Presenter::PresentTarget(window);
     }
-    if (watch && s.readback_data != nullptr) { // the readback: 8-bit RGBA rows of kWidth pixels
-        double sum[3] = {}, light_sum = 0, light_squares = 0;
-        for (u32 y = settings.gpu_watch_y; y < settings.gpu_watch_y + settings.gpu_watch_h; ++y) {
-            const u8* row = s.readback_data + 4ull * (static_cast<u64>(y) * kWidth + settings.gpu_watch_x);
-            for (u32 x = 0; x < settings.gpu_watch_w; ++x) {
-                const double r = row[4 * x], g = row[4 * x + 1], b = row[4 * x + 2];
-                sum[0] += r;
-                sum[1] += g;
-                sum[2] += b;
-                const double light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                light_sum += light;
-                light_squares += light * light;
-            }
-        }
-        const double n = static_cast<double>(settings.gpu_watch_w) * settings.gpu_watch_h;
-        const double mean = light_sum / n;
-        const double spread = light_squares / n - mean * mean;
-        LOG_INFO(kLog, "watch frame %llu: mean colour %.1f %.1f %.1f, brightness spread %.1f", s.frame, sum[0] / n,
-                 sum[1] / n, sum[2] / n, spread > 0 ? std::sqrt(spread) : 0.0);
+    if (watch && s.readback_data != nullptr) {
+        LogWatch(s.readback_data, s.frame);
     }
     if (by_number && s.readback != VK_NULL_HANDLE) {
         SavePicture(s, std::to_wstring(s.frame));
@@ -7893,6 +8110,8 @@ void LogReport() {
                  s.waiting_draws, s.waiting_frames, s.last_waiting_frame, lost, s.frames_hidden, s.draw_holds,
                  s.draw_hold_ms / 1000.0);
     }
+    LOG_INFO(kLog, "frames whose end did not wait for the card (only for the frame before): %llu of %llu",
+             s.frames_ahead, s.total_frames);
     LOG_INFO(kLog, "compute: %llu dispatches run; %u programs translated, %u not; %.0f ms of the game's "
                    "thread spent making their pipelines",
              s.total_dispatches, s.compute_translated, s.compute_failed, s.compute_create_ms);
@@ -8310,7 +8529,7 @@ bool WritesPending(u64 address, u64 bytes) {
         address >= s.memory_base + s.memory_size) {
         return false;
     }
-    if (s.unknown_writer) {
+    if (s.batch_unknown || s.flying_unknown != 0) {
         return true;
     }
     const u64 start = address > s.memory_base ? address - s.memory_base : 0, end = address + bytes - s.memory_base;
@@ -8341,6 +8560,10 @@ bool CopyOnCard(bool from_store, u64 from, bool to_store, u64 to, u32 bytes) {
 bool FillOnCard(bool to_store, u64 to, u32 bytes, u32 value) {
     return CardCopy(GetState(), true, false, 0, to_store, to, bytes, value);
 }
+
+u64 SentCount() { return GetState().sent_count; }
+
+u64 DoneCount() { return GetState().done_count; }
 
 bool WritesLate() {
     const State& s = GetState();

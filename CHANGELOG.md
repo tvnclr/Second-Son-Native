@@ -4,6 +4,15 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 18/11/2026 — O porte não espera mais a placa no fim de cada quadro
+- Até aqui, no fim de cada quadro o porte parava até a placa de vídeo terminar tudo, e só então começava o quadro seguinte. No túnel a placa trabalha uns 11 ms por quadro e o porte 3 ms: os dois se revezavam em vez de trabalhar juntos, e o quadro levava 14,5 ms.
+- Agora a cópia da imagem para a janela é gravada junto com os últimos comandos do quadro e vai para a placa sem espera; a janela mostra a imagem quando a placa chega lá. O porte segue direto para o quadro seguinte e só espera o quadro anterior a este, ou seja, a placa nunca fica mais de um quadro atrás.
+- O que precisou mudar para isso: os buffers de trabalho (páginas a caminho da placa, índices e argumentos dos quadriláteros) viraram duas metades, uma por quadro em andamento; as listas do que cada lote escreve na memória do jogo são liberadas por quadro; as escritas que avisam o jogo de que "a placa chegou até aqui" passam a ser feitas quando os lotes anteriores a elas terminaram (antes, só quando tudo terminava); a janela ganhou um rodízio de semáforos (a validação do Vulkan acusou o reuso do mesmo semáforo antes de a placa usá-lo).
+- Medidas com `--vblank_hz=240`, mesmo trecho da cena nos dois modos. Túnel: de 14,1–14,9 para 12,6–13,4 ms por quadro (de 69 para 77 quadros por segundo); o limite agora é só o trabalho da placa (11,5 ms). Cidade andando: de 65–68 para 74–76 quadros por segundo.
+- Quando alguma coisa precisa ler o quadro pronto (salvar imagem, sondas, rastreios, comparações com o interpretador), o fim de quadro antigo continua valendo sozinho. O teste do pisca-pisca passou a funcionar no modo novo: a parte observada da imagem é lida junto com o quadro e conferida um quadro depois.
+- Conferências: teste do pisca-pisca `PASS` nos dois modos (no novo, 4.348 de 4.348 quadros pelo caminho novo); validação do Vulkan com 0 mensagens no túnel com combate; combate e cidade sem nenhum quadro acima de 50 ms; a imagem da janela confere com a do modo antigo. `--gpu_frame_ahead=0` volta ao fim de quadro antigo.
+- O padrão do ritmo continua 60 por segundo (o do PS4): para passar disso, `--vblank_hz=240` (ou `vblank_hz=240` no arquivo `local\ssn.cfg`).
+
 ### 18/11/2026 — Velocidade acima de 60: opção de ritmo e o fim de quatro esperas por quadro
 - O porte marcava o ritmo dos quadros em 59,94 por segundo fixos (o do PS4). Opção nova `--vblank_hz=N` (padrão 60, que continua sendo o do PS4): com 240, como o dono usa no build antigo, o jogo desenha quantos quadros conseguir. O jogo tira o tempo entre quadros do próprio relógio, então não acelera.
 - Medido com 240 no túnel: a tela de carregamento vai a 144 quadros por segundo, mas a cena ficava entre 59 e 65. O limite é o tempo do próprio porte: de 14,6 a 16,4 ms por quadro, dos quais 1 ms é do jogo, uns 11 ms são trabalho da placa e 7,8 ms eram o porte parado esperando a placa quatro vezes por quadro.

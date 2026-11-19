@@ -37,6 +37,11 @@ struct Context {
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer commands = VK_NULL_HANDLE;
     VkSemaphore image_acquired = VK_NULL_HANDLE;
+    // The same for AcquireTarget, taken in turns: the renderer may hand a picture's commands to the
+    // card without waiting for them, and a semaphore must not be used again before the card has
+    // got to the commands that wait on it (at most one frame is on its way).
+    VkSemaphore acquired_ring[4] = {};
+    u32 acquired_next = 0;
     // One per window image: the screen may still be waiting on the one of the picture before.
     std::vector<VkSemaphore> rendered;
     VkFence frame_done = VK_NULL_HANDLE;
@@ -523,6 +528,12 @@ bool CreateFrameObjects(Context& c, std::string* error) {
             return Fail(error, "vkCreateSemaphore", result);
         }
     }
+    for (VkSemaphore& acquired : c.acquired_ring) {
+        result = Vk::vkCreateSemaphore(c.device, &semaphore, nullptr, &acquired);
+        if (result != VK_SUCCESS) {
+            return Fail(error, "vkCreateSemaphore", result);
+        }
+    }
     return true;
 }
 
@@ -799,16 +810,18 @@ bool AcquireTarget(Target* out) {
         return false;
     }
     u32 index = 0;
-    const VkResult result = Vk::vkAcquireNextImageKHR(c.device, c.swapchain, UINT64_MAX,
-                                                      c.image_acquired, VK_NULL_HANDLE, &index);
+    const VkSemaphore acquired = c.acquired_ring[c.acquired_next];
+    const VkResult result = Vk::vkAcquireNextImageKHR(c.device, c.swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE,
+                                                      &index);
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
         LOG_ERROR(kLog, "vkAcquireNextImageKHR: %s", Vk::ResultName(result));
         return false;
     }
+    c.acquired_next = (c.acquired_next + 1) % static_cast<u32>(std::size(c.acquired_ring));
     out->image = c.images[index];
     out->extent = c.extent;
     out->index = index;
-    out->acquired = c.image_acquired;
+    out->acquired = acquired;
     out->rendered = c.rendered[index];
     return true;
 }

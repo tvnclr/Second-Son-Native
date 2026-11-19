@@ -99,6 +99,8 @@ struct Settings {
     bool gpu_vertex_formats = true; // translate vertex programs for the formats their buffers have
     bool gpu_async = true;          // let the card work on a batch while the game prepares the next
                                     // one, where nothing has to be read back right after it
+    bool gpu_frame_ahead = true;    // the walker does not wait for the card at a frame's end, only for the
+                                    // frame before it: the card finishes a frame while the next is recorded
     bool gpu_card_copies = true;    // the copies and fills the command stream asks the GPU for are made
                                     // by the card, in order, instead of here after a wait for the card
     bool gpu_late_writes = true;    // batches that write the game's memory go ahead too; the

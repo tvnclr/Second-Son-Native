@@ -60,6 +60,7 @@ struct State {
     // stream's order, under the lock.
     struct Late {
         u64 address, bytes; // the bytes of the game's memory it writes
+        u64 sent;           // Renderer::SentCount() when it was held back: it waits for those batches
         std::function<void()> write;
     };
     std::vector<Late> late;
@@ -214,11 +215,16 @@ void Interrupt(u64 ident) {
 
 // The held-back writes happen now, in their order. The card has to be done with everything
 // that writes the game's memory.
-void RunLate(State& state) {
-    for (const State::Late& late : state.late) {
-        late.write();
+// Makes the held-back writes, in their order: all of them (`all`: the card has nothing left to
+// write), or those whose batches are known to have run (Renderer::DoneCount).
+void RunLate(State& state, bool all = true) {
+    const u64 done = all ? ~0ull : Renderer::DoneCount();
+    size_t made = 0;
+    while (made < state.late.size() && state.late[made].sent <= done) {
+        state.late[made].write();
+        ++made;
     }
-    state.late.clear();
+    state.late.erase(state.late.begin(), state.late.begin() + static_cast<std::ptrdiff_t>(made));
 }
 
 struct Stream {
@@ -262,7 +268,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             if (render || compute_render) {
                 Renderer::OnSubmitEnd(true);
                 if (Renderer::WritesLate()) {
-                    state.late.push_back(State::Late{address, bytes, std::move(write)});
+                    state.late.push_back(State::Late{address, bytes, Renderer::SentCount(), std::move(write)});
                     return;
                 }
                 RunLate(state);
@@ -334,6 +340,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 }
                 if (render) {
                     Renderer::OnFlip();
+                    RunLate(state, !Renderer::WritesLate()); // the frame before this one has run by now
                 }
             }
             break;

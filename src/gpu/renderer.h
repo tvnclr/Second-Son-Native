@@ -46,6 +46,12 @@ void OnSubmitEnd(bool settling = false);
 // read. A write of the command stream that tells the game "the GPU got this far" has to wait
 // then, until Settle() or until this turns false by itself.
 bool WritesLate();
+// How many batches were sent to the card without waiting so far, and how many of them are known
+// to have run and to have their writes back in the game's pages. A write of the command stream
+// that was held back when SentCount() was n may be made once DoneCount() reaches n (or once
+// WritesLate() is false).
+u64 SentCount();
+u64 DoneCount();
 // Waits until everything sent has run and what it wrote is back in the game's pages (nothing
 // to do while WritesLate() is false). For a packet that reads or copies the game's memory in
 // the walker itself, after OnSubmitEnd(true), and for the end of the game's call that handed

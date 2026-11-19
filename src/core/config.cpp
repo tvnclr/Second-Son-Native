@@ -252,6 +252,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_vertex_formats) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_async") {
         return ParseBool(value, &s.gpu_async) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_frame_ahead") {
+        return ParseBool(value, &s.gpu_frame_ahead) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_card_copies") {
         return ParseBool(value, &s.gpu_card_copies) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_late_writes") {
