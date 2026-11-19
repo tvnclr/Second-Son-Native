@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Correção: as medidas da cidade variam meio milissegundo de uma rodada para outra
+- A mesma versão do porte, rodada três vezes na cidade (save 10, parado), deu 13,41, 13,85 e 13,91 ms por quadro. O trânsito, as pessoas e a chuva nunca se repetem igual, então o trabalho de cada rodada muda um pouco.
+- Por isso o ganho anotado para as cópias pequenas pela placa na cidade (de 13,87 para 13,41 ms) não está provado: pode ser em boa parte essa variação. O que se repetiu em todas as rodadas foi o fim das esperas completas por cópias e a placa trabalhando um pouco menos (de 9,22 para 8,96–9,12 ms por quadro). No túnel com combate a variação é menor (12,40 e 12,38 ms em duas rodadas).
+- Também testado e desfeito: esperar só o lote que escreve o buffer, em vez de tudo o que está a caminho, quando o jogo escreve uma página dele. A cidade deu 13,81 ms, dentro da mesma faixa, e o túnel teve um quadro de 42 ms. Sem ganho provado, e por mexer numa parte delicada, a mudança não entrou.
+- Daqui em diante, cada comparação na cidade usa pelo menos três rodadas de cada versão.
+
 ### 19/11/2026 — As esperas pela placa dentro da olhada na memória, contadas
 - A cada 50 quadros, o log agora conta as esperas completas pela placa que acontecem dentro da olhada na memória. Elas são de dois tipos: uma página que o jogo escreveu cai dentro de um buffer que um lote a caminho escreve; ou falta lugar para preparar as páginas.
 - Na cidade (save 10) foram de 6 a 12 esperas a cada 50 quadros, todas do primeiro tipo, e nenhuma por falta de lugar. Cada uma espera tudo o que a placa ainda tem, uns 2 ms, e na média dá uns 0,46 ms por quadro.
