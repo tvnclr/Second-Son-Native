@@ -113,13 +113,18 @@ struct Settings {
                                      // switch in a loop that picks the next block, the older form)
     bool gpu_shader_cache = true;   // compute programs the game ran before are kept in local\cache and
                                     // made ready by helper threads at start (renderer.cpp, Prepared)
+    bool scan_packs = false;        // only read the game's shader packs and say what is in them
+                                    // (Gpu::ShaderPacks), then end: no window, the game is not started
     std::wstring gpu_cache_name = L"compute"; // the folder under local\cache that keeps the compute
                                               // programs (test runs: another name starts empty)
+    bool gpu_pack_programs = true;  // the compute programs of the game's files are put into the cache
+                                    // once (gpu/shader_packs.h), so that the start prepares them all
     bool gpu_scan_hold = true;      // ... and the game waits at the end of a frame until they are made
                                     // (the title says how far it is; 0: they are made in the background)
-    bool gpu_scan_programs = true;  // compute programs are found in the game's memory when a scene loads
-                                    // (the records the game keeps of them) and made by the helper
-                                    // threads before their first use (renderer.cpp, ProgramScanner)
+    bool gpu_scan_programs = true;  // when the game's files could not be read for them: compute programs
+                                    // are found in the game's memory when a scene loads (the records the
+                                    // game keeps of them) and made by the helper threads before their
+                                    // first use (renderer.cpp, ProgramScanner)
     bool gpu_translate_ahead = true; // vertex and pixel programs are translated by the helper threads
                                      // while the game goes on (their draws wait, as for pipelines)
     bool gpu_textures_ahead = true;  // a new texture's pixels are put in row order by the helper

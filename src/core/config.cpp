@@ -340,11 +340,15 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU64(value, &s.gpu_probe_ps) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_trace_dispatch") {
         return ParseU64(value, &s.gpu_trace_dispatch) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"scan_packs") {
+        return ParseBool(value, &s.scan_packs) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_cache_name") {
         if (value.empty() || value.find_first_of(L"\\/:.") != std::wstring::npos) {
             return SetResult::BadValue; // a plain folder name
         }
         s.gpu_cache_name = value;
+    } else if (key == L"gpu_pack_programs") {
+        return ParseBool(value, &s.gpu_pack_programs) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_scan_hold") {
         return ParseBool(value, &s.gpu_scan_hold) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_scan_programs") {

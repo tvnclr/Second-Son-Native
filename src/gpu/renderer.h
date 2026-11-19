@@ -21,6 +21,9 @@
 namespace Gpu::Renderer {
 
 bool Enabled();
+// Puts the compute programs of the game's own files into the cache of compute programs, once per
+// pair of game folders (a marker file keeps which). Needs no window: only the settings and files.
+void KeepPackPrograms();
 // A memory word some WAIT_REG_MEM of the command streams waited for while it was not met yet
 // (for the log: who writes it). Any thread.
 bool IsWaitedWord(u64 address);

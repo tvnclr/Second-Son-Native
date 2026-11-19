@@ -25,6 +25,7 @@
 #include "base/log.h"
 #include "base/png.h"
 #include "core/addrspace.h"
+#include "gpu/shader_packs.h"
 #include "host/window.h"
 #include "core/runtime.h"
 #include "gpu/gcn_interp.h"
@@ -446,6 +447,8 @@ struct State {
     std::vector<std::pair<u64, u64>> scan_ranges; // addresses [start, end)
     std::vector<std::array<u32, 7>> scan_found;
     bool scan_started = false;
+    bool packs_ready = false; // the cache holds the programs of the game's files (KeepPackProgramsNow):
+                              // the game's memory is then not looked through
     std::atomic<u64> scan_bytes{0}, scan_microseconds{0}, scan_passes{0};
     std::atomic<u32> scan_done{0};      // of the programs sent to the helpers: made (or failed)
     std::atomic<bool> holding{false};   // the game's thread is waiting for them (HoldForPrograms)
@@ -2009,7 +2012,8 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     if (regions.empty()) {
         return 0;
     }
-    if (Config::Get().gpu_scan_programs && Config::Get().gpu_shader_cache && !Config::Get().shader_dump) {
+    if (Config::Get().gpu_scan_programs && !s.packs_ready && Config::Get().gpu_shader_cache &&
+        !Config::Get().shader_dump) {
         QueueScan(s, regions); // compute programs the game has just loaded: made before their first use
     }
     if (!s.late_flags.empty()) {
@@ -3081,10 +3085,140 @@ void QueueTranslation(State& s, std::function<void()> translate) {
 // helper threads, the oldest first (the programs the game runs early were kept early). Called
 // once the translator's settings are final, when the card gets the game's memory: with
 // shader_dump every program is translated where the game asks for it, so that it is dumped.
+Gcn::ComputeSetup ComputeSetupOf(const u32* sh, const ComputeProgram& program);
+
+// The compute programs of the game's own files become records of the cache, once: the packs
+// hold every program's code and the registers of its dispatches (gpu/shader_packs.h), which is
+// all the translation of a program that reads no texture depends on. From then on the start's
+// preparation makes them all before the game loads a scene, so that no effect has to wait for
+// its program the first time it shows. Which kind of texture a program gets is only known at the
+// dispatch; the record of one that reads textures is a guess, every texture two-dimensional
+// with float results, which is what all but two of the fifteen such programs the tunnel and the
+// dock dispatch get (the lighting's and one with a one-dimensional table: those two are made at
+// their first dispatch, as before, and kept from then on). A marker in the cache's folder says
+// for which game folders (and which setting a record holds) this was done.
+// True when the cache holds the packs' programs.
+//
+// Tunnel, combat with every attack, nothing kept by the driver (18/11/2026): the packs are read
+// in 21 s and their 8049 programs made in 118 s, at the first start only (a second: 1.0 s);
+// after that the only pipelines the game waited for were the lighting's four variants and the
+// one-dimensional table's, in the scene's first four seconds, and none in the 260 s that followed.
+bool KeepPackProgramsNow() {
+    const Config::Settings& config = Config::Get();
+    if (!config.gpu_pack_programs || config.game_base_dir.empty()) {
+        return false;
+    }
+    const std::wstring folder = CacheFolder();
+    std::error_code ignored;
+    std::filesystem::create_directories(folder, ignored);
+    const std::wstring marker = folder + L"\\packs.txt";
+    const std::wstring want = std::wstring(L"packs 1, votes ") + (config.gpu_wave_votes ? L"1" : L"0") + L"\n" +
+                              config.game_base_dir + L"\n" + config.game_patch_dir + L"\n";
+    std::wstring have;
+    if (const HANDLE file = CreateFileW(marker.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        file != INVALID_HANDLE_VALUE) {
+        wchar_t text[2048] = {};
+        DWORD read = 0;
+        if (ReadFile(file, text, sizeof(text) - sizeof(wchar_t), &read, nullptr)) {
+            have.assign(text, read / sizeof(wchar_t));
+        }
+        CloseHandle(file);
+    }
+    // The marker's last line: whether every pack was understood ("partial": some programs are not
+    // in the cache, and the game's memory is looked through for them, as when no pack was read).
+    if (have == want + L"complete\n" || have == want + L"partial\n") {
+        return have == want + L"complete\n";
+    }
+    LOG_INFO(kLog, "reading the game's shader packs for its compute programs (once)");
+    Host::Window::SetTitle(L"Second Son Native — lendo os arquivos do jogo (só na primeira vez)");
+    std::set<u64> seen, kept_hashes;
+    u32 written = 0, there = 0, with_textures = 0, not_read = 0;
+    static u32 sh[kSpaceSize]; // the registers ComputeSetupOf reads, from a pack's header
+    const Gpu::ShaderPacks::Totals totals = Gpu::ShaderPacks::Scan(
+        config.game_base_dir, config.game_patch_dir,
+        [&](const Gpu::ShaderPacks::ComputeProgram& program) {
+            // The same program comes in many packs: each once.
+            u64 key = program.hash;
+            for (const u32 part : {program.bytes, program.resources1, program.resources2, program.threads[0],
+                                   program.threads[1], program.threads[2]}) {
+                key = (key ^ part) * 0x100000001B3ull;
+            }
+            if (!seen.insert(key).second) {
+                return;
+            }
+            constexpr u64 kPlace = AddrSpace::kArenaBase; // any address: the code is read from the copy
+            const Gcn::CodeImage image{kPlace, program.code, program.bytes};
+            Gcn::SetCodeImage(&image);
+            ComputeProgram analysed;
+            analysed.info = Gcn::AnalyzeProgram(kPlace);
+            Gcn::SetCodeImage(nullptr);
+            if (!analysed.info.ok) {
+                ++not_read;
+                return;
+            }
+            sh[Pm4::kShComputeRsrc1] = program.resources1;
+            sh[Pm4::kShComputeRsrc1 + 1] = program.resources2;
+            for (u32 k = 0; k < 3; ++k) {
+                sh[Pm4::kShComputeNumThreadX + k] = program.threads[k];
+            }
+            Gcn::ComputeSetup setup = ComputeSetupOf(sh, analysed);
+            const size_t textures = analysed.info.resources.textures.size();
+            if (textures > Gcn::kMaxProgramTextures) {
+                ++not_read;
+                return;
+            }
+            with_textures += textures != 0 ? 1 : 0;
+            for (size_t i = 0; i < textures; ++i) {
+                setup.texture_kind[i] = Gcn::kTexture2D;
+            }
+            const std::vector<u8> record = RecordOf(kPlace, setup, program.code, program.bytes);
+            const u64 hash = RecordHash(record);
+            if (!kept_hashes.insert(hash).second) {
+                return;
+            }
+            wchar_t name[40];
+            std::swprintf(name, std::size(name), L"\\%016llx.bin", hash);
+            if (GetFileAttributesW((folder + name).c_str()) != INVALID_FILE_ATTRIBUTES) {
+                ++there;
+            } else {
+                written += KeepRecord(hash, record) ? 1 : 0;
+            }
+        },
+        [](u32 done, u32 packs) {
+            wchar_t title[160];
+            std::swprintf(title, std::size(title),
+                          L"Second Son Native — lendo os arquivos do jogo: %u de %u (só na primeira vez)", done,
+                          packs);
+            Host::Window::SetTitle(title);
+        });
+    LOG_INFO(kLog, "the game's shader packs: %u read (%llu MiB) in %.1f s, %u with compute programs (%u left alone: "
+                   "headers and code do not pair up); %zu different programs, %u read textures (taken to be "
+                   "two-dimensional), %u could not be read; %u records written to the cache, %u were there",
+             totals.files, totals.bytes >> 20, totals.milliseconds / 1000.0, totals.with_programs, totals.refused,
+             seen.size(), with_textures, not_read, written, there);
+    for (const std::wstring& name : totals.refused_names) {
+        LOG_WARN(kLog, "pack left alone: %ls", name.c_str());
+    }
+    const bool complete = totals.with_programs != 0 && totals.refused == 0;
+    if (totals.with_programs != 0) {
+        if (const HANDLE file = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                            FILE_ATTRIBUTE_NORMAL, nullptr);
+            file != INVALID_HANDLE_VALUE) {
+            const std::wstring text = want + (complete ? L"complete\n" : L"partial\n");
+            DWORD done = 0;
+            WriteFile(file, text.data(), static_cast<DWORD>(text.size() * sizeof(wchar_t)), &done, nullptr);
+            CloseHandle(file);
+        }
+    }
+    return complete;
+}
+
 void StartPrepare(State& s) {
     if (!Config::Get().gpu_shader_cache || Config::Get().shader_dump) {
         return;
     }
+    s.packs_ready = KeepPackProgramsNow();
     std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
     std::error_code error;
     for (const auto& entry : std::filesystem::directory_iterator(CacheFolder(), error)) {
@@ -3105,6 +3239,7 @@ void StartPrepare(State& s) {
         auto p = std::make_unique<Prepared>();
         p->hash = hash;
         p->file = path.native();
+        p->scanned = true; // counted by the wait at the end of a frame (HoldForPrograms)
         const auto [at, added] = s.prepared.emplace(hash, std::move(p));
         if (added) {
             queued.push_back(at->second.get());
@@ -3114,13 +3249,16 @@ void StartPrepare(State& s) {
     if (queued.empty()) {
         return;
     }
+    s.scan_queued += static_cast<u32>(queued.size());
     StartHelpers(s);
     AcquireSRWLockExclusive(&s.jobs_lock);
     s.prepare_jobs.insert(s.prepare_jobs.end(), queued.begin(), queued.end());
     ReleaseSRWLockExclusive(&s.jobs_lock);
     WakeAllConditionVariable(&s.jobs_wake);
-    LOG_INFO(kLog, "the helper threads prepare %zu compute programs kept by earlier runs (local\\cache\\compute)",
-             s.prepared.size());
+    LOG_INFO(kLog, "the helper threads prepare the %zu compute programs of the cache (local\\cache\\%ls: those of "
+                   "the game's files and those kept by earlier runs)%s",
+             s.prepared.size(), Config::Get().gpu_cache_name.c_str(),
+             s.packs_ready ? "" : "; the game's files were not read: its memory is looked through for more");
 }
 
 void DumpShader(const char* stage, u64 program, u64 variant, const std::vector<u32>& words) {
@@ -5624,14 +5762,15 @@ void TakeScanned(State& s, bool all = false) {
                       static_cast<double>(frequency.QuadPart);
 }
 
-// The game waits here, at the end of a frame, until every compute program found in its memory
-// has its pipeline: with nothing kept by the driver yet (the first start, a new driver, a new
-// version of this program) that is minutes of the processors' work, and without the wait every
-// dispatch that came before its program was ready froze the picture on its own, effect after
-// effect. With the driver's cache it is a blink. The scenes' programs show up while the scene
-// loads, so the wait falls on the loading screen; the window's title says how far it is.
+// The game waits here, at the end of a frame, until every compute program of the cache (and any
+// found in its memory, when its files could not be read) has its pipeline: with nothing kept by
+// the driver yet (the first start, a new driver, a new version of this program) that is minutes
+// of the processors' work, and without the wait every dispatch that came before its program was
+// ready froze the picture on its own, effect after effect. With the driver's cache it is a
+// blink. The cache's programs are waited for at the first frame, before the game shows anything;
+// the window's title says how far it is.
 void HoldForPrograms(State& s) {
-    if (!s.scan_started || !Config::Get().gpu_scan_hold) {
+    if (!Config::Get().gpu_scan_hold) {
         return;
     }
     const auto pending = [&s] {
@@ -5687,8 +5826,8 @@ void HoldForPrograms(State& s) {
     s.hold_ms += ms;
     if (ms > 50) {
         ++s.holds;
-        LOG_INFO(kLog, "frame %llu: the game was held for %.1f s while %u compute programs found in its memory were "
-                       "made (%u of %u ready now), so that no effect waits for its program later",
+        LOG_INFO(kLog, "frame %llu: the game was held for %.1f s while %u compute programs were made (%u of %u "
+                       "ready now), so that no effect waits for its program later",
                  s.frame, ms / 1000.0, s.scan_done.load(std::memory_order_relaxed) - done_before,
                  s.scan_done.load(std::memory_order_relaxed), s.scan_queued);
     }
@@ -7447,10 +7586,11 @@ void LogReport() {
                    "taken by the game; looking ahead took %.0f ms (%.3f ms a frame)",
              s.foreseen_queued, s.foreseen_used, s.foresee_ms,
              s.total_frames != 0 ? s.foresee_ms / static_cast<double>(s.total_frames) : 0.0);
-    LOG_INFO(kLog, "compute programs found in the game's memory before their first use: %u records, %u new programs "
-                   "sent to the helpers, %u of them taken by the game; %llu MiB looked through in %.0f ms on the "
-                   "scanner's thread (%llu times all of the game's own memory); handing them over took %.0f ms of "
-                   "the game's thread; the game was held %u time(s) for them, %.1f s in all",
+    LOG_INFO(kLog, "compute programs made before their first use: %u records found in the game's memory, %u "
+                   "programs sent to the helpers (the cache's too), %u of the memory's taken by the game; %llu MiB "
+                   "looked through in %.0f ms on the scanner's thread (%llu times all of the game's own memory); "
+                   "handing them over took %.0f ms of the game's thread; the game was held %u time(s) for them, "
+                   "%.1f s in all",
              s.scan_records, s.scan_queued, s.scan_used, s.scan_bytes.load() >> 20,
              static_cast<double>(s.scan_microseconds.load()) / 1000.0, s.scan_passes.load(), s.scan_take_ms, s.holds,
              s.hold_ms / 1000.0);
@@ -7487,6 +7627,8 @@ void LogReport() {
 const int g_report = (Runtime::AddShutdownReport(&LogReport), 0);
 
 } // namespace
+
+void KeepPackPrograms() { (void)KeepPackProgramsNow(); }
 
 bool Enabled() {
     static const bool configured = [] {

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ssn.exe: loads inFAMOUS Second Son's own program files and runs them inside this process.
 // The start-up sequence is the one of docs/m1-contract.md, section 1.
+#include <set>
+#include <map>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -8,6 +11,8 @@
 
 #include <windows.h>
 
+#include "gpu/renderer.h"
+#include "gpu/shader_packs.h"
 #include "base/log.h"
 #include "core/addrspace.h"
 #include "core/guest_thread.h"
@@ -103,6 +108,28 @@ int wmain(int argc, wchar_t** argv) {
     Log::Init(config.log_file.empty() ? nullptr : config.log_file.c_str(),
               ParseLevel(config.log_level));
 
+    if (config.scan_packs) { // a look at the game's shader packs, nothing else
+        std::map<std::array<u32, 3>, u64> shapes;
+        std::set<std::pair<u32, u32>> programs;
+        const Gpu::ShaderPacks::Totals totals = Gpu::ShaderPacks::Scan(
+            config.game_base_dir, config.game_patch_dir, [&](const Gpu::ShaderPacks::ComputeProgram& program) {
+                ++shapes[{program.threads[0], program.threads[1], program.threads[2]}];
+                programs.insert({program.hash, program.bytes});
+            });
+        std::printf("shader packs: %u read (%llu MiB) in %.1f s; %u hold compute programs, %u of them left alone "
+                    "(headers and code do not pair up); %llu compute programs handed over, %zu different ones\n",
+                    totals.files, totals.bytes >> 20, totals.milliseconds / 1000.0, totals.with_programs,
+                    totals.refused, totals.programs, programs.size());
+        for (const auto& [shape, count] : shapes) {
+            std::printf("  groups of %ux%ux%u: %llu\n", shape[0], shape[1], shape[2], count);
+        }
+        for (const std::wstring& name : totals.refused_names) {
+            std::printf("  left alone: %ls\n", name.c_str());
+        }
+        Gpu::Renderer::KeepPackPrograms(); // and into the cache, as the first start does
+        Log::Flush();
+        return 0;
+    }
     if (!AddrSpace::Init(&error)) {
         LOG_ERROR("main", "address space: %s", error.c_str());
         Log::Flush();

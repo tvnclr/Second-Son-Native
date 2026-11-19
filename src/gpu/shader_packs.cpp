@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "gpu/shader_packs.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <mutex>
+#include <thread>
+#include <unordered_set>
+
+#include <windows.h>
+
+namespace Gpu::ShaderPacks {
+namespace {
+
+u32 Word(const u8* data, u64 at) {
+    u32 value;
+    std::memcpy(&value, data + at, 4);
+    return value;
+}
+
+struct Block { // a compute program's code in the file
+    u64 offset;
+    u32 bytes; // with the description
+    u32 hash;
+};
+
+struct Header {
+    u32 stored; // word 2: the order of the headers
+    u32 bytes;
+    u32 resources1, resources2, threads[3];
+};
+
+// The compute programs' code: every description of kind 4, and the code before it. The code
+// starts with "s_mov_b32 vcc_hi, literal" (0xBEEB03FF, literal), and the literal says where the
+// description is: (literal + 1) * 8 bytes after the code's start.
+void FindBlocks(const u8* data, u64 size, std::vector<Block>* blocks) {
+    static const u8 kMark[7] = {'O', 'r', 'b', 'S', 'h', 'd', 'r'};
+    const u8* at = data;
+    const u8* const end = data + size;
+    while (at + 28 <= end) {
+        at = static_cast<const u8*>(std::memchr(at, 'O', static_cast<size_t>(end - at - 27)));
+        if (at == nullptr) {
+            break;
+        }
+        const u64 description = static_cast<u64>(at - data);
+        ++at;
+        if (std::memcmp(data + description, kMark, sizeof(kMark)) != 0 ||
+            ((Word(data, description + 8) >> 2) & 0xF) != 4) {
+            continue;
+        }
+        const u64 lowest = description > (1u << 20) ? description - (1u << 20) : 0;
+        for (u64 code = description >= 8 ? description - 8 : 0; code >= lowest && code + 8 <= description; code -= 4) {
+            if (Word(data, code) == 0xBEEB03FFu && (static_cast<u64>(Word(data, code + 4)) + 1) * 8 == description - code) {
+                blocks->push_back({code, static_cast<u32>(description + 28 - code), Word(data, description + 16)});
+                break;
+            }
+            if (code < 4) {
+                break;
+            }
+        }
+    }
+}
+
+// The headers: nine words that look like one and whose size is the size of some block.
+void FindHeaders(const u8* data, u64 size, const std::unordered_set<u32>& sizes, std::vector<Header>* headers) {
+    for (u64 at = 0; at + 36 <= size; at += 4) {
+        const u32 x = Word(data, at + 24);
+        if (x - 1 >= 1024 || Word(data, at + 12) != 0) {
+            continue; // nearly everything ends here
+        }
+        const u32 y = Word(data, at + 28), z = Word(data, at + 32);
+        const u32 bytes = Word(data, at) & 0x7FFFFF;
+        // The words have to be ones a program can have: word 2 not empty (the packs made last hold
+        // a stale address there, the others a small number; either way it gives the order), at
+        // least one usage slot (a program with no buffer does nothing), no bit set above RSRC1's
+        // fields (bits 0..25) nor in RSRC2's top byte (exception enables, never used by a game's
+        // program). The few other places of a pack where nine words pass the tests above fail
+        // these (ten of them in the main pack, all with no usage slot).
+        const u32 stored = Word(data, at + 8), resources1 = Word(data, at + 16), resources2 = Word(data, at + 20);
+        const u32 slots = Word(data, at) >> 24;
+        if (y - 1 >= 1024 || z - 1 >= 1024 || x * y * z > 4096 || stored == 0 || slots - 1 >= 64 || resources1 == 0 ||
+            (resources1 >> 26) != 0 || (resources2 >> 24) != 0 || sizes.count(bytes) == 0) {
+            continue;
+        }
+        headers->push_back({stored, bytes, resources1, resources2, {x, y, z}});
+    }
+}
+
+struct Mapped {
+    HANDLE file = INVALID_HANDLE_VALUE, mapping = nullptr;
+    const u8* data = nullptr;
+    u64 size = 0;
+    ~Mapped() {
+        if (data != nullptr) {
+            UnmapViewOfFile(data);
+        }
+        if (mapping != nullptr) {
+            CloseHandle(mapping);
+        }
+        if (file != INVALID_HANDLE_VALUE) {
+            CloseHandle(file);
+        }
+    }
+};
+
+bool Map(const std::wstring& path, Mapped* out) {
+    out->file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                            FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    LARGE_INTEGER size{};
+    if (out->file == INVALID_HANDLE_VALUE || !GetFileSizeEx(out->file, &size) || size.QuadPart < 64) {
+        return false;
+    }
+    out->mapping = CreateFileMappingW(out->file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (out->mapping == nullptr) {
+        return false;
+    }
+    out->data = static_cast<const u8*>(MapViewOfFile(out->mapping, FILE_MAP_READ, 0, 0, 0));
+    out->size = static_cast<u64>(size.QuadPart);
+    return out->data != nullptr;
+}
+
+} // namespace
+
+Totals Scan(const std::wstring& game_folder, const std::wstring& update_folder,
+            const std::function<void(const ComputeProgram&)>& found, const std::function<void(u32, u32)>& progress) {
+    LARGE_INTEGER frequency, start, done;
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&start);
+    // The packs, by their path inside the game: the update's files take the place of the game's.
+    std::map<std::wstring, std::wstring> packs;
+    for (const std::wstring& folder : {game_folder, update_folder}) {
+        std::error_code error;
+        if (folder.empty() || !std::filesystem::is_directory(folder, error)) {
+            continue;
+        }
+        for (auto it = std::filesystem::recursive_directory_iterator(
+                 folder, std::filesystem::directory_options::skip_permission_denied, error);
+             !error && it != std::filesystem::recursive_directory_iterator(); it.increment(error)) {
+            if (it->is_regular_file(error) && it->path().extension() == L".xpps") {
+                packs[std::filesystem::relative(it->path(), folder, error).wstring()] = it->path().wstring();
+            }
+        }
+    }
+    std::vector<std::wstring> paths;
+    for (const auto& [name, path] : packs) {
+        paths.push_back(path);
+    }
+    Totals totals;
+    totals.files = static_cast<u32>(paths.size());
+    std::mutex lock; // totals, and one call of `found` at a time
+    std::atomic<u32> next{0}, finished{0};
+    const auto work = [&] {
+        std::vector<Block> blocks;
+        std::vector<Header> headers;
+        std::unordered_set<u32> sizes;
+        for (u32 n = next.fetch_add(1); n < paths.size(); n = next.fetch_add(1)) {
+            Mapped pack;
+            blocks.clear();
+            headers.clear();
+            sizes.clear();
+            bool refused = false;
+            if (Map(paths[n], &pack)) {
+                FindBlocks(pack.data, pack.size, &blocks);
+                if (!blocks.empty()) {
+                    for (const Block& block : blocks) {
+                        sizes.insert(block.bytes);
+                    }
+                    FindHeaders(pack.data, pack.size, sizes, &headers);
+                    std::sort(blocks.begin(), blocks.end(),
+                              [](const Block& a, const Block& b) { return a.offset < b.offset; });
+                    std::stable_sort(headers.begin(), headers.end(),
+                                     [](const Header& a, const Header& b) { return a.stored < b.stored; });
+                    refused = headers.size() != blocks.size();
+                    for (size_t i = 0; !refused && i < blocks.size(); ++i) {
+                        refused = headers[i].bytes != blocks[i].bytes;
+                    }
+                }
+            }
+            std::lock_guard<std::mutex> guard(lock);
+            totals.bytes += pack.size;
+            if (!blocks.empty()) {
+                ++totals.with_programs;
+                if (refused) {
+                    ++totals.refused;
+                    if (totals.refused_names.size() < 8) {
+                        totals.refused_names.push_back(paths[n] + L" (" + std::to_wstring(blocks.size()) + L" programs, " +
+                                                       std::to_wstring(headers.size()) + L" headers)");
+                    }
+                } else {
+                    for (size_t i = 0; i < blocks.size(); ++i) {
+                        ComputeProgram program;
+                        program.code = pack.data + blocks[i].offset;
+                        program.bytes = blocks[i].bytes;
+                        program.resources1 = headers[i].resources1;
+                        program.resources2 = headers[i].resources2;
+                        std::memcpy(program.threads, headers[i].threads, sizeof(program.threads));
+                        program.hash = blocks[i].hash;
+                        found(program);
+                        ++totals.programs;
+                    }
+                }
+            }
+            finished.fetch_add(1);
+        }
+    };
+    std::vector<std::thread> threads;
+    const u32 count = std::clamp<u32>(std::thread::hardware_concurrency() / 2, 1, 6);
+    for (u32 i = 0; i < count; ++i) {
+        threads.emplace_back(work);
+    }
+    while (finished.load() < paths.size()) {
+        Sleep(100);
+        if (progress) {
+            progress(finished.load(), static_cast<u32>(paths.size()));
+        }
+    }
+    for (std::thread& thread : threads) {
+        thread.join();
+    }
+    QueryPerformanceCounter(&done);
+    totals.milliseconds = static_cast<double>(done.QuadPart - start.QuadPart) * 1000.0 /
+                          static_cast<double>(frequency.QuadPart);
+    return totals;
+}
+
+} // namespace Gpu::ShaderPacks
