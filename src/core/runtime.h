@@ -117,6 +117,8 @@ struct Settings {
                                     // by the card, in order, instead of here after a wait for the card
     bool gpu_late_writes = true;    // batches that write the game's memory go ahead too; the
                                     // command stream's writes then wait until that memory is back
+    bool gpu_quiet_textures = true; // a texture whose bytes no write reached lately is not read again to
+                                    // see whether it changed (0: every texture every frame, as before 19/11/2026)
     bool gpu_card_fills = true;     // small fills of the game's memory (up to 4 KiB) are made by the card,
                                     // in order, instead of here after cutting the batch (0: as before 19/11/2026)
     bool gpu_hold_marks = true;     // an end-of-pipe or end-of-shader write of the command stream

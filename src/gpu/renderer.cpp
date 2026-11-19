@@ -361,6 +361,8 @@ struct State {
     VkSemaphore timeline = VK_NULL_HANDLE; // raised by every batch sent ahead (gpu_deliver_late)
     u64 timeline_sent = 0;                 // the value the last of them raises it to
     std::vector<u16> chunk_heat;                // per kSyncChunk of the memory: frames it stays hot
+    std::vector<u64> chunk_written;             // per kSyncChunk: the frame of the last write known there
+                                                // (found by a look, or made by the card: StampWritten)
     // gpu_sync_whole_always: pages the usual looks of a batch would have missed, per chunk, for the
     // periodic audit line; and what that line counted over.
     std::map<u64, u32> audit_missed;
@@ -1421,6 +1423,23 @@ bool Init(State& s) {
     if (Config::Get().gpu_textures_ahead) { // new textures' pixels put in order by the helpers
         setup.later = [&s](std::function<void()> job) { QueueTranslation(s, std::move(job)); };
     }
+    if (Config::Get().gpu_quiet_textures) {
+        // chunk_written: per part of the memory, the frame of the last write known there (StampWritten).
+        setup.quiet = [&s](u64 address, u64 bytes, u64 frames) {
+            if (s.chunk_written.empty() || address < s.memory_base || bytes == 0 || frames > s.frame ||
+                address + bytes > s.memory_base + s.memory_size) {
+                return false;
+            }
+            const u64 since = s.frame - frames; // the frame the texture was last looked at
+            const u64 last = (address + bytes - 1 - s.memory_base) / kSyncChunk;
+            for (u64 n = (address - s.memory_base) / kSyncChunk; n <= last; ++n) {
+                if (s.chunk_written[n] >= since) {
+                    return false;
+                }
+            }
+            return true;
+        };
+    }
     if (!s.textures.Start(setup)) {
         s.broken = true;
         return false;
@@ -1581,6 +1600,7 @@ bool EnsureMemory(State& s) {
             s.memory = copy;
             s.chunk_heat.assign((size + kSyncChunk - 1) / kSyncChunk, 0);
             s.chunk_asked.assign(s.chunk_heat.size(), 0);
+            s.chunk_written.assign(s.chunk_heat.size(), 0);
             LOG_INFO(kLog, "programs read a copy of that memory inside the card (%llu MiB, made in %llu ms)",
                      size >> 20, GetTickCount64() - copy_start);
         } else {
@@ -1869,6 +1889,32 @@ void TouchFrom(State& s, const u32* data) {
 void FinishAll(State& s);
 void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions);
 
+// What a batch's programs and the card's copies write in the game's memory reaches the game's
+// pages without Windows noting it (the card writes them, when the batch has run: at the latest
+// by the end of the next frame). For the texture cache's question "has anything reached these
+// bytes since frame n" (Textures::Setup::quiet) those parts count as written two frames from now.
+void StampWritten(State& s, const std::vector<VkBufferCopy>& flag_ranges, const std::vector<std::pair<u64, u64>>& copied) {
+    if (s.chunk_written.empty()) {
+        return;
+    }
+    const auto stamp = [&s](u64 start, u64 end) {
+        if (end <= start || start >= s.memory_size) {
+            return;
+        }
+        const u64 last = std::min<u64>((end - 1) / kSyncChunk, s.chunk_written.size() - 1);
+        for (u64 n = start / kSyncChunk; n <= last; ++n) {
+            s.chunk_written[n] = s.frame + 2;
+        }
+    };
+    const u64 piece_bytes = 4ull * Gcn::kWrittenPieceWords;
+    for (const VkBufferCopy& range : flag_ranges) {
+        stamp(range.srcOffset / 4 * piece_bytes, (range.srcOffset + range.size) / 4 * piece_bytes);
+    }
+    for (const auto& [start, end] : copied) {
+        stamp(start, end);
+    }
+}
+
 // Removes from the copies (sorted, disjoint, srcOffset == dstOffset) the bytes of the ranges in
 // `out` ([first, second) offsets of the card's copy), splitting a copy where a range falls inside.
 void LeaveOut(std::vector<VkBufferCopy>& regions, const std::vector<std::pair<u64, u64>>& out) {
@@ -1941,6 +1987,7 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
             for (size_t i = 0; i < count; ++i) {
                 const u64 offset = s.sync_pages[i] - s.memory_base;
                 s.chunk_heat[offset / kSyncChunk] = kSyncHeat;
+                s.chunk_written[offset / kSyncChunk] = s.frame;
                 if (!regions.empty() && regions.back().srcOffset + regions.back().size == offset) {
                     regions.back().size += 0x1000; // the page after the last one: one longer copy
                 } else {
@@ -2609,6 +2656,9 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
     ++s.flush_reasons[reason & 7];
     State::Batch& batch = s.batches[s.batch];
     const bool writes = !flag_ranges.empty() || s.batch_writes;
+    if (writes) {
+        StampWritten(s, flag_ranges, s.batch_copied);
+    }
     const bool settle = reason == 4 || reason == 7 || card_order;
     const bool may_go_ahead = settle && Config::Get().gpu_async && !s.batch_must_finish &&
                               s.memory != s.host_memory && (!writes || Config::Get().gpu_late_writes);
@@ -8522,6 +8572,7 @@ void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions) {
     const std::vector<u64> pages = s.whole_pages.get();
     for (const u64 offset : pages) {
         s.chunk_heat[offset / kSyncChunk] = kSyncHeat;
+        s.chunk_written[offset / kSyncChunk] = s.frame;
         if (!regions.empty() && regions.back().srcOffset + regions.back().size == offset) {
             regions.back().size += 0x1000;
         } else {

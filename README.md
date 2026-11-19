@@ -124,8 +124,8 @@ O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado
   - **18/11:** saíram as esperas pela placa no meio do quadro e a espera do fim do quadro.
   - **19/11:** entrou uma ferramenta nova, `--cpu_samples=1000`, que mostra função por função onde a thread do porte gasta o tempo, sem precisar de administrador. A olhada na memória inteira voltou a correr enquanto o jogo prepara o quadro seguinte; antes, o último lote de cada quadro esperava por ela, 1,9 ms por quadro.
   - **Medido em 19/11, com 240:**
-    - túnel com combate: 78 quadros por segundo (12,85 ms por quadro, média do segundo 52 ao 80, com 3.600 a 4.800 desenhos);
-    - cidade parada (save 10, uns 4.700 desenhos): 66 a 68 quadros por segundo (14,8 a 15,1 ms).
+    - túnel com combate: 80 quadros por segundo (12,55 ms por quadro, média do segundo 52 ao 80, com 3.600 a 4.800 desenhos). Ali o limite agora é a placa (10,2 ms por quadro);
+    - cidade parada (save 10, uns 4.700 desenhos): 73 quadros por segundo (13,7 ms; de manhã, no build anterior, eram 65). Ali o limite ainda é o porte (10,4 ms por quadro, contra 9,2 da placa).
   - **Onde estava o limite (antes dos cortes de lotes):** uns 2 microssegundos de processador por desenho. No combate eram 11,7 ms dos 14,3 ms do quadro:
     - desenhos: 6,2 ms, dos quais 3,0 escolhendo os programas de pixel;
     - olhar a memória: 2,4 ms;
@@ -135,7 +135,7 @@ O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado
   - **Próximos ganhos:**
     - ~~mandar menos lotes por quadro~~: feito em 19/11. As marcas de fim de etapa e os zeramentos pequenos deixaram de cortar lotes (de 89 para 31 por quadro, e o quadro do combate de 14,2 para 12,85 ms);
     - o trabalho da própria placa (uns 10 ms por quadro no combate, quase o mesmo tempo do porte): a iluminação (2,5 ms num único programa) e os 643 programas pequenos do começo do quadro (1 ms, quase todo em barreiras);
-    - cortar o custo por desenho: a conferência das texturas a cada desenho e a busca das imagens já desenhadas (a leitura dos recursos já ficou mais barata em 19/11);
+    - cortar o custo por desenho: a busca das imagens já desenhadas e a busca de endereços nos registradores de cada desenho (1,2 ms por quadro na cidade). A leitura dos recursos e a conferência das texturas já ficaram mais baratas em 19/11;
     - cortar as perguntas pequenas ao Windows a cada lote (1,2 ms por quadro).
 
 0. Cor: comparado com o build antigo, o porte sai um pouco mais contrastado e saturado, com degraus em degradês suaves (céu, tanques do cais). Céu e nuvens são os mesmos. A imagem de luz (16 bits) chega lisa ao ajuste final de tons (no cais, a etapa 113), e a diferença nasce ali. Já conferidos e certos: a tabela de cor 3D, o ruído que disfarça faixas, a escrita da cor, os mapas cúbicos. Ainda em aberto: exposição (9,85 no cais) e os parâmetros de contraste e saturação. Atenção à referência: o build antigo troca o anti-serrilhado temporal do jogo pelo DLAA, aplicado depois do ajuste de tons e misturando quadros, o que suaviza degradês; as faixas do porte podem ser o visual do próprio PS4. Só uma imagem do PS4 decide. Sobram 4 texturas lidas como zero, no arranjo "2D em blocos" (pilhas que nenhuma etapa desenha; vêm dos arquivos do jogo). (Marco 4.)

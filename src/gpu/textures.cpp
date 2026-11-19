@@ -795,6 +795,12 @@ void Cache::NewFrame() {
     if (frame_ % 64 == 0) {
         DropIdlePending();
     }
+    if (frame_ % 600 == 0) { // how much the look for changed textures costs
+        LOG_INFO(kLog, "texture checks in the last 600 frames: %llu marks made (%.0f a frame), %llu of them found a "
+                       "change; %llu spared (the bytes were quiet)",
+                 fingerprints_, static_cast<double>(fingerprints_) / 600.0, fingerprint_changes_, quiet_skips_);
+        fingerprints_ = fingerprint_changes_ = quiet_skips_ = 0;
+    }
 }
 
 bool Cache::Submit() {
@@ -970,17 +976,28 @@ u32 Cache::AddView(VkImageView view, VkImageLayout layout, bool integer) {
 }
 
 // Whether the texture's bytes in the game's memory are no longer what was sent to the card.
-// Looked at once per frame; the answer stays "changed" until the texture is sent again.
+// Looked at once per frame; the answer stays "changed" until the texture is sent again. A texture
+// looked at in the last quiet_frames frames whose bytes nothing has reached since (Setup::quiet)
+// is not read again: in the city about 1,650 textures a frame, of which about 8 had changed
+// (19/11/2026). A first write into a quiet part, made in the middle of a frame, is then seen by
+// the look at the memory at that frame's end: its texture is sent again one frame later.
 bool Cache::Changed(Entry& entry) {
     if (entry.image == VK_NULL_HANDLE || entry.checked == frame_) {
         return false;
     }
+    if (setup_.quiet && setup_.quiet(entry.address, entry.bytes, frame_ - entry.checked)) {
+        entry.checked = frame_;
+        ++quiet_skips_;
+        return false;
+    }
     const u32 phase = static_cast<u32>(frame_ % kMarkPhases);
+    ++fingerprints_;
     if (!Readable(entry.address, entry.bytes) ||
         Fingerprint(entry.address, entry.bytes, phase) == entry.marks[phase]) {
         entry.checked = frame_;
         return false;
     }
+    ++fingerprint_changes_;
     return true;
 }
 

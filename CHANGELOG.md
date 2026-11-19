@@ -4,6 +4,20 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Texturas: só conferir se mudaram as que estão em memória escrita
+- Para saber se o jogo mudou uma textura, o porte lia 64 pontos dos bytes dela uma vez por quadro, para cada textura usada. Na cidade eram umas 1.650 leituras por quadro (0,7 ms), e só umas 8 achavam mudança.
+- Agora o porte anota, para cada pedaço de 256 KiB da memória do jogo, o quadro da última escrita conhecida ali. Entram as páginas que as olhadas na memória acham escritas e o que a placa escreve de volta na memória do jogo; essas últimas contam como escritas dois quadros adiante, porque os bytes chegam até o fim do quadro seguinte. Uma textura cuja memória ninguém escreveu desde a última conferência não é lida de novo.
+- A diferença: uma primeira escrita numa parte quieta, feita no meio de um quadro, só é vista pela olhada na memória do fim desse quadro. Nesse caso a textura é mandada de novo um quadro depois. Texturas que o jogo muda sempre (vídeos, umas texturas pequenas animadas) continuam conferidas a cada quadro.
+- `--gpu_quiet_textures=0` volta ao jeito antigo.
+- O log diz a cada 600 quadros quantas conferências foram feitas, quantas acharam mudança e quantas foram poupadas. Na cidade:
+  - conferências: de 1.650 para 16 por quadro;
+  - mudanças achadas: as mesmas (de 4.604 a 4.620 a cada 600 quadros, contra 4.616 a 4.640 antes).
+- Medido:
+  - cidade parada (save 10, 4.600 a 4.800 desenhos): o quadro passou de 14,4 para 13,7 ms (de 70 para 73 quadros por segundo), e o tempo do porte de 11,3 para 10,4 ms;
+  - túnel com combate: o quadro passou de 12,85 para 12,55 ms (80 quadros por segundo). Ali o limite agora é a placa (10,2 ms por quadro).
+- Também medido e descartado: guardar os blocos de 16 registradores já percorridos em busca de endereços, e pular a memória dos buffers pequenos nessa busca (a busca custa 1,2 ms por quadro na cidade). Nenhum dos dois ganhou nada.
+- Conferido: teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas.
+
 ### 19/11/2026 — Os zeramentos pequenos que o jogo pede à placa: feitos pela placa, sem cortar lotes
 - Depois da mudança anterior, o que mais cortava lotes no combate eram 36 pedidos por quadro para a placa zerar 256 bytes da memória do jogo, um antes de cada sistema de partículas. O porte fazia esses zeramentos no processador, e antes de cada um mandava o lote, para que os desenhos anteriores ainda vissem os bytes antigos.
 - Agora um zeramento pequeno (até 4 KiB) vai para a placa, na ordem dos comandos, como já era feito com as cópias de contadores das partículas. A placa escreve os zeros na cópia dela e nas páginas do jogo quando chega naquele ponto, como no PS4.

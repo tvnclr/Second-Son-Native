@@ -39,6 +39,11 @@ struct Setup {
     VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
     // Runs a job on another thread (the renderer's helpers); empty: everything on the caller's.
     std::function<void(std::function<void()>)> later;
+    // Whether nothing has reached these bytes of the game's memory in the last `frames` frames
+    // (what the renderer's looks at the memory found written, and what the card writes back
+    // there). A texture looked at since then is not read again for its marks (Changed). Empty:
+    // always read.
+    std::function<bool(u64 address, u64 bytes, u64 frames)> quiet;
 };
 
 // What a texture is to a translated program: Gcn::kTextureNone when this module cannot put it
@@ -141,6 +146,8 @@ private:
     void DropIdlePending();
     static constexpr u32 kSentHerePerFrame = 32; // new textures a frame sent by the caller (Slot)
     u32 new_this_frame_ = 0;
+    u64 fingerprints_ = 0, fingerprint_changes_ = 0, quiet_skips_ = 0; // Changed(): marks made, changes
+                                                                         // they found, marks spared
     u32 dumped_ = 0; // gpu_dump_textures: textures read back so far
     bool Changed(Entry& entry);
     bool Submit();
