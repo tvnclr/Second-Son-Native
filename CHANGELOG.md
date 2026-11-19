@@ -4,6 +4,18 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Relatório de travamento, e o congelamento com perguntas estreitas investigado
+- Quando a imagem para por 10 s, o log já dizia onde estava cada thread do jogo. Agora diz também:
+  - se a placa terminou tudo o que recebeu;
+  - quantos lotes estão a caminho e quantas escritas de "a placa chegou aqui" esperam por ela;
+  - o que tem no primeiro lote que a placa não terminou: os programas de computação, com os grupos ou com as contagens lidas da memória, e os primeiros desenhos.
+- Esse relatório explicou o congelamento achado antes com `--gpu_sync_gap=2` (túnel com combate, por volta do segundo 37). A placa ficou presa: depois de 10 s ainda não tinha terminado os 15 lotes que recebeu. Numa das rodadas, o Windows reiniciou a placa (`VK_ERROR_DEVICE_LOST` no segundo 38,9). O travamento começa junto com 16 programas de partículas novos, de um efeito de ataque.
+- Uma auditoria nova, `--gpu_sync_gap_audit=1`, usada junto com um `--gpu_sync_gap` menor que 16, registra as páginas escritas nos intervalos que só uma pergunta de 16 cobriria (sem tirar a marca delas). Logo antes do travamento ela achou 2 páginas em `0x1070040000..0x1070140000` e, antes, em `0x106e2c0000..0x106e440000`. Os programas desse efeito recebem descritores de buffers exatamente ali (`0x106e2f9300`, `0x10700b4b00`), em tabelas que o porte já lê.
+- Duas hipóteses testadas e descartadas (nas duas, o jogo congelou igual):
+  - ler mais de cada tabela (`--gpu_touch_table_words=256`, contra 64);
+  - perguntar sobre as partes de memória a cada lote, e não uma vez por chamada do jogo (`--gpu_ask_every_batch=1`).
+- A causa exata segue em aberto. Com os valores padrão (16) o jogo não congela; uma rodada de conferência no túnel com combate foi até o fim a 12,1 ms por quadro.
+
 ### 19/11/2026 — As perguntas sobre a memória escrita, medidas (e um aviso)
 - A linha do log sobre achar as páginas escritas agora diz quantas perguntas ao Windows a thread do porte fez por quadro e quantas páginas elas cobriram. Na cidade (save 10): 441 perguntas por quadro, cobrindo umas 375 mil páginas (1,5 GB de endereços).
 - Duas opções novas de teste, com os valores de sempre como padrão:

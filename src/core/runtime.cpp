@@ -19,6 +19,8 @@ std::atomic<bool> g_first_submit_seen{false};
 constexpr u32 kMaxReports = 16;
 void (*g_reports[kMaxReports])() = {};
 std::atomic<u32> g_report_count{0};
+void (*g_stall_reports[kMaxReports])() = {}; // AddStallReport
+std::atomic<u32> g_stall_report_count{0};
 
 DWORD WINAPI WatchdogMain(void* parameter) {
     const u32 seconds = static_cast<u32>(reinterpret_cast<uintptr_t>(parameter));
@@ -57,6 +59,12 @@ DWORD WINAPI ProgressMain(void* parameter) {
             told = true;
             LOG_WARN("runtime", "no %s for %u s (%llu so far); where every game thread is:", watch.what, still, now);
             Crash::DumpGuestThreads();
+            const u32 reports = g_stall_report_count.load();
+            for (u32 i = 0; i < reports && i < kMaxReports; ++i) {
+                if (g_stall_reports[i] != nullptr) {
+                    g_stall_reports[i]();
+                }
+            }
         }
     }
 }
@@ -104,6 +112,13 @@ void Shutdown(int exit_code, const char* reason_fmt, ...) {
     TerminateProcess(GetCurrentProcess(), static_cast<UINT>(exit_code));
     Sleep(INFINITE);
     __builtin_unreachable();
+}
+
+void AddStallReport(void (*report)()) {
+    const u32 index = g_stall_report_count.fetch_add(1);
+    if (index < kMaxReports) {
+        g_stall_reports[index] = report;
+    }
 }
 
 void AddShutdownReport(void (*report)()) {

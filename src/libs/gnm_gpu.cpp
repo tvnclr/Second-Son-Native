@@ -834,6 +834,21 @@ void LogReport() {
     LOG_INFO(kLog, "occlusion counter dumps answered: %llu", GetState().occlusion_dumps.load());
 }
 const int g_report_registered = (Runtime::AddShutdownReport(&LogReport), 0);
+
+// When the pictures stop (Runtime::WatchProgress): the writes of the command stream still held.
+void LogStall() {
+    State& state = GetState();
+    if (!state.lock.try_lock()) {
+        LOG_WARN(kLog, "stall: the walker's lock is taken (a stream is being walked, or a write is being delivered)");
+        return;
+    }
+    LOG_WARN(kLog, "stall: %zu writes of the command stream held back for the card (the first waits for batch %llu; "
+                   "%llu done), %zu end-of-pipe writes held for the next batch; deliverer %s, due %s",
+             state.late.size(), state.late.empty() ? 0ull : state.late.front().sent, Renderer::DoneCount(),
+             state.held.size(), state.deliver_started ? "started" : "not started", state.deliver_due ? "yes" : "no");
+    state.lock.unlock();
+}
+const int g_stall_registered = (Runtime::AddStallReport(&LogStall), 0);
 } // namespace
 
 Counters GetCounters() {

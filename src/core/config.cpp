@@ -270,6 +270,12 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_deliver_late) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_flush_submits") {
         return ParseBool(value, &s.gpu_flush_submits) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_ask_every_batch") {
+        return ParseBool(value, &s.gpu_ask_every_batch) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_touch_table_words") {
+        return ParseU32(value, &s.gpu_touch_table_words) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_sync_gap_audit") {
+        return ParseBool(value, &s.gpu_sync_gap_audit) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_sync_gap") {
         return ParseU32(value, &s.gpu_sync_gap) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_sync_heat") {

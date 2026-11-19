@@ -124,6 +124,12 @@ struct Settings {
     bool gpu_hold_marks = true;     // an end-of-pipe or end-of-shader write of the command stream
                                     // (a fence the game reads) waits for the next batch sent instead
                                     // of cutting the batch there (0: each cuts it, as before 19/11/2026)
+    bool gpu_ask_every_batch = false; // test: the parts the programs point at are asked about in every batch, not
+                                      // once per call of the game
+    u32 gpu_touch_table_words = 64; // words of each table the user-data registers point at that are read for
+                                    // buffer descriptors (what the programs can reach)
+    bool gpu_sync_gap_audit = false; // test, with gpu_sync_gap under 16: log the pages written in the gaps only
+                                     // a gap of 16 would span
     u32 gpu_sync_gap = 16;          // quiet parts of 256 KiB one question about written pages may span
                                     // between two parts asked about (fewer questions, more pages each)
     u32 gpu_sync_heat = 60;         // frames a part of the memory stays "hot" after a write was found
@@ -264,6 +270,9 @@ namespace Runtime {
 // Registers a function that logs a subsystem's end-of-run report; Shutdown calls them in order.
 // Meant for static initialisers (at most 16).
 void AddShutdownReport(void (*report)());
+// Called from WatchProgress's thread, after where every game thread is, when the game seems frozen:
+// what a layer can tell about why (it runs beside the game's threads: read only, no locks).
+void AddStallReport(void (*report)());
 // The graphics layer calls this the first time the game submits GPU commands (milestone 1).
 void OnFirstGpuSubmit(const char* function_name);
 // After `seconds`, logs where every guest thread is and shuts down. 0 = no watchdog.

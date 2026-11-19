@@ -406,6 +406,7 @@ struct State {
     double pace_part_ms[8] = {};
     double pace_sync_part_ms[3] = {}; // of finding written pages: the whole look, hot parts, parts asked for
     u64 pace_looks = 0, pace_looked_pages = 0; // questions to Windows on the walker's thread, and pages they spanned
+    u32 gap_audit_lines = 0;                   // gpu_sync_gap_audit lines logged
     LARGE_INTEGER inside_start{};                    // a submission of the game's is being walked since then
     double frame_inside_ms = 0, pace_inside_ms = 0; // time the game's submissions spent in here
     u32 flush_reasons[8] = {};  // batches sent this frame, by what made them go (FlushFor)
@@ -607,6 +608,7 @@ struct State {
         VkQueryPool time_pool = VK_NULL_HANDLE;
         std::vector<TimeMark> marks;
         std::vector<std::pair<u32, u64>> occlusion; // occlusion slots used and their query runs
+        std::vector<std::array<u64, 3>> what; // its draws and dispatches (State::recorded), for LogStall
     };
     std::array<Batch, kBatches> batches;
     u32 batch = 0;
@@ -1883,12 +1885,13 @@ void TouchFrom(State& s, const u32* data) {
     }
     for (u32 i = 0; i + 1 < 16; ++i) {
         const u64 table = data[i] | (static_cast<u64>(data[i + 1] & 0xFFFF) << 32);
-        if ((table & 3) != 0 || table < low || table + 4 * 64 > high || seen(table, ~0ull)) {
+        const u32 words = Config::Get().gpu_touch_table_words; // test option: 64 until 19/11/2026
+        if ((table & 3) != 0 || table < low || table + 4ull * words > high || seen(table, ~0ull)) {
             continue;
         }
-        Touch(s, table, 4 * 64);
+        Touch(s, table, 4ull * words);
         const u32* w = reinterpret_cast<const u32*>(table);
-        for (u32 n = 0; n + 3 < 64; n += 2) {
+        for (u32 n = 0; n + 3 < words; n += 2) {
             descriptor(w + n);
         }
     }
@@ -2118,9 +2121,29 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
             }
         }
     } else {
+        // gpu_sync_gap_audit (a test, with a gpu_sync_gap under 16): pages written in the gaps that
+        // a gap of 16 would have spanned and this one does not, asked without taking them (they stay
+        // to be found as usual): what only the wide questions find.
+        const auto audit_gap = [&](u64 from, u64 to, const char* between) {
+            if (!Config::Get().gpu_sync_gap_audit || to <= from || to - from > 16 * kSyncChunk ||
+                s.gap_audit_lines >= 400) {
+                return;
+            }
+            const size_t count = AddrSpace::CountWrittenPages(s.memory_base + from, to - from);
+            if (count != 0) {
+                ++s.gap_audit_lines;
+                LOG_INFO(kLog, "gap audit, frame %llu, pass %u: %zu page(s) written in %#llx..%#llx, a gap between %s "
+                               "parts that only a wider question spans",
+                         s.frame, s.pass_number, count, s.memory_base + from, s.memory_base + to, between);
+            }
+        };
         if (!same) {
-            for (const auto& [start, end] : s.hot_runs) {
+            for (size_t r = 0; r < s.hot_runs.size(); ++r) {
+                const auto& [start, end] = s.hot_runs[r];
                 look(s.memory_base + start, end - start);
+                if (r + 1 < s.hot_runs.size()) {
+                    audit_gap(end, s.hot_runs[r + 1].first, "hot");
+                }
             }
             s.hot_looked = s.submission;
         }
@@ -2135,6 +2158,9 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
             const u64 start = s.asked_chunks[i] * kSyncChunk;
             const u64 end = (s.asked_chunks[j - 1] + 1) * kSyncChunk;
             look(s.memory_base + start, (end < s.memory_size ? end : s.memory_size) - start);
+            if (j < s.asked_chunks.size()) {
+                audit_gap(end, s.asked_chunks[j] * kSyncChunk, "asked");
+            }
             i = j;
         }
         lap(2);
@@ -2161,7 +2187,7 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     }
     s.must_look.clear();
     s.asked_chunks.clear();
-    if (!same) {
+    if (!same || Config::Get().gpu_ask_every_batch) { // test option: the memo of what was asked lasts one batch
         ++s.sync_batch;
     }
     for (const auto& [start, end] : s.noted) { // the command stream's own writes, with what the looks found
@@ -2747,6 +2773,7 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
                 ++s.frame_late;
             }
             batch.marks = std::move(s.time_marks);
+            batch.what.swap(s.recorded); // recorded is emptied when the next batch starts
             s.time_marks.clear();
             s.flying.push_back(s.batch);
             s.flying_flags.push_back(static_cast<u8>((writes ? 1 : 0) | (s.batch_unknown ? 2 : 0)));
@@ -8463,8 +8490,10 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     }
     ++s.recorded_draws;
     ++s.frame_dispatches;
-    s.recorded.push_back({0, address, static_cast<u64>(groups_x) | (static_cast<u64>(groups_y) << 20) |
-                                          (static_cast<u64>(groups_z) << 40)});
+    // An indirect dispatch: bit 63 and the address of its three counts in the game's memory.
+    s.recorded.push_back({0, address, indirect ? (1ull << 63) | indirect_args
+                                               : static_cast<u64>(groups_x) | (static_cast<u64>(groups_y) << 20) |
+                                                     (static_cast<u64>(groups_z) << 40)});
     if (tracing) {
         LOG_INFO(kLog, "trace     dispatch of %#llx over %ux%ux%u groups: run", address, groups_x, groups_y,
                  groups_z);
@@ -9113,6 +9142,70 @@ void LogReport() {
     s.textures.LogReport();
 }
 const int g_report = (Runtime::AddShutdownReport(&LogReport), 0);
+
+// When the pictures stop (Runtime::WatchProgress): whether the card still has work it was sent
+// (asked with a zero wait on the mark of the last batch sent ahead) and what is held for it. Read
+// beside the game's threads: counts only.
+void LogStall() {
+    State& s = GetState();
+    if (!s.enabled) {
+        return;
+    }
+    const char* card = "no marks";
+    if (s.timeline != VK_NULL_HANDLE && s.timeline_sent != 0) {
+        const u64 mark = s.timeline_sent;
+        VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+        wait.semaphoreCount = 1;
+        wait.pSemaphores = &s.timeline;
+        wait.pValues = &mark;
+        const VkResult reached = Vk::vkWaitSemaphores(s.g->device, &wait, 0);
+        card = reached == VK_SUCCESS ? "the card has run everything sent"
+               : reached == VK_TIMEOUT ? "the card has NOT run everything sent"
+                                       : "the card's mark could not be read";
+    }
+    LOG_WARN(kLog, "stall: frame %llu; %llu batches sent ahead, %llu known done, %zu on their way; %s (mark %llu); "
+                   "batches writing memory still out: %s (%zu flag ranges, %zu card copies); recording: %s, %u draws; "
+                   "broken: %s",
+             s.frame, s.sent_count, s.done_count, s.flying.size(), card, s.timeline_sent, s.late_writes ? "yes" : "no",
+             s.late_flags.size(), s.late_copied.size(), s.recording ? "yes" : "no", s.recorded_draws,
+             s.broken ? "yes" : "no");
+    // The first batch on its way the card has not finished, and what is in it.
+    for (size_t i = 0; i < s.flying.size(); ++i) {
+        const State::Batch& batch = s.batches[s.flying[i]];
+        if (Vk::vkGetFenceStatus(s.g->device, batch.fence) != VK_NOT_READY) {
+            continue;
+        }
+        LOG_WARN(kLog, "stall: the first unfinished batch (%zu of %zu on their way) holds %zu draws and dispatches; "
+                       "its compute programs:", i + 1, s.flying.size(), batch.what.size());
+        u32 shown = 0;
+        for (const auto& [vertex, program, extra] : batch.what) {
+            if (vertex != 0 || shown >= 48) {
+                continue; // draws are listed apart below
+            }
+            ++shown;
+            if ((extra >> 63) != 0) {
+                const u64 at = extra & ~(1ull << 63);
+                u32 counts[3] = {};
+                if (Kernel::Memory::Readable(at, 12)) {
+                    std::memcpy(counts, reinterpret_cast<const void*>(at), 12);
+                }
+                LOG_WARN(kLog, "stall:   %#llx, indirect: counts at %#llx are now %u x %u x %u", program, at, counts[0],
+                         counts[1], counts[2]);
+            } else {
+                LOG_WARN(kLog, "stall:   %#llx over %llu x %llu x %llu groups", program, extra & 0xFFFFF,
+                         (extra >> 20) & 0xFFFFF, (extra >> 40) & 0xFFFFF);
+            }
+        }
+        u32 draws = 0;
+        for (const auto& [vertex, program, target] : batch.what) {
+            if (vertex != 0 && draws++ < 12) {
+                LOG_WARN(kLog, "stall:   draw: vertex %#llx, pixel %#llx, into %#llx", vertex, program, target);
+            }
+        }
+        break;
+    }
+}
+const int g_stall = (Runtime::AddStallReport(&LogStall), 0);
 
 } // namespace
 
