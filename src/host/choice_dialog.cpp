@@ -31,6 +31,10 @@ struct Dialog {
     // The controller's buttons at the last look; all of them at first, so that a press has to
     // start while the window is open (the press that opened the game's menu does not answer).
     u32 buttons_before = ~0u;
+    // The keys pressed while the window is open. A key held since before (the Enter that answered
+    // the question before this one, which the game asks a few milliseconds later) repeats, and its
+    // repeats would answer this one unseen: only the repeats of keys pressed here count.
+    bool key_down_here[256] = {};
 };
 
 void Finish(Dialog& d, bool yes) {
@@ -200,6 +204,14 @@ Answer Ask(const Question& question) {
     LOG_INFO(kLog, "asking the player: \"%s\" (%zu item(s))", Narrow(question.text).c_str(), question.items.size());
     MSG message;
     while (!d.done && GetMessageW(&message, nullptr, 0, 0) > 0) {
+        if (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) {
+            const size_t key = static_cast<size_t>(message.wParam) & 0xFF;
+            if ((message.lParam & (1 << 30)) == 0) { // a fresh press
+                d.key_down_here[key] = true;
+            } else if (!d.key_down_here[key]) {
+                continue; // a repeat of a key held since before the window opened
+            }
+        }
         if (!IsWindow(d.window) || !IsDialogMessageW(d.window, &message)) {
             TranslateMessage(&message);
             DispatchMessageW(&message);

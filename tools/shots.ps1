@@ -97,15 +97,21 @@ foreach ($second in $At) {
     $question = [PortWindow]::Find([uint32]$game.Id, "SecondSonNativeQuestion")
     if ($question -ne [IntPtr]::Zero) {
         $rect = New-Object PortWindow+RECT
-        [void][PortWindow]::GetWindowRect($question, [ref]$rect)
-        $bitmap = New-Object System.Drawing.Bitmap ($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top)
-        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-        $dc = $graphics.GetHdc()
-        $ok = [PortWindow]::PrintWindow($question, $dc, 2) # the whole window, frame included
-        $graphics.ReleaseHdc($dc)
-        if ($ok) { $bitmap.Save((Join-Path $root "out\$Name-$second-question.png"), [System.Drawing.Imaging.ImageFormat]::Png) }
-        $graphics.Dispose(); $bitmap.Dispose()
-        "second ${second}: the port's question window: out\$Name-$second-question.png"
+        # The window may be closed between the search and here (the question was answered).
+        if (-not [PortWindow]::GetWindowRect($question, [ref]$rect) -or $rect.Right -le $rect.Left -or
+            $rect.Bottom -le $rect.Top) {
+            "second ${second}: the port's question window closed before its picture"
+        } else {
+            $bitmap = New-Object System.Drawing.Bitmap ($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top)
+            $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+            $dc = $graphics.GetHdc()
+            $ok = [PortWindow]::PrintWindow($question, $dc, 2) # the whole window, frame included
+            $graphics.ReleaseHdc($dc)
+            if ($ok) { $bitmap.Save((Join-Path $root "out\$Name-$second-question.png"), [System.Drawing.Imaging.ImageFormat]::Png) }
+            $graphics.Dispose(); $bitmap.Dispose()
+            "second ${second}: " + $(if ($ok) { "the port's question window: out\$Name-$second-question.png" } else {
+                "the port's question window gave no picture" })
+        }
     }
 }
 $game.WaitForExit()

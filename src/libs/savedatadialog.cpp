@@ -320,7 +320,13 @@ PS4_ABI s32 sceSaveDataDialogOpen(const void* param) {
     }
     const u64 opened = ++g_opened;
     if (!asked.ask || !Config::Get().save_dialog_window) {
-        Answer(asked, g_mode, true, asked.question.focus);
+        // Without a window (test runs): nothing is deleted, and a save goes to a new one when the
+        // list offers it, so that no save is lost to an answer nobody gave.
+        const bool keep = g_mode == kModeList && kind == kKindDelete;
+        const size_t line = g_mode == kModeList && kind == kKindSave && !asked.saves.empty() && asked.saves[0].empty()
+                                ? 0
+                                : asked.question.focus;
+        Answer(asked, g_mode, !keep, line);
         g_status = kFinished;
         if (g_mode == kModeList || asked.ask) {
             LOG_INFO(kChannel, "sceSaveDataDialogOpen: answered at once (%s%s)", g_dir_name.empty() ? "" : "save ",
