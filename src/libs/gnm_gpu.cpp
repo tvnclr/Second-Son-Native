@@ -58,7 +58,11 @@ struct State {
     // Writes of the command stream that tell the game "the GPU got this far", held back while
     // the card still has to write memory the game can read (Renderer::WritesLate); in the
     // stream's order, under the lock.
-    std::vector<std::function<void()>> late;
+    struct Late {
+        u64 address, bytes; // the bytes of the game's memory it writes
+        std::function<void()> write;
+    };
+    std::vector<Late> late;
     // gpu_deliver_late: the helper thread that delivers the held-back writes once the card is
     // done, so that the game's call returns at once (on the PS4 the GPU writes them by itself).
     std::condition_variable deliver_wake;
@@ -211,8 +215,8 @@ void Interrupt(u64 ident) {
 // The held-back writes happen now, in their order. The card has to be done with everything
 // that writes the game's memory.
 void RunLate(State& state) {
-    for (const std::function<void()>& write : state.late) {
-        write();
+    for (const State::Late& late : state.late) {
+        late.write();
     }
     state.late.clear();
 }
@@ -254,11 +258,11 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
         // once, unless the card still has to write memory the game can read: then it waits in
         // line until that memory is back, as on the PS4, where the GPU reaches such a write only
         // after running everything before it.
-        const auto visible = [&](std::function<void()> write) {
+        const auto visible = [&](u64 address, u64 bytes, std::function<void()> write) {
             if (render || compute_render) {
                 Renderer::OnSubmitEnd(true);
                 if (Renderer::WritesLate()) {
-                    state.late.push_back(std::move(write));
+                    state.late.push_back(State::Late{address, bytes, std::move(write)});
                     return;
                 }
                 RunLate(state);
@@ -273,6 +277,37 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 Renderer::OnSubmitEnd(true);
                 Renderer::Settle();
                 RunLate(state);
+            }
+        };
+        // The same for a packet whose bytes are known (those it reads here, those it writes here).
+        // When the card has nothing left to write there (Renderer::WritesPending) and no write of
+        // the stream to them is held back, those bytes of the game's pages are already what the
+        // stream so far makes them. Then it is enough to send what was recorded, with the memory as
+        // it is now, so that the draws before this packet do not see what it writes; nothing has to
+        // be waited for. (Tunnel, 18/11/2026: four copies of 320 to 1408 bytes every frame, from
+        // buffers the game fills into tables the particle programs read.)
+        const auto settle_for = [&](u64 read_at, u64 read_bytes, u64 write_at, u64 write_bytes) {
+            if (!render && !compute_render) {
+                return;
+            }
+            const auto open = [&](u64 at, u64 bytes) {
+                if (bytes == 0) {
+                    return false;
+                }
+                if (Renderer::WritesPending(at, bytes)) {
+                    return true;
+                }
+                for (const State::Late& late : state.late) {
+                    if (late.address < at + bytes && at < late.address + late.bytes) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            if (!Config::Get().gpu_card_copies || open(read_at, read_bytes) || open(write_at, write_bytes)) {
+                settle();
+            } else {
+                Renderer::OnSubmitEnd(true);
             }
         };
         if (census) {
@@ -316,7 +351,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             if (body_words <= 5) { // one or two words: a label
                 const u32 first = body[3], second = body_words > 4 ? body[4] : 0;
                 const bool two = body_words > 4;
-                visible([=] {
+                visible(address, 8, [=] {
                     Write32(address, first);
                     if (two) {
                         Write32(one_address ? address : address + 4, second);
@@ -324,7 +359,8 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 });
                 break;
             }
-            settle(); // more than a label: data a later draw may read
+            // More than a label: data a later draw may read.
+            settle_for(0, 0, address, one_address ? 4 : 4ull * (body_words - 3));
             for (u32 k = 3; k < body_words; ++k) {
                 Write32(one_address ? address : address + 4ull * (k - 3), body[k]);
             }
@@ -337,7 +373,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             const u64 address = Address(body[1] & ~3u, body[2], 0xFFFF);
             const u32 selector = (body[2] >> 29) & 7, low = body[3], high = body[4];
             const bool interrupt = ((body[2] >> 24) & 3) != 0;
-            visible([=] {
+            visible(address, 8, [=] {
                 WriteSelected(selector, address, low, high);
                 if (interrupt) {
                     Interrupt(kInterruptGraphicsEndOfPipe);
@@ -352,7 +388,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             if (((body[2] >> 29) & 7) == 2) {
                 const u64 address = Address(body[1] & ~3u, body[2], 0xFFFF);
                 const u32 value = body[3];
-                visible([=] { Write32(address, value); });
+                visible(address, 4, [=] { Write32(address, value); });
             }
             break;
         }
@@ -365,7 +401,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             const bool interrupt = ((body[1] >> 24) & 7) != 0;
             const u64 ident = stream.compute ? kInterruptComputeReleaseMem0 + stream.pipe
                                              : kInterruptGraphicsEndOfPipe;
-            visible([=] {
+            visible(address, 8, [=] {
                 WriteSelected(selector, address, low, high);
                 if (interrupt) {
                     Interrupt(ident);
@@ -389,7 +425,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 if (!Writable(from, 8)) {
                     break;
                 }
-                settle(); // the word read may be one the card writes, or a write still held back
+                settle_for(from, 8, 0, 0); // the word read may be one the card writes, or a write still held back
                 std::memcpy(&value, reinterpret_cast<const void*>(from), wide ? 8 : 4);
                 TraceCopy("COPY_DATA of a memory word", stream.compute, from, Address(body[3], body[4]), wide ? 8 : 4,
                           static_cast<u32>(value));
@@ -401,7 +437,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 break; // registers and counters we do not model
             }
             const u64 to = Address(body[3], body[4]);
-            visible([=] {
+            visible(to, 8, [=] {
                 if (wide) {
                     Write64(to, value);
                 } else {
@@ -424,15 +460,20 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             }
             if ((render || compute_render) && Config::Get().gpu_card_copies) {
                 // The card does it where the stream stands: nothing to wait for (Renderer::CopyOnCard).
-                // Only between places the game has mapped (the card writes the game's own pages too),
-                // and into the game's memory only a few bytes: the counters that go back and forth
-                // every frame. A copy made by the card reaches the game's pages when its batch has
-                // run, and the larger copies are textures put together from the game's files when
-                // a scene loads (the particles' pictures), which the texture cache reads from those
-                // pages: they stay with the walker, after a wait, as before.
+                // Always when an end is the global store, which the card holds. Between two places
+                // of the game's memory only when the card itself still has to write the source (or,
+                // for a fill, the destination): the particle systems' counts and lists, a few
+                // bytes to a kilobyte each, every frame. Then the bytes do not exist in the game's
+                // pages yet, and the other way is to wait for the card. Every other copy stays with
+                // the walker, after a wait, as before: textures put together from the game's files
+                // when a scene loads, which the texture cache reads from the game's pages, and a
+                // copy made by the card reaches those only when its batch has run.
+                // Only between places the game has mapped: the card writes the game's own pages too.
                 const u64 at_to = Address(body[3], body[4]);
                 const u64 at_from = source == 2 ? 0 : Address(body[1], body[2]);
-                const bool mapped = (destination == 1 || (bytes <= 64 && Writable(at_to, bytes))) &&
+                const bool pending = destination == 1 || source == 1 ||
+                                     Renderer::WritesPending(source == 2 ? at_to : at_from, bytes);
+                const bool mapped = pending && (destination == 1 || Writable(at_to, bytes)) &&
                                     (source != 0 || Writable(at_from, bytes));
                 const bool done =
                     !mapped       ? false
@@ -469,7 +510,11 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 break;
             }
             if (source == 2) {
-                settle();
+                if (destination == 0) {
+                    settle_for(0, 0, Address(body[3], body[4]), bytes);
+                } else {
+                    settle();
+                }
                 const u32 value = body[1];
                 TraceCopy(destination == 1 ? "DMA fill of the global store" : "DMA fill of memory", stream.compute, 0,
                           Address(body[3], body[4]), bytes, value);
@@ -484,7 +529,11 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 if (from == nullptr) {
                     break;
                 }
-                settle();
+                if (source == 0 && destination == 0) {
+                    settle_for(at, bytes, Address(body[3], body[4]), bytes);
+                } else {
+                    settle();
+                }
                 TraceCopy(source == 1 ? "DMA copy from the global store"
                           : destination == 1 ? "DMA copy into the global store"
                                              : "DMA copy, memory to memory",

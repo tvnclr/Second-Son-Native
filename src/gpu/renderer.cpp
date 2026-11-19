@@ -21,12 +21,15 @@
 #include <vector>
 
 #include <intrin.h>
+#include <windows.h>
+#include <psapi.h>
 
 #include "base/log.h"
 #include "base/png.h"
 #include "core/addrspace.h"
 #include "gpu/shader_packs.h"
 #include "host/window.h"
+#include "kernel/time.h"
 #include "core/runtime.h"
 #include "gpu/gcn_interp.h"
 #include "gpu/gcn_spirv.h"
@@ -306,6 +309,11 @@ struct State {
     // being recorded write, and those of the batches sent ahead that have not run yet.
     std::vector<std::pair<u64, u64>> batch_copied, late_copied;
     u32 frame_card_copies = 0;
+    u64 inside_cycles_start = 0, pace_inside_cycles = 0; // gpu_times: the walker's thread's own cycles
+    double pace_send_ms = 0;                            // and the time in vkQueueSubmit for batches sent ahead
+    // A compute program that writes through a buffer whose place could not be followed was
+    // recorded or sent and has not run yet: any part of the memory may still be written (WritesPending).
+    bool unknown_writer = false;
     VkDescriptorSet texture_set = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkShaderModule stand_in = VK_NULL_HANDLE;
@@ -2199,6 +2207,7 @@ void TakeTimes(State& s, VkQueryPool pool, const std::vector<State::TimeMark>& m
 void CopyBack(State& s) {
     s.late_writes = false;
     s.late_copied.clear(); // the batches have run: the game's pages have what they copied
+    s.unknown_writer = false;
     if (s.late_flags.empty()) {
         return;
     }
@@ -2297,6 +2306,11 @@ bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64
     }
     if (fill && ((destination | bytes) & 3) != 0) {
         return false; // the card fills whole words
+    }
+    if (!to_store && bytes > 4096) {
+        // The game's pages get a card's copy only when its batch has run, and what reads large
+        // blocks from those pages here (the texture cache) does not wait for that.
+        return false;
     }
     if (!fill && from_store == to_store && source < destination + bytes && destination < source + bytes) {
         return false; // the two ends overlap
@@ -2495,7 +2509,14 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
             submit.pSignalSemaphores = &s.timeline;
         }
         Vk::vkResetFences(s.g->device, 1, &batch.fence);
-        if (Check(s, Vk::vkQueueSubmit(s.g->queue, 1, &submit, batch.fence), "vkQueueSubmit")) {
+        LARGE_INTEGER send_start, send_end, send_frequency;
+        QueryPerformanceCounter(&send_start);
+        const bool handed = Check(s, Vk::vkQueueSubmit(s.g->queue, 1, &submit, batch.fence), "vkQueueSubmit");
+        QueryPerformanceCounter(&send_end);
+        QueryPerformanceFrequency(&send_frequency);
+        s.pace_send_ms += static_cast<double>(send_end.QuadPart - send_start.QuadPart) * 1000.0 /
+                          static_cast<double>(send_frequency.QuadPart);
+        if (handed) {
             if (s.timeline != VK_NULL_HANDLE) {
                 s.timeline_sent = next_mark;
             }
@@ -7390,6 +7411,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     if (program.info.writes_memory) {
         s.compute_wrote = true;
         s.batch_writes = true; // the game may read what it writes once it is told the batch has run
+        s.unknown_writer = s.unknown_writer || program.info.resources.written_unknown;
     }
     if (s.memory != s.host_memory && !program.info.resources.written_unknown) {
         if (s.frame == Chosen(s, Config::Get().gpu_trace) && Config::Get().gpu_trace_dispatch == address &&
@@ -8282,6 +8304,36 @@ u64 OcclusionDump(u64 address) {
     const auto found = s.occlusion_count.find(query);
     return query != 0 && found != s.occlusion_count.end() ? found->second.second : 0;
 }
+bool WritesPending(u64 address, u64 bytes) {
+    const State& s = GetState();
+    if (!s.enabled || s.broken || s.memory == VK_NULL_HANDLE || bytes == 0 || address + bytes <= s.memory_base ||
+        address >= s.memory_base + s.memory_size) {
+        return false;
+    }
+    if (s.unknown_writer) {
+        return true;
+    }
+    const u64 start = address > s.memory_base ? address - s.memory_base : 0, end = address + bytes - s.memory_base;
+    const auto meets = [start, end](const std::vector<std::pair<u64, u64>>& ranges) {
+        for (const auto& [from, to] : ranges) {
+            if (from < end && start < to) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (meets(s.copy_back) || meets(s.batch_copied) || meets(s.late_copied)) {
+        return true;
+    }
+    const u64 piece_bytes = 4ull * Gcn::kWrittenPieceWords;
+    for (const VkBufferCopy& flags : s.late_flags) { // the pieces of the buffers the batches on their way write
+        if (flags.srcOffset / 4 * piece_bytes < end && start < (flags.srcOffset + flags.size) / 4 * piece_bytes) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool CopyOnCard(bool from_store, u64 from, bool to_store, u64 to, u32 bytes) {
     return CardCopy(GetState(), false, from_store, from, to_store, to, bytes, 0);
 }
@@ -8359,13 +8411,19 @@ void OnSubmitTime(bool starting) {
     }
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
+    // The processor's time this thread got in here (its cycles), next to the time on the clock:
+    // the difference is time it stood still (waiting for the card, for a lock, for a processor).
+    ULONG64 cycles = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &cycles);
     if (starting) {
         s.inside_start = now;
+        s.inside_cycles_start = cycles;
     } else if (s.inside_start.QuadPart != 0) {
         LARGE_INTEGER frequency;
         QueryPerformanceFrequency(&frequency);
         s.frame_inside_ms += static_cast<double>(now.QuadPart - s.inside_start.QuadPart) * 1000.0 /
                              static_cast<double>(frequency.QuadPart);
+        s.pace_inside_cycles += cycles - s.inside_cycles_start;
         s.inside_start.QuadPart = 0;
     }
 }
@@ -8536,6 +8594,27 @@ void OnFlip() {
                            "game's submissions spent %.1f ms in here, so %.1f ms were the game's own",
                      s.pace_ms / 50, s.pace_slowest, s.pace_card_ms / 50, s.pace_wait_ms / 50,
                      s.pace_sync_ms / 50, s.pace_inside_ms / 50, (s.pace_ms - s.pace_inside_ms) / 50);
+            {
+                static const u64 tsc_rate = Kernel::Time::TscFrequency();
+                LOG_INFO(kLog, "pace, the processor's time the walker's thread got in here: %.1f ms a frame; sending "
+                               "batches ahead (the calls that hand them to the driver): %.1f ms a frame",
+                         tsc_rate != 0 ? static_cast<double>(s.pace_inside_cycles) * 1000.0 /
+                                             static_cast<double>(tsc_rate) / 50
+                                       : 0.0,
+                         s.pace_send_ms / 50);
+                s.pace_inside_cycles = 0;
+                s.pace_send_ms = 0;
+                PROCESS_MEMORY_COUNTERS counters{};
+                counters.cb = sizeof(counters);
+                static DWORD faults_before = 0;
+                if (K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters))) {
+                    LOG_INFO(kLog, "pace, lists: %lu page faults of the process a frame; %zu batches on their way, "
+                                   "%zu flag ranges of theirs, %zu ranges to look at, %zu pictures",
+                             (counters.PageFaultCount - faults_before) / 50, s.flying.size(), s.late_flags.size(),
+                             s.must_look.size(), s.targets.size());
+                    faults_before = counters.PageFaultCount;
+                }
+            }
             LOG_INFO(kLog, "pace, the walker's own time: draws %.1f ms (targets %.1f, asking for memory %.1f, "
                            "vertex programs %.1f, pixel programs %.1f, pipelines %.1f, recording %.1f), "
                            "dispatches %.1f ms; waits and page finding inside them count too",

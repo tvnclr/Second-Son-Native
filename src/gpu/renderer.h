@@ -74,6 +74,11 @@ void OnSubmitTime(bool starting);
 // that is not whole words): the caller then does it itself after OnSubmitEnd(true) and Settle().
 bool CopyOnCard(bool from_store, u64 from, bool to_store, u64 to, u32 bytes);
 bool FillOnCard(bool to_store, u64 to, u32 bytes, u32 value);
+// True when the card may still have to write these bytes of the game's memory: a compute program
+// or a copy that was recorded or sent and has not run yet writes there (whole buffers and 16 KiB
+// pieces count, so it errs towards true). Such bytes are not yet what they will be in the game's
+// pages: a copy from them has to be made by the card, or after Settle().
+bool WritesPending(u64 address, u64 bytes);
 // The GPU's global store as the card holds it (Gcn::kGlobalStoreWords words), for the packets
 // that fill it or copy from it; null when the card is not drawing. Call OnSubmitEnd first.
 u8* GlobalStore();
