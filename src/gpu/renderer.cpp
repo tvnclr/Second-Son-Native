@@ -661,6 +661,7 @@ struct State {
     u64 total_draws = 0, total_frames = 0;
     u32 vertex_translated = 0, vertex_failed = 0, pixel_translated = 0, pixel_failed = 0;
     u32 pixel_from_records = 0; // of the pixel translations: taken from an earlier run (LoadPixelTranslation)
+    u32 vertex_from_records = 0; // the same for vertex programs (LoadVertexTranslation)
     double translate_ms = 0;
     bool clip_warned = false;
     u64 first_scene_frame = 0, first_complete_frame = 0;
@@ -4257,6 +4258,111 @@ bool BufferWordsOf(const State& s, const Gcn::ProgramResources& resources, const
 
 // The translation of the vertex program a draw uses, or null. A translation is made for one
 // fetch subroutine and one set of strides and formats of the buffers the program reads through.
+// ---- Translations of vertex programs kept between runs (as for pixel programs, further down) ----
+// A vertex translation depends on the program's code, on the code of the fetch routine it calls
+// (up to that routine's return, s_setpc_b64), on the buffers' formats it was given and on the
+// translator: the record's name hashes all of them with TranslatorStamp and gpu_spirv_salt.
+// local\cache\<name>\translations\vs_<hash>.bin:
+//   0 "SSNV", version   8 parameters   12 call register   16 flow-fallback bytes   20 SPIR-V words
+//   24: the text, then the SPIR-V
+constexpr u32 kVertexTranslationMagic = 0x564E5353; // "SSNV"
+constexpr size_t kVertexTranslationHeader = 24;
+u64 TranslatorStamp();
+
+u64 VertexTranslationKey(u64 program, u64 subroutine, const std::vector<Gcn::BufferWords>* words) {
+    const u32 bytes = CodeBytes(program);
+    if (bytes == 0 || TranslatorStamp() == 0) {
+        return 0;
+    }
+    const auto readable = [](u64 address) {
+        Kernel::Memory::Mapping mapping;
+        return Kernel::Memory::Find(address, &mapping) && !mapping.reserved_only && address + 4 <= mapping.address + mapping.size;
+    };
+    u64 hash = Mix(Mix(0xCBF29CE484222325ull ^ 0x56, TranslatorStamp()), Config::Get().gpu_spirv_salt);
+    const u8* code = reinterpret_cast<const u8*>(program);
+    for (u32 i = 0; i < bytes; ++i) {
+        hash = (hash ^ code[i]) * 0x100000001B3ull;
+    }
+    hash = Mix(hash, subroutine);
+    if (subroutine != 0) {
+        u32 n = 0;
+        for (; n < 1024 && readable(subroutine + 4ull * n); ++n) {
+            const u32 word = reinterpret_cast<const u32*>(subroutine)[n];
+            hash = Mix(hash, word);
+            if ((word & 0xFF80FF00u) == 0xBE802000u) { // s_setpc_b64: the routine returns
+                break;
+            }
+        }
+        if (n >= 1024 || !readable(subroutine + 4ull * n)) {
+            return 0; // no end found: not kept
+        }
+    }
+    hash = Mix(hash, words != nullptr ? words->size() : ~0ull);
+    if (words != nullptr) {
+        for (const Gcn::BufferWords& w : *words) {
+            for (const u32 x : w) {
+                hash = Mix(hash, x);
+            }
+        }
+    }
+    return hash != 0 ? hash : 1;
+}
+
+std::wstring VertexTranslationPath(u64 key) {
+    wchar_t name[48];
+    std::swprintf(name, std::size(name), L"\\translations\\vs_%016llx.bin", static_cast<unsigned long long>(key));
+    return CacheFolder() + name;
+}
+
+bool LoadVertexTranslation(u64 key, VertexVariant& variant) {
+    std::vector<u8> record;
+    if (key == 0 || !ReadWhole(VertexTranslationPath(key), &record, 64ull << 20) ||
+        record.size() < kVertexTranslationHeader) {
+        return false;
+    }
+    const auto get = [&record](size_t at) {
+        u32 value;
+        std::memcpy(&value, record.data() + at, 4);
+        return value;
+    };
+    const u64 text = get(16), words = get(20);
+    if (get(0) != kVertexTranslationMagic || get(4) != 1 || words == 0 ||
+        record.size() != kVertexTranslationHeader + text + 4 * words) {
+        return false;
+    }
+    variant.parameters = get(8);
+    variant.call_register = static_cast<s32>(get(12));
+    variant.flow_fallback.assign(reinterpret_cast<const char*>(record.data() + kVertexTranslationHeader), text);
+    variant.spirv.resize(words);
+    std::memcpy(variant.spirv.data(), record.data() + kVertexTranslationHeader + text, 4 * words);
+    variant.state.store(kTranslated, std::memory_order_release);
+    return true;
+}
+
+void KeepVertexTranslation(u64 key, const VertexVariant& variant) {
+    if (key == 0 || variant.spirv.empty()) {
+        return;
+    }
+    const std::wstring path = VertexTranslationPath(key);
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return;
+    }
+    std::error_code ignored;
+    std::filesystem::create_directories(CacheFolder() + L"\\translations", ignored);
+    std::vector<u8> record(kVertexTranslationHeader + variant.flow_fallback.size() + 4 * variant.spirv.size());
+    const auto put = [&record](size_t at, u32 value) { std::memcpy(record.data() + at, &value, 4); };
+    put(0, kVertexTranslationMagic);
+    put(4, 1);
+    put(8, variant.parameters);
+    put(12, static_cast<u32>(variant.call_register));
+    put(16, static_cast<u32>(variant.flow_fallback.size()));
+    put(20, static_cast<u32>(variant.spirv.size()));
+    std::memcpy(record.data() + kVertexTranslationHeader, variant.flow_fallback.data(), variant.flow_fallback.size());
+    std::memcpy(record.data() + kVertexTranslationHeader + variant.flow_fallback.size(), variant.spirv.data(),
+                4 * variant.spirv.size());
+    WriteWhole(path, record.data(), record.size());
+}
+
 const VertexVariant* VertexFor(State& s, const DrawCall& draw, bool z_minus_w_to_w) {
     VertexProgram& program = s.vertex_programs[draw.program];
     if (program.failed) {
@@ -4320,13 +4426,26 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, bool z_minus_w_to
         return note(found->second);
     }
     VertexVariant& variant = program.variants[key];
-    const auto translate = [&variant](u64 address, const u32* user_data, const std::vector<Gcn::BufferWords>* known) {
+    // A translation kept by an earlier run of this same build (VertexTranslationKey) is taken as
+    // it is; shader_dump and translator_check always translate.
+    const u64 record_key = Config::Get().gpu_shader_cache && !Config::Get().shader_dump && !Config::Get().translator_check
+                               ? VertexTranslationKey(draw.program, subroutine, formats_known ? &words : nullptr)
+                               : 0;
+    if (LoadVertexTranslation(record_key, variant)) {
+        ++s.vertex_from_records;
+        return note(variant);
+    }
+    const auto translate = [&variant, record_key](u64 address, const u32* user_data,
+                                                  const std::vector<Gcn::BufferWords>* known) {
         Gcn::Translation translation = Gcn::TranslateVertexProgram(address, user_data, false, known);
         variant.spirv = std::move(translation.spirv);
         variant.parameters = translation.parameters;
         variant.call_register = translation.call_register;
         variant.error = std::move(translation.error);
         variant.flow_fallback = std::move(translation.flow_fallback);
+        if (translation.ok) {
+            KeepVertexTranslation(record_key, variant); // for the next runs
+        }
         variant.state.store(translation.ok ? kTranslated : kNotTranslated, std::memory_order_release);
     };
     if (TranslateAhead()) {
@@ -8788,11 +8907,13 @@ void LogReport() {
         return;
     }
     LOG_INFO(kLog, "GPU view: %llu frames, %llu draws by the card (%.0f a frame); translated: %u "
-                   "vertex and %u pixel programs (not: %u and %u; %u pixel ones kept by earlier runs); %u pipelines "
-                   "made (%u more kept by earlier runs and made at the start were taken), %u refused; %zu pictures drawn into",
+                   "vertex and %u pixel programs (not: %u and %u; %u vertex and %u pixel ones kept by earlier runs); %u "
+                   "pipelines made (%u more kept by earlier runs and made at the start were taken), %u refused; %zu pictures "
+                   "drawn into",
              s.total_frames, s.total_draws,
              s.total_frames != 0 ? static_cast<double>(s.total_draws) / s.total_frames : 0.0,
-             s.vertex_translated, s.pixel_translated, s.vertex_failed, s.pixel_failed, s.pixel_from_records,
+             s.vertex_translated, s.pixel_translated, s.vertex_failed, s.pixel_failed, s.vertex_from_records,
+             s.pixel_from_records,
              s.made.load(), s.premade_taken.load(), s.refused.load(), s.targets.size());
     {
         u64 lost = s.waiting_lost; // and what the last frames left open

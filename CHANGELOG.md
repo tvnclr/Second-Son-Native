@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Traduções dos programas de vértice guardadas também: a cena aparece inteira de uma vez
+- Faltavam as traduções dos programas de vértice, que ainda faziam uns 4.300 desenhos esperarem na carga da cidade. Agora elas também são guardadas em `local\cache\<nome>\translations`, com um nome que junta o código do programa, o código da rotina que ele chama para ler os vértices (até o retorno dela), os formatos dos dados que ele lê e a marca do executável do porte.
+- Medido na cidade (save 10), duas rodadas seguidas: na segunda, na janela da carga, esperou 1 desenho por programa de vértice (eram 4.347), nenhum por programa de pixel (eram 3.090), nenhum por textura e nenhum por pipeline; 893 traduções de vértice, 948 de pixel e 976 pipelines vieram do que a rodada anterior guardou. Da segunda vez em diante, a cena aparece inteira de uma vez.
+- Com `--translator_check=1` ou `--shader_dump=1` os programas de vértice são sempre traduzidos de novo (a conferência precisa da tradução feita na hora).
+- Conferido: rodada no save 06 com a camada de validação do Vulkan usando as traduções guardadas (zero mensagens); teste da caixa (`tools\flicker_test.ps1`) com PASS.
+
 ### 19/11/2026 — Traduções dos programas de pixel guardadas entre execuções
 - Mesmo com os pipelines guardados, na primeira vez de cada execução os desenhos ainda esperavam a tradução dos seus programas (na carga da cidade, uns 3 mil desenhos esperando programas de pixel). Agora cada programa de pixel traduzido é guardado em `local\cache\<nome>\translations`, com um nome que junta o código do programa, todo o estado de que a tradução depende e uma marca do próprio executável do porte (tamanho e data): qualquer versão nova do porte traduz tudo de novo uma vez, e nunca usa uma tradução de outra versão.
 - Medido na cidade (save 10), duas rodadas seguidas: na segunda, 952 das 953 traduções de pixel vieram do que foi guardado e nenhum desenho esperou por programa de pixel (eram 3.061); os pipelines também saíram quase todos prontos (974 guardados usados, 3 feitos na hora). Ainda esperam, na primeira vez de cada execução, as traduções dos programas de vértice e as texturas: os de vértice são o próximo passo.
