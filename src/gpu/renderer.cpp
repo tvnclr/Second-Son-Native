@@ -660,6 +660,7 @@ struct State {
     LARGE_INTEGER frame_start{};
     u64 total_draws = 0, total_frames = 0;
     u32 vertex_translated = 0, vertex_failed = 0, pixel_translated = 0, pixel_failed = 0;
+    u32 pixel_from_records = 0; // of the pixel translations: taken from an earlier run (LoadPixelTranslation)
     double translate_ms = 0;
     bool clip_warned = false;
     u64 first_scene_frame = 0, first_complete_frame = 0;
@@ -4749,6 +4750,118 @@ struct TextureUse {
     bool while_drawn; // the draw also draws into it: its copy is read
 };
 
+// ---- Translations of pixel programs kept between runs ----
+// Translating a pixel program takes the helpers a millisecond or more, and until it is done its
+// draws are left out: on every run's first use (the city's load: thousands of draws). A
+// translation depends on the program's code and on the state in PixelSetup, and on the
+// translator itself: so a record's name is a hash of the code, of every field of the setup, of
+// gpu_spirv_salt and of this program file's size and date (any new build makes them all again,
+// once). Records: local\cache\<name>\translations\ps_<hash>.bin, header below, then the
+// flow-fallback text, then the SPIR-V.
+//   0 "SSNT", version   8 colour targets   12 flags (1: reads textures)   16 instructions
+//   20 blocks   24 flow-fallback bytes   28 SPIR-V words   32: end of the header
+constexpr u32 kTranslationMagic = 0x544E5353; // "SSNT"
+constexpr u32 kTranslationVersion = 1;
+constexpr size_t kTranslationHeader = 32;
+
+u64 TranslatorStamp() {
+    static const u64 stamp = [] {
+        wchar_t path[MAX_PATH] = {};
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        if (GetModuleFileNameW(nullptr, path, MAX_PATH) == 0 ||
+            !GetFileAttributesExW(path, GetFileExInfoStandard, &data)) {
+            return u64{0};
+        }
+        u64 hash = Mix(0xCBF29CE484222325ull, data.nFileSizeLow);
+        hash = Mix(Mix(hash, data.ftLastWriteTime.dwLowDateTime), data.ftLastWriteTime.dwHighDateTime);
+        return hash;
+    }();
+    return stamp;
+}
+
+// 0 when the program's code cannot be had.
+u64 PixelTranslationKey(u64 address, const Gcn::PixelSetup& setup) {
+    const u32 bytes = CodeBytes(address);
+    if (bytes == 0 || TranslatorStamp() == 0) {
+        return 0;
+    }
+    u64 hash = Mix(Mix(0xCBF29CE484222325ull ^ 0x50, TranslatorStamp()), Config::Get().gpu_spirv_salt);
+    const u8* code = reinterpret_cast<const u8*>(address);
+    for (u32 i = 0; i < bytes; ++i) {
+        hash = (hash ^ code[i]) * 0x100000001B3ull;
+    }
+    for (const u32 control : setup.input_control) {
+        hash = Mix(hash, control);
+    }
+    hash = Mix(Mix(Mix(Mix(hash, setup.input_layout), setup.export_formats), setup.targets), setup.sampler_degamma);
+    hash = Mix(Mix(Mix(Mix(hash, setup.early_tests), setup.dual_source), setup.linear_attributes), setup.whole_attributes);
+    hash = Mix(Mix(hash, setup.debug_attribute), setup.debug_register);
+    for (const u8 kind : setup.texture_kind) {
+        hash = Mix(hash, kind);
+    }
+    return hash != 0 ? hash : 1;
+}
+
+std::wstring TranslationPath(u64 key) {
+    wchar_t name[48];
+    std::swprintf(name, std::size(name), L"\\translations\\ps_%016llx.bin", static_cast<unsigned long long>(key));
+    return CacheFolder() + name;
+}
+
+// A kept translation into a fresh variant (the game's thread): true when it was there and whole.
+bool LoadPixelTranslation(u64 key, PixelVariant& variant) {
+    std::vector<u8> record;
+    if (key == 0 || !ReadWhole(TranslationPath(key), &record, 64ull << 20) || record.size() < kTranslationHeader) {
+        return false;
+    }
+    const auto get = [&record](size_t at) {
+        u32 value;
+        std::memcpy(&value, record.data() + at, 4);
+        return value;
+    };
+    const u64 text = get(24), words = get(28);
+    if (get(0) != kTranslationMagic || get(4) != kTranslationVersion ||
+        record.size() != kTranslationHeader + text + 4 * words || words == 0) {
+        return false;
+    }
+    variant.targets = get(8);
+    variant.reads_textures = (get(12) & 1) != 0;
+    variant.instructions = get(16);
+    variant.blocks = get(20);
+    variant.flow_fallback.assign(reinterpret_cast<const char*>(record.data() + kTranslationHeader), text);
+    variant.spirv.resize(words);
+    std::memcpy(variant.spirv.data(), record.data() + kTranslationHeader + text, 4 * words);
+    variant.state.store(kTranslated, std::memory_order_release);
+    return true;
+}
+
+// Keeps a translation just made (whichever thread made it), once.
+void KeepPixelTranslation(u64 key, const PixelVariant& variant) {
+    if (key == 0 || variant.spirv.empty()) {
+        return;
+    }
+    const std::wstring path = TranslationPath(key);
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return;
+    }
+    std::error_code ignored;
+    std::filesystem::create_directories(CacheFolder() + L"\\translations", ignored);
+    std::vector<u8> record(kTranslationHeader + variant.flow_fallback.size() + 4 * variant.spirv.size());
+    const auto put = [&record](size_t at, u32 value) { std::memcpy(record.data() + at, &value, 4); };
+    put(0, kTranslationMagic);
+    put(4, kTranslationVersion);
+    put(8, variant.targets);
+    put(12, variant.reads_textures ? 1 : 0);
+    put(16, variant.instructions);
+    put(20, variant.blocks);
+    put(24, static_cast<u32>(variant.flow_fallback.size()));
+    put(28, static_cast<u32>(variant.spirv.size()));
+    std::memcpy(record.data() + kTranslationHeader, variant.flow_fallback.data(), variant.flow_fallback.size());
+    std::memcpy(record.data() + kTranslationHeader + variant.flow_fallback.size(), variant.spirv.data(),
+                4 * variant.spirv.size());
+    WriteWhole(path, record.data(), record.size());
+}
+
 // The translation of the pixel program the registers name, for the state they hold, with the
 // textures and samplers it uses put on the card. Null when it cannot be had.
 const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope& scope,
@@ -4882,7 +4995,12 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         PixelVariant& fresh = found->second;
         fresh.dual_source = setup.dual_source != 0;
         fresh.debug = setup.debug_attribute != 0 || setup.debug_register != 0;
-        const auto translate = [&fresh](u64 program_address, const Gcn::PixelSetup& program_setup) {
+        // A translation kept by an earlier run of this same build (PixelTranslationKey) is taken as
+        // it is; shader_dump and translator tests always translate.
+        const u64 record_key = Config::Get().gpu_shader_cache && !Config::Get().shader_dump
+                                   ? PixelTranslationKey(address, setup)
+                                   : 0;
+        const auto translate = [&fresh, record_key](u64 program_address, const Gcn::PixelSetup& program_setup) {
             Gcn::Translation translation = Gcn::TranslatePixelProgram(program_address, program_setup);
             fresh.spirv = std::move(translation.spirv);
             fresh.targets = translation.targets;
@@ -4891,9 +5009,14 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             fresh.reads_textures = translation.reads_textures;
             fresh.instructions = translation.instructions;
             fresh.blocks = translation.blocks;
+            if (translation.ok) {
+                KeepPixelTranslation(record_key, fresh); // for the next runs
+            }
             fresh.state.store(translation.ok ? kTranslated : kNotTranslated, std::memory_order_release);
         };
-        if (TranslateAhead()) {
+        if (LoadPixelTranslation(record_key, fresh)) {
+            ++s.pixel_from_records;
+        } else if (TranslateAhead()) {
             QueueTranslation(s, [translate, address, setup] { translate(address, setup); });
         } else {
             LARGE_INTEGER start;
@@ -8665,12 +8788,12 @@ void LogReport() {
         return;
     }
     LOG_INFO(kLog, "GPU view: %llu frames, %llu draws by the card (%.0f a frame); translated: %u "
-                   "vertex and %u pixel programs (not: %u and %u); %u pipelines made, %u refused; "
-                   "%zu pictures drawn into",
+                   "vertex and %u pixel programs (not: %u and %u; %u pixel ones kept by earlier runs); %u pipelines "
+                   "made (%u more kept by earlier runs and made at the start were taken), %u refused; %zu pictures drawn into",
              s.total_frames, s.total_draws,
              s.total_frames != 0 ? static_cast<double>(s.total_draws) / s.total_frames : 0.0,
-             s.vertex_translated, s.pixel_translated, s.vertex_failed, s.pixel_failed, s.made.load(),
-             s.refused.load(), s.targets.size());
+             s.vertex_translated, s.pixel_translated, s.vertex_failed, s.pixel_failed, s.pixel_from_records,
+             s.made.load(), s.premade_taken.load(), s.refused.load(), s.targets.size());
     {
         u64 lost = s.waiting_lost; // and what the last frames left open
         for (const Target& target : s.targets) {

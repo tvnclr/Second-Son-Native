@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Traduções dos programas de pixel guardadas entre execuções
+- Mesmo com os pipelines guardados, na primeira vez de cada execução os desenhos ainda esperavam a tradução dos seus programas (na carga da cidade, uns 3 mil desenhos esperando programas de pixel). Agora cada programa de pixel traduzido é guardado em `local\cache\<nome>\translations`, com um nome que junta o código do programa, todo o estado de que a tradução depende e uma marca do próprio executável do porte (tamanho e data): qualquer versão nova do porte traduz tudo de novo uma vez, e nunca usa uma tradução de outra versão.
+- Medido na cidade (save 10), duas rodadas seguidas: na segunda, 952 das 953 traduções de pixel vieram do que foi guardado e nenhum desenho esperou por programa de pixel (eram 3.061); os pipelines também saíram quase todos prontos (974 guardados usados, 3 feitos na hora). Ainda esperam, na primeira vez de cada execução, as traduções dos programas de vértice e as texturas: os de vértice são o próximo passo.
+- O registro final de cada rodada (linha `GPU view:`) agora diz também quantas traduções de pixel e quantos pipelines vieram do que as rodadas anteriores guardaram.
+- Conferido: rodada no save 06 com a camada de validação do Vulkan (zero mensagens) e os programas de vértice batendo com o interpretador, já usando as traduções guardadas; teste da caixa (`tools\flicker_test.ps1`) com PASS.
+
 ### 19/11/2026 — Pipelines gráficos guardados de uma execução para a outra
 - Até aqui, cada pipeline gráfico (a combinação dos dois programas de um desenho com o seu estado) era montado pelo driver na primeira vez que aparecia em cada execução; enquanto isso, o desenho ficava de fora por um ou mais quadros. Numa rodada de 50 s na cidade, 3.294 desenhos esperaram por um pipeline (mais de 3 mil deles numa imagem que o jogo não desenha de novo no quadro seguinte, ou seja, algo que aparece atrasado), e a carga ficou parada 0,7 s montando pipelines.
 - Agora cada pipeline montado é guardado em `local\cache\<nome>\graphics`: um registro pequeno com o estado e os nomes dos dois programas já traduzidos, e cada programa uma vez só (vários pipelines usam o mesmo). Na partida seguinte, os ajudantes montam todos esses pipelines enquanto o jogo carrega, sem passar na frente de nenhum trabalho mais urgente, e o desenho que pede um deles o encontra pronto. Os nomes vêm do próprio conteúdo: se o tradutor mudar, o conteúdo muda e o registro antigo simplesmente deixa de ser usado.
