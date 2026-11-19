@@ -64,6 +64,10 @@ struct State {
         std::function<void()> write;
     };
     std::vector<Late> late;
+    // gpu_hold_marks: end-of-pipe and end-of-shader writes waiting for the batch with the work
+    // before them to be handed to the card (Renderer::FlushCount moves past `held_flushes`).
+    std::vector<Late> held;
+    u64 held_flushes = 0;
     // gpu_deliver_late: the helper thread that delivers the held-back writes once the card is
     // done, so that the game's call returns at once (on the PS4 the GPU writes them by itself).
     std::condition_variable deliver_wake;
@@ -227,6 +231,22 @@ void RunLate(State& state, bool all = true) {
     state.late.erase(state.late.begin(), state.late.begin() + static_cast<std::ptrdiff_t>(made));
 }
 
+// gpu_hold_marks: the held end-of-pipe and end-of-shader writes, once the batch with the work
+// before them went to the card with the memory that work reads taken. Each then goes the way it
+// went at once before this setting: held back until the card is done while what was sent writes
+// memory the game can read, or made now. In their order, after the earlier held-back writes.
+void ReleaseHeld(State& state) {
+    for (State::Late& mark : state.held) {
+        if (Renderer::WritesLate()) {
+            state.late.push_back(State::Late{mark.address, mark.bytes, Renderer::SentCount(), std::move(mark.write)});
+        } else {
+            RunLate(state);
+            mark.write();
+        }
+    }
+    state.held.clear();
+}
+
 struct Stream {
     bool compute;
     u32 pipe;
@@ -264,9 +284,23 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
         // once, unless the card still has to write memory the game can read: then it waits in
         // line until that memory is back, as on the PS4, where the GPU reaches such a write only
         // after running everything before it.
-        const auto visible = [&](u64 address, u64 bytes, std::function<void()> write) {
+        // gpu_hold_marks: an end-of-pipe or end-of-shader write (`hold`, a fence the game reads)
+        // does not cut the batch: it waits until the next batch goes to the card, which takes the
+        // memory its draws read before the game can see the write. On the PS4 too the GPU itself
+        // can read such a write back only after a wait, so the draws after it see nothing new.
+        // Writes of the clocks keep cutting it (their time is the moment of the write).
+        const auto visible = [&](u64 address, u64 bytes, std::function<void()> write, const char* what,
+                                 bool hold = false) {
             if (render || compute_render) {
-                Renderer::OnSubmitEnd(true);
+                if (hold && Config::Get().gpu_hold_marks && Renderer::HasRecorded()) {
+                    if (state.held.empty()) {
+                        state.held_flushes = Renderer::FlushCount();
+                    }
+                    state.held.push_back(State::Late{address, bytes, 0, std::move(write)});
+                    return;
+                }
+                Renderer::OnSubmitEnd(true, what);
+                ReleaseHeld(state);
                 if (Renderer::WritesLate()) {
                     state.late.push_back(State::Late{address, bytes, Renderer::SentCount(), std::move(write)});
                     return;
@@ -278,9 +312,10 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
         // A packet that reads or copies the game's memory here, or writes data a later draw may
         // read: the card has to be done with every draw before it, and what the card wrote has
         // to be back in the game's pages.
-        const auto settle = [&] {
+        const auto settle = [&](const char* what) {
             if (render || compute_render) {
-                Renderer::OnSubmitEnd(true);
+                Renderer::OnSubmitEnd(true, what);
+                ReleaseHeld(state);
                 Renderer::Settle();
                 RunLate(state);
             }
@@ -292,7 +327,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
         // it is now, so that the draws before this packet do not see what it writes; nothing has to
         // be waited for. (Tunnel, 18/11/2026: four copies of 320 to 1408 bytes every frame, from
         // buffers the game fills into tables the particle programs read.)
-        const auto settle_for = [&](u64 read_at, u64 read_bytes, u64 write_at, u64 write_bytes) {
+        const auto settle_for = [&](u64 read_at, u64 read_bytes, u64 write_at, u64 write_bytes, const char* what) {
             if (!render && !compute_render) {
                 return;
             }
@@ -303,17 +338,20 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 if (Renderer::WritesPending(at, bytes)) {
                     return true;
                 }
-                for (const State::Late& late : state.late) {
-                    if (late.address < at + bytes && at < late.address + late.bytes) {
-                        return true;
+                for (const std::vector<State::Late>* list : {&state.late, &state.held}) {
+                    for (const State::Late& late : *list) {
+                        if (late.address < at + bytes && at < late.address + late.bytes) {
+                            return true;
+                        }
                     }
                 }
                 return false;
             };
             if (!Config::Get().gpu_card_copies || open(read_at, read_bytes) || open(write_at, write_bytes)) {
-                settle();
+                settle(what);
             } else {
-                Renderer::OnSubmitEnd(true);
+                Renderer::OnSubmitEnd(true, what);
+                ReleaseHeld(state);
             }
         };
         if (census) {
@@ -340,6 +378,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 }
                 if (render) {
                     Renderer::OnFlip();
+                    ReleaseHeld(state); // the frame's last batch went with the flip
                     RunLate(state, !Renderer::WritesLate()); // the frame before this one has run by now
                 }
             }
@@ -363,11 +402,11 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                     if (two) {
                         Write32(one_address ? address : address + 4, second);
                     }
-                });
+                }, "WRITE_DATA");
                 break;
             }
             // More than a label: data a later draw may read.
-            settle_for(0, 0, address, one_address ? 4 : 4ull * (body_words - 3));
+            settle_for(0, 0, address, one_address ? 4 : 4ull * (body_words - 3), "WRITE_DATA (data)");
             for (u32 k = 3; k < body_words; ++k) {
                 Write32(one_address ? address : address + 4ull * (k - 3), body[k]);
             }
@@ -385,7 +424,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 if (interrupt) {
                     Interrupt(kInterruptGraphicsEndOfPipe);
                 }
-            });
+            }, "EVENT_WRITE_EOP", selector < 3); // 3 and 4 write a clock: not held
             break;
         }
         case Pm4::kOpEventWriteEos: {
@@ -395,7 +434,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             if (((body[2] >> 29) & 7) == 2) {
                 const u64 address = Address(body[1] & ~3u, body[2], 0xFFFF);
                 const u32 value = body[3];
-                visible(address, 4, [=] { Write32(address, value); });
+                visible(address, 4, [=] { Write32(address, value); }, "EVENT_WRITE_EOS", true);
             }
             break;
         }
@@ -413,7 +452,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 if (interrupt) {
                     Interrupt(ident);
                 }
-            });
+            }, "RELEASE_MEM", selector < 3); // 3 and 4 write a clock: not held
             break;
         }
         case Pm4::kOpCopyData: {
@@ -432,7 +471,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 if (!Writable(from, 8)) {
                     break;
                 }
-                settle_for(from, 8, 0, 0); // the word read may be one the card writes, or a write still held back
+                settle_for(from, 8, 0, 0, "COPY_DATA"); // the word read may be one the card writes, or a write held back
                 std::memcpy(&value, reinterpret_cast<const void*>(from), wide ? 8 : 4);
                 TraceCopy("COPY_DATA of a memory word", stream.compute, from, Address(body[3], body[4]), wide ? 8 : 4,
                           static_cast<u32>(value));
@@ -450,7 +489,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 } else {
                     Write32(to, static_cast<u32>(value));
                 }
-            });
+            }, "COPY_DATA");
             break;
         }
         case Pm4::kOpDmaData: {
@@ -480,8 +519,18 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 const u64 at_from = source == 2 ? 0 : Address(body[1], body[2]);
                 const bool pending = destination == 1 || source == 1 ||
                                      Renderer::WritesPending(source == 2 ? at_to : at_from, bytes);
+                const auto held_over = [&](u64 at, u64 count) {
+                    for (const State::Late& mark : state.held) {
+                        if (mark.address < at + count && at < mark.address + mark.bytes) {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
                 const bool mapped = pending && (destination == 1 || Writable(at_to, bytes)) &&
-                                    (source != 0 || Writable(at_from, bytes));
+                                    (source != 0 || Writable(at_from, bytes)) &&
+                                    !(destination == 0 && held_over(at_to, bytes)) &&
+                                    !(source == 0 && held_over(at_from, bytes));
                 const bool done =
                     !mapped       ? false
                     : source == 2 ? Renderer::FillOnCard(destination == 1, at_to, bytes, body[1])
@@ -499,7 +548,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 if (!render && !compute_render) {
                     break;
                 }
-                settle();
+                settle("DMA_DATA");
                 store = Renderer::GlobalStore();
                 if (store == nullptr) {
                     break;
@@ -518,9 +567,9 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             }
             if (source == 2) {
                 if (destination == 0) {
-                    settle_for(0, 0, Address(body[3], body[4]), bytes);
+                    settle_for(0, 0, Address(body[3], body[4]), bytes, "DMA_DATA");
                 } else {
-                    settle();
+                    settle("DMA_DATA");
                 }
                 const u32 value = body[1];
                 TraceCopy(destination == 1 ? "DMA fill of the global store" : "DMA fill of memory", stream.compute, 0,
@@ -537,9 +586,9 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                     break;
                 }
                 if (source == 0 && destination == 0) {
-                    settle_for(at, bytes, Address(body[3], body[4]), bytes);
+                    settle_for(at, bytes, Address(body[3], body[4]), bytes, "DMA_DATA");
                 } else {
-                    settle();
+                    settle("DMA_DATA");
                 }
                 TraceCopy(source == 1 ? "DMA copy from the global store"
                           : destination == 1 ? "DMA copy into the global store"
@@ -633,7 +682,21 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             }
             break;
         }
+        // gpu_hold_marks: a batch went to the card since the first held write (a cut for another
+        // reason, the 256-draw pieces, a texture): the work before them went with it.
+        if (!state.held.empty() && Renderer::FlushCount() != state.held_flushes) {
+            ReleaseHeld(state);
+        }
         i += 1 + body_words;
+    }
+}
+
+// The end of a submission: what is still held goes now, with the batch it waits for, so the game
+// sees every write of the command buffers it handed over by the time its call returns.
+void ReleaseAtEnd(State& state) {
+    if (!state.held.empty()) {
+        Renderer::OnSubmitEnd(true, "the end of a submission (held writes)");
+        ReleaseHeld(state);
     }
 }
 
@@ -661,6 +724,7 @@ void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_w
     if (draw_words != nullptr && draw_count != 0) {
         Run(stream, draw_words, draw_count, 0);
     }
+    ReleaseAtEnd(state);
     if (timed) {
         Renderer::OnSubmitEnd();
         Renderer::OnSubmitTime(false);
@@ -682,6 +746,7 @@ void SubmitCompute(u32 pipe, const u32* words, u32 count) {
         g_stream_kind.store(1 + static_cast<int>(pipe), std::memory_order_relaxed);
         Run(Stream{true, pipe}, words, count, 0);
     }
+    ReleaseAtEnd(state);
     if (timed) {
         Renderer::OnSubmitEnd();
         Renderer::OnSubmitTime(false);

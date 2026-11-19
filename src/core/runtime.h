@@ -117,6 +117,9 @@ struct Settings {
                                     // by the card, in order, instead of here after a wait for the card
     bool gpu_late_writes = true;    // batches that write the game's memory go ahead too; the
                                     // command stream's writes then wait until that memory is back
+    bool gpu_hold_marks = true;     // an end-of-pipe or end-of-shader write of the command stream
+                                    // (a fence the game reads) waits for the next batch sent instead
+                                    // of cutting the batch there (0: each cuts it, as before 19/11/2026)
     u32 gpu_piece_draws = 256;      // a batch that reaches this many draws and dispatches goes to the
                                     // card at once, so the card starts on long passes early (0 = off)
     bool gpu_wave_votes = true;     // compute programs decide branches per subgroup, as the GPU does

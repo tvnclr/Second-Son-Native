@@ -124,7 +124,7 @@ O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado
   - **18/11:** saíram as esperas pela placa no meio do quadro e a espera do fim do quadro.
   - **19/11:** entrou uma ferramenta nova, `--cpu_samples=1000`, que mostra função por função onde a thread do porte gasta o tempo, sem precisar de administrador. A olhada na memória inteira voltou a correr enquanto o jogo prepara o quadro seguinte; antes, o último lote de cada quadro esperava por ela, 1,9 ms por quadro.
   - **Medido em 19/11, com 240:**
-    - túnel com combate: 69 a 71 quadros por segundo (14,0 a 14,5 ms por quadro, nos trechos de 3.600 a 4.800 desenhos);
+    - túnel com combate: 73 quadros por segundo (13,6 ms por quadro, média do segundo 52 ao 80, com 3.600 a 4.800 desenhos);
     - cidade parada (save 10, uns 4.700 desenhos): 66 a 68 quadros por segundo (14,8 a 15,1 ms).
   - **O limite agora é o porte:** uns 2 microssegundos de processador por desenho. No combate são 11,7 ms dos 14,3 ms do quadro:
     - desenhos: 6,2 ms, dos quais 3,0 escolhendo os programas de pixel;
@@ -133,7 +133,7 @@ O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado
     - driver da placa: uns 3 ms.
   - **O jogo também espera:** a cada quadro ele espera a placa terminar tudo (1,3 ms no combate).
   - **Próximos ganhos:**
-    - mandar menos lotes por quadro: hoje são 87, muitos com um desenho só, porque cada marca que o jogo põe nos comandos corta um lote (mandar e olhar a memória custam uns 3,4 ms por quadro);
+    - mandar menos lotes por quadro: em 19/11 as marcas de fim de etapa deixaram de cortar lotes (de 89 para 67 por quadro, e o quadro do combate de 14,2 para 13,6 ms). O que ainda corta: 36 cópias de memória (DMA_DATA) por quadro, feitas pelo processador depois de mandar o lote;
     - cortar o custo por desenho: a conferência das texturas a cada desenho e a busca das imagens já desenhadas (a leitura dos recursos já ficou mais barata em 19/11);
     - cortar as perguntas pequenas ao Windows a cada lote (1,2 ms por quadro).
 

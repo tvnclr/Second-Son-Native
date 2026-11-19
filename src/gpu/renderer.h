@@ -44,7 +44,12 @@ void Foresee(const u32* words, u32 count, bool compute, u32 queue);
 // the game reuses it. Without `settling` it is the end of one submission, which the game cannot
 // see: the commands then wait for the next such point or for the end of the frame (the setting
 // gpu_flush_submits sends them at once, as it used to be).
-void OnSubmitEnd(bool settling = false);
+void OnSubmitEnd(bool settling = false, const char* by = nullptr);
+// Whether draws or dispatches were recorded and not sent yet (OnSubmitEnd(true) would send them).
+bool HasRecorded();
+// How many recorded batches were ended and handed to the card so far (sent ahead or waited for):
+// when it moves, everything recorded before went with the memory it reads taken.
+u64 FlushCount();
 // True while a batch sent to the card without waiting still has to write memory the game can
 // read. A write of the command stream that tells the game "the GPU got this far" has to wait
 // then, until Settle() or until this turns false by itself.

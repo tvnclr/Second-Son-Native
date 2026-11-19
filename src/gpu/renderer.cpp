@@ -433,6 +433,8 @@ struct State {
     u64 pass = 1;
     u64 draw_counter = 0;
     u32 recorded_draws = 0;
+    const char* flush_by = nullptr; // the packet that makes OnSubmitEnd cut the batch (gpu_times notes)
+    u64 flush_count = 0;            // batches ended and handed to the card, ahead or waited for (FlushCount)
     std::vector<std::array<u64, 3>> recorded; // of each recorded draw: programs and first colour address
     Target* shown = nullptr;       // a picture asked for by a setting
     Target* last_colour = nullptr; // the picture the frame drew into last
@@ -2074,11 +2076,15 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     if (!same) {
         ++s.sync_batch;
     }
-    if (!s.noted.empty()) { // the command stream's own writes, with what the looks found, each page once
-        for (const auto& [start, end] : s.noted) {
-            regions.push_back(VkBufferCopy{start, start, end - start});
-        }
-        s.noted.clear();
+    for (const auto& [start, end] : s.noted) { // the command stream's own writes, with what the looks found
+        regions.push_back(VkBufferCopy{start, start, end - start});
+    }
+    s.noted.clear();
+    // Each page once. A page can also come twice from the looks: found by the look at the whole
+    // memory made at the last frame's end, and written again (and found again) since. A copy
+    // command may not write the same bytes from two regions (Vulkan's validation caught it in
+    // combat after 19/11/2026, when that look began to run beside the game).
+    if (regions.size() > 1) {
         std::sort(regions.begin(), regions.end(),
                   [](const VkBufferCopy& a, const VkBufferCopy& b) { return a.dstOffset < b.dstOffset; });
         size_t last = 0;
@@ -2559,6 +2565,7 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
     MarkTime(s, false, true);
     Vk::vkEndCommandBuffer(s.commands);
     s.recording = false;
+    ++s.flush_count;
     ++s.flush_reasons[reason & 7];
     State::Batch& batch = s.batches[s.batch];
     const bool writes = !flag_ranges.empty() || s.batch_writes;
@@ -2577,9 +2584,10 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
                           : s.batch_must_finish  ? ", waited for (quads or must finish)"
                           : writes               ? ", waited for (writes memory)"
                                                  : ", waited for";
-        char note[128];
-        std::snprintf(note, sizeof(note), "[pass %u: %u draws at %.1f ms, reason %u%s%s] ", s.pass_number,
-                      s.recorded_draws, at, reason, writes ? ", writes memory" : "", why);
+        char note[160];
+        std::snprintf(note, sizeof(note), "[pass %u: %u draws at %.1f ms, reason %u%s%s%s%s] ", s.pass_number,
+                      s.recorded_draws, at, reason, s.flush_by != nullptr ? " by " : "",
+                      s.flush_by != nullptr ? s.flush_by : "", writes ? ", writes memory" : "", why);
         s.batch_notes += note;
     }
     if (may_go_ahead && s.flying.size() + 1 >= kBatches) {
@@ -9478,15 +9486,24 @@ void OnSubmitTime(bool starting) {
     }
 }
 
-void OnSubmitEnd(bool settling) {
+void OnSubmitEnd(bool settling, const char* by) {
     State& s = GetState();
     if (!settling && !Config::Get().gpu_flush_submits) {
         return; // what is recorded goes with the next write the game can see, or with the frame
     }
     if (!s.broken && s.recording && s.recorded_draws != 0) {
+        s.flush_by = by; // gpu_times: the packet that cut the batch, in the frame's list of batches
         Flush(s, settling ? 4 : 1);
+        s.flush_by = nullptr;
     }
 }
+
+bool HasRecorded() {
+    const State& s = GetState();
+    return !s.broken && s.recording && s.recorded_draws != 0;
+}
+
+u64 FlushCount() { return GetState().flush_count; }
 
 void NoteWrite(u64 address, u64 bytes) {
     State& s = GetState();

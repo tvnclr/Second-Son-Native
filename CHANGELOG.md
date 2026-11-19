@@ -4,6 +4,26 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Menos lotes por quadro: as marcas de "fim de etapa" esperam o próximo lote
+- O jogo põe nos comandos marcas que dizem "a placa chegou até aqui": um valor gravado na memória quando a placa termina uma etapa (fim do desenho, fim dos programas), e às vezes um aviso para o sistema. Até aqui, cada marca dessas cortava o lote na hora: o porte mandava para a placa o que tinha gravado, junto com a memória que aqueles desenhos leem, e só então escrevia a marca. No combate do túnel isso dava 27 lotes a mais por quadro, muitos com um desenho só.
+- Agora a marca espera o próximo lote que for para a placa por qualquer motivo, o fim da submissão do jogo ou a troca de quadro. Só depois que esse lote leva a memória que os desenhos leem é que o jogo vê a marca, então ele continua sem poder reaproveitar um buffer antes da hora. No PS4 a própria placa só consegue ler de volta uma marca dessas depois de uma espera; por isso os desenhos que vêm depois dela não veem diferença.
+- Continuam cortando o lote, como antes:
+  - as escritas pequenas de dados (WRITE_DATA), que um desenho seguinte pode ler;
+  - as cópias;
+  - as marcas que gravam o relógio da placa, porque o valor delas é o momento da escrita.
+- `--gpu_hold_marks=0` volta ao jeito antigo.
+- Medido no túnel com combate, no mesmo build, ligando e desligando a opção:
+  - lotes por quadro: de 89 para 67;
+  - quadro: de 14,2 para 13,6 ms (de 70 para 73 quadros por segundo);
+  - tempo do porte: de 11,5 para 10,9 ms por quadro.
+  - O que ainda corta lotes: 36 cópias de memória (DMA_DATA) por quadro.
+- A lista de lotes do log (`--gpu_times=1`) agora diz qual comando cortou cada lote ("by DMA_DATA" e assim por diante).
+- Correção da mudança anterior (a olhada na memória inteira rodando ao lado do jogo): a validação do Vulkan, numa rodada com combate, achou cópias para a placa com a mesma página duas vezes no mesmo comando. Era uma página achada pela olhada inteira e de novo pela olhada do lote, porque o jogo a escreveu outra vez no meio, e isso dava 10 mensagens. Agora a lista de cópias é sempre ordenada e juntada. A rodada seguinte deu zero mensagens.
+- Conferido:
+  - teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas;
+  - validação do Vulkan com zero mensagens em 85 s de túnel com combate;
+  - imagens do combate sem defeito à vista.
+
 ### 19/11/2026 — A conferência de memória legível de cada recurso ficou quase de graça
 - Antes de ler um recurso (textura, buffer, tabela), o porte confere se aquele endereço pertence a um trecho da memória do jogo que existe de verdade. Isso acontece umas 12 mil vezes por quadro, e cada vez trancava a lista de trechos da memória do jogo e procurava nela.
 - Agora cada thread lembra os últimos trechos que achou. Eles continuam valendo até o jogo mapear, cortar ou soltar algum trecho; então tudo é procurado de novo.
