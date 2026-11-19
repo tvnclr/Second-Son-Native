@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Achar as imagens já desenhadas mais depressa
+- Para cada textura de cada desenho (umas 23 mil por quadro na cidade), o porte pergunta se aquele endereço é uma imagem que a própria placa desenhou. Essa lista ficava numa árvore ordenada, e a ordem nunca era usada. Agora fica numa tabela de acesso direto, com as imagens de cada endereço na mesma ordem de antes (o resultado da busca não muda).
+- Cidade parada (save 10, três rodadas): de 13,3 a 13,6 ms por quadro (média 13,44) para 13,2 a 13,3 ms (média 13,25; 75 quadros por segundo). A parte "imagens" do tempo dos desenhos caiu de 0,4 para 0,2 ms por quadro, e o tempo do porte dentro do quadro, de 10,3 para 10,0 ms.
+- Conferido: validação do Vulkan com zero mensagens no túnel com combate (85 s) e o teste da caixa com PASS nas três rodadas.
+
 ### 19/11/2026 — Menos comandos de estado por desenho
 - Na cidade, a cada quadro o porte grava uns 4.700 desenhos. Quando um desenho muda qualquer coisa do estado (teste de profundidade, máscara, referência e operações do stencil, faces escondidas, desvio de profundidade, cores de mistura), o porte mandava de novo os 20 comandos desse estado ao driver, mesmo que só um tivesse mudado. Isso acontecia umas 560 vezes por quadro: cerca de 11.300 comandos.
 - Agora ele guarda o que já mandou e só manda o que mudou: cerca de 1.600 comandos por quadro.

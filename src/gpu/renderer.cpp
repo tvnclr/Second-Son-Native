@@ -18,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <intrin.h>
@@ -476,7 +477,10 @@ struct State {
     u32 frame_compute_barriers = 0;
     u64 total_dispatches = 0;
     std::deque<Target> targets;
-    std::multimap<u64, Target*> by_address; // also by the stencil's address
+    // The pictures at each address (also by the stencil's address, and by the address of a layer
+    // drawn at its own address), in the order they were added. Asked about ~25,000 times a frame
+    // (every texture of every draw): a hash map, not a tree.
+    std::unordered_map<u64, std::vector<Target*>> by_address;
 
     // Work for the helper threads that make pipelines.
     SRWLOCK jobs_lock = SRWLOCK_INIT;
@@ -4714,6 +4718,14 @@ VkFormat TargetFormat(u32 info) {
     }
 }
 
+
+// The pictures at an address, in the order they were added (by_address); none: an empty list.
+const std::vector<Target*>& PicturesAt(const State& s, u64 address) {
+    static const std::vector<Target*> kNone;
+    const auto found = s.by_address.find(address);
+    return found != s.by_address.end() ? found->second : kNone;
+}
+
 Target* NewTarget(State& s, u64 address, u32 width, u32 height, u32 layers, VkFormat format, bool depth) {
     Target& target = s.targets.emplace_back();
     target.address = address;
@@ -4725,7 +4737,7 @@ Target* NewTarget(State& s, u64 address, u32 width, u32 height, u32 layers, VkFo
     if (!CreateTargetImage(s, &target)) {
         return nullptr;
     }
-    s.by_address.emplace(address, &target);
+    s.by_address[address].push_back(&target);
     return &target;
 }
 
@@ -4861,9 +4873,7 @@ Target* ColourTarget(State& s, u32 n, u32 width, u32 height, u32* layer) {
         return nullptr;
     }
     Target* target = nullptr;
-    const auto range = s.by_address.equal_range(address);
-    for (auto it = range.first; it != range.second; ++it) {
-        Target* t = it->second;
+    for (Target* t : PicturesAt(s, address)) {
         if (!t->depth && t->width == width && t->height == height && t->format == format) {
             target = t;
         }
@@ -4875,9 +4885,12 @@ Target* ColourTarget(State& s, u32 n, u32 width, u32 height, u32* layer) {
         // The picture right before this one in the memory, of the same kind: this is its next layer.
         const u64 layer_bytes = static_cast<u64>(width) * height * PixelBytes(format);
         if (layer_bytes != 0 && address > layer_bytes) {
-            const auto before = s.by_address.equal_range(address - layer_bytes);
-            for (auto it = before.first; it != before.second && target == nullptr; ++it) {
-                Target* t = it->second;
+            // (A copy: a new entry in by_address below may move the map's lists around.)
+            const std::vector<Target*> before = PicturesAt(s, address - layer_bytes);
+            for (Target* t : before) {
+                if (target != nullptr) {
+                    break;
+                }
                 const u32 at = !t->depth && t->width == width && t->height == height && t->format == format
                                    ? LayerAt(*t, address)
                                    : ~0u;
@@ -4890,7 +4903,7 @@ Target* ColourTarget(State& s, u32 n, u32 width, u32 height, u32* layer) {
                 }
                 target = t;
                 *layer = at;
-                s.by_address.emplace(address, t);
+                s.by_address[address].push_back(t);
                 if (at == 1) {
                     LOG_INFO(kLog, "the pictures at %#llx and after it (%ux%u, Vulkan format %d) are drawn one layer "
                                    "at a time: kept as the layers of one picture",
@@ -4921,9 +4934,7 @@ Target* DepthTarget(State& s, u32 width, u32 height, u32* layer) {
         return nullptr;
     }
     Target* target = nullptr;
-    const auto range = s.by_address.equal_range(address);
-    for (auto it = range.first; it != range.second; ++it) {
-        Target* t = it->second;
+    for (Target* t : PicturesAt(s, address)) {
         if (t->depth && t->address == address && t->width == width && t->height == height) {
             target = t;
         }
@@ -4939,7 +4950,7 @@ Target* DepthTarget(State& s, u32 width, u32 height, u32* layer) {
     }
     if (stencil != 0 && stencil != address && target->stencil_address != stencil) {
         target->stencil_address = stencil;
-        s.by_address.emplace(stencil, target);
+        s.by_address[stencil].push_back(target);
     }
     return target;
 }
@@ -4953,9 +4964,7 @@ Target* FindTarget(State& s, Textures::Shape& shape, u32* aspect) {
     // one drawn last (a depth picture read as numbers, a picture read through another format).
     Target* best = nullptr;
     bool best_matches = false;
-    const auto range = s.by_address.equal_range(shape.address);
-    for (auto it = range.first; it != range.second; ++it) {
-        Target* t = it->second;
+    for (Target* t : PicturesAt(s, shape.address)) {
         if (t->width != shape.width || t->height != shape.height) {
             continue;
         }
@@ -6733,7 +6742,7 @@ Target* NewWritten(State& s, const Textures::Shape& shape) {
     if (!CreateTargetImage(s, &target)) {
         return nullptr;
     }
-    s.by_address.emplace(shape.address, &target);
+    s.by_address[shape.address].push_back(&target);
     LOG_INFO(kLog, "a compute program writes the texture at %#llx: %ux%u, %u level(s), Vulkan format %d, "
                    "component order %u",
              shape.address, shape.width, shape.height, shape.levels, static_cast<int>(shape.format),
