@@ -118,6 +118,7 @@ struct VertexVariant {
     s32 call_register = -1;
     std::string error, flow_fallback; // set by whoever translated it
     bool noted = false;
+    mutable u64 spirv_hash = 0; // of `spirv`, once translated (PipelineContentHash; the game's thread)
 };
 
 struct VertexProgram {
@@ -139,6 +140,7 @@ struct PixelVariant {
     bool debug = false;       // gpu_debug_ps: writes an attribute's values instead of colours, unblended
     u32 instructions = 0, blocks = 0;
     bool noted = false;
+    mutable u64 spirv_hash = 0; // of `spirv`, once translated (PipelineContentHash; the game's thread)
 };
 
 struct PixelProgram {
@@ -188,6 +190,7 @@ struct Pipeline {
 struct Job {
     Pipeline* pipeline;
     PipelineKey key;
+    u64 content = 0; // PipelineContentHash: the name its record is kept under (0: none)
 };
 
 // The cache of compute programs. The driver needs from a few tenths of a second to over a second
@@ -466,6 +469,13 @@ struct State {
     u32 helpers = 0;
     std::atomic<u32> made{0}, refused{0};
     std::atomic<u64> driver_microseconds{0};
+    // Graphics pipelines made at the start from the records of earlier runs (RunPremadeJob), by
+    // the content they are made from (PipelineContentHash), until a draw takes one (TakePremade).
+    // The record files wait in premade_jobs (under jobs_lock), behind everything else.
+    SRWLOCK premade_lock = SRWLOCK_INIT;
+    std::unordered_map<u64, VkPipeline> premade;
+    std::deque<std::wstring> premade_jobs;
+    std::atomic<u32> premade_made{0}, premade_taken{0}, premade_listed{0}, premade_kept{0};
     // The cache of compute programs (Prepared), by RecordHash: the records of earlier runs, added
     // when the card gets the memory, and the programs made since (the game's thread adds them;
     // the helpers only hold pointers to entries). Its jobs wait behind the pipelines of draws.
@@ -3117,6 +3127,231 @@ bool KeepRecord(u64 hash, const std::vector<u8>& record) {
     return whole && MoveFileExW(partial.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
 }
 
+// ---- Graphics pipelines kept between runs ----
+// Making a graphics pipeline takes the driver from a millisecond (its own cache) to a few tenths
+// of a second, and until it is ready its draws are left out: an effect or an object shows a frame
+// or more late the first time in every run. A pipeline is made only from the two translated
+// programs and a few fields of its key (CreatePipeline), so each one made is kept in
+// local\cache\<name>\graphics: <hash>.bin (header below) names its programs, which are kept once
+// each (vs_<hash>.spv, ps_<hash>.spv). The next start makes them all on the helper threads, behind
+// everything else, and a draw whose pipeline is among them takes it at once (TakePremade). The
+// names are hashes of the content, so a changed translation simply never meets an old record.
+//   0 "SSNG", version   8 flags: 1 depth, 2 depth clamp, 4 stand-in, 8 z from -w, 16 two-colour
+//   blend, 32 a pixel program   12 topology   16 write mask   20 formats[8]   52 blend[8]
+//   84 the vertex program's hash (8 bytes)   92 the pixel program's (8)   100: end
+constexpr u32 kPipelineRecordMagic = 0x474E5353; // "SSNG"
+constexpr u32 kPipelineRecordVersion = 1;
+constexpr size_t kPipelineRecordBytes = 100;
+
+u64 Mix(u64 hash, u64 value);
+
+u64 SpirvHash(const std::vector<u32>& words) {
+    u64 hash = 0xCBF29CE484222325ull ^ words.size();
+    for (const u32 word : words) {
+        hash = (hash ^ word) * 0x100000001B3ull;
+    }
+    return hash;
+}
+
+// Everything CreatePipeline makes a pipeline from, as one number (0 is never given).
+u64 PipelineContentHash(const PipelineKey& key, u64 vertex_hash, u64 pixel_hash) {
+    u64 hash = Mix(Mix(0xCBF29CE484222325ull ^ 0x6A11, vertex_hash), pixel_hash);
+    for (u32 n = 0; n < kMaxTargets; ++n) {
+        hash = Mix(Mix(hash, static_cast<u64>(key.formats[n])), key.blend[n]);
+    }
+    const u32 flags = (key.depth ? 1 : 0) | (key.depth_clamp ? 2 : 0) | (key.stand_in ? 4 : 0) |
+                      (key.z_minus_w_to_w ? 8 : 0) | (key.pixel != nullptr && key.pixel->dual_source ? 16 : 0) |
+                      (key.pixel != nullptr ? 32 : 0);
+    hash = Mix(Mix(Mix(hash, flags), static_cast<u64>(key.topology)), key.write_mask);
+    return hash != 0 ? hash : 1;
+}
+
+// The content hash of a draw's key (the game's thread: the programs' hashes are worked out once).
+u64 PipelineContentHash(const PipelineKey& key) {
+    if (key.capture || key.vertex == nullptr) {
+        return 0; // translator_check's pipelines are not kept
+    }
+    if (key.vertex->spirv_hash == 0) {
+        key.vertex->spirv_hash = SpirvHash(key.vertex->spirv);
+    }
+    if (key.pixel != nullptr && key.pixel->spirv_hash == 0) {
+        key.pixel->spirv_hash = SpirvHash(key.pixel->spirv);
+    }
+    return PipelineContentHash(key, key.vertex->spirv_hash, key.pixel != nullptr ? key.pixel->spirv_hash : 0);
+}
+
+std::wstring GraphicsFolder() { return CacheFolder() + L"\\graphics"; }
+
+bool WriteWhole(const std::wstring& path, const void* data, size_t bytes) {
+    const std::wstring partial = path + L".part";
+    const HANDLE file = CreateFileW(partial.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                                    nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    DWORD written = 0;
+    const bool whole = WriteFile(file, data, static_cast<DWORD>(bytes), &written, nullptr) && written == bytes;
+    CloseHandle(file);
+    return whole && MoveFileExW(partial.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
+bool ReadWhole(const std::wstring& path, std::vector<u8>* out, u64 most) {
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    LARGE_INTEGER size{};
+    bool ok = GetFileSizeEx(file, &size) && size.QuadPart > 0 && static_cast<u64>(size.QuadPart) <= most;
+    if (ok) {
+        out->resize(static_cast<size_t>(size.QuadPart));
+        DWORD read = 0;
+        ok = ReadFile(file, out->data(), static_cast<DWORD>(out->size()), &read, nullptr) && read == out->size();
+    }
+    CloseHandle(file);
+    return ok;
+}
+
+// A program of a kept pipeline, once per content (a helper thread, after the pipeline was made).
+void KeepProgram(const wchar_t* stage, u64 hash, const std::vector<u32>& words) {
+    wchar_t name[48];
+    std::swprintf(name, std::size(name), L"\\%ls_%016llx.spv", stage, static_cast<unsigned long long>(hash));
+    const std::wstring path = GraphicsFolder() + name;
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        WriteWhole(path, words.data(), words.size() * sizeof(u32));
+    }
+}
+
+// Keeps the record of a pipeline just made for a draw (a helper thread).
+void KeepPipelineRecord(State& s, const PipelineKey& key, u64 content) {
+    if (content == 0 || !Config::Get().gpu_shader_cache) {
+        return;
+    }
+    wchar_t name[40];
+    std::swprintf(name, std::size(name), L"\\%016llx.bin", static_cast<unsigned long long>(content));
+    const std::wstring path = GraphicsFolder() + name;
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return;
+    }
+    std::error_code ignored;
+    std::filesystem::create_directories(GraphicsFolder(), ignored);
+    const u64 vertex_hash = SpirvHash(key.vertex->spirv);
+    const u64 pixel_hash = key.pixel != nullptr ? SpirvHash(key.pixel->spirv) : 0;
+    KeepProgram(L"vs", vertex_hash, key.vertex->spirv);
+    if (key.pixel != nullptr) {
+        KeepProgram(L"ps", pixel_hash, key.pixel->spirv);
+    }
+    u8 record[kPipelineRecordBytes] = {};
+    const auto put = [&record](size_t at, u32 value) { std::memcpy(record + at, &value, 4); };
+    put(0, kPipelineRecordMagic);
+    put(4, kPipelineRecordVersion);
+    put(8, (key.depth ? 1 : 0) | (key.depth_clamp ? 2 : 0) | (key.stand_in ? 4 : 0) | (key.z_minus_w_to_w ? 8 : 0) |
+               (key.pixel != nullptr && key.pixel->dual_source ? 16 : 0) | (key.pixel != nullptr ? 32 : 0));
+    put(12, static_cast<u32>(key.topology));
+    put(16, key.write_mask);
+    for (u32 n = 0; n < kMaxTargets; ++n) {
+        put(20 + 4 * n, static_cast<u32>(key.formats[n]));
+        put(52 + 4 * n, key.blend[n]);
+    }
+    std::memcpy(record + 84, &vertex_hash, 8);
+    std::memcpy(record + 92, &pixel_hash, 8);
+    if (WriteWhole(path, record, sizeof(record))) {
+        s.premade_kept.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+// One record of the start's backlog (a helper thread, jobs_lock given back): its pipeline, made
+// and kept for the draw that will want it. Records whose content does not add up are left alone.
+void RunPremadeJob(State& s, const std::wstring& path) {
+    std::vector<u8> record;
+    if (!ReadWhole(path, &record, kPipelineRecordBytes) || record.size() != kPipelineRecordBytes) {
+        return;
+    }
+    const auto get = [&record](size_t at) {
+        u32 value;
+        std::memcpy(&value, record.data() + at, 4);
+        return value;
+    };
+    if (get(0) != kPipelineRecordMagic || get(4) != kPipelineRecordVersion) {
+        return;
+    }
+    const u32 flags = get(8);
+    u64 vertex_hash = 0, pixel_hash = 0;
+    std::memcpy(&vertex_hash, record.data() + 84, 8);
+    std::memcpy(&pixel_hash, record.data() + 92, 8);
+    const auto program = [](const wchar_t* stage, u64 hash, std::vector<u32>* words) {
+        wchar_t name[48];
+        std::swprintf(name, std::size(name), L"\\%ls_%016llx.spv", stage, static_cast<unsigned long long>(hash));
+        std::vector<u8> bytes;
+        if (!ReadWhole(GraphicsFolder() + name, &bytes, 64ull << 20) || bytes.size() % 4 != 0) {
+            return false;
+        }
+        words->resize(bytes.size() / 4);
+        std::memcpy(words->data(), bytes.data(), bytes.size());
+        return SpirvHash(*words) == hash;
+    };
+    VertexVariant vertex;
+    PixelVariant pixel;
+    if (!program(L"vs", vertex_hash, &vertex.spirv) || ((flags & 32) != 0 && !program(L"ps", pixel_hash, &pixel.spirv))) {
+        return;
+    }
+    pixel.dual_source = (flags & 16) != 0;
+    PipelineKey key;
+    key.vertex = &vertex;
+    key.pixel = (flags & 32) != 0 ? &pixel : nullptr;
+    key.depth = (flags & 1) != 0;
+    key.depth_clamp = (flags & 2) != 0;
+    key.stand_in = (flags & 4) != 0;
+    key.z_minus_w_to_w = (flags & 8) != 0;
+    key.topology = static_cast<VkPrimitiveTopology>(get(12));
+    key.write_mask = get(16);
+    for (u32 n = 0; n < kMaxTargets; ++n) {
+        key.formats[n] = static_cast<VkFormat>(get(20 + 4 * n));
+        key.blend[n] = get(52 + 4 * n);
+    }
+    const u64 content = PipelineContentHash(key, vertex_hash, pixel_hash);
+    const std::wstring stem = std::filesystem::path(path).stem().native();
+    if (std::wcstoull(stem.c_str(), nullptr, 16) != content) {
+        return; // the file's name and what is in it disagree
+    }
+    AcquireSRWLockShared(&s.premade_lock);
+    const bool have = s.premade.count(content) != 0;
+    ReleaseSRWLockShared(&s.premade_lock);
+    if (have) {
+        return;
+    }
+    const VkPipeline pipeline = MakePipeline(s, key);
+    if (pipeline == VK_NULL_HANDLE) {
+        return;
+    }
+    AcquireSRWLockExclusive(&s.premade_lock);
+    const bool added = s.premade.emplace(content, pipeline).second;
+    ReleaseSRWLockExclusive(&s.premade_lock);
+    if (!added) {
+        Vk::vkDestroyPipeline(s.g->device, pipeline, nullptr);
+        return;
+    }
+    s.premade_made.fetch_add(1, std::memory_order_relaxed);
+}
+
+// The pipeline made at the start for this content, if there is one: the draw's from now on.
+VkPipeline TakePremade(State& s, u64 content) {
+    if (content == 0) {
+        return VK_NULL_HANDLE;
+    }
+    AcquireSRWLockExclusive(&s.premade_lock);
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    if (const auto found = s.premade.find(content); found != s.premade.end()) {
+        pipeline = found->second;
+        s.premade.erase(found);
+    }
+    ReleaseSRWLockExclusive(&s.premade_lock);
+    if (pipeline != VK_NULL_HANDLE) {
+        s.premade_taken.fetch_add(1, std::memory_order_relaxed);
+    }
+    return pipeline;
+}
+
 // Translates a record and makes its pipeline, on whichever thread took it (TakePrepared or a
 // helper).
 void RunPrepared(State& s, Prepared& p) {
@@ -3248,6 +3483,9 @@ void RunDrawJob(State& s) {
         job.pipeline->state.store(Pipeline::kReady, std::memory_order_release);
     }
     s.draw_jobs_done.fetch_add(1, std::memory_order_release);
+    if (pipeline != VK_NULL_HANDLE) {
+        KeepPipelineRecord(s, job.key, job.content); // after the draw has it: the next runs make it at the start
+    }
 }
 
 DWORD WINAPI PipelineHelper(void* only_held) {
@@ -3276,11 +3514,26 @@ DWORD WINAPI PipelineHelper(void* only_held) {
             }
             continue;
         }
-        while (s.foresee_jobs.empty() && s.translate_jobs.empty() && s.jobs.empty() && s.prepare_jobs.empty()) {
+        while (s.foresee_jobs.empty() && s.translate_jobs.empty() && s.jobs.empty() && s.prepare_jobs.empty() &&
+               s.premade_jobs.empty()) {
             SleepConditionVariableSRW(&s.jobs_wake, &s.jobs_lock, INFINITE, 0);
         }
         if (s.foresee_jobs.empty() && !s.translate_jobs.empty()) {
             RunDrawJob(s); // a program of a draw: its pipeline waits for it
+            continue;
+        }
+        if (s.foresee_jobs.empty() && s.jobs.empty() && s.prepare_jobs.empty()) {
+            // Nothing else: a graphics pipeline of the start's backlog (RunPremadeJob).
+            const std::wstring path = std::move(s.premade_jobs.front());
+            s.premade_jobs.pop_front();
+            const bool last = s.premade_jobs.empty();
+            ReleaseSRWLockExclusive(&s.jobs_lock);
+            RunPremadeJob(s, path);
+            if (last) {
+                LOG_INFO(kLog, "graphics pipelines of earlier runs made at the start: %u of %u records",
+                         s.premade_made.load(std::memory_order_relaxed),
+                         s.premade_listed.load(std::memory_order_relaxed));
+            }
             continue;
         }
         if (!s.foresee_jobs.empty() || s.jobs.empty()) {
@@ -3697,6 +3950,32 @@ void CheckPackProgramsNow() {
 void StartPrepare(State& s) {
     if (!Config::Get().gpu_shader_cache || Config::Get().shader_dump) {
         return;
+    }
+    {
+        // The graphics pipelines kept by earlier runs, the newest first (the scenes played last),
+        // behind every other job of the helpers (RunPremadeJob).
+        std::vector<std::pair<std::filesystem::file_time_type, std::wstring>> records;
+        std::error_code error;
+        for (const auto& entry : std::filesystem::directory_iterator(GraphicsFolder(), error)) {
+            const std::filesystem::path& path = entry.path();
+            if (entry.is_regular_file(error) && path.extension() == L".bin" && path.stem().native().size() == 16) {
+                records.emplace_back(entry.last_write_time(error), path.native());
+            }
+        }
+        std::sort(records.begin(), records.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        if (!records.empty()) {
+            s.premade_listed.store(static_cast<u32>(records.size()), std::memory_order_relaxed);
+            StartHelpers(s);
+            AcquireSRWLockExclusive(&s.jobs_lock);
+            for (auto& [time, path] : records) {
+                s.premade_jobs.push_back(std::move(path));
+            }
+            ReleaseSRWLockExclusive(&s.jobs_lock);
+            WakeAllConditionVariable(&s.jobs_wake);
+            LOG_INFO(kLog, "the helper threads make the %zu graphics pipelines kept by earlier runs (local\\cache\\%ls\\"
+                           "graphics), behind everything else",
+                     records.size(), Config::Get().gpu_cache_name.c_str());
+        }
     }
     s.packs_ready = KeepPackProgramsNow();
     std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
@@ -5725,7 +6004,15 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     if (found == s.pipelines.end()) {
         found = s.pipelines.emplace(std::piecewise_construct, std::forward_as_tuple(key),
                                     std::forward_as_tuple()).first;
-        QueuePipeline(s, Job{&found->second, key});
+        // Made at the start from an earlier run's record (TakePremade): ready now. Else the helpers
+        // make it, and keep its record for the next runs.
+        const u64 content = PipelineContentHash(key);
+        if (const VkPipeline premade = TakePremade(s, content); premade != VK_NULL_HANDLE) {
+            found->second.pipeline.store(premade, std::memory_order_relaxed);
+            found->second.state.store(Pipeline::kReady, std::memory_order_release);
+        } else {
+            QueuePipeline(s, Job{&found->second, key, content});
+        }
     }
     const u8 state = found->second.state.load(std::memory_order_acquire);
     if (state != Pipeline::kReady) {

@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Pipelines gráficos guardados de uma execução para a outra
+- Até aqui, cada pipeline gráfico (a combinação dos dois programas de um desenho com o seu estado) era montado pelo driver na primeira vez que aparecia em cada execução; enquanto isso, o desenho ficava de fora por um ou mais quadros. Numa rodada de 50 s na cidade, 3.294 desenhos esperaram por um pipeline (mais de 3 mil deles numa imagem que o jogo não desenha de novo no quadro seguinte, ou seja, algo que aparece atrasado), e a carga ficou parada 0,7 s montando pipelines.
+- Agora cada pipeline montado é guardado em `local\cache\<nome>\graphics`: um registro pequeno com o estado e os nomes dos dois programas já traduzidos, e cada programa uma vez só (vários pipelines usam o mesmo). Na partida seguinte, os ajudantes montam todos esses pipelines enquanto o jogo carrega, sem passar na frente de nenhum trabalho mais urgente, e o desenho que pede um deles o encontra pronto. Os nomes vêm do próprio conteúdo: se o tradutor mudar, o conteúdo muda e o registro antigo simplesmente deixa de ser usado.
+- Medido na cidade (save 10), duas rodadas seguidas: na segunda, 975 dos 977 pipelines guardados saíram prontos na partida, os desenhos que esperaram por um pipeline caíram de 3.294 para 11, e a carga não ficou mais parada esperando pipelines. O que ainda faz desenhos esperarem na primeira vez de cada execução é a tradução dos programas (uns 4.400 de vértice e 3.700 de pixel na carga) e as texturas: guardar também as traduções é o próximo passo.
+- Conferido: rodada com a camada de validação do Vulkan no save 06 (zero mensagens) com os programas de vértice batendo com o interpretador; teste da caixa (`tools\flicker_test.ps1`) com PASS.
+
 ### 19/11/2026 — Instruções novas no tradutor, e o que sobra recusado
 - Memória compartilhada do grupo: `ds_write2_b64` e `ds_read2_b64` (dois valores de 64 bits de uma vez, cada um no endereço mais o seu deslocamento, contado em 8 bytes) e as formas `st64` (deslocamento 64 vezes maior), também para valores de 32 bits.
 - Divisão exata do processador gráfico, em três passos: `v_div_scale_f32` (prepara a escala), `v_div_fmas_f32` (multiplicação e soma que desfaria a escala) e `v_div_fixup_f32` (confere os casos especiais e entrega o quociente). Para números na faixa normal a escala não é usada, então o porte passa o valor direto, faz a multiplicação e soma comum e entrega a divisão do numerador pelo denominador, que já trata zero, infinito e "não é número".
