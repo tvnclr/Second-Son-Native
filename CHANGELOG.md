@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — As esperas pela placa dentro da olhada na memória, contadas
+- A cada 50 quadros, o log agora conta as esperas completas pela placa que acontecem dentro da olhada na memória. Elas são de dois tipos: uma página que o jogo escreveu cai dentro de um buffer que um lote a caminho escreve; ou falta lugar para preparar as páginas.
+- Na cidade (save 10) foram de 6 a 12 esperas a cada 50 quadros, todas do primeiro tipo, e nenhuma por falta de lugar. Cada uma espera tudo o que a placa ainda tem, uns 2 ms, e na média dá uns 0,46 ms por quadro.
+- Essa espera existe porque, se o porte pegasse a página na hora, os bytes velhos dela passariam por cima, na cópia da placa, do que o próprio lote escreveu. O próximo passo é esperar só o lote que escreve aquele buffer, e não todos.
+
 ### 19/11/2026 — Cópias pequenas pela placa, com as barreiras agrupadas
 - Na cidade, o jogo pede umas 150 cópias de 4 bytes por quadro: as contagens de cada sistema de partículas, copiadas para uma tabela. O porte fazia essas cópias no processador, e às vezes tinha antes de esperar a placa terminar tudo.
 - Primeira tentativa: passar as cópias pequenas (até 4 KiB) entre partes da memória do jogo para a própria placa, como já acontecia com os zeramentos pequenos. As esperas sumiram, mas o quadro não mudou (cidade 13,87 para 13,82 ms), porque cada cópia feita pela placa vinha cercada de duas barreiras completas, que fazem a placa parar tudo. Essa tentativa foi desfeita.

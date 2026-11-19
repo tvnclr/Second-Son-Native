@@ -666,6 +666,7 @@ struct State {
     bool late_writes = false;
     u32 frame_late = 0;       // batches sent that way this frame
     u32 frame_late_met = 0;   // times a page the game wrote lay in a buffer such a batch writes
+    u32 pace_late_met = 0, pace_stage_waits = 0; // the same over the pace's 50 frames; waits for room to stage
     u32 frame_settles[2] = {}; // full waits asked for: by a copy of the command stream, by a call's end
     std::string batch_notes;        // gpu_times: what this frame's batches were
     u32 frame_ahead = 0;            // batches sent ahead this frame
@@ -2274,6 +2275,7 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
         }
         if (meets) {
             ++s.frame_late_met;
+            ++s.pace_late_met;
             WaitSite site(s, 8);
             FinishAll(s);
         }
@@ -2299,6 +2301,7 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
             LeaveOut(regions, s.late_copied);
         } else if (meets) {
             ++s.frame_late_met;
+            ++s.pace_late_met;
             WaitSite site(s, 8);
             FinishAll(s);
         }
@@ -2313,6 +2316,7 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     const bool staged = s.stage != VK_NULL_HANDLE && total <= kStageBytes / 2;
     if (staged) {
         if (s.stage_used + total > StageLimit(s)) {
+            ++s.pace_stage_waits;
             WaitSite site(s, 8);
             FinishAll(s); // the card has to be done with what is staged before it is written over
         }
@@ -9984,7 +9988,10 @@ void OnFlip() {
                      s.pace_sync_part_ms[0] / 50, s.pace_sync_part_ms[1] / 50, s.pace_sync_part_ms[2] / 50,
                      (s.pace_sync_ms - s.pace_sync_part_ms[0] - s.pace_sync_part_ms[1] - s.pace_sync_part_ms[2]) / 50,
                      static_cast<double>(s.pace_looks) / 50, static_cast<double>(s.pace_looked_pages) / 50);
+            LOG_INFO(kLog, "pace, full waits inside the looks in 50 frames: %u for a page in a buffer a batch on its way "
+                           "writes, %u for room to stage pages", s.pace_late_met, s.pace_stage_waits);
             s.pace_looks = s.pace_looked_pages = 0;
+            s.pace_late_met = s.pace_stage_waits = 0;
             std::string sites;
             for (u32 n = 0; n < 10; ++n) {
                 if (s.pace_wait_site_ms[n] >= 0.05 * 50) {
