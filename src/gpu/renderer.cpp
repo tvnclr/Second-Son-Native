@@ -5592,8 +5592,9 @@ void SetDrawState(State& s, const Scope& scope) {
     if (differs(kSetDepthBias, s.ctx[0x2E1], s.ctx[0x2DF], s.ctx[0x2E0])) {
         Vk::vkCmdSetDepthBias(c, F(s.ctx[0x2E1]), F(s.ctx[0x2DF]), F(s.ctx[0x2E0]) / 16.0f);
     }
-    if (differs(kSetBlendConstants, s.ctx[0x105], s.ctx[0x106], s.ctx[0x107]) |
-        differs(kSetBlendConstants + 3, s.ctx[0x108])) {
+    const bool blend_first = differs(kSetBlendConstants, s.ctx[0x105], s.ctx[0x106], s.ctx[0x107]);
+    const bool blend_last = differs(kSetBlendConstants + 3, s.ctx[0x108]); // both keep what they see
+    if (blend_first || blend_last) {
         const float constant[4] = {F(s.ctx[0x105]), F(s.ctx[0x106]), F(s.ctx[0x107]), F(s.ctx[0x108])};
         Vk::vkCmdSetBlendConstants(c, constant);
     }

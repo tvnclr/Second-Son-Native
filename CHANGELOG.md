@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Tentativa: os comandos da placa numa thread própria (desfeita)
+- A ideia: o porte processa os comandos da placa dentro da chamada do jogo (uns 10 ms dos 13,3 ms do quadro na cidade). Numa thread própria, o jogo seguiria com o trabalho dele enquanto isso, como no build antigo.
+- O que o jogo faz a cada quadro (lido nas pilhas da amostragem): manda o trabalho de computação, espera a placa terminar tudo e só então manda o quadro de desenho e a troca de tela. O trabalho próprio dele nessa thread é pequeno (cerca de 1,5 ms por quadro), então é só isso que poderia correr junto.
+- Medido (cidade, save 10): 13,57 ms por quadro, contra 13,25 ms sem a thread própria. A olhada na memória inteira (uma vez por quadro, 2,1 a 2,8 ms, feita por um ajudante enquanto o jogo trabalha) passa a ser esperada pela thread nova, que já tem o próximo envio na fila: de 0,2 para 1,7 ms por quadro no caminho principal.
+- Desfeita (o código ficou guardado fora do repositório). Só volta a valer a pena se a olhada na memória inteira ficar mais barata ou mudar de lugar.
+
 ### 19/11/2026 — Achar as imagens já desenhadas mais depressa
 - Para cada textura de cada desenho (umas 23 mil por quadro na cidade), o porte pergunta se aquele endereço é uma imagem que a própria placa desenhou. Essa lista ficava numa árvore ordenada, e a ordem nunca era usada. Agora fica numa tabela de acesso direto, com as imagens de cada endereço na mesma ordem de antes (o resultado da busca não muda).
 - Cidade parada (save 10, três rodadas): de 13,3 a 13,6 ms por quadro (média 13,44) para 13,2 a 13,3 ms (média 13,25; 75 quadros por segundo). A parte "imagens" do tempo dos desenhos caiu de 0,4 para 0,2 ms por quadro, e o tempo do porte dentro do quadro, de 10,3 para 10,0 ms.
