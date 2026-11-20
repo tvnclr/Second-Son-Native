@@ -332,6 +332,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_debug_int) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_debug_end") {
         return ParseU32(value, &s.gpu_debug_end) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_vertex_textures") {
+        return ParseBool(value, &s.gpu_vertex_textures) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_cube_arrays") {
         return ParseBool(value, &s.gpu_cube_arrays) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_flat_parameters") {

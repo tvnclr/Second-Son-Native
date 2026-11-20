@@ -30,6 +30,10 @@ inline constexpr u32 kStorageSlots = 4;         // textures one program can writ
 inline constexpr u32 kVolumeTextureSlots = 256; // three-dimensional textures (the game has dozens: colour tables)
 inline constexpr u32 kMaxProgramTextures = 32;
 inline constexpr u32 kMaxProgramSamplers = 16;
+// A vertex program's textures and samplers beyond these read as zero (the game's read two
+// textures through one sampler: the fog of glass, effects and particles).
+inline constexpr u32 kMaxVertexTextures = 4;
+inline constexpr u32 kMaxVertexSamplers = 8;
 inline constexpr u32 kGlobalStoreWords = 16384; // the GPU's global store, in 32-bit words
 inline constexpr u32 kWrittenPieceWords = 4096; // words of memory one "written" flag stands for (16 KiB)
 inline constexpr u32 kWrittenLineWords = 16;    // words of memory one "written" byte stands for (64 bytes)
@@ -62,7 +66,10 @@ struct ShaderConstants {
     u32 pixel_user_data[16];  // the pixel stage's user-data registers
     u16 texture_slot[kMaxProgramTextures]; // where the pixel program's n-th texture sits
     u8 sampler_slot[kMaxProgramSamplers];  // and its n-th sampler
+    u16 vertex_texture_slot[kMaxVertexTextures]; // the same for the vertex program's textures
+    u8 vertex_sampler_slot[kMaxVertexSamplers];  // and samplers
 };
+static_assert(sizeof(ShaderConstants) == 232);
 
 struct Translation {
     bool ok = false;
@@ -141,8 +148,12 @@ using BufferWords = std::array<u32, 2>;
 // ProgramResources::read_buffers of the program (VertexLayout): the translation then holds
 // those strides and formats as constants, which makes the fetch of a vertex's attributes short,
 // and is only valid for draws whose descriptors have the same words.
+// `texture_kinds`, when given, has kMaxProgramTextures entries, one per ProgramResources::textures
+// of the program (kTexture...; only the first kMaxVertexTextures may be other than kTextureNone):
+// the program's texture reads then read those textures; without it they give zero.
 Translation TranslateVertexProgram(u64 program, const u32 user_data[16], bool capture_position,
-                                   const std::vector<BufferWords>* known_buffers = nullptr);
+                                   const std::vector<BufferWords>* known_buffers = nullptr,
+                                   const u8* texture_kinds = nullptr);
 
 // What the renderer needs to know about a vertex program before it asks for a translation: the
 // subroutine it calls (as in Translation) and the buffers it reads through.
@@ -150,7 +161,7 @@ struct VertexLayout {
     bool ok = false;
     s32 call_register = -1;
     u64 call_target = 0;
-    ProgramResources resources; // loads and read_buffers
+    ProgramResources resources; // loads, read_buffers, and the textures and samplers it reads
 };
 VertexLayout AnalyzeVertexProgram(u64 program, const u32 user_data[16]);
 

@@ -712,11 +712,8 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out) {
         }
     }
     FindResources(out);
-    if (out->stage == Stage::Vertex) { // only the buffers it reads through are of use there
-        out->sites.clear();
+    if (out->stage == Stage::Vertex) { // what it does with its textures is of no use there
         out->uses.clear();
-        out->resources.textures.clear();
-        out->resources.samplers.clear();
     }
     return true;
 }
@@ -727,6 +724,9 @@ public:
             const ComputeSetup* compute = nullptr)
         : p_(program), stage_(program.stage), capture_(capture), setup_(setup), compute_(compute),
           kinds_(setup != nullptr ? setup->texture_kind : compute != nullptr ? compute->texture_kind : nullptr) {}
+
+    // A vertex program's texture kinds (TranslateVertexProgram): without them its reads give zero.
+    void SetVertexKinds(const u8* kinds) { kinds_ = kinds; }
 
     // The stride and format words of the buffers of ProgramResources::read_buffers, to be built in.
     void SetKnownBuffers(const std::vector<BufferWords>* known) {
@@ -845,7 +845,7 @@ private:
         const Id four_words = m.Array(t_uint_, 4);
         m.Decorate(four_words, spv::DecorationArrayStride, {4});
         const Id constants_type =
-            m.Struct({sixteen_words, t_uint_, t_uint_, sixteen_words, sixteen_words, four_words});
+            m.Struct({sixteen_words, t_uint_, t_uint_, sixteen_words, sixteen_words, four_words, four_words});
         m.Decorate(constants_type, spv::DecorationBlock);
         m.MemberDecorate(constants_type, 0, spv::DecorationOffset, {0});
         m.MemberDecorate(constants_type, 1, spv::DecorationOffset, {64});
@@ -853,6 +853,7 @@ private:
         m.MemberDecorate(constants_type, 3, spv::DecorationOffset, {72});
         m.MemberDecorate(constants_type, 4, spv::DecorationOffset, {136});
         m.MemberDecorate(constants_type, 5, spv::DecorationOffset, {200});
+        m.MemberDecorate(constants_type, 6, spv::DecorationOffset, {216});
         constants_ = m.Global(constants_type, spv::StorageClassPushConstant);
         constant_pointer_ = m.Pointer(spv::StorageClassPushConstant, t_uint_);
 
@@ -864,7 +865,8 @@ private:
                 m.Decorate(position_out_, spv::DecorationXfbStride, {16});
                 m.Decorate(position_out_, spv::DecorationOffset, {0});
             }
-        } else if (!p_.resources.textures.empty()) {
+        }
+        if (kinds_ != nullptr && !p_.resources.textures.empty()) {
             // texture2DArray textures[kTextureSlots]; sampler samplers[kSamplerSlots];
             image_type_ = m.Type(spv::OpTypeImage,
                                  {t_float_, spv::Dim2D, 0, 1, 0, 1, spv::ImageFormatUnknown});
@@ -2447,7 +2449,10 @@ private:
                 }
             }
         };
+        const bool vertex = stage_ == Stage::Vertex; // its slots are in the pushed words' last member
         if (kind == kTextureNone || (filtered && sampler < 0) ||
+            (vertex && (texture >= static_cast<s32>(kMaxVertexTextures) ||
+                        sampler >= static_cast<s32>(kMaxVertexSamplers))) ||
             (kind == kTextureUint && read != Read::Load)) {
             reads_textures_ = true;
             for (u32 i = 0; i < 4; ++i) {
@@ -2457,7 +2462,7 @@ private:
             }
         } else {
             const bool integer = kind == kTextureUint, volume = kind == kTexture3D;
-            const Id slot = And(Shr(PushedWord(4, static_cast<u32>(texture) / 2), Cu(16 * (texture & 1))),
+            const Id slot = And(Shr(PushedWord(vertex ? 6 : 4, static_cast<u32>(texture) / 2), Cu(16 * (texture & 1))),
                                 Cu(0xFFFF));
             const Id type = integer ? integer_image_type_ : volume ? volume_image_type_ : image_type_;
             const Id image = m.Load(
@@ -2500,8 +2505,9 @@ private:
                     }
                 }
             } else {
-                const Id sampler_slot = And(
-                    Shr(PushedWord(5, static_cast<u32>(sampler) / 4), Cu(8 * (sampler & 3))), Cu(0xFF));
+                const Id sampler_slot = And(Shr(PushedWord(vertex ? 6 : 5, (vertex ? 2 : 0) + static_cast<u32>(sampler) / 4),
+                                                Cu(8 * (sampler & 3))),
+                                            Cu(0xFF));
                 const Id object = m.Load(sampler_type_,
                                          m.Op(spv::OpAccessChain,
                                               m.Pointer(spv::StorageClassUniformConstant, sampler_type_),
@@ -4027,7 +4033,7 @@ private:
     const PixelSetup* const setup_;
     const ComputeSetup* const compute_;
     bool votes_declared_ = false;
-    const u8* const kinds_;
+    const u8* kinds_;
     Spirv::Module m;
     Id t_void_ = 0, t_bool_ = 0, t_uint_ = 0, t_int_ = 0, t_float_ = 0, t_vec2_ = 0, t_vec4_ = 0, t_uvec4_ = 0;
     Id image_type_ = 0, sampler_type_ = 0, sampled_image_type_ = 0, textures_ = 0, samplers_ = 0;
@@ -4070,7 +4076,7 @@ private:
 } // namespace
 
 Translation TranslateVertexProgram(u64 program, const u32 user_data[16], bool capture_position,
-                                   const std::vector<BufferWords>* known_buffers) {
+                                   const std::vector<BufferWords>* known_buffers, const u8* texture_kinds) {
     Translation out;
     Program discovered;
     if (!Discover(program, user_data, &discovered)) {
@@ -4083,6 +4089,7 @@ Translation TranslateVertexProgram(u64 program, const u32 user_data[16], bool ca
     out.blocks = static_cast<u32>(discovered.blocks.size());
     Emitter emitter(discovered, capture_position, nullptr);
     emitter.SetKnownBuffers(known_buffers);
+    emitter.SetVertexKinds(texture_kinds);
     out.ok = emitter.Run(&out);
     return out;
 }

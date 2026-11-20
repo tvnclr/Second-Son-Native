@@ -4,6 +4,16 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Janelas distantes pretas: os programas de vértice agora leem texturas (a névoa de vidros e efeitos)
+- O que o dono apontou: "janelas, e névoa". Na esquina com chuva, as janelas dos prédios mais distantes apareciam como placas pretas no meio da névoa.
+- Como o jogo faz: a névoa das superfícies opacas é uma etapa de tela cheia (lida inteira hoje: mistura de 8% perto a 90% longe da cor de um mapa de céu; nada de errado nela). O que é desenhado depois (vidros, letreiros, efeitos, partículas: 263 desenhos nesse quadro) calcula a própria névoa no programa de vértice, lendo duas texturas: o mapa de céu da névoa e uma imagem pequena de máscara.
+- A causa: o porte entregava zero em toda leitura de textura feita por programa de vértice (23 dos programas de vértice guardados leem texturas; 241 dos 264 desenhos dessa etapa usam um deles). A cor da névoa desses desenhos saía preta: quanto mais longe o vidro, mais preto.
+- A correção: o tradutor passa a traduzir as leituras de textura dos programas de vértice (até 4 texturas e 8 amostradores por programa; o tipo de cada textura entra na tradução, como nos programas de pixel), e o desenho passa a achar essas texturas, dar a elas um lugar na placa e esperar quando ainda não chegaram.
+- Resultado nas fotos do mesmo ponto (save 10): com a correção, as janelas do prédio da esquerda e do prédio do fundo somem na névoa como as paredes em volta; com `--gpu_vertex_textures=0` voltam as placas pretas.
+- Velocidade: sem diferença medida (3.343 quadros do jogo em 60 s com a correção, 3.362 sem). A primeira partida depois desta mudança refaz uma vez a preparação dos programas de computação (cerca de 2 minutos e meio), porque a descrição das texturas para a placa mudou.
+- Conferências: save 06, 492 de 492 programas de vértice batem com o interpretador (a conferência compara as posições, que não dependem dessas leituras); 124 de computação comparados, 28 diferem só em valores que dependem de arredondamento; save 10, 896 de 896 e 84 comparados com 17 só de arredondamento; nenhum número absurdo; validação do Vulkan com 0 mensagens; 2.604 módulos aprovados no `spirv-val`; teste do pisca-pisca `PASS` nas 3 rodadas.
+- Ainda aberto na mesma esquina: o céu sem o contraste de nuvens que o build antigo mostra.
+
 ### 19/11/2026 — Asfalto molhado sem reflexo: a textura dos mapas de reflexo tem vários cubos e o porte só via o primeiro
 - O que o dono mostrou: na esquina com chuva o chão saía quase preto e fosco; na foto do mesmo ponto num PS4 (vídeo, mandada por ele hoje) as poças refletem o céu claro.
 - A causa: o jogo guarda os mapas de reflexo da cidade (cubos de 256×256) numa textura só, com vários cubos um depois do outro, e o programa de iluminação escolhe o cubo de cada caixa de reflexo pelo número. O porte tratava toda textura de cubo como um cubo só (seis faces): qualquer caixa que não usasse o primeiro cubo lia sempre a mesma face do primeiro. Medido num ponto do asfalto: a cor lida do mapa era 0,002, contra 0,06 do céu.

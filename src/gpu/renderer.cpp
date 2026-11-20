@@ -419,6 +419,19 @@ struct State {
     u64 part_ticks[8] = {};
     std::vector<Gcn::TextureWords> pixel_textures; // PixelFor's scratch
     std::vector<Gcn::SamplerWords> pixel_samplers;
+    // The textures the vertex program of the draw at hand reads, as VertexFor found them, for
+    // VertexTextureSlots (the fog of glass, effects and particles: a cube and a small picture).
+    std::vector<Gcn::TextureWords> vertex_textures;
+    std::vector<Gcn::SamplerWords> vertex_samplers;
+    struct VertexTexture {
+        Target* target;
+        u32 aspect;
+        Textures::Shape shape;
+        u8 kind;
+    };
+    VertexTexture vertex_found[Gcn::kMaxVertexTextures] = {};
+    u32 vertex_texture_count = 0; // 0: the program reads none (or the reads give zero)
+    u64 vertex_texture_draws = 0; // draws whose vertex program read a texture
     u64 pixel_ticks[5] = {}; // inside PixelFor: resources, setup and targets, variant, texture slots, samplers
     double pace_pixel_ms[5] = {};
     u64 frame_ticks_start = 0;
@@ -1406,7 +1419,7 @@ bool Init(State& s) {
     // What translated programs expect around them (gcn_spirv.h): the game's memory in set 0, the
     // textures and samplers in set 1, and the per-draw constants.
     const VkShaderStageFlags stages = kAllStages;
-    const VkShaderStageFlags texture_stages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+    const VkShaderStageFlags texture_stages = kAllStages; // vertex programs read textures too (VertexFor)
     // The game's memory as programs read it; the global store; the game's own pages, for
     // writes; the flags of the pieces of the memory programs wrote.
     // (Binding 5: the scratch buffer of indirect draws of quads, BuildQuadProgram; binding 6: the
@@ -1422,7 +1435,7 @@ bool Init(State& s) {
     texture_bindings[3].binding = 3;
     texture_bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     texture_bindings[3].descriptorCount = Gcn::kVolumeTextureSlots;
-    texture_bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+    texture_bindings[3].stageFlags = texture_stages;
     texture_bindings[2].binding = 2;
     texture_bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     texture_bindings[2].descriptorCount = Gcn::kIntegerTextureSlots;
@@ -4826,7 +4839,9 @@ void KeepVertexTranslation(u64 key, const VertexVariant& variant) {
     WriteWhole(path, record.data(), record.size());
 }
 
-const VertexVariant* VertexFor(State& s, const DrawCall& draw, bool z_minus_w_to_w) {
+Target* FindTarget(State& s, Textures::Shape& shape, u32* aspect);
+
+const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scope, bool z_minus_w_to_w) {
     VertexProgram& program = s.vertex_programs[draw.program];
     if (program.failed) {
         return nullptr;
@@ -4861,6 +4876,46 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, bool z_minus_w_to
     } else {
         key = Mix(key, ~0ull);
     }
+    // The textures the program reads: what kind each is belongs to the translation, as for pixel
+    // programs (PixelFor). A picture the draw itself draws into reads as zero here.
+    std::array<u8, Gcn::kMaxProgramTextures> kinds{};
+    u64 kinds_key = 0;
+    s.vertex_texture_count = 0;
+    if (layout != nullptr && !layout->textures.empty() && Config::Get().gpu_vertex_textures &&
+        Gcn::ReadResources(*layout, draw.user_data, &s.vertex_textures, &s.vertex_samplers)) {
+        const u32 count = static_cast<u32>(std::min<size_t>(s.vertex_textures.size(), Gcn::kMaxVertexTextures));
+        bool reads = false;
+        for (u32 i = 0; i < count; ++i) {
+            State::VertexTexture& f = s.vertex_found[i];
+            f.shape = Textures::ShapeOf(s.vertex_textures[i]);
+            f.target = FindTarget(s, f.shape, &f.aspect);
+            f.kind = f.target == nullptr            ? Textures::Kind(s.vertex_textures[i])
+                     : f.aspect == kAspectStencil ? Gcn::kTextureUint
+                     : f.shape.type == 13          ? Gcn::kTextureArray
+                                                   : Gcn::kTexture2D;
+            for (u32 n = 0; n < kMaxTargets && f.target != nullptr; ++n) {
+                if (scope.colours[n] == f.target) {
+                    f.kind = Gcn::kTextureNone;
+                }
+            }
+            if (f.target != nullptr && scope.depth == f.target) {
+                f.kind = Gcn::kTextureNone;
+            }
+            if (Config::Get().gpu_zero_texture != 0 && f.shape.address == Config::Get().gpu_zero_texture) {
+                f.kind = Gcn::kTextureNone;
+            }
+            kinds[i] = f.kind;
+            kinds_key = Mix(kinds_key, f.kind + 1u);
+            reads = reads || f.kind != Gcn::kTextureNone;
+        }
+        if (reads) {
+            s.vertex_texture_count = count;
+            key = Mix(key, kinds_key);
+        } else {
+            kinds_key = 0;
+        }
+    }
+    const bool reads_textures = s.vertex_texture_count != 0;
     // The outcome of a translation, noted once by the game's thread. While it is being translated,
     // the variant comes back as it is: its draws wait (VertexVariant::state).
     const auto note = [&](VertexVariant& variant) -> const VertexVariant* {
@@ -4891,16 +4946,20 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, bool z_minus_w_to
     VertexVariant& variant = program.variants[key];
     // A translation kept by an earlier run of this same build (VertexTranslationKey) is taken as
     // it is; shader_dump and translator_check always translate.
-    const u64 record_key = Config::Get().gpu_shader_cache && !Config::Get().shader_dump && !Config::Get().translator_check
-                               ? VertexTranslationKey(draw.program, subroutine, formats_known ? &words : nullptr)
-                               : 0;
+    u64 record_key = Config::Get().gpu_shader_cache && !Config::Get().shader_dump && !Config::Get().translator_check
+                         ? VertexTranslationKey(draw.program, subroutine, formats_known ? &words : nullptr)
+                         : 0;
+    if (record_key != 0 && reads_textures) {
+        record_key = Mix(record_key, kinds_key);
+    }
     if (LoadVertexTranslation(record_key, variant)) {
         ++s.vertex_from_records;
         return note(variant);
     }
-    const auto translate = [&variant, record_key](u64 address, const u32* user_data,
-                                                  const std::vector<Gcn::BufferWords>* known) {
-        Gcn::Translation translation = Gcn::TranslateVertexProgram(address, user_data, false, known);
+    const auto translate = [&variant, record_key, kinds, reads_textures](u64 address, const u32* user_data,
+                                                                         const std::vector<Gcn::BufferWords>* known) {
+        Gcn::Translation translation =
+            Gcn::TranslateVertexProgram(address, user_data, false, known, reads_textures ? kinds.data() : nullptr);
         variant.spirv = std::move(translation.spirv);
         variant.parameters = translation.parameters;
         variant.call_register = translation.call_register;
@@ -5696,6 +5755,41 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     }
     part(4);
     return &found->second;
+}
+
+// Where the textures and samplers sit that the draw's vertex program reads (VertexFor left them
+// in the state): as PixelFor does for the pixel program's.
+void VertexTextureSlots(State& s, Gcn::ShaderConstants* constants, std::vector<TextureUse>* uses,
+                        bool* textures_waiting) {
+    if (s.vertex_texture_count == 0) {
+        return;
+    }
+    ++s.vertex_texture_draws;
+    for (u32 i = 0; i < s.vertex_texture_count; ++i) {
+        const State::VertexTexture& f = s.vertex_found[i];
+        u32 slot = 0;
+        if (f.kind == Gcn::kTextureNone) {
+            continue;
+        }
+        if (f.target != nullptr) {
+            slot = TargetSlot(s, *f.target, f.shape, f.aspect, false);
+            uses->push_back(TextureUse{f.target, false});
+        } else {
+            SendBeforeTexture(s, s.vertex_textures[i]);
+            slot = s.textures.Slot(s.vertex_textures[i], true);
+            if (slot == Textures::Cache::kWaiting) {
+                *textures_waiting = true; // a helper puts its pixels in order: the draw waits
+                slot = 0;
+            }
+        }
+        constants->vertex_texture_slot[i] = static_cast<u16>(slot);
+    }
+    for (size_t i = 0; i < s.vertex_samplers.size() && i < Gcn::kMaxVertexSamplers; ++i) {
+        if (!s.textures.KnownSampler(s.vertex_samplers[i], false)) {
+            Flush(s, 2);
+        }
+        constants->vertex_sampler_slot[i] = static_cast<u8>(s.textures.SamplerSlot(s.vertex_samplers[i], false));
+    }
 }
 
 // The material passes: full-size, with a depth picture and three or more colour pictures.
@@ -6736,7 +6830,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         LOG_WARN(kLog, "the game's clip space has z from -w to w and this card cannot be asked for "
                        "that: the near half of the depth range is cut off");
     }
-    const VertexVariant* vertex = VertexFor(s, draw, z_minus_w_to_w);
+    const VertexVariant* vertex = VertexFor(s, draw, scope, z_minus_w_to_w);
     part(2);
     if (vertex == nullptr || s.broken) {
         ++s.frame_no_vertex;
@@ -6753,6 +6847,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     std::vector<TextureUse> uses;
     const bool stand_in = Config::Get().gpu_stand_in && IsScenePass(s);
     bool textures_waiting = false;
+    VertexTextureSlots(s, &constants, &uses, &textures_waiting);
     const PixelVariant* pixel =
         stand_in ? nullptr : PixelFor(s, *vertex, scope, &constants, &uses, &textures_waiting);
     part(3);
