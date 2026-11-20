@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Censo dos programas do jogo inteiro: o que o tradutor ainda recusa
+- Rodado `--scan_packs=1 --scan_translate=1` (os 1.621 pacotes de shaders do jogo, 30 s): de 8.049 programas de computação, 1.986 de pixel e 339 de vértice, só 5 são recusados.
+- Os 4 de computação (`AA2BB7C0`, `3CB121FC`, `5C5DF01A`, `0F8A8FED`) usam uma forma de instrução das placas AMD mais novas (operando `0xF9`, a palavra de controle vem logo depois e o tradutor a lê como instrução inexistente). O PS4 comum não tem essa forma; o mais provável é que sejam versões para o PS4 Pro, que o porte não roda. Nada a fazer.
+- O de pixel (`A55DAC75`) é de verdade: mede a luminância de cada pixel, e os muito claros vão para uma lista (contador na memória global da placa, `ds_append`, e duas gravações num buffer), o jeito clássico de fazer os brilhos redondos do desfoque das cenas de cinema. Para aceitá-lo, o porte precisa tratar um desenho que grava na memória do jogo (hoje só programas de computação gravam). Nenhuma rodada registrou esse programa em uso até agora (só os censos), então a mudança fica parada até haver uma cena de teste onde ele apareça; testado e desfeito: liberar só o contador não basta, a tradução para na gravação do buffer.
+- Na esquina com chuva (save 10): 912 programas de vértice e 957 de pixel traduzidos, nenhum recusado, nenhum desenho nem disparo deixado de fora.
+
 ### 20/11/2026 — Enfermaria: as caixas claras demais eram o defeito das partículas, já corrigido
 - Em 19/11 as caixas de papelão à direita da enfermaria saíam quase brancas no porte e laranja no build antigo (2,5 a 9 vezes mais luz por canal), sem causa achada.
 - Conferido hoje no save 01, aos 95 s, contra a foto sem DLSS que o teste do build antigo tirou no mesmo momento (`WIP\scripts\bench-shots\20261118-170202-01-enfermaria-akomish-semdlss-r1-jogo.png` na pasta do build antigo), média de cor por região (vermelho/verde/azul), build antigo / porte:
