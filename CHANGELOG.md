@@ -4,6 +4,17 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Enfermaria: as caixas claras demais eram o defeito das partículas, já corrigido
+- Em 19/11 as caixas de papelão à direita da enfermaria saíam quase brancas no porte e laranja no build antigo (2,5 a 9 vezes mais luz por canal), sem causa achada.
+- Conferido hoje no save 01, aos 95 s, contra a foto sem DLSS que o teste do build antigo tirou no mesmo momento (`WIP\scripts\bench-shots\20261118-170202-01-enfermaria-akomish-semdlss-r1-jogo.png` na pasta do build antigo), média de cor por região (vermelho/verde/azul), build antigo / porte:
+  - caixas do meio: 172/96/45, 185/106/49;
+  - caixas de baixo: 137/88/50, 153/99/56;
+  - lençol: 83/63/71, 84/64/72; painel de raio X: 225/226/228, 225/226/228; chão: 32/17/8, 33/17/8;
+  - imagem inteira: 53/39/32, 53/39/31.
+- Num quadriculado de diferenças, só 4,6% dos pixels diferem mais que 24 (de 255), quase todos no personagem, que está em outra pose. Na borda direita o porte sai de 8% a 17% mais claro.
+- A prova de quem corrigiu: com `--gpu_flat_parameters=0` (a correção das partículas de 19/11 desligada) as caixas voltam a sair quase brancas (caixas do meio 218/173/126) e 11,3% dos pixels diferem. Era uma partícula lendo o registro e a figura de outra (o mesmo defeito dos discos brancos da chuva), desenhada sobre as caixas.
+- Também olhado hoje: o céu e o asfalto da esquina com chuva não têm foto do build antigo da mesma câmera (a foto guardada com o save 10 é de outro lugar, porque o jogo volta ao último ponto de salvamento). Medido no programa de iluminação: a lisura do chão molhado sai certa (poças e paredes escorridas bem lisas) e a razão de luz que ajusta o reflexo de cada caixa de reflexo fica em 0,71 no asfalto; o formato dos mapas de reflexo é o mesmo do build antigo. A comparação do céu e do asfalto fica para quando houver uma foto do build antigo do mesmo ponto.
+
 ### 20/11/2026 — Os pontinhos brancos na roupa, na chuva, vinham da ferramenta de fotos, não do jogo
 - Nas fotos de teste da esquina com chuva (save 10) apareciam dezenas de pontinhos brancos sobre o capuz, os ombros e os braços do Delsin, sempre nos mesmos lugares. Não estão no build antigo.
 - Caçada: tirar etapas do quadro uma a uma apontou a penúltima etapa (o programa de pixel `0x10edadfe00`, que aplica uma distorção à imagem final), mas nenhuma imagem que o porte grava por dentro tinha os pontos: nem a imagem final, nem a cópia reduzida que vai para a janela (opção nova `--gpu_save_window=1`), nem o canal de transparência (opção nova `--gpu_save_alpha=1`, tudo 255). Com 120 quadros seguidos gravados por dentro e uma foto da janela no meio deles, o quadro igual à foto (diferença média 0,01) tem cor 13/11/12 exatamente onde a foto tem os pontos.
