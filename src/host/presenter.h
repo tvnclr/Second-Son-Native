@@ -44,6 +44,8 @@ struct Graphics {
     bool byte_stores = false;        // 8-bit integers, and in storage buffers
     bool occlusion_precise = false;  // occlusion queries count samples, not only "any"
     bool multi_draw_indirect = false; // several indirect draws in one call
+    bool pipeline_stats = false;      // the driver says what each compiled program uses (gpu_pipeline_stats,
+                                      // VK_KHR_pipeline_executable_properties)
     bool dual_source_blend = false;   // blending with a second colour from the pixel program
     bool depth_clamp = false;        // depth can be clamped instead of clipped
     u32 push_constant_bytes = 0;     // room for per-draw constants

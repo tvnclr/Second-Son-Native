@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — O que o driver faz com cada programa de computação (opção de medida nova)
+- Opção nova `--gpu_pipeline_stats=1` (desligada por padrão): o porte pede ao driver, pela extensão `VK_KHR_pipeline_executable_properties`, o que a versão compilada de cada programa de computação usa, e escreve no log (linha "compute program ..., compiled part 0: Register Count ...; Shared Memory Size ..."). É o número que decide quantos grupos de threads a placa roda ao mesmo tempo. Com a opção desligada nada muda.
+- Tempo de cada programa no túnel com combate (save 06, `--gpu_program_times=1`, cada um medido sozinho): a iluminação (CE1675E0) leva 2,76 ms dos 4,17 ms de computação por quadro. As "640 rodadas pequenas" do começo do quadro são quase todas um programa só (5B1E2375): 493 por quadro, 0,4 microssegundo cada, uns 0,22 ms no total; não são o problema.
+- O que o driver diz da iluminação: 80 registradores por thread e 20 a 22 KB de memória compartilhada, em grupos de 256 threads. Na RTX 4060 isso cabe 3 grupos por vez em cada unidade (metade do máximo de threads). Para caber um quarto grupo precisaria de até 64 registradores, e o Vulkan não tem como pedir isso ao driver da NVIDIA. A tradução em si não tem o padrão lento comum (registradores em listas que vão para a memória lenta): são variáveis simples, 8 laços e 3 barreiras.
+- No resto dos programas de computação, a maioria usa de 40 a 72 registradores; 27 compilações chegam a 255.
+
 ### 20/11/2026 — Perfilador da placa (Nsight GPU Trace) na cidade, e uma tentativa sem ganho
 - Primeiro rastreio da placa com o Nsight Graphics 2026.4 pela linha de comando (save 10, começa aos 150 s, meio segundo, 28 quadros; o relógio da placa fica preso no básico durante o rastreio, por isso o quadro dá 17,5 ms ali, contra 9,0 ms de placa no uso normal). Cuidados que valeram: não passar `--platform` (o Qt do Nsight entende como opção dele e abre uma janela de erro), e esperar uns 5 minutos de tela preta na primeira preparação dos efeitos, porque o Nsight desliga o cache do driver.
 - O que a placa faz num quadro da cidade, em média: desenhos 6,4 ms, programas de computação 5,4 ms, cópias 0,7 ms (relógio básico). As unidades de shader ficam 33% ocupadas e a memória 13%: a placa não está no limite de força. O que aparece é espera: 29% do quadro com a placa parada em ordens de "esperar tudo terminar", umas 377 dessas paradas por quadro e 213 trocas entre o modo de desenho e o de computação.

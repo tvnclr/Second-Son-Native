@@ -137,7 +137,10 @@
     X(vkGetMemoryHostPointerPropertiesEXT)                                                         \
     X(vkCmdBindTransformFeedbackBuffersEXT)                                                        \
     X(vkCmdBeginTransformFeedbackEXT)                                                              \
-    X(vkCmdEndTransformFeedbackEXT)                                                                    X(vkCmdSetAttachmentFeedbackLoopEnableEXT)
+    X(vkCmdEndTransformFeedbackEXT)                                                                \
+    X(vkCmdSetAttachmentFeedbackLoopEnableEXT)                                                     \
+    X(vkGetPipelineExecutablePropertiesKHR)                                                        \
+    X(vkGetPipelineExecutableStatisticsKHR)
 
 namespace Vk {
 

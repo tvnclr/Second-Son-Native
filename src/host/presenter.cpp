@@ -368,6 +368,17 @@ bool CreateDevice(Context& c, std::string* error) {
         loop.pNext = &loop_state;
         chain = &loop_state.pNext;
     }
+    // gpu_pipeline_stats (a measuring aid): the driver reports, for each compute program it
+    // compiles, the registers and shared memory it uses, which decide how many groups run at once.
+    VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR executable{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
+    executable.pipelineExecutableInfo = VK_TRUE;
+    g.pipeline_stats = Config::Get().gpu_pipeline_stats && has(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+    if (g.pipeline_stats) {
+        extensions.push_back(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+        *chain = &executable;
+        chain = &executable.pNext;
+    }
     VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     info.pNext = &features;
     info.queueCreateInfoCount = 1;

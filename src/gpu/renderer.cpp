@@ -906,6 +906,51 @@ bool CreateHostBuffer(State& s, u64 size, VkBufferUsageFlags usage, VkBuffer* bu
            Check(s, Vk::vkMapMemory(g.device, block, 0, VK_WHOLE_SIZE, 0, data), "vkMapMemory");
 }
 
+// gpu_pipeline_stats (a measuring aid): what the driver's compiled version of a compute program
+// uses, as the driver words it (on NVIDIA: registers per thread, shared memory, ...), in the log.
+void LogPipelineStats(VkDevice device, VkPipeline pipeline, u64 address) {
+    if (pipeline == VK_NULL_HANDLE || Vk::vkGetPipelineExecutablePropertiesKHR == nullptr ||
+        Vk::vkGetPipelineExecutableStatisticsKHR == nullptr) {
+        return;
+    }
+    VkPipelineInfoKHR info{VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR};
+    info.pipeline = pipeline;
+    u32 count = 0;
+    Vk::vkGetPipelineExecutablePropertiesKHR(device, &info, &count, nullptr);
+    for (u32 n = 0; n < count && n < 4; ++n) {
+        VkPipelineExecutableInfoKHR which{VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR};
+        which.pipeline = pipeline;
+        which.executableIndex = n;
+        u32 stats = 0;
+        Vk::vkGetPipelineExecutableStatisticsKHR(device, &which, &stats, nullptr);
+        std::vector<VkPipelineExecutableStatisticKHR> list(stats, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR});
+        Vk::vkGetPipelineExecutableStatisticsKHR(device, &which, &stats, list.data());
+        std::string text;
+        for (const VkPipelineExecutableStatisticKHR& stat : list) {
+            char value[48];
+            switch (stat.format) {
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR:
+                std::snprintf(value, sizeof(value), "%s", stat.value.b32 ? "yes" : "no");
+                break;
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR:
+                std::snprintf(value, sizeof(value), "%lld", static_cast<long long>(stat.value.i64));
+                break;
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR:
+                std::snprintf(value, sizeof(value), "%llu", static_cast<unsigned long long>(stat.value.u64));
+                break;
+            default:
+                std::snprintf(value, sizeof(value), "%g", stat.value.f64);
+                break;
+            }
+            text += text.empty() ? "" : "; ";
+            text += stat.name;
+            text += " ";
+            text += value;
+        }
+        LOG_INFO(kLog, "compute program %#llx, compiled part %u: %s", address, n, text.c_str());
+    }
+}
+
 // gpu_spirv_override (test runs): a compute program's SPIR-V taken from
 // local\captures\spirv-override\cs_<address>.spv when that file exists, instead of the
 // translation (to time a changed module, e.g. one spirv-opt went over, without a new translator).
@@ -3912,11 +3957,15 @@ void RunPrepared(State& s, Prepared& p) {
                 info.stage.module = module;
                 info.stage.pName = "main";
                 info.layout = s.layout;
+                info.flags = s.g->pipeline_stats ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0;
                 LARGE_INTEGER made_from, made_to;
                 QueryPerformanceCounter(&made_from);
                 if (Vk::vkCreateComputePipelines(s.g->device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline) !=
                     VK_SUCCESS) {
                     pipeline = VK_NULL_HANDLE;
+                }
+                if (s.g->pipeline_stats) {
+                    LogPipelineStats(s.g->device, pipeline, address);
                 }
                 QueryPerformanceCounter(&made_to);
                 LARGE_INTEGER ticks;
@@ -8871,11 +8920,15 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                 info.stage.module = module;
                 info.stage.pName = "main";
                 info.layout = s.layout;
+                info.flags = s.g->pipeline_stats ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0;
                 LARGE_INTEGER made_from;
                 QueryPerformanceCounter(&made_from);
                 const VkResult result = Vk::vkCreateComputePipelines(s.g->device, VK_NULL_HANDLE, 1, &info,
                                                                      nullptr, &variant.pipeline);
                 driver_ms = MillisecondsSince(made_from);
+                if (s.g->pipeline_stats && result == VK_SUCCESS) {
+                    LogPipelineStats(s.g->device, variant.pipeline, address);
+                }
                 s.compute_create_ms += driver_ms;
                 Vk::vkDestroyShaderModule(s.g->device, module, nullptr);
                 if (result != VK_SUCCESS) {
