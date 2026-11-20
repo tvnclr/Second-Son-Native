@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Texturas novas desembaralhadas pela placa, agora ligado por padrão (menos objetos atrasados)
+- O que é: ao andar para uma área nova, alguns objetos apareciam 1 a 3 quadros depois, porque o desenho esperava o processador pôr em ordem de linhas as texturas que o jogo acabou de carregar. A opção de 19/11 que faz isso na própria placa, no mesmo lote do desenho, sem espera, passa a vir ligada.
+- Medido andando pela cidade (save 10, `--pad_walk=40`, 150 s, com o cache já pronto, as duas rodadas uma depois da outra): desenhos que esperaram por textura, 1.581 sem a opção e 89 com ela (94% a menos); as esperas por programa e por pipeline também ficaram perto de zero (2, 1 e 21, contra 50, 7 e 140). Uma rodada anterior com o cache ainda frio foi descartada da comparação.
+- Conferido com a opção ligada: validação do Vulkan com 0 mensagens (cidade, andando, 90 s); teste do pisca-pisca `PASS` nas 3 rodadas (0 quedas de brilho); nas fotos do passeio as texturas saem certas; na enfermaria parada, com e sem a opção no mesmo segundo, só o personagem difere (a pose muda de rodada para rodada, como entre duas rodadas sem a opção).
+- `--gpu_card_textures=0` volta ao caminho antigo.
+
 ### 20/11/2026 — Censo dos programas do jogo inteiro: o que o tradutor ainda recusa
 - Rodado `--scan_packs=1 --scan_translate=1` (os 1.621 pacotes de shaders do jogo, 30 s): de 8.049 programas de computação, 1.986 de pixel e 339 de vértice, só 5 são recusados.
 - Os 4 de computação (`AA2BB7C0`, `3CB121FC`, `5C5DF01A`, `0F8A8FED`) usam uma forma de instrução das placas AMD mais novas (operando `0xF9`, a palavra de controle vem logo depois e o tradutor a lê como instrução inexistente). O PS4 comum não tem essa forma; o mais provável é que sejam versões para o PS4 Pro, que o porte não roda. Nada a fazer.
