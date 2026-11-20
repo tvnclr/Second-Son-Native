@@ -4,6 +4,16 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Cais conferido contra o build antigo depois das correções dos níveis: o piso na sombra bate
+- O piso do cais na sombra estava anotado desde 18/11 a 67% do brilho do build antigo, sem causa. Era o mesmo defeito corrigido em 19/11: a madeira é áspera, lê o mapa de reflexo num nível borrado, e esse nível vinha preto.
+- Medido no save 03, aos 95 s, contra a foto sem DLSS do build antigo (`local\captures\legacy-semdlss-03.png`), média de cor por região (vermelho/verde/azul, 0 a 255), build antigo / porte antes / porte depois:
+  - piso à esquerda: 29/26/22, 18/19/15, 29/27/23;
+  - piso à direita: 33/30/27, 24/23/21, 34/30/27;
+  - tanque grande: 75/36/30, 74/35/29, 75/36/30;
+  - guindaste: 96/60/27, 94/58/24, 97/61/28;
+  - imagem inteira: 88/74/63, 84/71/61, 88/74/64.
+- O que ainda difere um pouco é o céu (198/171/157 no build antigo, 191/169/155 no porte), com as nuvens em outra posição nas duas fotos.
+
 ### 20/11/2026 — Auditoria dos níveis de todas as texturas da esquina com chuva (nenhum outro erro de disposição)
 - Para não depender de achar caso a caso, a auditoria `--gpu_dump_textures=N` passou a ler de volta também os cubos e as pilhas de camadas (a última camada, a que mais se desloca quando o número de camadas guardadas está errado), e a linha do log passou a dizer o tipo da textura.
 - Resultado no save 10, com as duas correções de 19/11 ligadas: 1.292 texturas lidas de volta. Nos formatos BC1 (305), BC4 (540), BC5 (249), BC6H (46 comuns e 2 cubos) e RGBA de 8 bits (2), nenhuma tem nível longe do anterior reduzido. Só aparecem distâncias altas em texturas BC3 (19 de 143 comuns e 2 de 3 pilhas), o formato com transparência: nelas o desenho costuma estar na transparência, que a ferramenta não compara (a cor do nível maior é lisa e a dos menores já vem recortada), então não é sinal de bytes fora do lugar.
