@@ -8,7 +8,7 @@
 #
 # Uses its own user folder (local\user-test) and logs (local\logs\tests, out\flicker-N.log).
 param([int]$Runs = 3, [int]$Seconds = 75, [string]$Save = "03-comeco-do-jogo", [string[]]$A = @(),
-      [string]$Exe = "build\RelWithDebInfo\ssn.exe")
+      [string]$Exe = "build\RelWithDebInfo\ssn.exe", [switch]$Shared) # -Shared: as in shots.ps1
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $open = Get-Process ssn, ssn_a, ssn_b, ssn_c, shadPS4 -ErrorAction SilentlyContinue
@@ -20,7 +20,7 @@ if ($open) {
 # here wrong, and this run would make that game stutter: not run then.
 $busy = (Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage' -ErrorAction SilentlyContinue).CounterSamples |
     Where-Object { $_.CookedValue -gt 25 } | Sort-Object CookedValue -Descending | Select-Object -First 1
-if ($busy) {
+if ($busy -and -not $Shared) {
     $id = [int]($busy.InstanceName -replace '^pid_(\d+)_.*', '$1')
     $name = (Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName
     "NOT RUN: the graphics card is in use ({0:N0}% by {1})" -f $busy.CookedValue, $name

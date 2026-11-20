@@ -29,7 +29,8 @@
 //             13 = layers of two-dimensional pictures)
 //     word 4: bits 0..12 depth - 1, bits 13..26 row length - 1 (pixels of level 0's rows in memory)
 //     word 5: bits 0..12 first layer shown, bits 13..25 last layer
-// * Layers. A cube map has six (+x, -x, +y, -y, +z, -z). In memory each level holds all its
+// * Layers. A cube map has six (+x, -x, +y, -y, +z, -z); a cube texture may hold several cubes one
+//   after the other (word 4's depth field is their number - 1). In memory each level holds all its
 //   layers one after the other; a cube whose sizes are padded to powers of two stores eight
 //   layers in every level but the first (the layer count is padded too).
 // * Data formats: 1 = 8 bits, 2 = 16, 3 = 8+8, 4 = 32, 5 = 16+16, 7 = 11+11+10 floats,
@@ -99,7 +100,9 @@ Description Describe(const Gcn::TextureWords& t) {
     if (d.type == kTypeVolume) {
         d.depth = (t.w[4] & 0x1FFF) + 1;
     } else if (d.type == kTypeCube) {
-        d.layers = d.stored_layers = 6;
+        // Word 4's depth field counts whole cubes here: an array of cubes has six layers for each.
+        const u32 cubes = Config::Get().gpu_cube_arrays ? (t.w[4] & 0x1FFF) + 1 : 1;
+        d.layers = d.stored_layers = 6 * cubes;
     } else if (d.type == kTypeLayers || d.type == kTypeLineLayers) {
         const u32 first = t.w[5] & 0x1FFF, last = (t.w[5] >> 13) & 0x1FFF;
         d.first_layer = first;

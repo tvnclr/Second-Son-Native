@@ -2514,6 +2514,9 @@ private:
                 if (kind == kTextureCube) {
                     x = FBin(spv::OpFSub, x, Cf(1.0f));
                     y = FBin(spv::OpFSub, y, Cf(1.0f));
+                    // An array of cubes (CubeArrayLayer): 8 * cube + face becomes 6 * cube + face.
+                    const Id cube = FloatExt(GLSLstd450Floor, FBin(spv::OpFMul, layer, Cf(0.125f)));
+                    layer = FBin(spv::OpFSub, layer, FBin(spv::OpFMul, cube, Cf(2.0f)));
                 }
                 next += given;
                 if (offset) { // whole pixels, six signed bits each: x from bit 0, y from bit 8

@@ -4,6 +4,17 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Asfalto molhado sem reflexo: a textura dos mapas de reflexo tem vários cubos e o porte só via o primeiro
+- O que o dono mostrou: na esquina com chuva o chão saía quase preto e fosco; na foto do mesmo ponto num PS4 (vídeo, mandada por ele hoje) as poças refletem o céu claro.
+- A causa: o jogo guarda os mapas de reflexo da cidade (cubos de 256×256) numa textura só, com vários cubos um depois do outro, e o programa de iluminação escolhe o cubo de cada caixa de reflexo pelo número. O porte tratava toda textura de cubo como um cubo só (seis faces): qualquer caixa que não usasse o primeiro cubo lia sempre a mesma face do primeiro. Medido num ponto do asfalto: a cor lida do mapa era 0,002, contra 0,06 do céu.
+- A correção, em duas partes: (1) a descrição da textura passa a contar os cubos (o campo de profundidade do descritor é o número de cubos menos um; seis camadas para cada); (2) o programa do jogo conta oito camadas por cubo (camada = 8 × cubo + face) e a imagem tem seis, então o tradutor converte. Os dois fatos foram conferidos no código do shadPS4 do build antigo.
+- Resultado medido no chão da esquina (save 10, mesmos quadros nas duas rodadas): a claridade média subiu de 9,3 para 15,9 (quadros 3100 a 3400) e de 12,3 para 23,4 (quadros 2200 a 2500). Nas fotos, o asfalto mostra o céu nas poças e o brilho de molhado; no túnel (save 06) o carro vermelho ganhou o reflexo da lataria.
+- A conclusão da entrada abaixo ("os trechos que leem os mapas de reflexo nunca rodam") estava errada. O laço das caixas sempre rodou (2 caixas por pedaço de chão). Os zeros vinham da ferramenta de medição: o programa de iluminação grava em três pontos (a luz difusa em `0x10fdde0000`, o resultado completo em `0x10fcdf0000`, zeros num atalho), a captura só aparece nas gravações que vêm depois dela, e eu lia a primeira imagem; uma das leituras ainda veio de um arquivo de uma rodada anterior.
+- Teste de regressão: a conversão da camada é uma função pequena (`Gcn::CubeArrayLayer`) conferida na própria compilação; `--gpu_cube_arrays=0` mostra o defeito de novo.
+- Conferências: save 06, 674 de 674 programas de vértice batem com o interpretador; 154 de computação comparados, 27 diferem só em valores que dependem de arredondamento, 1 inconclusivo; save 10, 887 de 887 e 87 comparados com 12 só de arredondamento; nenhum número absurdo; validação do Vulkan com 0 mensagens nas duas rodadas; 2.942 módulos aprovados no `spirv-val`; teste do pisca-pisca `PASS` nas 3 rodadas.
+- Ferramentas: `tools\shots.ps1` e `tools\flicker_test.ps1` ganharam a chave `-Shared`, para as rodadas que o dono autoriza com a placa em uso por outra coisa (área de trabalho remota, navegador); um jogo aberto continua impedindo a rodada.
+- Ainda abertos na mesma esquina: céu e névoa brancos demais, o prédio da esquerda lavado, janelas.
+
 ### 19/11/2026 — Chão molhado sem reflexo: o programa de iluminação nunca chega aos mapas de reflexo
 - Desligando uma etapa do quadro por vez (36 rodadas): a etapa 30 é a que molha as superfícies (sem ela o chão fica seco e fosco); nenhuma etapa separada põe o reflexo. Quem tem de pôr o reflexo do céu e dos prédios no asfalto molhado é o programa de computação que ilumina a cena, a partir dos mapas de reflexo do jogo.
 - Medido dentro desse programa: os trechos que leem os três mapas de reflexo nunca rodam no porte, em nenhum ponto da tela. O laço que percorre as caixas de reflexo é pulado inteiro. A proteção geral do programa passa; falta achar por que a contagem de caixas (ou o valor da memória compartilhada do grupo que o laço consulta) chega como zero. Nada corrigido ainda.
@@ -92,7 +103,7 @@ Um passo por entrada, com data.
 - Agora ele guarda o que já mandou e só manda o que mudou: cerca de 1.600 comandos por quadro.
 - Cidade parada (save 10, três rodadas de cada): de 13,7 a 13,9 ms por quadro para 13,3 a 13,6 ms (média de 13,8 para 13,4 ms; de 72 para 74 quadros por segundo). O tempo de gravar os comandos caiu de 1,4 para 1,2 ms por quadro. O túnel com combate não muda (12,44 ms), porque ali o limite é a placa.
 - A linha de ritmo do log ganhou uma linha nova (`pace, recording:`) com os desenhos gravados por quadro, quantas vezes o estado mudou, quantos comandos isso custou e quantas trocas de pipeline houve (1.100 por quadro na cidade).
-- Conferido: validação do Vulkan com zero mensagens na cidade, o teste da caixa (`toolslicker_test.ps1`) com PASS nas três rodadas e a imagem do túnel normal.
+- Conferido: validação do Vulkan com zero mensagens na cidade, o teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas e a imagem do túnel normal.
 
 ### 19/11/2026 — Os pingos de chuva como discos brancos: é o que o jogo pede (e rastreio novo)
 - Na cidade (save 10), os pontinhos brancos redondos no chão molhado e os riscos da chuva que cai saem do mesmo programa de partículas. Seguindo o que ele lê:

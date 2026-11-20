@@ -58,6 +58,8 @@ struct Settings {
                                       // colour counts as zero, as before 18/11/2026)
     bool gpu_linear_attributes = true; // pixel programs: attributes interpolated with the screen-space
                                        // weights go straight on the screen (0: as before 18/11/2026)
+    bool gpu_cube_arrays = true;      // a cube texture may hold several cubes (six layers each); 0: only the
+                                      // first one is seen, as before 19/11/2026 (reflections read the wrong cube)
     bool gpu_flat_parameters = true;  // pixel programs: a flat attribute reads its vertex parameter also when
                                       // the register's "a constant instead" bit is set (0: the constant, as
                                       // before 19/11/2026: every particle read record 0)

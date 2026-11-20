@@ -247,6 +247,12 @@ inline constexpr u8 kTexture1D = 2;    // a one-dimensional one: the program giv
 inline constexpr u8 kTextureArray = 3; // layers: the program gives the layer as a third coordinate
 inline constexpr u8 kTextureCube = 4;  // six faces: the program gives the place on a face (each
                                        // coordinate plus one) and the face's number
+// A program counts eight layers for each cube of an array of cubes (the third coordinate is
+// 8 * cube + face); the picture has six.
+inline constexpr u32 CubeArrayLayer(u32 given) { return given - 2 * (given / 8); }
+static_assert(CubeArrayLayer(5) == 5);   // a single cube: unchanged
+static_assert(CubeArrayLayer(8) == 6);   // the second cube's first face
+static_assert(CubeArrayLayer(21) == 17); // the third cube's last face
 inline constexpr u8 kTextureUint = 5;  // two-dimensional, whole numbers: lives in the integer array
 inline constexpr u8 kTexture3D = 6;    // a volume: lives in the volume array
 inline constexpr u8 kTexture1DArray = 7; // layers of one-dimensional ones: the program gives one
