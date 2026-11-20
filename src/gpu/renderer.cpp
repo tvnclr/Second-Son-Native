@@ -906,6 +906,43 @@ bool CreateHostBuffer(State& s, u64 size, VkBufferUsageFlags usage, VkBuffer* bu
            Check(s, Vk::vkMapMemory(g.device, block, 0, VK_WHOLE_SIZE, 0, data), "vkMapMemory");
 }
 
+// gpu_spirv_override (test runs): a compute program's SPIR-V taken from
+// local\captures\spirv-override\cs_<address>.spv when that file exists, instead of the
+// translation (to time a changed module, e.g. one spirv-opt went over, without a new translator).
+void OverrideSpirv(u64 address, std::vector<u32>* words) {
+    if (!Config::Get().gpu_spirv_override) {
+        return;
+    }
+    // cs_<address>_<words of the translation>.spv first (one variant of the program), else cs_<address>.spv.
+    wchar_t name[96];
+    std::swprintf(name, std::size(name), L"\\local\\captures\\spirv-override\\cs_%llx_%zu.spv", address, words->size());
+    HANDLE file = CreateFileW((Config::Get().root_dir + name).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        std::swprintf(name, std::size(name), L"\\local\\captures\\spirv-override\\cs_%llx.spv", address);
+        file = CreateFileW((Config::Get().root_dir + name).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+    if (file == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    LARGE_INTEGER size{};
+    std::vector<u32> taken;
+    if (GetFileSizeEx(file, &size) && size.QuadPart > 20 && size.QuadPart % 4 == 0 && size.QuadPart < (64 << 20)) {
+        taken.resize(static_cast<size_t>(size.QuadPart / 4));
+        DWORD read = 0;
+        if (!ReadFile(file, taken.data(), static_cast<DWORD>(size.QuadPart), &read, nullptr) || read != size.QuadPart) {
+            taken.clear();
+        }
+    }
+    CloseHandle(file);
+    if (!taken.empty() && taken[0] == 0x07230203u) {
+        LOG_INFO(kLog, "compute program %#llx: its SPIR-V is taken from spirv-override (%zu words instead of %zu)",
+                 address, taken.size(), words->size());
+        *words = std::move(taken);
+    }
+}
+
 VkShaderModule CreateModule(State& s, const std::vector<u32>& words) {
     VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     info.codeSize = words.size() * sizeof(u32);
@@ -3866,6 +3903,7 @@ void RunPrepared(State& s, Prepared& p) {
         Gcn::Translation translation = Gcn::TranslateComputeProgram(address, setup);
         Gcn::SetCodeImage(nullptr);
         if (translation.ok) {
+            OverrideSpirv(address, &translation.spirv);
             const VkShaderModule module = CreateModule(s, translation.spirv);
             if (module != VK_NULL_HANDLE) {
                 VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -8824,6 +8862,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             }
             // Made here and now: the game waits for the driver once per program.
             double driver_ms = 0;
+            OverrideSpirv(address, &translation.spirv);
             const VkShaderModule module = CreateModule(s, translation.spirv);
             if (module != VK_NULL_HANDLE) {
                 VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};

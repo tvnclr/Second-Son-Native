@@ -4,6 +4,10 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Medidas de velocidade: túnel com combate e o programa de iluminação otimizado por fora
+- Túnel com combate (save 06, ataques a cada 3 s, sem a trava de 60): 12,2 ms por quadro (82 por segundo); aqui a placa é o limite (10,0 ms, contra 8,7 ms da leitura dos comandos). O que mais pesa na placa é o programa de iluminação (2,45 ms num disparo só), depois os cerca de 640 disparos pequenos do começo do quadro (1,7 ms) e os materiais (1,5 ms). Na cidade é o contrário: 13,3 ms, a leitura dos comandos (10,3) acima da placa (9,0).
+- Teste: o programa de iluminação da cidade passado pelo otimizador oficial do SPIR-V (`spirv-opt -O`, o código cai de 282 para 191 KB e passa no `spirv-val`), usado no lugar da tradução com a opção nova de teste `--gpu_spirv_override=1`. Tempo na placa: 1,97 ms com e sem (duas rodadas de cada). O compilador do driver já faz essas otimizações; limpar o código traduzido de forma genérica não é caminho. Para ir além, falta ver no perfilador da placa (Nsight) o que segura esse programa.
+
 ### 20/11/2026 — Texturas minúsculas preparadas na hora (as últimas esperas por textura ao andar)
 - Depois que a placa passou a preparar as texturas novas, ainda sobravam umas 90 a 110 esperas por textura num passeio de 150 s pela cidade. Um registro temporário mostrou quais eram: 78 de 85 eram texturas de 1x1 pixel (enchimentos do jogo, quase todas do tipo unidimensional, que o caminho da placa não aceita), mandadas para a fila dos ajudantes; o desenho esperava um quadro por elas.
 - Agora uma textura nova de até 64x64 elementos é posta em ordem na hora, pelo mesmo caminho que já servia às primeiras 32 texturas novas de cada quadro.

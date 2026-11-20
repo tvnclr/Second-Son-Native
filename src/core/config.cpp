@@ -272,6 +272,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_flush_submits) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_tiny_textures_here") {
         return ParseBool(value, &s.gpu_tiny_textures_here) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_spirv_override") {
+        return ParseBool(value, &s.gpu_spirv_override) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_cache_by_build") {
         return ParseBool(value, &s.gpu_cache_by_build) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_card_textures") {
