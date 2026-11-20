@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — O mesmo acerto nas pilhas de camadas (texturas de partículas)
+- O que é: a correção dos mapas cúbicos (entrada abaixo) vale para toda textura "arredondada" com camadas. As pilhas de camadas com níveis menores e número de camadas que não é potência de dois também guardam, em todos os níveis, o número arredondado para cima (16 para uma pilha de 10), e o porte contava o número simples: todos os níveis depois do primeiro eram lidos do lugar errado.
+- Quais: no save 10 são quatro pilhas no formato das partículas (BC3), de 128x128 (duas), 256x256 e 512x512. O porte agora avisa no log quando encontra uma textura desse tipo (linha "padded texture with levels...", só nas rodadas de teste em que as texturas passam pela CPU).
+- A prova, com a leitura de volta dos níveis da pilha de 512x512 (10 camadas, 7 níveis): antes, o segundo nível saía com lixo (distância de 37 a 255 para o primeiro reduzido) e todos os seguintes pretos; depois, nas camadas com desenho na cor, distância de 2 a 10 em todos os níveis (nas outras a forma está na transparência, que a ferramenta não compara).
+- Nas fotos de teste (esquina com chuva e túnel, mesmo segundo, com e sem a correção) não há diferença acima do ruído entre duas rodadas iguais: essas texturas aparecem em efeitos vistos de longe, que não estavam em cena. O ganho visível fica por conferir jogando (fumaça, faíscas e chuva à distância).
+- `--gpu_stack_pad=0` volta ao que era.
+- Conferências: save 06, 685 de 685 programas de vértice batem com o interpretador; 162 de computação comparados, 32 diferem só em valores que dependem de arredondamento e 1 sem conclusão; save 10, 904 de 904 e 101 comparados com 21 só de arredondamento; nenhum número absurdo; validação do Vulkan com 0 mensagens; 3.009 módulos aprovados no `spirv-val`; teste do pisca-pisca `PASS` nas 3 rodadas (rodado ao lado da área de trabalho remota).
+
 ### 19/11/2026 — Níveis menores dos mapas cúbicos lidos do lugar errado (céu estourado, névoa lavada, véu cinza na roupa)
 - O que o dono apontou: céu branco sem as nuvens do build antigo, névoa e prédios lavados, pingos da chuva claros demais. Durante os testes ele mesmo notou, no túnel, a calça e os braços do personagem cinza-claros antes e certos depois ("bem melhor no teste de agora").
 - O caminho até a causa (tudo medido no save 10, a esquina com chuva):

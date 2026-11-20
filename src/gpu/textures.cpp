@@ -31,8 +31,9 @@
 //     word 5: bits 0..12 first layer shown, bits 13..25 last layer
 // * Layers. A cube map has six (+x, -x, +y, -y, +z, -z); a cube texture may hold several cubes one
 //   after the other (word 4's depth field is their number - 1). In memory each level holds all its
-//   layers one after the other; a cube whose sizes are padded to powers of two stores eight
-//   layers in every level but the first (the layer count is padded too).
+//   layers one after the other; a cube or a stack of layers whose sizes are padded to powers
+//   of two stores a power-of-two number of layers in every level (eight for one cube, sixteen
+//   for a stack of ten: the layer count is padded too, and the layers past the last are filler).
 // * Data formats: 1 = 8 bits, 2 = 16, 3 = 8+8, 4 = 32, 5 = 16+16, 7 = 11+11+10 floats,
 //   9 = 2+10+10+10, 10 = 8x4, 11 = 32+32, 12 = 16x4, 14 = 32x4, 35..41 = BC1..BC7 (4x4 pixel
 //   blocks of 8 bytes for BC1 and BC4, 16 bytes for the others).
@@ -218,6 +219,9 @@ std::vector<Level> LevelsOf(const Description& d, const Layout& layout) {
         u32 stored_layers = d.type == kTypeCube && d.padded && (n != 0 || Config::Get().gpu_cube_pad_first)
                                 ? std::bit_ceil(d.stored_layers)
                                 : d.stored_layers;
+        if ((d.type == kTypeLayers || d.type == kTypeLineLayers) && d.padded && Config::Get().gpu_stack_pad) {
+            stored_layers = std::bit_ceil(d.stored_layers); // a padded stack: as the cubes above
+        }
         if (d.type == kTypeVolume) { // a level's slices lie one after the other, like layers
             stored_layers = d.depth >> n != 0 ? d.depth >> n : 1;
             stored_layers = d.padded ? std::bit_ceil(stored_layers) : stored_layers;
@@ -1604,6 +1608,13 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
             DumpLevels(g, commands_, fence_, entry->image, layout.format, pixels[0].width, pixels[0].height,
                        static_cast<u32>(pixels.size()), d, layer);
         }
+    }
+    if (!again && d.padded && pixels.size() > 1 && d.type != kTypeTwoDimensional &&
+        std::bit_ceil(d.stored_layers) != d.stored_layers) {
+        LOG_INFO(kLog, "padded texture with levels and a layer count that is no power of two: %#llx, %ux%u, type "
+                       "%u, format %u/%u, arrangement %u, %zu levels, %u layers",
+                 d.address, d.width, d.height, d.type, d.data_format, d.number_format, d.arrangement, pixels.size(),
+                 d.stored_layers);
     }
     if (again) {
         LOG_DEBUG(kLog, "texture %u: %#llx, %ux%u, sent again: the game changed it", slot, d.address, d.width,

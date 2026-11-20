@@ -62,6 +62,8 @@ struct Settings {
                                       // particles); 0: those reads give zero, as before 19/11/2026
     bool gpu_cube_pad_first = true;   // padded cube textures: the first level also keeps a power-of-two number of
                                       // faces (0: only the smaller levels, as before 19/11/2026)
+    bool gpu_stack_pad = true;        // padded stacks of layers keep a power-of-two number of layers at every
+                                      // level (0: the plain number, as before 19/11/2026)
     bool gpu_cube_arrays = true;      // a cube texture may hold several cubes (six layers each); 0: only the
                                       // first one is seen, as before 19/11/2026 (reflections read the wrong cube)
     bool gpu_flat_parameters = true;  // pixel programs: a flat attribute reads its vertex parameter also when
