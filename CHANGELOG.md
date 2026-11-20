@@ -22,6 +22,7 @@ Um passo por entrada, com data.
 - Medido no mesmo passeio (save 10, `--pad_walk=40`, 150 s): esperas por textura 111 sem a mudança e 1 com ela; somando programas, texturas e pipelines, 14 desenhos esperaram no passeio inteiro. Os quadros lentos são os mesmos nas duas rodadas (4, na carga da cena); a imagem sai igual.
 - `--gpu_tiny_textures_here=0` volta ao que era.
 - Tentado e desfeito na mesma madrugada, sem ganho medido: pular a varredura dos 16 registradores de um desenho quando o mesmo bloco já passou no lote (29% dos desenhos, mas o tempo do quadro não mudou).
+- Também tentado e desfeito (manhã de 20/11): mandar à placa só o trecho das constantes de cada desenho que mudou desde o anterior. Os bytes mandados caíram de 1,16 MB para 0,35 MB por quadro, e o tempo do quadro ficou igual (13,56 e 13,50 ms contra 13,58 e 13,51 ms). O custo do driver ao gravar os desenhos não está no tamanho das constantes.
 
 ### 20/11/2026 — Build novo não joga mais fora as traduções guardadas (menos objetos sumindo depois de atualizar)
 - O que acontecia: as traduções dos programas de vértice e de pixel guardadas entre partidas tinham no nome o tamanho e a data do `ssn.exe`. Qualquer build novo, mesmo sem mexer no tradutor, refazia todas. Na primeira partida depois de cada atualização, os desenhos esperavam pelos programas e os objetos sumiam e apareciam ao andar.
