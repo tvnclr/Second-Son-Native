@@ -10607,12 +10607,13 @@ void OnFlip() {
                           static_cast<double>(frequency.QuadPart);
         const double textures_ms = s.textures.Usage().upload_ms;
         const u32 programs = s.vertex_translated + s.pixel_translated + s.compute_translated;
-        if (ms > 50.0 && s.frame > 1) {
+        if (ms > static_cast<double>(Config::Get().gpu_hitch_ms) && s.frame > 1) {
             LOG_INFO(kLog, "frame %llu took %.0f ms: %.0f ms translating %u new program(s), %.0f ms making compute "
-                           "pipelines on the game's thread, %.0f ms sending textures, %.0f ms waiting for the card",
+                           "pipelines on the game's thread, %.0f ms sending textures, %.0f ms waiting for the card; "
+                           "%.1f ms finding written pages, %u batches, %u draws",
                      s.frame, ms, s.translate_ms - s.hitch_translate_ms, programs - s.hitch_programs,
                      s.compute_create_ms - s.hitch_compute_create_ms, textures_ms - s.hitch_textures_ms,
-                     s.frame_submit_ms);
+                     s.frame_submit_ms, s.frame_sync_ms, s.frame_submits, s.frame_draws);
         }
         s.hitch_translate_ms = s.translate_ms;
         s.hitch_compute_create_ms = s.compute_create_ms;

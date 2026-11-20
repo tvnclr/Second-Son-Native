@@ -236,7 +236,8 @@ struct Settings {
     u32 pad_walk = 0;               // test runs: from this second on, the left stick is pushed forward
                                     // and the right one turns the camera slowly (0 = never)
     u32 pad_turn = 0;               // test runs: at this second the right stick is pushed fully right
-    u32 pad_turn_ms = 1000;         // for this long, once: the camera turns and then stays still
+    u32 pad_turn_ms = 1000;
+    u32 pad_turn_every = 0;         // test runs: the turn of pad_turn again every this many seconds (0: once)         // for this long, once: the camera turns and then stays still
     bool gpu_early_whole_look = true; // the look at all of the game's memory for the next frame is
                                       // taken at the frame's end, while the card finishes it
     bool gpu_deliver_late = true;  // the end of the game's call does not wait for the card: a helper
@@ -244,6 +245,7 @@ struct Settings {
     bool gpu_flush_submits = false; // send the recorded commands to the card at the end of every
                                     // submission of the game, not only where the game can see it
     bool gpu_times = false;      // measure the card's time per pass and log the costliest ones
+    u32 gpu_hitch_ms = 50;       // a frame longer than this is logged with what took its time (a hitch)
     bool gpu_program_times = false; // with gpu_times: the card's time of every compute program, each one run
                                     // alone (the clock read before and after it), logged with the passes
                                  // with the frame line that comes every ten seconds

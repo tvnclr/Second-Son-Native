@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Teste com a câmera virando: os engasgos aparecem na primeira vez que a câmera vê um lado novo
+- Relato do dono: ao virar a câmera, mesmo um pouco, o jogo engasga e depois volta.
+- Duas ajudas de teste novas: `--pad_turn_every=N` repete a virada de `--pad_turn` a cada N segundos (por `--pad_turn_ms`), e `--gpu_hitch_ms=N` escolhe a partir de quantos ms um quadro entra no log com o que gastou o tempo (antes fixo em 50). A linha agora diz também o tempo achando páginas escritas, os lotes e os desenhos.
+- Medido na cidade (save 10, 240 Hz, virando 0,6 s a cada 4 s desde o segundo 40, caches quentes): o tempo do quadro varia de 11,7 a 15 ms conforme o lado para onde a câmera olha, e nenhum quadro passa de 25 ms depois que cada lado já foi visto uma vez. Os engasgos são da primeira vez: 3 quadros de 38, 60 e 43 ms no segundo 48,5. No de 60 ms: 16 ms mandando texturas novas e 130 programas tirados do cache guardado; nos 50 quadros em volta, a escolha dos programas de pixel subiu de 1,4 para 4,3 ms (lugares de textura de 0,5 para 2,2 ms) e o processo teve 214 faltas de página por quadro, contra 5.
+
 ### 20/11/2026 — Duas ideias para o lado do processador, conferidas e descartadas
 - **Pipelines compartilhados por mistura de cores dinâmica:** na cidade são umas 1.120 trocas de pipeline por quadro. O log do porte já diz o motivo de cada uma: 962 porque os dois programas mudaram (outro material), 115 só o de pixel, 13 só o de vértice, 4 os formatos, 25 outros, e **nenhuma** só por mistura de cores ou máscara de escrita. Tornar a mistura dinâmica não tiraria troca nenhuma; não foi feito.
 - **A olhada na memória inteira em pedaços, em vários núcleos:** é ela que fez a tentativa da thread própria de 19/11 perder (a leitura dos comandos passava a esperá-la). Dividida em 8 pedaços pedidos ao mesmo tempo, levou 2,3 ms no ajudante, contra 2,1 ms num pedaço só (cidade, duas rodadas de cada; o tempo foi medido no próprio ajudante). O Windows responde essas perguntas uma de cada vez, mesmo vindas de vários núcleos. Desfeita. A thread própria continua sem caminho por aqui.

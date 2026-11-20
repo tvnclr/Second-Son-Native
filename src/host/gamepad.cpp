@@ -269,7 +269,10 @@ void Read(State* out) {
     const u32 turn = Config::Get().pad_turn; // test runs without hands: turn the camera once
     if (turn != 0) {
         const u64 ms = Log::Milliseconds();
-        if (ms >= 1000ull * turn && ms < 1000ull * turn + Config::Get().pad_turn_ms) {
+        const u32 again = Config::Get().pad_turn_every; // ... or again every this many seconds after it
+        const u64 since = ms - 1000ull * turn;
+        if (ms >= 1000ull * turn &&
+            (again != 0 ? since % (1000ull * again) : since) < Config::Get().pad_turn_ms) {
             out->right_x = 0xFF;
         }
     }
