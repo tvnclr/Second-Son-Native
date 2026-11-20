@@ -4,6 +4,10 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Duas ideias para o lado do processador, conferidas e descartadas
+- **Pipelines compartilhados por mistura de cores dinâmica:** na cidade são umas 1.120 trocas de pipeline por quadro. O log do porte já diz o motivo de cada uma: 962 porque os dois programas mudaram (outro material), 115 só o de pixel, 13 só o de vértice, 4 os formatos, 25 outros, e **nenhuma** só por mistura de cores ou máscara de escrita. Tornar a mistura dinâmica não tiraria troca nenhuma; não foi feito.
+- **A olhada na memória inteira em pedaços, em vários núcleos:** é ela que fez a tentativa da thread própria de 19/11 perder (a leitura dos comandos passava a esperá-la). Dividida em 8 pedaços pedidos ao mesmo tempo, levou 2,3 ms no ajudante, contra 2,1 ms num pedaço só (cidade, duas rodadas de cada; o tempo foi medido no próprio ajudante). O Windows responde essas perguntas uma de cada vez, mesmo vindas de vários núcleos. Desfeita. A thread própria continua sem caminho por aqui.
+
 ### 20/11/2026 — O que o driver faz com cada programa de computação (opção de medida nova)
 - Opção nova `--gpu_pipeline_stats=1` (desligada por padrão): o porte pede ao driver, pela extensão `VK_KHR_pipeline_executable_properties`, o que a versão compilada de cada programa de computação usa, e escreve no log (linha "compute program ..., compiled part 0: Register Count ...; Shared Memory Size ..."). É o número que decide quantos grupos de threads a placa roda ao mesmo tempo. Com a opção desligada nada muda.
 - Tempo de cada programa no túnel com combate (save 06, `--gpu_program_times=1`, cada um medido sozinho): a iluminação (CE1675E0) leva 2,76 ms dos 4,17 ms de computação por quadro. As "640 rodadas pequenas" do começo do quadro são quase todas um programa só (5B1E2375): 493 por quadro, 0,4 microssegundo cada, uns 0,22 ms no total; não são o problema.
