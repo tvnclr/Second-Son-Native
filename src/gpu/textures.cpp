@@ -1271,7 +1271,12 @@ u32 Cache::Slot(const Gcn::TextureWords& texture, bool may_wait) {
         // The first new textures of a frame are sent here, as before: a texture whose descriptor
         // is new at every use (one written anew each frame) is then drawn every frame. Past
         // them (a scene's load) the rest goes to the helpers.
-        if (may_wait && setup_.later && new_this_frame_++ >= kSentHerePerFrame) {
+        // A tiny texture (the game's 1x1 fillers, mostly one-dimensional, which the card does not
+        // take above) is put in order here at once: queued, its draws waited a frame for nothing
+        // (20/11/2026, walking through the city: 78 of the 85 textures left to the helpers).
+        const bool tiny = Config::Get().gpu_tiny_textures_here &&
+                          static_cast<u64>(d.width) * d.height * std::max<u32>(1, d.stored_layers) <= kTinyTexels;
+        if (may_wait && setup_.later && new_this_frame_++ >= kSentHerePerFrame && !tiny) {
             // Another thread puts its pixels in order; the slot is its own from now on (Finish).
             if (free.empty()) {
                 ++next;

@@ -175,6 +175,8 @@ struct Settings {
                                     // (off: from a copy made when its pass starts)
     bool gpu_copy_back_on_card = true; // what compute programs write goes back to the game's pages by
                                        // a program of the batch itself (off: a copy after it)
+    bool gpu_tiny_textures_here = true; // a new texture of 64x64 texels or fewer is put in order at once, never
+                                        // queued for the helpers (0: queued past the first 32 a frame, as before 20/11/2026)
     bool gpu_cache_by_build = false; // translations kept between runs belong to this build of the program
                                      // (as before 20/11/2026: any new build translates everything again)
                                      // instead of to the translator's source files

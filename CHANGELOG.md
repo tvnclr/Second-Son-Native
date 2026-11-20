@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Texturas minúsculas preparadas na hora (as últimas esperas por textura ao andar)
+- Depois que a placa passou a preparar as texturas novas, ainda sobravam umas 90 a 110 esperas por textura num passeio de 150 s pela cidade. Um registro temporário mostrou quais eram: 78 de 85 eram texturas de 1x1 pixel (enchimentos do jogo, quase todas do tipo unidimensional, que o caminho da placa não aceita), mandadas para a fila dos ajudantes; o desenho esperava um quadro por elas.
+- Agora uma textura nova de até 64x64 elementos é posta em ordem na hora, pelo mesmo caminho que já servia às primeiras 32 texturas novas de cada quadro.
+- Medido no mesmo passeio (save 10, `--pad_walk=40`, 150 s): esperas por textura 111 sem a mudança e 1 com ela; somando programas, texturas e pipelines, 14 desenhos esperaram no passeio inteiro. Os quadros lentos são os mesmos nas duas rodadas (4, na carga da cena); a imagem sai igual.
+- `--gpu_tiny_textures_here=0` volta ao que era.
+- Tentado e desfeito na mesma madrugada, sem ganho medido: pular a varredura dos 16 registradores de um desenho quando o mesmo bloco já passou no lote (29% dos desenhos, mas o tempo do quadro não mudou).
+
 ### 20/11/2026 — Build novo não joga mais fora as traduções guardadas (menos objetos sumindo depois de atualizar)
 - O que acontecia: as traduções dos programas de vértice e de pixel guardadas entre partidas tinham no nome o tamanho e a data do `ssn.exe`. Qualquer build novo, mesmo sem mexer no tradutor, refazia todas. Na primeira partida depois de cada atualização, os desenhos esperavam pelos programas e os objetos sumiam e apareciam ao andar.
 - Medido andando pela cidade (save 10, `--pad_walk=40`, 150 s), logo depois de um build sem mudança no tradutor: 9.229 desenhos esperaram por programa (5.782 de vértice, 3.447 de pixel); na segunda partida do mesmo build, 5.

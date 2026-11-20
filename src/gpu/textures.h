@@ -169,6 +169,7 @@ private:
     u32 Finish(Entry& entry, bool finish);
     void DropIdlePending();
     static constexpr u32 kSentHerePerFrame = 32; // new textures a frame sent by the caller (Slot)
+    static constexpr u64 kTinyTexels = 64 * 64;  // a texture this small is always sent by the caller
     u32 new_this_frame_ = 0;
     u64 fingerprints_ = 0, fingerprint_changes_ = 0, quiet_skips_ = 0; // Changed(): marks made, changes
                                                                          // they found, marks spared
