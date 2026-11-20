@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Auditoria dos níveis de todas as texturas da esquina com chuva (nenhum outro erro de disposição)
+- Para não depender de achar caso a caso, a auditoria `--gpu_dump_textures=N` passou a ler de volta também os cubos e as pilhas de camadas (a última camada, a que mais se desloca quando o número de camadas guardadas está errado), e a linha do log passou a dizer o tipo da textura.
+- Resultado no save 10, com as duas correções de 19/11 ligadas: 1.292 texturas lidas de volta. Nos formatos BC1 (305), BC4 (540), BC5 (249), BC6H (46 comuns e 2 cubos) e RGBA de 8 bits (2), nenhuma tem nível longe do anterior reduzido. Só aparecem distâncias altas em texturas BC3 (19 de 143 comuns e 2 de 3 pilhas), o formato com transparência: nelas o desenho costuma estar na transparência, que a ferramenta não compara (a cor do nível maior é lisa e a dos menores já vem recortada), então não é sinal de bytes fora do lugar.
+- Pistas descartadas no mesmo dia, para não repetir: os desenhos que o porte conta como "não desenham nada" são só a preparação da profundidade para leitura (controle 0x60), sem limpeza nem cópia escondida; na chuva o sol está desligado (as máscaras de sombra do sol não são desenhadas, e a profundidade de 1024x1024 daquele quadro é outro mapa); o cubo pequeno de luz ambiente lê as três cores separadas (na enfermaria vem quase cinza por dado do jogo); as fotos da enfermaria e do cais não mudam de forma visível com as correções dos níveis (as caixas claras da enfermaria continuam abertas).
+
 ### 19/11/2026 — O mesmo acerto nas pilhas de camadas (texturas de partículas)
 - O que é: a correção dos mapas cúbicos (entrada abaixo) vale para toda textura "arredondada" com camadas. As pilhas de camadas com níveis menores e número de camadas que não é potência de dois também guardam, em todos os níveis, o número arredondado para cima (16 para uma pilha de 10), e o porte contava o número simples: todos os níveis depois do primeiro eram lidos do lugar errado.
 - Quais: no save 10 são quatro pilhas no formato das partículas (BC3), de 128x128 (duas), 256x256 e 512x512. O porte agora avisa no log quando encontra uma textura desse tipo (linha "padded texture with levels...", só nas rodadas de teste em que as texturas passam pela CPU).

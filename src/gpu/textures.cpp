@@ -733,10 +733,10 @@ void DumpLevels(const Host::Presenter::Graphics& g, VkCommandBuffer commands, Vk
         std::swprintf(name, std::size(name), L"\\tex-%llx-%ux%u-f%u-%u-a%u-l%u.png", d.address, width, height,
                       d.data_format, d.number_format, d.arrangement, layer);
         const bool saved = Png::Write(folder + name, argb.data(), strip_width, strip_height);
-        LOG_INFO(kLog, "texture dump: %#llx, %ux%u, format %u/%u, arrangement %u, %u level(s) from %u, row %u, padded "
-                       "%u, layer %u of %u: level distances from the one before made smaller: %s%s",
-                 d.address, width, height, d.data_format, d.number_format, d.arrangement, levels, d.first_level,
-                 d.row_length, d.padded ? 1 : 0, layer, d.stored_layers, distances.c_str(),
+        LOG_INFO(kLog, "texture dump: %#llx, %ux%u, type %u, format %u/%u, arrangement %u, %u level(s) from %u, row %u, "
+                       "padded %u, layer %u of %u: level distances from the one before made smaller: %s%s",
+                 d.address, width, height, d.type, d.data_format, d.number_format, d.arrangement, levels,
+                 d.first_level, d.row_length, d.padded ? 1 : 0, layer, d.stored_layers, distances.c_str(),
                  saved ? "" : " (picture not saved)");
     } else {
         LOG_WARN(kLog, "texture dump: %#llx could not be read back", d.address);
@@ -1633,11 +1633,12 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     write.pImageInfo = &image;
     Vk::vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
-    if (dumped_ < Config::Get().gpu_dump_textures && d.type == kTypeTwoDimensional && pixels.size() >= 3 &&
-        pixels[0].width >= 64 && pixels[0].height >= 64) {
+    // Cubes and stacks too (their last layer: the one a wrong count of stored layers shifts most).
+    if (dumped_ < Config::Get().gpu_dump_textures && !volume && pixels.size() >= 3 && pixels[0].width >= 64 &&
+        pixels[0].height >= 64) {
         ++dumped_;
         DumpLevels(g, commands_, fence_, entry->image, layout.format, pixels[0].width, pixels[0].height,
-                   static_cast<u32>(pixels.size()), d);
+                   static_cast<u32>(pixels.size()), d, d.type == kTypeTwoDimensional ? 0 : d.stored_layers - 1);
     }
     LOG_DEBUG(kLog, "texture %u: %#llx, %ux%u, format %u/%u, arrangement %u, %u level(s), %llu bytes",
               slot, d.address, d.width, d.height, d.data_format, d.number_format, d.arrangement,
