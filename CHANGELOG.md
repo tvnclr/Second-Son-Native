@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Perfilador da placa (Nsight GPU Trace) na cidade, e uma tentativa sem ganho
+- Primeiro rastreio da placa com o Nsight Graphics 2026.4 pela linha de comando (save 10, começa aos 150 s, meio segundo, 28 quadros; o relógio da placa fica preso no básico durante o rastreio, por isso o quadro dá 17,5 ms ali, contra 9,0 ms de placa no uso normal). Cuidados que valeram: não passar `--platform` (o Qt do Nsight entende como opção dele e abre uma janela de erro), e esperar uns 5 minutos de tela preta na primeira preparação dos efeitos, porque o Nsight desliga o cache do driver.
+- O que a placa faz num quadro da cidade, em média: desenhos 6,4 ms, programas de computação 5,4 ms, cópias 0,7 ms (relógio básico). As unidades de shader ficam 33% ocupadas e a memória 13%: a placa não está no limite de força. O que aparece é espera: 29% do quadro com a placa parada em ordens de "esperar tudo terminar", umas 377 dessas paradas por quadro e 213 trocas entre o modo de desenho e o de computação.
+- O log do porte conta 175 trocas de formato de imagem por quadro (de "desenhada" para "lida" e de volta), cada uma com a sua barreira completa. Tentei mandar as trocas seguidas numa barreira só (no começo de cada conjunto de imagens desenhadas, nas texturas de um desenho e nas de um programa de computação): as barreiras caíram de 175 para 150 por quadro, e o tempo ficou igual (13,28 e 13,23 ms sem, 13,32 e 13,27 ms com; placa 9,0 ms nos dois). A mudança foi desfeita. A maioria das trocas não vem em sequência.
+- A conta que explica: na cidade a placa trabalha 9,0 ms por quadro e a leitura dos comandos do jogo leva 10,3 ms. Quem segura a cidade é o lado do processador; menos paradas na placa só ajudam onde a placa é o limite, que é o túnel com combate (save 06: placa 10,0 ms, leitura 8,7 ms). O próximo rastreio é lá.
+- As tabelas exportadas do rastreio (`out\nsight\city\BASE\*.xls`) só trazem o resumo; as linhas por passo saem do servidor local que vem com o Nsight (`ngfx-mcp.exe`, só escuta no próprio PC), que abre o arquivo `.ngfx-gputrace` e responde perguntas sobre ele. O tempo por programa de shader precisa do modo de amostragem do perfilador (`--real-time-shader-profiler`), que este rastreio não usou.
+
 ### 20/11/2026 — Rodada longa com as mudanças da madrugada: estável
 - Com as texturas preparadas pela placa e as minúsculas na hora (agora padrão) e a chave nova das traduções, 10 minutos andando pela cidade (save 10, `--pad_walk=40`), uma foto por minuto e a memória da placa lida pelo `nvidia-smi` a cada 30 s:
   - 2.996 a 2.998 quadros por minuto do minuto 1 ao 9 (60 por segundo o tempo todo), nenhum quadro lento;
