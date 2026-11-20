@@ -46,6 +46,39 @@ public static class PortWindow {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out RECT rect);
+    [StructLayout(LayoutKind.Sequential)] struct BITMAPINFOHEADER {
+        public uint Size; public int Width, Height; public ushort Planes, BitCount; public uint Compression, SizeImage;
+        public int XPelsPerMeter, YPelsPerMeter; public uint ClrUsed, ClrImportant;
+    }
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFOHEADER info, uint usage,
+                                                                   out IntPtr bits, IntPtr section, uint offset);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr thing);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr thing);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool GdiFlush();
+    // The window's own picture: rows from the top, each pixel as blue, green, red and a byte without
+    // meaning; null when the window gave none. Into a plain GDI picture: a GDI+ one (Graphics.GetHdc)
+    // tells the pixels nobody drew by a colour of its own, 13/11/12, and so hands back every pixel
+    // of the window that has exactly that colour as transparent black (white dots on dark clothes,
+    // in a viewer that shows transparency as white).
+    public static byte[] Picture(IntPtr window, int width, int height, uint flags) {
+        var info = new BITMAPINFOHEADER();
+        info.Size = 40; info.Width = width; info.Height = -height; info.Planes = 1; info.BitCount = 32;
+        IntPtr bits;
+        IntPtr dc = CreateCompatibleDC(IntPtr.Zero);
+        IntPtr section = CreateDIBSection(dc, ref info, 0, out bits, IntPtr.Zero, 0);
+        if (section == IntPtr.Zero) { DeleteDC(dc); return null; }
+        IntPtr before = SelectObject(dc, section);
+        byte[] pixels = null;
+        if (PrintWindow(window, dc, flags)) {
+            GdiFlush();
+            pixels = new byte[width * height * 4];
+            Marshal.Copy(bits, pixels, 0, pixels.Length);
+        }
+        SelectObject(dc, before); DeleteObject(section); DeleteDC(dc);
+        return pixels;
+    }
     public delegate bool EachWindow(IntPtr window, IntPtr data);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EachWindow each, IntPtr data);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -66,6 +99,18 @@ public static class PortWindow {
 }
 '@
 [void][PortWindow]::SetProcessDPIAware()
+# Saves what PortWindow.Picture gave as a PNG without transparency. False when there was no picture.
+function Save-WindowPicture([byte[]]$Pixels, [int]$Width, [int]$Height, [string]$Path) {
+    if ($null -eq $Pixels) { return $false }
+    $bitmap = New-Object System.Drawing.Bitmap $Width, $Height, ([System.Drawing.Imaging.PixelFormat]::Format32bppRgb)
+    $whole = New-Object System.Drawing.Rectangle 0, 0, $Width, $Height
+    $data = $bitmap.LockBits($whole, [System.Drawing.Imaging.ImageLockMode]::WriteOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppRgb)
+    [System.Runtime.InteropServices.Marshal]::Copy($Pixels, 0, $data.Scan0, $Pixels.Length)
+    $bitmap.UnlockBits($data)
+    $bitmap.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bitmap.Dispose()
+    return $true
+}
 New-Item -ItemType Directory -Force out, local\logs\tests | Out-Null
 $user = "local\user-test\savedata\CUSA00004"
 Get-ChildItem $user -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
@@ -87,14 +132,9 @@ foreach ($second in $At) {
     [void][PortWindow]::GetClientRect($window, [ref]$rect)
     $width = $rect.Right - $rect.Left; $height = $rect.Bottom - $rect.Top
     if ($width -le 0 -or $height -le 0) { "second ${second}: empty window"; continue }
-    $bitmap = New-Object System.Drawing.Bitmap $width, $height
-    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-    $dc = $graphics.GetHdc()
-    $ok = [PortWindow]::PrintWindow($window, $dc, 3) # the client area, as the compositor has it
-    $graphics.ReleaseHdc($dc)
     $path = Join-Path $root "out\$Name-$second.png"
-    if ($ok) { $bitmap.Save($path, [System.Drawing.Imaging.ImageFormat]::Png) }
-    $graphics.Dispose(); $bitmap.Dispose()
+    $pixels = [PortWindow]::Picture($window, $width, $height, 3) # the client area, as the compositor has it
+    $ok = Save-WindowPicture $pixels $width $height $path
     "second ${second}: " + $(if ($ok) { "out\$Name-$second.png" } else { "the window gave no picture" }) + " | $($game.MainWindowTitle)"
     # A question the port asks in a window of its own (host\choice_dialog.cpp): its picture too.
     $question = [PortWindow]::Find([uint32]$game.Id, "SecondSonNativeQuestion")
@@ -105,13 +145,9 @@ foreach ($second in $At) {
             $rect.Bottom -le $rect.Top) {
             "second ${second}: the port's question window closed before its picture"
         } else {
-            $bitmap = New-Object System.Drawing.Bitmap ($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top)
-            $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-            $dc = $graphics.GetHdc()
-            $ok = [PortWindow]::PrintWindow($question, $dc, 2) # the whole window, frame included
-            $graphics.ReleaseHdc($dc)
-            if ($ok) { $bitmap.Save((Join-Path $root "out\$Name-$second-question.png"), [System.Drawing.Imaging.ImageFormat]::Png) }
-            $graphics.Dispose(); $bitmap.Dispose()
+            $asked_width = $rect.Right - $rect.Left; $asked_height = $rect.Bottom - $rect.Top
+            $pixels = [PortWindow]::Picture($question, $asked_width, $asked_height, 2) # the whole window, frame included
+            $ok = Save-WindowPicture $pixels $asked_width $asked_height (Join-Path $root "out\$Name-$second-question.png")
             "second ${second}: " + $(if ($ok) { "the port's question window: out\$Name-$second-question.png" } else {
                 "the port's question window gave no picture" })
         }

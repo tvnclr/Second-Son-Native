@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Os pontinhos brancos na roupa, na chuva, vinham da ferramenta de fotos, não do jogo
+- Nas fotos de teste da esquina com chuva (save 10) apareciam dezenas de pontinhos brancos sobre o capuz, os ombros e os braços do Delsin, sempre nos mesmos lugares. Não estão no build antigo.
+- Caçada: tirar etapas do quadro uma a uma apontou a penúltima etapa (o programa de pixel `0x10edadfe00`, que aplica uma distorção à imagem final), mas nenhuma imagem que o porte grava por dentro tinha os pontos: nem a imagem final, nem a cópia reduzida que vai para a janela (opção nova `--gpu_save_window=1`), nem o canal de transparência (opção nova `--gpu_save_alpha=1`, tudo 255). Com 120 quadros seguidos gravados por dentro e uma foto da janela no meio deles, o quadro igual à foto (diferença média 0,01) tem cor 13/11/12 exatamente onde a foto tem os pontos.
+- Causa: `tools\shots.ps1` pedia a foto à janela numa imagem do GDI+ (`Graphics.GetHdc`), que usa uma cor como marca de "ninguém desenhou aqui"; todo pixel da janela que saísse exatamente com essa cor (um cinza quase preto, comum na roupa escura) voltava como preto transparente, e o visualizador mostra transparência como branco. Tirar a etapa da distorção mudava as cores um pouco e por isso os pontos sumiam.
+- Correção: a ferramenta agora pede a foto numa imagem simples do Windows (DIB de 32 bits) e grava o PNG sem transparência. Prova: na mesma esquina, aos 50 e 60 s, 0 pixels transparentes e 0 pixels pretos em volta do personagem (antes: 30 a 66 transparentes por foto).
+- Consequência: as fotos de teste antigas da chuva e do túnel têm esses pontos falsos; o que o dono vê jogando nunca teve. A queixa dele dos pingos de chuva claros demais continua aberta e precisa do olho dele.
+
 ### 20/11/2026 — Cais conferido contra o build antigo depois das correções dos níveis: o piso na sombra bate
 - O piso do cais na sombra estava anotado desde 18/11 a 67% do brilho do build antigo, sem causa. Era o mesmo defeito corrigido em 19/11: a madeira é áspera, lê o mapa de reflexo num nível borrado, e esse nível vinha preto.
 - Medido no save 03, aos 95 s, contra a foto sem DLSS do build antigo (`local\captures\legacy-semdlss-03.png`), média de cor por região (vermelho/verde/azul, 0 a 255), build antigo / porte antes / porte depois:

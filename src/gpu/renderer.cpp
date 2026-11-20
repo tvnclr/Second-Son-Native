@@ -9078,9 +9078,11 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
 // Writes what was read back as local\captures\gpu-<name>.png.
 void SavePicture(State& s, const std::wstring& name) {
     std::vector<u32> pixels(static_cast<size_t>(kWidth) * kHeight);
+    const bool fourth = Config::Get().gpu_save_alpha; // the fourth channel as grey, instead of the colours
     for (size_t i = 0; i < pixels.size(); ++i) {
         const u8* p = s.readback_data + 4 * i;
-        pixels[i] = 0xFF000000u | (static_cast<u32>(p[0]) << 16) | (static_cast<u32>(p[1]) << 8) | p[2];
+        pixels[i] = fourth ? 0xFF000000u | (p[3] * 0x010101u)
+                           : 0xFF000000u | (static_cast<u32>(p[0]) << 16) | (static_cast<u32>(p[1]) << 8) | p[2];
     }
     const std::wstring folder = Config::Get().root_dir + L"\\local\\captures";
     std::error_code ignored;
@@ -9486,7 +9488,12 @@ void Present(State& s) {
     if (save && s.readback != VK_NULL_HANDLE) {
         // Through an 8-bit picture, whatever the format and size of the one shown.
         MoveTo(s.side, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
-        Blit(s.side, picture->image, size, s.capture_picture.image, VkExtent2D{kWidth, kHeight});
+        // gpu_save_window: made as small as the window's copy, into the picture's top left corner (what
+        // the copy into the window makes of the picture, without asking the window for it).
+        const bool as_window = show && Config::Get().gpu_save_window && window.extent.width <= kWidth &&
+                               window.extent.height <= kHeight;
+        Blit(s.side, picture->image, size, s.capture_picture.image,
+             as_window ? window.extent : VkExtent2D{kWidth, kHeight});
         MoveTo(s.side, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         VkBufferImageCopy region{};
         region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};

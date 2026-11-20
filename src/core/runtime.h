@@ -36,6 +36,9 @@ struct Settings {
     u32 gpu_show_pass = 0;       // show the first colour picture of this pass as the pass left it
                                  // (passes are numbered as gpu_trace lists them)
     bool gpu_save_all = false;   // with gpu_save: also save every picture that frame drew into
+    bool gpu_save_alpha = false; // the saved pictures hold the fourth channel (as grey) instead of the colours
+    bool gpu_save_window = false; // the saved picture of the frame is made as small as the window's copy,
+                                  // into its top left corner (the rest keeps what it had)
     u32 gpu_save_burst = 1;      // with gpu_save: save that many frames in a row from that one on
                                  // (flicker shows as a difference between neighbours)
     u32 gpu_watch_x = 0, gpu_watch_y = 0; // every frame, log the mean colour of this part of the final
