@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Rodada longa com as mudanças da madrugada: estável
+- Com as texturas preparadas pela placa e as minúsculas na hora (agora padrão) e a chave nova das traduções, 10 minutos andando pela cidade (save 10, `--pad_walk=40`), uma foto por minuto e a memória da placa lida pelo `nvidia-smi` a cada 30 s:
+  - 2.996 a 2.998 quadros por minuto do minuto 1 ao 9 (60 por segundo o tempo todo), nenhum quadro lento;
+  - memória da placa (total, com o resto do sistema): 0,8 GB antes de abrir, 6,0 a 6,8 GB enquanto partes novas da cidade carregavam, parada em 6,8 a 6,86 GB do minuto 2 ao 10, e 0,8 GB de novo ao fechar (as rodadas longas de 19/11 pararam em 6,7 GB);
+  - 4.810 lugares de textura em uso de 8.191 no fim; nenhum aviso novo (só os conhecidos da abertura e de 4 texturas que o porte lê como zero);
+  - as fotos mostram a cidade certa.
+
 ### 20/11/2026 — Medidas de velocidade: túnel com combate e o programa de iluminação otimizado por fora
 - Túnel com combate (save 06, ataques a cada 3 s, sem a trava de 60): 12,2 ms por quadro (82 por segundo); aqui a placa é o limite (10,0 ms, contra 8,7 ms da leitura dos comandos). O que mais pesa na placa é o programa de iluminação (2,45 ms num disparo só), depois os cerca de 640 disparos pequenos do começo do quadro (1,7 ms) e os materiais (1,5 ms). Na cidade é o contrário: 13,3 ms, a leitura dos comandos (10,3) acima da placa (9,0).
 - Teste: o programa de iluminação da cidade passado pelo otimizador oficial do SPIR-V (`spirv-opt -O`, o código cai de 282 para 191 KB e passa no `spirv-val`), usado no lugar da tradução com a opção nova de teste `--gpu_spirv_override=1`. Tempo na placa: 1,97 ms com e sem (duas rodadas de cada). O compilador do driver já faz essas otimizações; limpar o código traduzido de forma genérica não é caminho. Para ir além, falta ver no perfilador da placa (Nsight) o que segura esse programa.
