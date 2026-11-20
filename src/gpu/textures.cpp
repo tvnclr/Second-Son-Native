@@ -213,8 +213,11 @@ std::vector<Level> LevelsOf(const Description& d, const Layout& layout) {
         level.stored_columns = stored_width;
         level.offset = offset;
         level.size = static_cast<u64>(stored_width) * stored_height * layout.element_bytes;
-        u32 stored_layers =
-            d.type == kTypeCube && d.padded && n != 0 ? std::bit_ceil(d.stored_layers) : d.stored_layers;
+        // A padded cube texture keeps a power-of-two number of faces at every level, the first
+        // one too (8 for one cube): the faces past the last are filler.
+        u32 stored_layers = d.type == kTypeCube && d.padded && (n != 0 || Config::Get().gpu_cube_pad_first)
+                                ? std::bit_ceil(d.stored_layers)
+                                : d.stored_layers;
         if (d.type == kTypeVolume) { // a level's slices lie one after the other, like layers
             stored_layers = d.depth >> n != 0 ? d.depth >> n : 1;
             stored_layers = d.padded ? std::bit_ceil(stored_layers) : stored_layers;
@@ -468,7 +471,7 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
     info.samples = VK_SAMPLE_COUNT_1_BIT;
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
     info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    if (Config::Get().gpu_dump_textures != 0) {
+    if (Config::Get().gpu_dump_textures != 0 || Config::Get().gpu_dump_texture != 0) {
         info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT; // read back (DumpLevels)
     }
     VkImage image = VK_NULL_HANDLE;
@@ -554,7 +557,7 @@ bool CreateEmptyImage(const Host::Presenter::Graphics& g, VkFormat format, u32 w
 // made from the one before it is close to it; one whose bytes came from the wrong place is not.
 // Waits for the card: a tool for test runs.
 void DumpLevels(const Host::Presenter::Graphics& g, VkCommandBuffer commands, VkFence fence, VkImage image,
-                VkFormat format, u32 width, u32 height, u32 levels, const Description& d) {
+                VkFormat format, u32 width, u32 height, u32 levels, const Description& d, u32 layer = 0) {
     VkFormatProperties properties{};
     Vk::vkGetPhysicalDeviceFormatProperties(g.physical, format, &properties);
     if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) == 0) {
@@ -573,7 +576,7 @@ void DumpLevels(const Host::Presenter::Graphics& g, VkCommandBuffer commands, Vk
     const u32 strip_height = height;
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.imageType = VK_IMAGE_TYPE_2D;
-    info.format = VK_FORMAT_R8G8B8A8_UNORM;
+    info.format = VK_FORMAT_R16G16B16A16_SFLOAT; // high range kept: gpu_dump_gain makes dark ones visible
     info.extent = VkExtent3D{strip_width, strip_height, 1};
     info.mipLevels = 1;
     info.arrayLayers = 1;
@@ -584,7 +587,7 @@ void DumpLevels(const Host::Presenter::Graphics& g, VkCommandBuffer commands, Vk
     VkDeviceMemory strip_memory = VK_NULL_HANDLE, host_memory = VK_NULL_HANDLE;
     VkBuffer host = VK_NULL_HANDLE;
     void* mapped = nullptr;
-    const u64 bytes = 4ull * strip_width * strip_height;
+    const u64 bytes = 8ull * strip_width * strip_height;
     VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     buffer.size = bytes;
     buffer.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -642,7 +645,7 @@ void DumpLevels(const Host::Presenter::Graphics& g, VkCommandBuffer commands, Vk
                       VK_PIPELINE_STAGE_TRANSFER_BIT);
         for (u32 n = 0; n < levels; ++n) {
             VkImageBlit blit{};
-            blit.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, n, 0, 1};
+            blit.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, n, layer, 1};
             blit.srcOffsets[1] = VkOffset3D{static_cast<s32>(w_of[n]), static_cast<s32>(h_of[n]), 1};
             blit.dstSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             blit.dstOffsets[0] = VkOffset3D{static_cast<s32>(x_of[n]), 0, 0};
@@ -673,7 +676,20 @@ void DumpLevels(const Host::Presenter::Graphics& g, VkCommandBuffer commands, Vk
                 Vk::vkWaitForFences(g.device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
     }
     if (ready) {
-        const u8* px = static_cast<const u8*>(mapped);
+        // The 16-bit floats as bytes: times the gain, clipped at 1.
+        std::vector<u8> shown(4ull * strip_width * strip_height);
+        const float gain = static_cast<float>(Config::Get().gpu_dump_gain != 0 ? Config::Get().gpu_dump_gain : 1);
+        for (size_t i = 0; i < shown.size(); ++i) {
+            u16 half;
+            std::memcpy(&half, static_cast<const u8*>(mapped) + 2 * i, 2);
+            const u32 exponent = (half >> 10) & 0x1F, fraction = half & 0x3FF;
+            float value = exponent == 0    ? static_cast<float>(fraction) * (1.0f / 16777216.0f)
+                          : exponent == 31 ? 65504.0f
+                                           : std::ldexp(static_cast<float>(fraction | 0x400), static_cast<int>(exponent) - 25);
+            value = (half & 0x8000) != 0 ? 0.0f : value * (i % 4 == 3 ? 1.0f : gain);
+            shown[i] = static_cast<u8>(value >= 1.0f ? 255 : static_cast<int>(value * 255.0f + 0.5f));
+        }
+        const u8* px = shown.data();
         const auto at = [&](u32 x, u32 y, u32 c) { return static_cast<int>(px[4ull * (static_cast<u64>(y) * strip_width + x) + c]); };
         std::string distances;
         for (u32 n = 1; n < levels; ++n) {
@@ -710,13 +726,14 @@ void DumpLevels(const Host::Presenter::Graphics& g, VkCommandBuffer commands, Vk
         std::error_code ignored;
         std::filesystem::create_directories(folder, ignored);
         wchar_t name[96];
-        std::swprintf(name, std::size(name), L"\\tex-%llx-%ux%u-f%u-%u-a%u.png", d.address, width, height,
-                      d.data_format, d.number_format, d.arrangement);
+        std::swprintf(name, std::size(name), L"\\tex-%llx-%ux%u-f%u-%u-a%u-l%u.png", d.address, width, height,
+                      d.data_format, d.number_format, d.arrangement, layer);
         const bool saved = Png::Write(folder + name, argb.data(), strip_width, strip_height);
         LOG_INFO(kLog, "texture dump: %#llx, %ux%u, format %u/%u, arrangement %u, %u level(s) from %u, row %u, padded "
-                       "%u: level distances from the one before made smaller: %s%s",
+                       "%u, layer %u of %u: level distances from the one before made smaller: %s%s",
                  d.address, width, height, d.data_format, d.number_format, d.arrangement, levels, d.first_level,
-                 d.row_length, d.padded ? 1 : 0, distances.c_str(), saved ? "" : " (picture not saved)");
+                 d.row_length, d.padded ? 1 : 0, layer, d.stored_layers, distances.c_str(),
+                 saved ? "" : " (picture not saved)");
     } else {
         LOG_WARN(kLog, "texture dump: %#llx could not be read back", d.address);
     }
@@ -1576,6 +1593,16 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
         if (FILE* file = _wfopen((Config::Get().root_dir + name).c_str(), L"wb")) {
             std::fwrite(reinterpret_cast<const void*>(d.address), 1, static_cast<size_t>(total), file);
             std::fclose(file);
+        }
+    }
+    if (Config::Get().gpu_dump_texture != 0 && Config::Get().gpu_dump_texture == d.address && !volume) {
+        // Test runs: the levels of the chosen texture, whatever its type, for the layers asked for,
+        // each time it is sent (a texture the game fills little by little is sent many times)
+        // (gpu_dump_layer and the five after it: the six faces of a cube).
+        for (u32 layer = Config::Get().gpu_dump_layer;
+             layer < Config::Get().gpu_dump_layer + 6 && layer < d.stored_layers; ++layer) {
+            DumpLevels(g, commands_, fence_, entry->image, layout.format, pixels[0].width, pixels[0].height,
+                       static_cast<u32>(pixels.size()), d, layer);
         }
     }
     if (again) {

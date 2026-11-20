@@ -60,6 +60,8 @@ struct Settings {
                                        // weights go straight on the screen (0: as before 18/11/2026)
     bool gpu_vertex_textures = true;  // vertex programs read their textures (the fog of glass, effects and
                                       // particles); 0: those reads give zero, as before 19/11/2026
+    bool gpu_cube_pad_first = true;   // padded cube textures: the first level also keeps a power-of-two number of
+                                      // faces (0: only the smaller levels, as before 19/11/2026)
     bool gpu_cube_arrays = true;      // a cube texture may hold several cubes (six layers each); 0: only the
                                       // first one is seen, as before 19/11/2026 (reflections read the wrong cube)
     bool gpu_flat_parameters = true;  // pixel programs: a flat attribute reads its vertex parameter also when
@@ -97,6 +99,9 @@ struct Settings {
     u32 gpu_skip_pass_to = 0;    // with gpu_skip_pass: leave out every pass from that one to this one
     u64 gpu_skip_ps = 0;         // leave out every draw with the pixel program at this address (hexadecimal)
     u64 gpu_zero_texture = 0;    // every program reads the texture at this address (hexadecimal) as zero
+    u32 gpu_dump_gain = 1;       // the level pictures of gpu_dump_textures / gpu_dump_texture: values times this
+    u32 gpu_dump_layer = 0;      // with gpu_dump_texture: the first of the six layers whose levels are read back
+                                 // from the card (local\captures\textures\tex-...-l<layer>.png, as gpu_dump_textures)
     u64 gpu_dump_texture = 0;    // the bytes of the texture at this address (hexadecimal) go to
                                  // local\captures\tex-<address>-<frame>.bin each time it is sent
     u64 gpu_debug_ps = 0;        // the pixel program at this address (hexadecimal) writes, unblended, the

@@ -4,6 +4,21 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 19/11/2026 — Níveis menores dos mapas cúbicos lidos do lugar errado (céu estourado, névoa lavada, véu cinza na roupa)
+- O que o dono apontou: céu branco sem as nuvens do build antigo, névoa e prédios lavados, pingos da chuva claros demais. Durante os testes ele mesmo notou, no túnel, a calça e os braços do personagem cinza-claros antes e certos depois ("bem melhor no teste de agora").
+- O caminho até a causa (tudo medido no save 10, a esquina com chuva):
+  - o programa do céu está certo: o céu bruto tem nuvens com contraste (de 0,15 a 1,0);
+  - a cor dos materiais está certa (o buffer guarda sRGB e o programa de iluminação desfaz a curva uma vez só);
+  - a luz ambiente está certa: vem de sondas de luz lidas pelos programas de vértice, e a conta do interpretador na CPU bate com o que a placa grava;
+  - o que estava errado era o reflexo das superfícies ásperas: o asfalto molhado refletia cerca de 0,4% da luz do céu. Com o chão (quase metade da tela) escuro demais, a exposição automática do jogo subia e estourava o céu, a névoa e os pingos.
+- A causa: o jogo lê os mapas cúbicos de reflexo num nível mais borrado quanto mais áspera a superfície (nível = 5 x (1 - brilho)). Nas texturas cúbicas "arredondadas", o PS4 guarda um número de faces arredondado para cima até uma potência de dois em TODOS os níveis, o primeiro também (8 faces para um cubo, 2.048 para o conjunto de 256 cubos de reflexo da cidade). O porte só contava essa sobra a partir do segundo nível: todos os níveis depois do primeiro eram lidos do lugar errado (o segundo saía preto, os outros com lixo). Reflexo nítido (poça, nível 0) saía certo; reflexo borrado (asfalto, tecido, pele) saía preto ou cinza. O fato veio do código do build antigo (como ele calcula o número de camadas e o tamanho de cada nível).
+- A prova, com a ferramenta nova que lê os níveis de volta da placa e mede a distância de cada um para o anterior reduzido (0 a 255, brilho x8): no cubo que o chão usa (o 228 do conjunto), distâncias de 30 a 229 antes e de 1 a 20 depois; num cubo sozinho (o reflexo geral), de 3 a 255 antes e de 0,2 a 20 depois. Nas imagens, cada nível passa a ser a cópia reduzida do anterior.
+- Resultado nas fotos (média de cor, 0 a 255), esquina com chuva: céu de 227 para 217, parede bege de 120 para 101, prédio do fundo de 115 para 100, asfalto de 25 para 40. No build antigo (outra câmera): céu de 172 a 243, o mesmo prédio 85, asfalto 74. Foi na direção certa e não chegou lá: o céu ainda sai mais claro. No túnel: a calça de 75/56/47 para 65/39/27 (o véu cinza sumiu).
+- `--gpu_cube_pad_first=0` volta à disposição antiga.
+- Ferramenta: `--gpu_dump_texture=0x<endereço>` passa a ler de volta os níveis da textura escolhida, de qualquer tipo, a cada envio (uma textura que o jogo preenche aos poucos é enviada várias vezes), para seis camadas a partir de `--gpu_dump_layer`, com `--gpu_dump_gain` para clarear imagens escuras de faixa alta.
+- Conferências: save 06, 662 de 662 programas de vértice batem com o interpretador; 152 de computação comparados, 28 diferem só em valores que dependem de arredondamento e 1 sem conclusão; save 10, 895 de 895 e 106 comparados com 19 só de arredondamento; validação do Vulkan com 0 mensagens; 2.951 módulos aprovados no `spirv-val`; teste do pisca-pisca `PASS` nas 3 rodadas (rodado ao lado da área de trabalho remota).
+- Ainda aberto na mesma esquina: o céu mais claro que no build antigo e o asfalto menos brilhante; os pingos da chuva esperam o olho do dono.
+
 ### 19/11/2026 — Janelas distantes pretas: os programas de vértice agora leem texturas (a névoa de vidros e efeitos)
 - O que o dono apontou: "janelas, e névoa". Na esquina com chuva, as janelas dos prédios mais distantes apareciam como placas pretas no meio da névoa.
 - Como o jogo faz: a névoa das superfícies opacas é uma etapa de tela cheia (lida inteira hoje: mistura de 8% perto a 90% longe da cor de um mapa de céu; nada de errado nela). O que é desenhado depois (vidros, letreiros, efeitos, partículas: 263 desenhos nesse quadro) calcula a própria névoa no programa de vértice, lendo duas texturas: o mapa de céu da névoa e uma imagem pequena de máscara.

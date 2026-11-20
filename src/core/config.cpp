@@ -334,6 +334,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_debug_end) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_vertex_textures") {
         return ParseBool(value, &s.gpu_vertex_textures) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_cube_pad_first") {
+        return ParseBool(value, &s.gpu_cube_pad_first) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_cube_arrays") {
         return ParseBool(value, &s.gpu_cube_arrays) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_flat_parameters") {
@@ -456,6 +458,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
             s.gpu_debug_at = static_cast<u32>(number);
         }
         return SetResult::Ok;
+    } else if (key == L"gpu_dump_gain") {
+        return ParseU32(value, &s.gpu_dump_gain) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_dump_layer") {
+        return ParseU32(value, &s.gpu_dump_layer) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_dump_texture") {
         wchar_t* end = nullptr;
         s.gpu_dump_texture = std::wcstoull(value.c_str(), &end, 16);
