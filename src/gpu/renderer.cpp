@@ -15,10 +15,12 @@
 #include <map>
 #include <set>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <intrin.h>
@@ -4520,7 +4522,10 @@ void CheckPackProgramsNow() {
     }
 }
 
+void StartTranslationPreload();
+
 void StartPrepare(State& s) {
+    StartTranslationPreload(); // gpu_translation_preload: before any draw asks for a kept translation
     if (!Config::Get().gpu_shader_cache || Config::Get().shader_dump) {
         return;
     }
@@ -4885,9 +4890,159 @@ std::wstring VertexTranslationPath(u64 key) {
     return CacheFolder() + name;
 }
 
+std::wstring TranslationPath(u64 key);
+
+// gpu_translation_preload: the kept translations (of vertex and pixel programs) this translator
+// version used in earlier runs are read into memory by a helper when the run starts, so a draw
+// that needs one does not open a file in the middle of a frame. The folder holds the records of
+// every translator version (152 548 files on 20/11/2026) and opening one took about 0.3 ms: the
+// first look in a new direction of the city asked for 30 to 96 in a frame, up to 29 ms of a 53 ms
+// frame. Each run adds the ones it used that were not listed yet to the version's list
+// (translations\used_<stamp>.txt, written by a helper); a record not read in yet is read from its
+// file as before. A record is handed out once and then dropped from memory (its variant keeps it).
+struct KeptTranslations {
+    std::mutex mutex;
+    std::unordered_map<u64, std::vector<u8>> records[2]; // read ahead: vertex, pixel
+    std::unordered_set<u64> listed[2];                   // in the list, or added to it in this run
+    std::string pending;                                 // lines not written to the list yet
+    std::mutex file;                                     // one writer of the list at a time
+    bool started = false;
+};
+
+KeptTranslations& Kept() {
+    static KeptTranslations kept;
+    return kept;
+}
+
+std::wstring UsedListPath() {
+    wchar_t name[64];
+    std::swprintf(name, std::size(name), L"\\translations\\used_%016llx.txt",
+                  static_cast<unsigned long long>(TranslatorStamp()));
+    return CacheFolder() + name;
+}
+
+bool PreloadOn() {
+    return Config::Get().gpu_translation_preload && Config::Get().gpu_shader_cache && !Config::Get().shader_dump &&
+           !Config::Get().translator_check && TranslatorStamp() != 0;
+}
+
+void StartTranslationPreload() {
+    if (!PreloadOn()) {
+        return;
+    }
+    KeptTranslations& kept = Kept();
+    {
+        std::lock_guard guard(kept.mutex);
+        if (kept.started) {
+            return;
+        }
+        kept.started = true;
+    }
+    std::thread([] {
+        KeptTranslations& kept = Kept();
+        LARGE_INTEGER from;
+        QueryPerformanceCounter(&from);
+        std::vector<u8> text;
+        if (!ReadWhole(UsedListPath(), &text, 64ull << 20)) {
+            LOG_INFO(kLog, "kept translations: no list of used ones for this translator yet");
+            return;
+        }
+        std::vector<std::pair<u32, u64>> wanted;
+        size_t at = 0;
+        while (at < text.size()) {
+            size_t end = at;
+            while (end < text.size() && text[end] != '\n') {
+                ++end;
+            }
+            if (end - at >= 18 && (text[at] == 'v' || text[at] == 'p') && text[at + 1] == ' ') {
+                const std::string hex(reinterpret_cast<const char*>(text.data() + at + 2), 16);
+                const u64 key = std::strtoull(hex.c_str(), nullptr, 16);
+                const u32 kind = text[at] == 'v' ? 0 : 1;
+                std::lock_guard guard(kept.mutex);
+                if (key != 0 && kept.listed[kind].insert(key).second) {
+                    wanted.emplace_back(kind, key);
+                }
+            }
+            at = end + 1;
+        }
+        u64 bytes = 0;
+        u32 read = 0;
+        for (const auto& [kind, key] : wanted) {
+            std::vector<u8> record;
+            if (!ReadWhole(kind == 0 ? VertexTranslationPath(key) : TranslationPath(key), &record, 64ull << 20)) {
+                continue; // gone from the folder: translated again when a draw needs it
+            }
+            bytes += record.size();
+            ++read;
+            std::lock_guard guard(kept.mutex);
+            kept.records[kind].emplace(key, std::move(record));
+        }
+        LOG_INFO(kLog, "kept translations: %u of the %zu this translator used before read ahead, %llu MiB, in %.0f ms",
+                 read, wanted.size(), bytes >> 20, MillisecondsSince(from));
+    }).detach();
+}
+
+// A kept record read ahead, taken out of memory; false: not read ahead (or not yet).
+bool TakeKept(u32 kind, u64 key, std::vector<u8>* record) {
+    if (!PreloadOn()) {
+        return false;
+    }
+    KeptTranslations& kept = Kept();
+    std::lock_guard guard(kept.mutex);
+    const auto found = kept.records[kind].find(key);
+    if (found == kept.records[kind].end()) {
+        return false;
+    }
+    *record = std::move(found->second);
+    kept.records[kind].erase(found);
+    return true;
+}
+
+// The translation of `key` was used (read or made) in this run: on the version's list from now on.
+void NoteKeptUse(u32 kind, u64 key) {
+    if (key == 0 || !PreloadOn()) {
+        return;
+    }
+    KeptTranslations& kept = Kept();
+    std::lock_guard guard(kept.mutex);
+    if (kept.listed[kind].insert(key).second) {
+        char line[24];
+        std::snprintf(line, sizeof(line), "%c %016llx\n", kind == 0 ? 'v' : 'p', static_cast<unsigned long long>(key));
+        kept.pending += line;
+    }
+}
+
+// At a frame's end: the lines noted since go to the list on a helper (no file work on this thread).
+void WriteKeptUses() {
+    KeptTranslations& kept = Kept();
+    std::string lines;
+    {
+        std::lock_guard guard(kept.mutex);
+        if (kept.pending.empty()) {
+            return;
+        }
+        lines.swap(kept.pending);
+    }
+    std::thread([lines = std::move(lines)] {
+        KeptTranslations& kept = Kept();
+        std::lock_guard guard(kept.file);
+        std::error_code ignored;
+        std::filesystem::create_directories(CacheFolder() + L"\\translations", ignored);
+        HANDLE file = CreateFileW(UsedListPath().c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            return;
+        }
+        DWORD written = 0;
+        WriteFile(file, lines.data(), static_cast<DWORD>(lines.size()), &written, nullptr);
+        CloseHandle(file);
+    }).detach();
+}
+
 bool LoadVertexTranslation(u64 key, VertexVariant& variant) {
     std::vector<u8> record;
-    if (key == 0 || !ReadWhole(VertexTranslationPath(key), &record, 64ull << 20) ||
+    if (key == 0 ||
+        (!TakeKept(0, key, &record) && !ReadWhole(VertexTranslationPath(key), &record, 64ull << 20)) ||
         record.size() < kVertexTranslationHeader) {
         return false;
     }
@@ -4907,6 +5062,7 @@ bool LoadVertexTranslation(u64 key, VertexVariant& variant) {
     variant.spirv.resize(words);
     std::memcpy(variant.spirv.data(), record.data() + kVertexTranslationHeader + text, 4 * words);
     variant.state.store(kTranslated, std::memory_order_release);
+    NoteKeptUse(0, key);
     return true;
 }
 
@@ -4914,6 +5070,7 @@ void KeepVertexTranslation(u64 key, const VertexVariant& variant) {
     if (key == 0 || variant.spirv.empty()) {
         return;
     }
+    NoteKeptUse(0, key);
     const std::wstring path = VertexTranslationPath(key);
     if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
         return;
@@ -5568,7 +5725,8 @@ std::wstring TranslationPath(u64 key) {
 // A kept translation into a fresh variant (the game's thread): true when it was there and whole.
 bool LoadPixelTranslation(u64 key, PixelVariant& variant) {
     std::vector<u8> record;
-    if (key == 0 || !ReadWhole(TranslationPath(key), &record, 64ull << 20) || record.size() < kTranslationHeader) {
+    if (key == 0 || (!TakeKept(1, key, &record) && !ReadWhole(TranslationPath(key), &record, 64ull << 20)) ||
+        record.size() < kTranslationHeader) {
         return false;
     }
     const auto get = [&record](size_t at) {
@@ -5589,6 +5747,7 @@ bool LoadPixelTranslation(u64 key, PixelVariant& variant) {
     variant.spirv.resize(words);
     std::memcpy(variant.spirv.data(), record.data() + kTranslationHeader + text, 4 * words);
     variant.state.store(kTranslated, std::memory_order_release);
+    NoteKeptUse(1, key);
     return true;
 }
 
@@ -5597,6 +5756,7 @@ void KeepPixelTranslation(u64 key, const PixelVariant& variant) {
     if (key == 0 || variant.spirv.empty()) {
         return;
     }
+    NoteKeptUse(1, key);
     const std::wstring path = TranslationPath(key);
     if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
         return;
@@ -10668,6 +10828,7 @@ void OnFlip() {
     std::memset(s.pixel_ticks, 0, sizeof(s.pixel_ticks));
     s.record_load_ticks = 0;
     s.record_loads = 0;
+    WriteKeptUses(); // gpu_translation_preload: the translations first used in the frame, on the list
     g_frame_layout_changes = g_frame_read_copies = 0;
     s.frame_submits = 0;
     s.frame_submit_ms = 0;
