@@ -4,6 +4,15 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Esquina com chuva comparada com a foto do PS4: o tom bate
+- A foto 2 que o dono mandou em 18/11 (`local\refs\feedback-2026-11-18\2.webp`) é de um vídeo do PS4 na mesma esquina, com a câmera um pouco mais à frente na rua. É uma régua melhor que as fotos do build antigo, que não é o PS4 e cujas fotos dessa esquina são de outra câmera.
+- Média de cor por região (vermelho/verde/azul), PS4 / porte de hoje (save 10, aos 235 s, com as correções da semana):
+  - parede bege do prédio da esquina: 88/85/72, 86/81/72 (a exposição é a mesma);
+  - céu acima dos prédios: 178/181/180, 195/196/201 (uns 10% mais claro no porte);
+  - asfalto perto da câmera: 48/51/52, 40/40/42 (uns 20% mais escuro e menos azulado no porte);
+  - asfalto mais longe: 54/55/57, 70/68/70.
+- A olho, as duas têm o mesmo aspecto: névoa cinza, prédios lavados ao fundo, asfalto escuro com brilho de molhado. As diferenças que sobram são pequenas e podem vir da câmera, do momento da chuva e da compressão do vídeo. Nada mudado no porte.
+
 ### 20/11/2026 — Texturas novas desembaralhadas pela placa, agora ligado por padrão (menos objetos atrasados)
 - O que é: ao andar para uma área nova, alguns objetos apareciam 1 a 3 quadros depois, porque o desenho esperava o processador pôr em ordem de linhas as texturas que o jogo acabou de carregar. A opção de 19/11 que faz isso na própria placa, no mesmo lote do desenho, sem espera, passa a vir ligada.
 - Medido andando pela cidade (save 10, `--pad_walk=40`, 150 s, com o cache já pronto, as duas rodadas uma depois da outra): desenhos que esperaram por textura, 1.581 sem a opção e 89 com ela (94% a menos); as esperas por programa e por pipeline também ficaram perto de zero (2, 1 e 21, contra 50, 7 e 140). Uma rodada anterior com o cache ainda frio foi descartada da comparação.
