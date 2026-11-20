@@ -177,6 +177,8 @@ struct Settings {
                                        // a program of the batch itself (off: a copy after it)
     bool gpu_pipeline_stats = false; // measuring aid: log what the driver's compiled version of each compute
                                      // program uses (registers, shared memory...)
+    bool gpu_texture_blocks = true; // texture images take their card memory from large blocks kept for them
+                                    // (0: one allocation each, as before 20/11/2026)
     bool gpu_tiny_textures_here = true; // a new texture of 64x64 texels or fewer is put in order at once, never
                                         // queued for the helpers (0: queued past the first 32 a frame, as before 20/11/2026)
     bool gpu_spirv_override = false; // test runs: a compute program's SPIR-V is read from

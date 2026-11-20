@@ -563,6 +563,9 @@ struct State {
     // the start of the frame, to tell what the frame spent.
     double compute_create_ms = 0;
     double hitch_translate_ms = 0, hitch_compute_create_ms = 0, hitch_textures_ms = 0;
+    Textures::Cache::Split hitch_split; // the texture cache's parts at the last frame's end
+    u64 record_load_ticks = 0;          // this frame: reading kept translations (vertex and pixel) ...
+    u32 record_loads = 0;               // ... and how many were looked for
     u32 hitch_programs = 0;
 
     // translator_check
@@ -5044,7 +5047,11 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
     if (record_key != 0 && reads_textures) {
         record_key = Mix(record_key, kinds_key);
     }
-    if (LoadVertexTranslation(record_key, variant)) {
+    const u64 load_from = __rdtsc();
+    const bool loaded = LoadVertexTranslation(record_key, variant);
+    s.record_load_ticks += __rdtsc() - load_from; // the hitch lines: time reading kept translations
+    ++s.record_loads;
+    if (loaded) {
         ++s.vertex_from_records;
         return note(variant);
     }
@@ -5766,7 +5773,11 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             }
             fresh.state.store(translation.ok ? kTranslated : kNotTranslated, std::memory_order_release);
         };
-        if (LoadPixelTranslation(record_key, fresh)) {
+        const u64 load_from = __rdtsc();
+        const bool loaded = LoadPixelTranslation(record_key, fresh);
+        s.record_load_ticks += __rdtsc() - load_from; // the hitch lines: time reading kept translations
+        ++s.record_loads;
+        if (loaded) {
             ++s.pixel_from_records;
         } else if (TranslateAhead()) {
             QueueTranslation(s, [translate, address, setup] { translate(address, setup); });
@@ -10614,7 +10625,34 @@ void OnFlip() {
                      s.frame, ms, s.translate_ms - s.hitch_translate_ms, programs - s.hitch_programs,
                      s.compute_create_ms - s.hitch_compute_create_ms, textures_ms - s.hitch_textures_ms,
                      s.frame_submit_ms, s.frame_sync_ms, s.frame_submits, s.frame_draws);
+            if (Config::Get().gpu_times) { // the same frame's parts (as the pace lines give them for 50 frames)
+                const u64 ticks = __rdtsc() - s.frame_ticks_start;
+                const auto part = [&](u64 t) {
+                    return ticks != 0 ? static_cast<double>(t) * ms / static_cast<double>(ticks) : 0.0;
+                };
+                LOG_INFO(kLog, "frame %llu's parts: %.1f ms inside the game's submissions, %.1f ms the game's own; "
+                               "draws %.1f ms (targets %.1f, asking for memory %.1f, vertex programs %.1f, pixel "
+                               "programs %.1f [resources %.1f, setup and pictures %.1f, variant %.1f, texture slots "
+                               "%.1f, samplers %.1f], pipelines %.1f, recording %.1f), dispatches %.1f ms",
+                         s.frame, s.frame_inside_ms, ms - s.frame_inside_ms, part(s.part_ticks[7]),
+                         part(s.part_ticks[0]), part(s.part_ticks[1]), part(s.part_ticks[2]), part(s.part_ticks[3]),
+                         part(s.pixel_ticks[0]), part(s.pixel_ticks[1]), part(s.pixel_ticks[2]),
+                         part(s.pixel_ticks[3]), part(s.pixel_ticks[4]), part(s.part_ticks[4]),
+                         part(s.part_ticks[5]), part(s.part_ticks[6]));
+                LOG_INFO(kLog, "frame %llu's kept translations: %u looked for, %.1f ms reading them", s.frame,
+                         s.record_loads, part(s.record_load_ticks));
+            }
+            const Textures::Cache::Split& now = s.textures.Parts();
+            const Textures::Cache::Split& was = s.hitch_split;
+            LOG_INFO(kLog, "frame %llu's textures: %u new on the card %.1f ms (making their images %.1f ms), %u new "
+                           "here %.1f ms, %u sent again %.1f ms, %u finished from the helpers %.1f ms; %u evictions "
+                           "%.1f ms",
+                     s.frame, now.card - was.card, now.card_ms - was.card_ms, now.image_ms - was.image_ms,
+                     now.here - was.here, now.here_ms - was.here_ms, now.again - was.again,
+                     now.again_ms - was.again_ms, now.finished - was.finished, now.finished_ms - was.finished_ms,
+                     now.evictions - was.evictions, now.evict_ms - was.evict_ms);
         }
+        s.hitch_split = s.textures.Parts();
         s.hitch_translate_ms = s.translate_ms;
         s.hitch_compute_create_ms = s.compute_create_ms;
         s.hitch_textures_ms = textures_ms;
@@ -10628,6 +10666,8 @@ void OnFlip() {
     s.frame_ticks_start = __rdtsc();
     std::memset(s.part_ticks, 0, sizeof(s.part_ticks));
     std::memset(s.pixel_ticks, 0, sizeof(s.pixel_ticks));
+    s.record_load_ticks = 0;
+    s.record_loads = 0;
     g_frame_layout_changes = g_frame_read_copies = 0;
     s.frame_submits = 0;
     s.frame_submit_ms = 0;

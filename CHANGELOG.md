@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Menos engasgo ao virar a câmera: memória das texturas novas tirada de blocos grandes
+- O que pesava: na primeira vez que a câmera olha para um lado, chegam de 24 a 64 texturas novas num quadro. Para cada uma o porte pedia ao driver um pedaço próprio de memória da placa (uma chamada que vai ao kernel do Windows), a uns 0,1 ms cada: até 5,6 ms num quadro de 34 ms.
+- Agora as imagens das texturas tiram a memória de blocos de 256 MB guardados para elas. Cada bloco é cortado no alinhamento que a imagem pede, e um pedaço devolvido (quando a textura sai por não ser usada) se junta ao espaço livre vizinho. Uma imagem acima de 64 MB, ou uma que não ache lugar, ganha memória própria como antes (no máximo 16 blocos, 4 GB). Só imagens de arrumação ótima ficam nos blocos. `--gpu_texture_blocks=0` volta ao jeito antigo.
+- Novas medidas por quadro nas linhas dos engasgos (com `--gpu_times=1`): as partes do porte e o tempo próprio do jogo, e as texturas por caminho (novas na placa e quanto custou fazer as imagens, novas no processador, enviadas de novo, terminadas pelos ajudantes, e as limpezas de texturas paradas, que antes não eram contadas).
+- Medido virando a câmera (cidade, save 10, 0,6 s a cada 4 s, 120 s, rodadas alternadas): fazer as imagens das texturas custou 286 e 271 ms na rodada inteira sem os blocos, 9,8 e 8,6 ms com eles (cerca de 30 vezes menos); quadros acima de 25 ms depois do segundo 39: 10 e 12 sem, 10 e 3 com. Os engasgos que sobram, de uns 29 ms, vêm quase todos dos programas de vértice e das variantes de pixel tirados das traduções guardadas: é o próximo passo.
+- Conferido: camada de validação do Vulkan com a câmera virando, 0 mensagens (3 blocos feitos, 768 MB); fotos do segundo 60 com e sem os blocos diferem tanto quanto duas rodadas iguais (a câmera está em movimento), sem textura errada à vista; teste do pisca-pisca no cais: PASS nas 3 rodadas (0 quedas de brilho).
+
 ### 20/11/2026 — Teste com a câmera virando: os engasgos aparecem na primeira vez que a câmera vê um lado novo
 - Relato do dono: ao virar a câmera, mesmo um pouco, o jogo engasga e depois volta.
 - Duas ajudas de teste novas: `--pad_turn_every=N` repete a virada de `--pad_turn` a cada N segundos (por `--pad_turn_ms`), e `--gpu_hitch_ms=N` escolhe a partir de quantos ms um quadro entra no log com o que gastou o tempo (antes fixo em 50). A linha agora diz também o tempo achando páginas escritas, os lotes e os desenhos.

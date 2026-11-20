@@ -6,7 +6,10 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <vector>
 
 #include <filesystem>
 
@@ -355,6 +358,144 @@ u32 MemoryType(const Host::Presenter::Graphics& g, u32 allowed, VkMemoryProperty
     return ~0u;
 }
 
+// gpu_texture_blocks: the card memory under texture images is taken from large blocks kept for
+// them. Asking the driver for memory goes into the kernel; done for every new texture it cost
+// about 0.1 ms each, and the first look in a new direction brings 24 to 64 new textures in one
+// frame (20/11/2026, the camera turning in the city: 5.6 ms of a 34 ms frame). A block is cut into
+// pieces at the alignment each image asks for; a piece given back joins the free space around it.
+// An image larger than kLargePiece, or one no block has room for, gets memory of its own as before.
+// Only images with the optimal tiling live in these blocks, so linear and optimal resources never
+// share one (bufferImageGranularity does not come in). Empty blocks are kept for later textures.
+namespace {
+constexpr u64 kBlockBytes = 256ull << 20;
+constexpr u64 kLargePiece = 64ull << 20;
+constexpr size_t kMostBlocks = 16; // 4 GiB; past that, memory of its own
+
+struct Block {
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    u32 type = 0;
+    std::map<u64, u64> free; // start -> length of each free run, in order
+};
+
+struct Blocks {
+    std::mutex mutex;
+    std::vector<Block> list;
+};
+
+Blocks& TheBlocks() {
+    static Blocks blocks;
+    return blocks;
+}
+
+// A piece of `size` bytes at `alignment` from block `n`, or false when it has no run long enough.
+bool CutPiece(Block& block, u64 size, u64 alignment, u64* at) {
+    for (auto run = block.free.begin(); run != block.free.end(); ++run) {
+        const u64 start = run->first, end = run->first + run->second;
+        const u64 aligned = (start + alignment - 1) / alignment * alignment;
+        if (aligned + size > end) {
+            continue;
+        }
+        block.free.erase(run);
+        if (aligned > start) {
+            block.free[start] = aligned - start;
+        }
+        if (aligned + size < end) {
+            block.free[aligned + size] = end - (aligned + size);
+        }
+        *at = aligned;
+        return true;
+    }
+    return false;
+}
+} // namespace
+
+// The memory under `image`, bound to it: a piece of a block, or memory of its own. False: none.
+bool TakeMemory(const Host::Presenter::Graphics& g, VkImage image, MemoryPiece* piece) {
+    VkMemoryRequirements needs{};
+    Vk::vkGetImageMemoryRequirements(g.device, image, &needs);
+    const u32 type = MemoryType(g, needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (type == ~0u) {
+        return false;
+    }
+    if (Config::Get().gpu_texture_blocks && needs.size <= kLargePiece) {
+        Blocks& blocks = TheBlocks();
+        std::lock_guard guard(blocks.mutex);
+        for (u32 attempt = 0; attempt < 2; ++attempt) {
+            for (size_t n = 0; n < blocks.list.size(); ++n) {
+                Block& block = blocks.list[n];
+                u64 at = 0;
+                if (block.type != type || !CutPiece(block, needs.size, std::max<u64>(needs.alignment, 1), &at)) {
+                    continue;
+                }
+                if (Vk::vkBindImageMemory(g.device, image, block.memory, at) != VK_SUCCESS) {
+                    block.free[at] = needs.size; // back as it was cut (joined again at the next give-back)
+                    return false;
+                }
+                *piece = MemoryPiece{block.memory, at, needs.size, static_cast<s32>(n)};
+                return true;
+            }
+            if (attempt != 0 || blocks.list.size() >= kMostBlocks) {
+                break;
+            }
+            VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            allocate.allocationSize = kBlockBytes;
+            allocate.memoryTypeIndex = type;
+            Block block;
+            block.type = type;
+            if (Vk::vkAllocateMemory(g.device, &allocate, nullptr, &block.memory) != VK_SUCCESS) {
+                break; // no room on the card for a whole block: memory of its own below
+            }
+            block.free[0] = kBlockBytes;
+            blocks.list.push_back(std::move(block));
+            LOG_INFO(kLog, "texture memory: block %zu of %llu MiB made (memory type %u)", blocks.list.size(),
+                     kBlockBytes >> 20, type);
+        }
+    }
+    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocate.allocationSize = needs.size;
+    allocate.memoryTypeIndex = type;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    if (Vk::vkAllocateMemory(g.device, &allocate, nullptr, &memory) != VK_SUCCESS) {
+        return false;
+    }
+    if (Vk::vkBindImageMemory(g.device, image, memory, 0) != VK_SUCCESS) {
+        Vk::vkFreeMemory(g.device, memory, nullptr);
+        return false;
+    }
+    *piece = MemoryPiece{memory, 0, needs.size, -1};
+    return true;
+}
+
+// Gives the memory under an image that is gone (or was never made) back.
+void GiveBackMemory(const Host::Presenter::Graphics& g, MemoryPiece& piece) {
+    if (piece.memory == VK_NULL_HANDLE) {
+        return;
+    }
+    if (piece.block < 0) {
+        Vk::vkFreeMemory(g.device, piece.memory, nullptr);
+    } else {
+        Blocks& blocks = TheBlocks();
+        std::lock_guard guard(blocks.mutex);
+        std::map<u64, u64>& free = blocks.list[static_cast<size_t>(piece.block)].free;
+        u64 start = piece.offset, length = piece.size;
+        auto next = free.lower_bound(start);
+        if (next != free.end() && next->first == start + length) { // joins the run after it
+            length += next->second;
+            next = free.erase(next);
+        }
+        if (next != free.begin()) {
+            auto before = std::prev(next);
+            if (before->first + before->second == start) { // ... and the run before it
+                start = before->first;
+                length += before->second;
+                free.erase(before);
+            }
+        }
+        free[start] = length;
+    }
+    piece = MemoryPiece{};
+}
+
 struct LevelPixels {
     u32 width, height;
     std::vector<u8> bytes; // the layers one after the other
@@ -463,9 +604,7 @@ bool SendPixels(const Host::Presenter::Graphics& g, VkCommandBuffer commands, Vk
 bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, VkFormat format,
                  const std::vector<LevelPixels>& levels, u32 layers, u32 first_level, u32 first_layer,
                  u32 shown_layers, VkComponentMapping mapping, VkImageView* view, const Staging& staging,
-                 u32 depth = 0, VkImage* made = nullptr, VkDeviceMemory* made_memory = nullptr) {
-    VkMemoryRequirements needs{};
-    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+                 u32 depth = 0, VkImage* made = nullptr, MemoryPiece* made_memory = nullptr) {
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.imageType = depth != 0 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
     info.format = format;
@@ -479,15 +618,12 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
         info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT; // read back (DumpLevels)
     }
     VkImage image = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
+    MemoryPiece memory;
     if (Vk::vkCreateImage(g.device, &info, nullptr, &image) != VK_SUCCESS) {
         return false;
     }
-    Vk::vkGetImageMemoryRequirements(g.device, image, &needs);
-    allocate.allocationSize = needs.size;
-    allocate.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (Vk::vkAllocateMemory(g.device, &allocate, nullptr, &memory) != VK_SUCCESS ||
-        Vk::vkBindImageMemory(g.device, image, memory, 0) != VK_SUCCESS) {
+    if (!TakeMemory(g, image, &memory)) {
+        Vk::vkDestroyImage(g.device, image, nullptr);
         return false;
     }
     if (made != nullptr) {
@@ -513,7 +649,7 @@ bool CreateImage(const Host::Presenter::Graphics& g, VkCommandBuffer commands, V
 // its batch). Its view as CreateImage's. Nothing is kept when a part fails.
 bool CreateEmptyImage(const Host::Presenter::Graphics& g, VkFormat format, u32 width, u32 height, u32 levels,
                       u32 layers, u32 first_level, u32 first_layer, u32 shown_layers, VkComponentMapping mapping,
-                      VkImageView* view, VkImage* made, VkDeviceMemory* made_memory) {
+                      VkImageView* view, VkImage* made, MemoryPiece* made_memory) {
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.imageType = VK_IMAGE_TYPE_2D;
     info.format = format;
@@ -527,13 +663,8 @@ bool CreateEmptyImage(const Host::Presenter::Graphics& g, VkFormat format, u32 w
     if (Vk::vkCreateImage(g.device, &info, nullptr, &image) != VK_SUCCESS) {
         return false;
     }
-    VkMemoryRequirements needs{};
-    Vk::vkGetImageMemoryRequirements(g.device, image, &needs);
-    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    allocate.allocationSize = needs.size;
-    allocate.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    if (allocate.memoryTypeIndex == ~0u || Vk::vkAllocateMemory(g.device, &allocate, nullptr, &memory) != VK_SUCCESS) {
+    MemoryPiece memory;
+    if (!TakeMemory(g, image, &memory)) {
         Vk::vkDestroyImage(g.device, image, nullptr);
         return false;
     }
@@ -544,10 +675,9 @@ bool CreateEmptyImage(const Host::Presenter::Graphics& g, VkFormat format, u32 w
     view_info.components = mapping;
     view_info.subresourceRange =
         VkImageSubresourceRange{VK_IMAGE_ASPECT_COLOR_BIT, first_level, levels - first_level, first_layer, shown_layers};
-    if (Vk::vkBindImageMemory(g.device, image, memory, 0) != VK_SUCCESS ||
-        Vk::vkCreateImageView(g.device, &view_info, nullptr, view) != VK_SUCCESS) {
+    if (Vk::vkCreateImageView(g.device, &view_info, nullptr, view) != VK_SUCCESS) {
         Vk::vkDestroyImage(g.device, image, nullptr);
-        Vk::vkFreeMemory(g.device, memory, nullptr);
+        GiveBackMemory(g, memory);
         return false;
     }
     *made = image;
@@ -1181,7 +1311,7 @@ void Cache::Evict(bool volume) {
         Vk::vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
         Vk::vkDestroyImageView(g.device, entry.view, nullptr);
         Vk::vkDestroyImage(g.device, entry.image, nullptr);
-        Vk::vkFreeMemory(g.device, entry.memory, nullptr);
+        GiveBackMemory(g, entry.memory); // the image is gone first: its piece may go to the next one
         resident_bytes_ -= std::min(resident_bytes_, entry.bytes);
         free.push_back(entry.slot);
         slots_.erase(found);
@@ -1227,8 +1357,11 @@ u32 Cache::Slot(const Gcn::TextureWords& texture, bool may_wait) {
                          entry.bytes);
             }
             QueryPerformanceCounter(&end);
-            milliseconds_ += static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
-                             static_cast<double>(frequency.QuadPart);
+            const double ms = static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
+                              static_cast<double>(frequency.QuadPart);
+            milliseconds_ += ms;
+            ++split_.again;
+            split_.again_ms += ms;
         }
         return entry.slot;
     }
@@ -1241,7 +1374,12 @@ u32 Cache::Slot(const Gcn::TextureWords& texture, bool may_wait) {
     std::vector<u32>& free = volume ? free_volume_slots_ : free_slots_;
     const u32 limit = volume ? Gcn::kVolumeTextureSlots : Gcn::kTextureSlots;
     if (Kind(texture) != Gcn::kTextureNone && ((next >= limit && free.empty()) || resident_bytes_ > kTextureBudget)) {
+        QueryPerformanceCounter(&start);
         Evict(volume);
+        QueryPerformanceCounter(&end);
+        ++split_.evictions;
+        split_.evict_ms += static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
+                           static_cast<double>(frequency.QuadPart);
     }
     if (Kind(texture) != Gcn::kTextureNone && (next < limit || !free.empty())) {
         const u32 slot = free.empty() ? next : free.back();
@@ -1251,8 +1389,11 @@ u32 Cache::Slot(const Gcn::TextureWords& texture, bool may_wait) {
             QueryPerformanceCounter(&start);
             const bool sent = CardUpload(texture, slot, &entry);
             QueryPerformanceCounter(&end);
-            milliseconds_ += static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
-                             static_cast<double>(frequency.QuadPart);
+            const double ms = static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
+                              static_cast<double>(frequency.QuadPart);
+            milliseconds_ += ms;
+            split_.card += sent ? 1 : 0;
+            split_.card_ms += ms; // the ones the card turned down count their time here too
             if (sent) {
                 if (free.empty()) {
                     ++next;
@@ -1316,8 +1457,11 @@ u32 Cache::Slot(const Gcn::TextureWords& texture, bool may_wait) {
             ++refused_;
         }
         QueryPerformanceCounter(&end);
-        milliseconds_ += static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
-                         static_cast<double>(frequency.QuadPart);
+        const double ms = static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
+                          static_cast<double>(frequency.QuadPart);
+        milliseconds_ += ms;
+        ++split_.here;
+        split_.here_ms += ms;
     } else {
         refused_ += retry ? 0 : 1; // counted once per texture, not once per try
         if (Kind(texture) == Gcn::kTextureNone && !retry) {
@@ -1372,7 +1516,10 @@ u32 Cache::Finish(Entry& entry, bool finish) {
         ++refused_;
     }
     QueryPerformanceCounter(&end);
-    milliseconds_ += static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart);
+    const double ms = static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart);
+    milliseconds_ += ms;
+    ++split_.finished;
+    split_.finished_ms += ms;
     return entry.slot;
 }
 
@@ -1489,8 +1636,16 @@ bool Cache::CardUpload(const Gcn::TextureWords& texture, u32 slot, Entry* entry)
     const VkComponentMapping mapping{Component(d.select[0]), Component(d.select[1]), Component(d.select[2]),
                                      Component(d.select[3])};
     VkImageView view = VK_NULL_HANDLE;
-    if (!CreateEmptyImage(g, layout.format, levels[0].width, levels[0].height, d.levels, d.stored_layers,
-                          d.first_level, d.first_layer, d.layers, mapping, &view, &entry->image, &entry->memory)) {
+    LARGE_INTEGER frequency, made_from, made_to;
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&made_from);
+    const bool made = CreateEmptyImage(g, layout.format, levels[0].width, levels[0].height, d.levels,
+                                       d.stored_layers, d.first_level, d.first_layer, d.layers, mapping, &view,
+                                       &entry->image, &entry->memory);
+    QueryPerformanceCounter(&made_to);
+    split_.image_ms += static_cast<double>(made_to.QuadPart - made_from.QuadPart) * 1000.0 /
+                       static_cast<double>(frequency.QuadPart);
+    if (!made) {
         return false;
     }
     job.image = entry->image;

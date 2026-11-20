@@ -32,6 +32,14 @@
 // formats and the "2D tiled" arrangement), which read as zero.
 namespace Gpu::Textures {
 
+// The card memory under one texture image (gpu_texture_blocks): a piece of a large block kept for
+// textures, or, with block -1, an allocation of its own (as every image had before 20/11/2026).
+struct MemoryPiece {
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    u64 offset = 0, size = 0;
+    s32 block = -1;
+};
+
 struct Setup {
     const Host::Presenter::Graphics* graphics = nullptr;
     VkCommandPool pool = VK_NULL_HANDLE;
@@ -132,6 +140,13 @@ public:
                    next_volume_slot_ - 1 - static_cast<u32>(free_volume_slots_.size()), refused_, bytes_,
                    slots_.size(), given_back_, milliseconds_};
     }
+    // For the hitch lines: the parts of upload_ms, and the eviction it does not count, since the
+    // start (the renderer takes the difference over a frame).
+    struct Split {
+        u32 card = 0, here = 0, again = 0, finished = 0, evictions = 0; // textures (evictions: walks)
+        double card_ms = 0, image_ms = 0, here_ms = 0, again_ms = 0, finished_ms = 0, evict_ms = 0;
+    };
+    const Split& Parts() const { return split_; }
 
 private:
     using Key = std::array<u32, 6>;
@@ -140,7 +155,7 @@ private:
         u32 slot = 0;                   // 0: the stand-in
         VkImage image = VK_NULL_HANDLE; // the texture on the card
         VkImageView view = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
+        MemoryPiece memory;             // under its image
         bool volume = false;            // its slot is one of the three-dimensional ones
         bool no_room = false;           // no slot was left for it: tried again after Evict
         u64 address = 0, bytes = 0;     // its pixels in the game's memory
@@ -237,6 +252,7 @@ private:
     u32 card_uploads_ = 0; // of uploaded_: put in row order by the card (CardUpload)
     double milliseconds_ = 0;
     double straighten_ms_ = 0, prepare_ms_ = 0; // parts of it: putting pixels in row order; images and staging
+    Split split_;
 };
 
 } // namespace Gpu::Textures
