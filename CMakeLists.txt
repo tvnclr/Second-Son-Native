@@ -26,6 +26,19 @@ endif()
 target_include_directories(ssn SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/Vulkan-Headers/include"
                                               "${CMAKE_SOURCE_DIR}/third_party/SPIRV-Headers/include")
 target_compile_definitions(ssn PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+# The shader translator's own source files: translations kept between runs are named after their
+# hash (src/gpu/renderer.cpp, TranslatorStamp), so a build that leaves them alone keeps them.
+set(SSN_TRANSLATOR_FILES src/gpu/gcn_spirv.cpp src/gpu/gcn_spirv.h src/gpu/gcn_opcodes.h src/gpu/spirv.cpp src/gpu/spirv.h)
+list(JOIN SSN_TRANSLATOR_FILES "|" SSN_TRANSLATOR_LIST)
+list(TRANSFORM SSN_TRANSLATOR_FILES PREPEND "${CMAKE_SOURCE_DIR}/" OUTPUT_VARIABLE SSN_TRANSLATOR_PATHS)
+set(SSN_TRANSLATOR_STAMP "${CMAKE_BINARY_DIR}/generated/translator_stamp.h")
+add_custom_command(OUTPUT "${SSN_TRANSLATOR_STAMP}"
+                   COMMAND "${CMAKE_COMMAND}" "-DROOT=${CMAKE_SOURCE_DIR}" "-DFILES=${SSN_TRANSLATOR_LIST}"
+                           "-DOUT=${SSN_TRANSLATOR_STAMP}" -P "${CMAKE_SOURCE_DIR}/tools/translator_stamp.cmake"
+                   DEPENDS ${SSN_TRANSLATOR_PATHS} "${CMAKE_SOURCE_DIR}/tools/translator_stamp.cmake"
+                   COMMENT "Hashing the shader translator's source files" VERBATIM)
+target_sources(ssn PRIVATE "${SSN_TRANSLATOR_STAMP}")
+target_include_directories(ssn PRIVATE "${CMAKE_BINARY_DIR}/generated")
 target_compile_options(ssn PRIVATE /W3 /EHsc /Zi /utf-8)
 # /HIGHENTROPYVA:NO keeps Windows' own heaps and stacks in the low 4 GB, so the fixed guest ranges
 # (32 GB and up, see src/core/addrspace.h) are free when the process starts.

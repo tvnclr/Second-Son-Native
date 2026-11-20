@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Build novo não joga mais fora as traduções guardadas (menos objetos sumindo depois de atualizar)
+- O que acontecia: as traduções dos programas de vértice e de pixel guardadas entre partidas tinham no nome o tamanho e a data do `ssn.exe`. Qualquer build novo, mesmo sem mexer no tradutor, refazia todas. Na primeira partida depois de cada atualização, os desenhos esperavam pelos programas e os objetos sumiam e apareciam ao andar.
+- Medido andando pela cidade (save 10, `--pad_walk=40`, 150 s), logo depois de um build sem mudança no tradutor: 9.229 desenhos esperaram por programa (5.782 de vértice, 3.447 de pixel); na segunda partida do mesmo build, 5.
+- A mudança: a compilação calcula um resumo (SHA-256) dos arquivos do tradutor (`gcn_spirv.cpp`, `gcn_spirv.h`, `gcn_opcodes.h`, `spirv.cpp`, `spirv.h`; `tools\translator_stamp.cmake`), e é esse resumo que entra no nome das traduções guardadas, junto com a chave do fluxo estruturado. O log diz qual é, na linha "translations kept between runs belong to the translator's source ...".
+- Provado: (1) com um comentário a mais no tradutor o resumo mudou, e voltou ao mesmo valor quando o comentário saiu; (2) depois de um build com uma mudança fora do tradutor, o mesmo passeio teve 11 desenhos esperando por programa (9 de vértice, 2 de pixel), contra 9.229 antes desta mudança. Os pipelines já eram guardados pelo conteúdo e continuam igual (2 esperas na primeira partida).
+- Mudou o tradutor, as traduções são refeitas uma vez, como devem. `--gpu_cache_by_build=1` volta ao jeito antigo.
+- Também medido nesta noite e anotado para não repetir: um atalho que reaproveita a escolha do programa de pixel quando o desenho repete o estado do anterior (52% dos desenhos) não mudou o tempo do quadro (13,66 contra 13,63 ms) e foi desfeito; a leitura dos comandos numa thread própria já tinha sido tentada em 19/11 sem ganho.
+
 ### 20/11/2026 — Esquina com chuva comparada com a foto do PS4: o tom bate
 - A foto 2 que o dono mandou em 18/11 (`local\refs\feedback-2026-11-18\2.webp`) é de um vídeo do PS4 na mesma esquina, com a câmera um pouco mais à frente na rua. É uma régua melhor que as fotos do build antigo, que não é o PS4 e cujas fotos dessa esquina são de outra câmera.
 - Média de cor por região (vermelho/verde/azul), PS4 / porte de hoje (save 10, aos 235 s, com as correções da semana):

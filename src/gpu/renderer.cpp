@@ -40,6 +40,11 @@
 #include "host/presenter.h"
 #include "kernel/memory.h"
 #include "libs/gnm_pm4.h"
+#if __has_include("translator_stamp.h")
+#include "translator_stamp.h" // made by the build (tools/translator_stamp.cmake)
+#else
+#define SSN_TRANSLATOR_SOURCE_HASH 0ull // built without it (tools\check.ps1): the program file's date counts
+#endif
 
 // Register numbers used here (the GPU's, relative to their space):
 //
@@ -5401,17 +5406,29 @@ struct TextureUse {
 // draws are left out: on every run's first use (the city's load: thousands of draws). A
 // translation depends on the program's code and on the state in PixelSetup, and on the
 // translator itself: so a record's name is a hash of the code, of every field of the setup, of
-// gpu_spirv_salt and of this program file's size and date (any new build makes them all again,
-// once). Records: local\cache\<name>\translations\ps_<hash>.bin, header below, then the
-// flow-fallback text, then the SPIR-V.
+// gpu_spirv_salt and of the translator's source files (TranslatorStamp: a build that changes the
+// translator makes them all again, once). Records: local\cache\<name>\translations\ps_<hash>.bin,
+// header below, then the flow-fallback text, then the SPIR-V.
 //   0 "SSNT", version   8 colour targets   12 flags (1: reads textures)   16 instructions
 //   20 blocks   24 flow-fallback bytes   28 SPIR-V words   32: end of the header
 constexpr u32 kTranslationMagic = 0x544E5353; // "SSNT"
 constexpr u32 kTranslationVersion = 1;
 constexpr size_t kTranslationHeader = 32;
 
+// The translator as the build hashed its source files (tools/translator_stamp.cmake), and the
+// switches that change what it writes: a new build that leaves the translator alone keeps the
+// translations of earlier runs (20/11/2026: walking through the city on the first run after such
+// a build, 9229 draws waited for a program translated again, against 5 on the second run).
+// gpu_cache_by_build: this program file's size and date instead, as before (any build starts over).
 u64 TranslatorStamp() {
     static const u64 stamp = [] {
+        if (!Config::Get().gpu_cache_by_build && SSN_TRANSLATOR_SOURCE_HASH != 0) {
+            const u64 hash = Mix(Mix(0xCBF29CE484222325ull ^ 0x7357, SSN_TRANSLATOR_SOURCE_HASH),
+                                 Config::Get().gpu_structured_flow ? 1 : 0);
+            LOG_INFO(kLog, "translations kept between runs belong to the translator's source %#llx",
+                     static_cast<unsigned long long>(SSN_TRANSLATOR_SOURCE_HASH));
+            return hash;
+        }
         wchar_t path[MAX_PATH] = {};
         WIN32_FILE_ATTRIBUTE_DATA data{};
         if (GetModuleFileNameW(nullptr, path, MAX_PATH) == 0 ||

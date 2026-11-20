@@ -175,6 +175,9 @@ struct Settings {
                                     // (off: from a copy made when its pass starts)
     bool gpu_copy_back_on_card = true; // what compute programs write goes back to the game's pages by
                                        // a program of the batch itself (off: a copy after it)
+    bool gpu_cache_by_build = false; // translations kept between runs belong to this build of the program
+                                     // (as before 20/11/2026: any new build translates everything again)
+                                     // instead of to the translator's source files
     bool gpu_structured_flow = true; // programs with loops become structured SPIR-V loops (off: one
                                      // switch in a loop that picks the next block, the older form)
     bool gpu_shader_cache = true;   // compute programs the game ran before are kept in local\cache and
