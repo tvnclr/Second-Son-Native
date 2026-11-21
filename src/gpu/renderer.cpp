@@ -10141,12 +10141,25 @@ bool EarlyWholeLook(State& s) {
     }
     const u64 base = s.memory_base, size = s.memory_size;
     State* const state = &s;
+    // gpu_look_read_only: the look only reads the marks of written pages and leaves them to the
+    // batches' own looks, which take them (and the pages to the card); it may then run beside those
+    // looks, and nothing waits for it. A look still on its way is not started again.
+    static const bool read_only = Config::Get().gpu_look_read_only;
+    if (read_only && s.whole_pending) {
+        return true;
+    }
     s.whole_pages = std::async(std::launch::async, [base, size, state] {
         LARGE_INTEGER start;
         QueryPerformanceCounter(&start);
         std::vector<u64> found, pages(1u << 16);
+        u64 from = base; // read only: the marks stay, so each question starts after the last page found
         for (;;) {
-            const size_t count = AddrSpace::TakeWrittenPages(base, size, pages.data(), pages.size());
+            const size_t count = read_only
+                                     ? AddrSpace::PeekWrittenPages(from, base + size - from, pages.data(), pages.size())
+                                     : AddrSpace::TakeWrittenPages(base, size, pages.data(), pages.size());
+            if (read_only && count != 0) {
+                from = pages[count - 1] + 0x1000;
+            }
             for (size_t i = 0; i < count; ++i) {
                 found.push_back(pages[i] - base);
             }
@@ -10167,6 +10180,10 @@ bool EarlyWholeLook(State& s) {
 void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions) {
     if (!s.whole_pending) {
         return;
+    }
+    static const bool read_only = Config::Get().gpu_look_read_only;
+    if (read_only && s.whole_pages.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        return; // gpu_look_read_only: nothing waits for it; its marks are used when it is done
     }
     s.whole_pending = false;
     const std::vector<u64> pages = s.whole_pages.get();
@@ -10190,13 +10207,16 @@ void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions) {
         CensusWake(s, offset / kSyncChunk);
         s.chunk_heat[offset / kSyncChunk] = SyncHeat();
         s.chunk_written[offset / kSyncChunk] = s.frame;
+        if (read_only) {
+            continue; // the pages stay noted as written: the batches' looks take them to the card
+        }
         if (!regions.empty() && regions.back().srcOffset + regions.back().size == offset) {
             regions.back().size += 0x1000;
         } else {
             regions.push_back(VkBufferCopy{offset, offset, 0x1000});
         }
     }
-    s.frame_synced_pages += static_cast<u32>(pages.size());
+    s.frame_synced_pages += read_only ? 0u : static_cast<u32>(pages.size());
     s.hot_runs.clear();
     const u64 chunks = s.chunk_heat.size();
     for (u64 n = 0; n < chunks; ++n) {

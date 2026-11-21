@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — A olhada na memória inteira só lendo as marcas (pronta, desligada)
+- Nova opção `gpu_look_read_only` (desligada por padrão). A olhada na memória inteira, uma vez por quadro, passa a só ler as marcas de página escrita, sem apagar nenhuma, e nada espera por ela. As marcas de "quente" e "quieta" são atualizadas quando ela chega. Quem leva as páginas para a placa são só as olhadas de cada lote (as partes que os programas pedem e as partes quentes). Nova função `AddrSpace::PeekWrittenPages` (pergunta ao Windows sem apagar as marcas).
+- Conferido ligada: validação sem mensagens (túnel com combate), foto do mercado certa, túnel com combate e `--gpu_sync_gap=2` até o fim, sem quadro acima de 25 ms.
+- Medido no mercado (desligada e ligada duas vezes): 15,8 e 15,5 ms contra 16,7 e 15,8 ms. Com uma thread só ela custa uns 0,3 a 0,6 ms: as páginas que a olhada inteira deixava de pegar passam a ser pegas pela olhada das partes quentes, na thread principal (0,4 a 0,5 para 0,6 a 0,7 ms). Ela só vale com a leitura dos comandos numa thread própria, quando tira do caminho a espera de 2,15 ms da olhada inteira. Fica desligada até lá (passo 3 de `docs/jogo-e-porte-juntos.md`).
+
 ### 21/11/2026 — Auditoria: a olhada na memória inteira não acha nada que os lotes não achem
 - Nova opção de teste `--gpu_look_audit=1`. As páginas que a olhada na memória inteira acha em cada quadro (2,15 ms por quadro no mercado) são separadas pelo que leu as suas partes no quadro seguinte: partes que os programas pediram (o lote as acha sozinho), partes só de texturas, ou nada.
 - Resultado no mercado, no túnel com combate e na cidade, parada e virando a câmera: de 9 a 24 páginas por quadro, todas em partes que os programas pediram no quadro seguinte (no túnel, 0 a 1 em parte que nada leu). Nenhuma página só de textura nesses lugares.

@@ -714,6 +714,20 @@ size_t TakeWrittenPages(u64 start, u64 size, u64* pages, size_t capacity) {
     return count;
 }
 
+size_t PeekWrittenPages(u64 start, u64 size, u64* pages, size_t capacity) {
+    if (!GetState().tracks_writes || capacity == 0) {
+        return 0;
+    }
+    const u64 range_pages = (start + size + 0xFFF) / 0x1000 - start / 0x1000;
+    ULONG_PTR count = static_cast<ULONG_PTR>(std::min<u64>(capacity, range_pages));
+    DWORD granularity = 0;
+    if (GetWriteWatch(0, reinterpret_cast<void*>(start), size, reinterpret_cast<void**>(pages), &count,
+                      &granularity) != 0) {
+        return 0;
+    }
+    return count;
+}
+
 size_t CountWrittenPages(u64 start, u64 size) {
     if (!GetState().tracks_writes) {
         return 0;
