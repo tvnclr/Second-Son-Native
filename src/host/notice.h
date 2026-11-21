@@ -10,4 +10,9 @@ namespace Host::Notice {
 // thread.
 void Show(const wchar_t* text, unsigned milliseconds = 2500);
 
+// A hint that stays until HideHint, smaller and near the bottom of the game's window (the pause
+// menu's "F1 Keyboard controls"). A timed notice shown meanwhile replaces it. Any thread.
+void ShowHint(const wchar_t* text);
+void HideHint();
+
 } // namespace Host::Notice

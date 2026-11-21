@@ -13,16 +13,17 @@ namespace {
 
 constexpr const wchar_t* kClassName = L"SecondSonNativeNotice";
 constexpr UINT kMessageShow = WM_APP + 1;
+constexpr UINT kMessageHide = WM_APP + 2;
 constexpr UINT_PTR kHideTimer = 1;
 
 std::mutex g_lock;
 std::wstring g_text;
-unsigned g_milliseconds = 2500;
+unsigned g_milliseconds = 2500; // 0: a hint (no time limit, near the bottom)
 HWND g_hwnd = nullptr;
 HANDLE g_ready = nullptr;
 
 // Lays the box out for the text and puts it near the top of the game's window, in the middle.
-void Place(HWND hwnd, const std::wstring& text) {
+void Place(HWND hwnd, const std::wstring& text, bool hint) {
     HDC dc = GetDC(hwnd);
     HFONT font = reinterpret_cast<HFONT>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     HGDIOBJ old = SelectObject(dc, font);
@@ -36,7 +37,7 @@ void Place(HWND hwnd, const std::wstring& text) {
         GetWindowRect(owner, &game);
     }
     const int x = game.left + ((game.right - game.left) - width) / 2;
-    const int y = game.top + (game.bottom - game.top) / 8;
+    const int y = hint ? game.bottom - (game.bottom - game.top) / 6 - height : game.top + (game.bottom - game.top) / 8;
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     HRGN round = CreateRoundRectRgn(0, 0, width + 1, height + 1, 14, 14);
     SetWindowRgn(hwnd, round, TRUE); // the window owns the region from here
@@ -54,10 +55,18 @@ LRESULT CALLBACK NoticeProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             ms = g_milliseconds;
         }
         SetWindowTextW(hwnd, text.c_str());
-        Place(hwnd, text);
-        SetTimer(hwnd, kHideTimer, ms, nullptr);
+        Place(hwnd, text, ms == 0);
+        if (ms != 0) {
+            SetTimer(hwnd, kHideTimer, ms, nullptr);
+        } else {
+            KillTimer(hwnd, kHideTimer);
+        }
         return 0;
     }
+    case kMessageHide:
+        KillTimer(hwnd, kHideTimer);
+        ShowWindow(hwnd, SW_HIDE);
+        return 0;
     case WM_TIMER:
         if (wparam == kHideTimer) {
             KillTimer(hwnd, kHideTimer);
@@ -129,9 +138,7 @@ DWORD WINAPI NoticeThread(void*) {
     return 0;
 }
 
-} // namespace
-
-void Show(const wchar_t* text, unsigned milliseconds) {
+void Start() {
     static std::once_flag started;
     std::call_once(started, [] {
         g_ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -140,6 +147,12 @@ void Show(const wchar_t* text, unsigned milliseconds) {
             CloseHandle(thread);
         }
     });
+}
+
+} // namespace
+
+void Show(const wchar_t* text, unsigned milliseconds) {
+    Start();
     if (g_hwnd == nullptr || text == nullptr) {
         return;
     }
@@ -150,6 +163,16 @@ void Show(const wchar_t* text, unsigned milliseconds) {
     }
     // Posted: the caller (a game thread reading the controller) never waits for the window.
     PostMessageW(g_hwnd, kMessageShow, 0, 0);
+}
+
+void ShowHint(const wchar_t* text) {
+    Show(text, 0);
+}
+
+void HideHint() {
+    if (g_hwnd != nullptr) {
+        PostMessageW(g_hwnd, kMessageHide, 0, 0);
+    }
 }
 
 } // namespace Host::Notice

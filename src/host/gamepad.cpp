@@ -1065,6 +1065,33 @@ void Read(State* out) {
     }
     pad_before = pad_used;
     keys_before = keys_used;
+    // The pause menu (owner, 21/11/2026: the key rebinding belongs where the game's own options
+    // are): Options pressed while playing opens it, and the camera moving again for a second means
+    // the game is back. While it is open and the keyboard and mouse were used last, a hint near the
+    // bottom names F1 (the controls window).
+    {
+        static bool menu = false, options_before = false, hint_shown = false;
+        static ULONGLONG menu_since = 0;
+        const bool options = (out->buttons & kOptions) != 0;
+        const bool playing = MouseCamera::Active();
+        if (options && !options_before && playing) {
+            menu = true;
+            menu_since = GetTickCount64();
+        }
+        if (menu && playing && GetTickCount64() - menu_since > 1000) {
+            menu = false;
+        }
+        options_before = options;
+        const bool want = menu && g_keyboard_mouse_last.load(std::memory_order_relaxed);
+        if (want != hint_shown) {
+            if (want) {
+                Notice::ShowHint(L"F1   Keyboard controls");
+            } else {
+                Notice::HideHint();
+            }
+            hint_shown = want;
+        }
+    }
     if (!sensor) {
         MakePose(out, key_sideways, key_shake, taken_dx, taken_dy);
     }
