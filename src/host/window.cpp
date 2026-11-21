@@ -9,6 +9,7 @@
 
 #include "base/log.h"
 #include "core/runtime.h"
+#include "host/controls_window.h"
 
 namespace Host::Window {
 namespace {
@@ -26,6 +27,7 @@ struct Request {
 };
 
 constexpr UINT kMessageSetTitle = WM_APP + 1;
+constexpr UINT kMessageHoldMouse = WM_APP + 2; // HoldMouseAgain
 
 HWND g_hwnd = nullptr;
 SRWLOCK g_title_lock = SRWLOCK_INIT;
@@ -62,13 +64,14 @@ RECT DisplayArea(u32 display, bool whole = false) {
 
 // The mouse, for looking around: a click in the window takes it (hidden, kept inside the
 // window, its movement read raw); Alt (in a window, not in fullscreen), or the window losing the
-// focus, gives it back.
+// focus (to the controls window of F1 too), gives it back.
 std::atomic<s32> g_mouse_dx{0}, g_mouse_dy{0};
 // The wheel, in Windows' units (WHEEL_DELTA = one notch, forward positive): it counts whenever the
 // window has the focus, held or not (it zooms the map in the pause menu).
 std::atomic<s32> g_mouse_wheel{0};
-std::atomic<u32> g_mouse_buttons{0}; // bit 0 left, bit 1 right
+std::atomic<u32> g_mouse_buttons{0}; // by Gamepad::MouseButton: bit 0 left, 1 right, 2 middle, 3 and 4 the side ones
 std::atomic<bool> g_mouse_held{false};
+bool g_hold_on_focus = false; // HoldMouseAgain came while another window had the focus (the window's thread only)
 
 void HoldMouse(HWND hwnd, bool hold) {
     if (hold == g_mouse_held.load()) {
@@ -94,8 +97,26 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     switch (message) {
     case WM_LBUTTONDOWN:
         if (!g_mouse_held) {
+            if (ControlsWindow::IsOpen()) {
+                ControlsWindow::Open(false); // the mouse stays free while the controls window is open
+                return 0;
+            }
             HoldMouse(hwnd, true);
             return 0; // the click that takes the mouse is not a shot
+        }
+        break;
+    case WM_KEYDOWN:
+        // F1: the controls window (host/controls_window.h); it takes the mouse back when it closes
+        // if the window held it.
+        if (wparam == VK_F1 && (lparam & (1 << 30)) == 0) {
+            ControlsWindow::Open(g_mouse_held.load());
+            return 0;
+        }
+        break;
+    case WM_SETFOCUS:
+        if (g_hold_on_focus) {
+            g_hold_on_focus = false;
+            HoldMouse(hwnd, true);
         }
         break;
     case WM_SYSKEYDOWN:
@@ -135,11 +156,17 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
                     g_mouse_dx += mouse.lLastX;
                     g_mouse_dy += mouse.lLastY;
                 }
+                static constexpr USHORT kFlags[5][2] = {
+                    {RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP},
+                    {RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP},
+                    {RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP},
+                    {RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP},
+                    {RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP}};
                 u32 buttons = g_mouse_buttons;
-                buttons |= (mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_DOWN) ? 1u : 0u;
-                buttons &= (mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_UP) ? ~1u : ~0u;
-                buttons |= (mouse.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_DOWN) ? 2u : 0u;
-                buttons &= (mouse.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_UP) ? ~2u : ~0u;
+                for (u32 b = 0; b < 5; ++b) {
+                    buttons |= (mouse.usButtonFlags & kFlags[b][0]) ? 1u << b : 0u;
+                    buttons &= (mouse.usButtonFlags & kFlags[b][1]) ? ~(1u << b) : ~0u;
+                }
                 g_mouse_buttons = buttons;
             }
         }
@@ -157,6 +184,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         SetWindowTextW(hwnd, title);
         return 0;
     }
+    case kMessageHoldMouse:
+        // After a window of the port's closed: the focus may not be back yet.
+        if (GetForegroundWindow() == hwnd) {
+            HoldMouse(hwnd, true);
+        } else {
+            g_hold_on_focus = true;
+        }
+        return 0;
     default:
         break;
     }
@@ -273,6 +308,12 @@ bool Focused() {
 
 void* Handle() {
     return g_hwnd;
+}
+
+void HoldMouseAgain() {
+    if (g_hwnd != nullptr) {
+        PostMessageW(g_hwnd, kMessageHoldMouse, 0, 0);
+    }
 }
 
 void TakeMouse(s32* dx, s32* dy, u32* buttons) {

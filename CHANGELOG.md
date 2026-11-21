@@ -4,6 +4,19 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Aviso na tela do modo de sensor no controle de Xbox
+- Ao ligar ou desligar o modo de sensor de movimento num controle de Xbox (L3 + R3 juntos), aparece um aviso por cima do jogo, também em tela cheia, dizendo se ficou ligado e quais botões fazem o quê (A de lado, X sacudir, analógico direito mira). Some sozinho em poucos segundos e não tira o foco do jogo.
+
+### 21/11/2026 — Trocar as teclas dentro do jogo (F1)
+- F1 abre a janela "Controles" por cima do jogo, também em tela cheia. O jogo continua rodando por trás, como nas janelas de save. Enquanto ela está aberta o mouse fica solto; quando ela fecha, ele volta a ficar preso (se estava preso antes). F1 ou Esc fecham a janela.
+- Uma linha por botão do PS4 que o teclado e o mouse comandam: X (pular), bolinha (esquivar/soltar), quadrado (corpo a corpo), triângulo (interagir), L1, R1, L2 (mirar), R2 (atirar), L3, R3, Options, o touchpad (meio, metade esquerda, metade direita) e as quatro direções do direcional, do analógico esquerdo (andar) e do direito (olhar). Cada linha mostra a tecla como está escrita no teclado ("Espaço", "Shift esq.", "Botão esq. do mouse") e as teclas extras do mesmo botão ("também Num 2").
+- Para trocar: escolha a linha e aperte Enter, ou clique nela, e depois aperte a nova tecla ou o botão do mouse. Esc cancela. Com o controle: para cima e para baixo, X escolhe, bolinha cancela ou fecha.
+- Uma tecla que já era de outro botão troca de lugar com a dele, e a janela avisa ("Shift esq. era de Bolinha, que ficou com Espaço"). "Restaurar padrão" volta ao arranjo do build antigo.
+- A janela recusa, com um aviso curto, as teclas que o porte usa: `-` e `=` (velocidade do mouse), Z, X e T (sensor e dedo no touchpad), F9 (busca de figuras), F1 (a própria janela), Alt e Windows. O direcional e os analógicos só aceitam teclas, não botões do mouse.
+- Cada troca vale na hora: os ícones dos botões no jogo mudam junto. As teclas ficam guardadas em `<user_dir>\controls.ini` (por padrão `local\user\controls.ini`) e são lidas quando o porte abre. O jogador não precisa mexer nesse arquivo: é só a memória do porte. Se ele faltar ou estiver estragado, valem as teclas padrão.
+- O botão do meio e os dois botões laterais do mouse agora também chegam ao porte (com o mouse preso), para poderem ser escolhidos.
+- Conferida só a compilação (clang, com os cabeçalhos do Windows do MinGW). Ainda não conferido com o jogo rodando.
+
 ### 21/11/2026 — Efeitos prontos antes de jogar
 - Agora tudo o que a placa de vídeo precisa é preparado antes do primeiro quadro do jogo, usando todos os núcleos do processador: os programas de computação, os programas de vértice e de pixel e os pipelines que eles formam. Uma janelinha por cima do jogo mostra o andamento (o título da janela some em tela cheia), e o log também. Quem baixar o porte não deve mais ver chão e objetos faltando na primeira visita a um lugar, nem travadas para montar um efeito.
 - Cada pipeline é guardado como uma "receita": quais programas (pelo hash do código), o estado de que a tradução depende e o estado fixo do pipeline, sem a tradução. Assim uma mudança no tradutor não joga mais a lista fora: a partida seguinte traduz tudo de novo antes de começar, e só essa partida demora.

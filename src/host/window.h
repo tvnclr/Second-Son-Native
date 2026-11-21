@@ -25,9 +25,13 @@ bool Minimized();
 bool Focused();
 // The window (an HWND), or null before Create.
 void* Handle();
-// The mouse's movement since the last call, in its own counts, and its buttons (bit 0 left, bit 1
-// right), while the window holds it (a click in the window takes it, Alt gives it back).
+// The mouse's movement since the last call, in its own counts, and its buttons (bit 0 left, 1
+// right, 2 middle, 3 and 4 the side ones), while the window holds it (a click in the window takes
+// it, Alt gives it back).
 void TakeMouse(s32* dx, s32* dy, u32* buttons);
+// Takes the mouse again, as a click would, once the window has the focus back (after the controls
+// window, F1, closes over it).
+void HoldMouseAgain();
 // The wheel's turn since the last call, in Windows' units (120 = one notch, forward positive),
 // whenever the window has the focus, the mouse held or not.
 s32 TakeWheel();

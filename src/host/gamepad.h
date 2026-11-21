@@ -59,6 +59,8 @@ void Rumble(u8 large, u8 small);
 // While the port asks the player something in a window of its own (a system dialog of the PS4),
 // the game sees the controller at rest, as on the PS4; it gets it back once every button and
 // trigger is let go after the question ends (the press that answered does not reach the game).
+// Calls nest (the controls window open during a system dialog): the game gets it back after the
+// last one ends.
 void HeldBySystem(bool held);
 // For a read of the game's: whether it gets `now` or the controller at rest.
 bool AtRestForGame(const State& now);
@@ -72,7 +74,8 @@ bool KeyboardMouseLast();
 // ---- Bindings: the keys and mouse buttons that stand for each PS4 control ----
 // Read() reads the keyboard and the mouse buttons through this table. A control may have several
 // bindings (Space and numpad 2 are both cross); the first one is the one its icon shows
-// (IconName). Fixed for now; an in-game window to change them is planned (SetBindings).
+// (IconName). The controls window (host/controls_window.h, F1) changes them; they are kept in
+// <user_dir>\controls.ini (SaveBindings) and read back from it the first time they are used.
 enum class Control : u8 {
     kCross, kCircle, kSquare, kTriangle, kL1, kR1, kL2, kR2, kL3, kR3, kOptions,
     kUp, kRight, kDown, kLeft, // the d-pad's directions, each on its own
@@ -95,8 +98,8 @@ enum class Input : u8 {
     kMouseMove,   // the mouse's movement (the right stick: the camera)
 };
 
-// The mouse's buttons, by the bit Window::TakeMouse reports each on (it reports only the left and
-// right ones yet; the wheel's notches are not buttons there).
+// The mouse's buttons, by the bit Window::TakeMouse reports each on (the wheel's notches are not
+// buttons there).
 enum MouseButton : u8 { kMouseLeft, kMouseRight, kMouseMiddle, kMouse4, kMouse5, kMouseWheelUp, kMouseWheelDown };
 
 struct Binding {
@@ -107,6 +110,8 @@ struct Binding {
 inline constexpr u32 kMostBindings = 4; // per control
 using Bindings = std::array<std::array<Binding, kMostBindings>, kControls>; // by Control, kNone ends a list
 
+// The owner's layout of the legacy build (above): the bindings in use when none were saved.
+Bindings DefaultBindings();
 // A copy of the bindings in use (any thread).
 Bindings CurrentBindings();
 // Puts other bindings in use and raises BindingsVersion (any thread).
@@ -114,6 +119,9 @@ void SetBindings(const Bindings& bindings);
 // A number that goes up each time the bindings change (the texture cache paints the button icons
 // again then).
 u32 BindingsVersion();
+// Keeps `bindings` in <user_dir>\controls.ini for the next start: the port's own memory, not a file
+// for the player (a missing or broken one means DefaultBindings). False when it could not be written.
+bool SaveBindings(const Bindings& bindings);
 // The name of the icon (assets\button-icons) of the first binding of `control` that has one:
 // key_<name> for a key, mouse_<name> for a mouse button, move_WASD and move_Arrows for those four
 // keys, mouse_move for the mouse's movement. A d-pad direction with no binding of its own falls

@@ -7,16 +7,20 @@
 
 #include <atomic>
 #include <algorithm>
+#include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/log.h"
 #include "core/runtime.h"
 #include "host/dualsense.h"
 #include "host/mouse_camera.h"
+#include "host/notice.h"
 #include "host/window.h"
 
 namespace Host::Gamepad {
@@ -189,6 +193,8 @@ constexpr Binding FourKeys(int up, int left, int down, int right) {
                    {static_cast<u8>(up), static_cast<u8>(left), static_cast<u8>(down), static_cast<u8>(right)}};
 }
 
+} // namespace
+
 // The owner's layout of the legacy build (gamepad.h). The numpad's face buttons, Esc and M come
 // after the bindings the icons show.
 Bindings DefaultBindings() {
@@ -231,9 +237,160 @@ Bindings DefaultBindings() {
     return bindings;
 }
 
+namespace {
+
+// ---- The bindings kept for the next start: <user_dir>\controls.ini (SaveBindings) ----
+// "version 1" first, then a line per control: its name and its bindings in order, k<hex> a key,
+// m<n> a mouse button, w<hex>.<hex>.<hex>.<hex> four keys (up, left, down, right; 00 none), move
+// the mouse's movement. '#' starts a comment. A control the file leaves out keeps its default.
+static_assert(kControls == 24, "kControlNames lists every control");
+constexpr const char* kControlNames[kControls] = {"cross", "circle", "square", "triangle", "l1", "r1", "l2", "r2",
+                                                  "l3", "r3", "options", "up", "right", "down", "left", "dpad",
+                                                  "left_stick", "right_stick", "touch_pad", "touch_pad_left",
+                                                  "touch_pad_right", "sideways", "shake", "finger"};
+
+std::wstring BindingsPath() {
+    const std::wstring& user_dir = Config::Get().user_dir;
+    return user_dir.empty() ? std::wstring{} : user_dir + L"\\controls.ini";
+}
+
+bool ParseHex(std::string_view text, u8* out) {
+    unsigned value = 0;
+    const char* end = text.data() + text.size();
+    const auto [stop, error] = std::from_chars(text.data(), end, value, 16);
+    if (text.empty() || error != std::errc{} || stop != end || value > 0xFF) {
+        return false;
+    }
+    *out = static_cast<u8>(value);
+    return true;
+}
+
+bool ParseBinding(std::string_view word, Binding* out) {
+    *out = Binding{};
+    if (word == "move") {
+        out->input = Input::kMouseMove;
+        return true;
+    }
+    if (word.size() < 2) {
+        return false;
+    }
+    const std::string_view rest = word.substr(1);
+    switch (word[0]) {
+    case 'k':
+        out->input = Input::kKey;
+        return ParseHex(rest, &out->code[0]) && out->code[0] != 0;
+    case 'm':
+        if (rest.size() != 1 || rest[0] < '0' || rest[0] > '0' + kMouseWheelDown) {
+            return false;
+        }
+        out->input = Input::kMouseButton;
+        out->code[0] = static_cast<u8>(rest[0] - '0');
+        return true;
+    case 'w': {
+        out->input = Input::kKeys;
+        size_t at = 0;
+        for (u32 way = 0; way < 4; ++way) {
+            const size_t end = way < 3 ? rest.find('.', at) : rest.size();
+            if (end == std::string_view::npos || !ParseHex(rest.substr(at, end - at), &out->code[way])) {
+                return false;
+            }
+            at = end + 1;
+        }
+        return true;
+    }
+    default: return false;
+    }
+}
+
+std::string BindingText(const Binding& binding) {
+    char text[24] = {};
+    const auto code = [&binding](u32 i) { return static_cast<unsigned>(binding.code[i]); };
+    switch (binding.input) {
+    case Input::kKey: std::snprintf(text, sizeof(text), "k%02X", code(0)); break;
+    case Input::kMouseButton: std::snprintf(text, sizeof(text), "m%u", code(0)); break;
+    case Input::kKeys:
+        std::snprintf(text, sizeof(text), "w%02X.%02X.%02X.%02X", code(0), code(1), code(2), code(3));
+        break;
+    case Input::kMouseMove: return "move";
+    default: break;
+    }
+    return text;
+}
+
+// The bindings saved by SaveBindings; the defaults when there are none or the file is broken.
+Bindings LoadBindings() {
+    const std::wstring path = BindingsPath();
+    std::FILE* file = path.empty() ? nullptr : _wfopen(path.c_str(), L"rb");
+    if (file == nullptr) {
+        LOG_INFO("host.gamepad", "keyboard and mouse: the default bindings (none saved)");
+        return DefaultBindings();
+    }
+    std::string text;
+    char chunk[4096];
+    for (size_t got = 0; text.size() < 65536 && (got = std::fread(chunk, 1, sizeof(chunk), file)) > 0;) {
+        text.append(chunk, got);
+    }
+    std::fclose(file);
+    const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
+    Bindings bindings = DefaultBindings();
+    bool versioned = false;
+    u32 line_number = 0;
+    for (size_t at = 0; at < text.size();) {
+        const size_t end = std::min(text.find('\n', at), text.size());
+        std::string_view line(text.data() + at, end - at);
+        at = end + 1;
+        ++line_number;
+        line = line.substr(0, line.find('#'));
+        std::vector<std::string_view> words;
+        for (size_t w = 0; w < line.size();) {
+            while (w < line.size() && space(line[w])) {
+                ++w;
+            }
+            const size_t start = w;
+            while (w < line.size() && !space(line[w])) {
+                ++w;
+            }
+            if (w > start) {
+                words.push_back(line.substr(start, w - start));
+            }
+        }
+        if (words.empty()) {
+            continue;
+        }
+        bool understood = false;
+        if (!versioned) {
+            understood = versioned = words.size() == 2 && words[0] == "version" && words[1] == "1";
+        } else {
+            u32 control = kControls;
+            for (u32 c = 0; c < kControls; ++c) {
+                control = control == kControls && words[0] == kControlNames[c] ? c : control;
+            }
+            std::array<Binding, kMostBindings> list{};
+            understood = control < kControls && words.size() - 1 <= kMostBindings;
+            for (size_t i = 1; understood && i < words.size(); ++i) {
+                understood = ParseBinding(words[i], &list[i - 1]);
+            }
+            if (understood) {
+                bindings[control] = list;
+            }
+        }
+        if (!understood) {
+            LOG_WARN("host.gamepad", "%ls, line %u, is not understood: the default keyboard and mouse bindings",
+                     path.c_str(), line_number);
+            return DefaultBindings();
+        }
+    }
+    if (!versioned) {
+        LOG_WARN("host.gamepad", "%ls is empty: the default keyboard and mouse bindings", path.c_str());
+        return DefaultBindings();
+    }
+    LOG_INFO("host.gamepad", "keyboard and mouse: the bindings saved in %ls", path.c_str());
+    return bindings;
+}
+
 struct BindingTable {
     std::mutex lock;
-    Bindings bindings = DefaultBindings();
+    Bindings bindings = LoadBindings();
     std::atomic<u32> version{1};
 };
 
@@ -556,6 +713,12 @@ void MakePose(State* out, bool key_sideways, bool key_shake, s32 mouse_dx, s32 m
         LOG_INFO("host.gamepad", "controller sensor mode %s: A held = the controller sideways, X held = shaking it, "
                                  "the right stick aims, the left stick is a finger on the touch pad",
                  p.pad_mode ? "on" : "off");
+        // A notice on the screen too (the owner, 21/11/2026: the log is not where a player looks).
+        Notice::Show(p.pad_mode ? L"Sensor de movimento no controle: LIGADO\n"
+                                  L"A segurado = de lado   •   X segurado = sacudir   •   analógico direito = mirar\n"
+                                  L"(L3 + R3 desliga)"
+                                : L"Sensor de movimento no controle: DESLIGADO\n(L3 + R3 liga de novo)",
+                     p.pad_mode ? 4000u : 2500u);
     }
     p.both_clicks = both;
     bool sideways = false, shake = false;
@@ -710,7 +873,11 @@ const std::vector<Press>& ScriptedPresses() {
 std::atomic<int> g_held_by_system{0};
 
 void HeldBySystem(bool held) {
-    g_held_by_system.store(held ? 1 : 2);
+    static std::mutex lock;
+    static int holders = 0; // the questions open now
+    std::lock_guard guard(lock);
+    holders = held ? holders + 1 : std::max(holders - 1, 0);
+    g_held_by_system.store(holders > 0 ? 1 : 2);
 }
 
 bool AtRestForGame(const State& now) {
@@ -741,6 +908,38 @@ void SetBindings(const Bindings& bindings) {
 
 u32 BindingsVersion() {
     return Table().version.load();
+}
+
+bool SaveBindings(const Bindings& bindings) {
+    const std::wstring path = BindingsPath();
+    if (path.empty()) {
+        LOG_WARN("host.gamepad", "no user_dir: the keyboard and mouse bindings last until the port closes");
+        return false;
+    }
+    std::string text = "# Second Son Native: the keyboard and mouse bindings chosen in the controls window (F1).\n"
+                       "# Written by the port; a broken file means the default bindings.\n"
+                       "version 1\n";
+    for (u32 c = 0; c < kControls; ++c) {
+        text += kControlNames[c];
+        for (const Binding& binding : bindings[c]) {
+            if (binding.input == Input::kNone) {
+                break;
+            }
+            text += ' ' + BindingText(binding);
+        }
+        text += '\n';
+    }
+    // Written beside it and then put in its place: a crash halfway leaves the old file whole.
+    const std::wstring temporary = path + L".new";
+    std::FILE* file = _wfopen(temporary.c_str(), L"wb");
+    bool written = file != nullptr && std::fwrite(text.data(), 1, text.size(), file) == text.size();
+    written = file != nullptr && std::fclose(file) == 0 && written;
+    written = written && MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+    if (!written) {
+        LOG_WARN("host.gamepad", "%ls could not be written (error %lu): the bindings last until the port closes",
+                 path.c_str(), GetLastError());
+    }
+    return written;
 }
 
 std::string IconName(Control control) {
