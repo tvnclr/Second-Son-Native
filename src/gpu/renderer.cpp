@@ -12170,7 +12170,8 @@ bool FrameAhead(const State& s) {
     return c.gpu_frame_ahead && c.gpu_async && c.gpu_late_writes && s.copy_back_pipeline != VK_NULL_HANDLE &&
            s.memory != VK_NULL_HANDLE && s.memory != s.host_memory && c.gpu_save == 0 && c.gpu_save_every == 0 &&
            c.gpu_trace == 0 && c.gpu_probe_x == ~0u && !c.compute_check &&
-           !c.translator_check && !c.shader_dump && s.probes.empty() && s.traced_written == 0;
+           !c.translator_check && !c.shader_dump && s.probes.empty() && s.traced_written == 0 &&
+           !(c.button_icons_find && c.button_icons_find_all); // its F9 saves pictures at the frame's end (Present)
 }
 
 // The end of a frame without waiting for it: the copy of the frame's picture into the window is
@@ -12554,6 +12555,55 @@ void Present(State& s) {
                 }
             }
         }
+    }
+    // button_icons_find_all: a press of F9 also saves, once each, every colour picture the port holds
+    // that this frame did not draw into: pictures the game copied in by the card, such as the
+    // interface's sheets with the prompt pictures, which the texture search never sees (they are
+    // pictures, not textures). As local\captures\gpu-find-<address>-<w>x<h>-f<format>.png, stretched.
+    static bool f9_before = false;
+    const bool f9 = Config::Get().button_icons_find && Config::Get().button_icons_find_all &&
+                    (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+    const bool f9_pressed = f9 && !f9_before;
+    f9_before = f9;
+    if (f9_pressed) {
+        if (s.readback == VK_NULL_HANDLE) {
+            void* data = nullptr;
+            if (CreateHostBuffer(s, 4ull * kWidth * kHeight, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.readback, &data,
+                                 true)) {
+                s.readback_data = static_cast<const u8*>(data);
+            }
+        }
+        static std::unordered_set<u64> found_saved;
+        u32 found = 0;
+        for (Target& target : s.targets) {
+            if (s.readback == VK_NULL_HANDLE || target.depth || target.width < 32 || target.height < 32 ||
+                target.written_in_frame == s.frame || !found_saved.insert(target.address).second) {
+                continue;
+            }
+            Vk::vkResetCommandBuffer(s.side, 0);
+            Vk::vkBeginCommandBuffer(s.side, &begin);
+            ClearFresh(s.side, target);
+            MoveTo(s.side, target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            MoveTo(s.side, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+            Blit(s.side, target.image, VkExtent2D{target.width, target.height}, s.capture_picture.image,
+                 VkExtent2D{kWidth, kHeight});
+            MoveTo(s.side, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            VkBufferImageCopy region{};
+            region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = VkExtent3D{kWidth, kHeight, 1};
+            Vk::vkCmdCopyImageToBuffer(s.side, s.capture_picture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                       s.readback, 1, &region);
+            Vk::vkEndCommandBuffer(s.side);
+            if (!SubmitAndWait(s, s.side, nullptr)) {
+                return;
+            }
+            wchar_t name[96];
+            std::swprintf(name, std::size(name), L"find-%llx-%ux%u-f%d", target.address, target.width, target.height,
+                          static_cast<int>(target.format));
+            SavePicture(s, name);
+            ++found;
+        }
+        LOG_INFO(kLog, "button icons: F9, %u pictures this frame did not draw into saved (gpu-find-*)", found);
     }
 }
 
