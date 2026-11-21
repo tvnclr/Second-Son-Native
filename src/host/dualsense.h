@@ -36,5 +36,7 @@ bool Read(Reading* out);
 // The two motors (0 = off .. 0xFF): `large` the strong low one (left), `small` the light high one
 // (right). Nothing happens without a controller.
 void Rumble(u8 large, u8 small);
+// The light bar's colour. Nothing happens without a controller.
+void LightBar(u8 red, u8 green, u8 blue);
 
 } // namespace Host::DualSense

@@ -16,7 +16,7 @@
 //     a count of touch reports and a timestamp): a byte whose bit 7 is set while no finger is down
 //     and whose low 7 bits number the touch, then x in 12 bits and y in 12 bits, low bits first
 //     (x 0..1919; y 0..1079 on the DualSense, 0..942 on the DualShock 4).
-//   - Sensors (both): about 16.4 counts per degree a second (±2000) and 8192 per g (±4 g); x to
+//   - Sensors (both): 16 counts per degree a second (±2000) and 8192 per g (±4 g); x to
 //     the right, y up, z towards the player; flat on a table the accelerometer reads +1 g on y.
 //   - Motors: DualSense USB output report 0x02 of 48 bytes, Bluetooth 0x31 of 78 bytes (then a
 //     sequence byte, a tag 0x10, and a CRC-32 at the end over the byte 0xA2 and the report); in
@@ -24,6 +24,10 @@
 //     and the left (strong) motor. DualShock 4: USB report 0x05 of 32 bytes, Bluetooth 0x11 of 78
 //     (then 0xC0, 0x00 and the same CRC); in the common part, flag 0x01 (motors), two bytes, then
 //     the right and the left motor.
+//   - Light bar: DualShock 4 flag 0x02, the colour 3 bytes after the motors (common part 5..7).
+//     DualSense: flag 0x04 in the second byte, the colour at 44..46; over Bluetooth it first plays an
+//     animation of its own, which a "release the lights" flag (0x08 there) and the light bar setup
+//     (flag 0x02 in byte 38, value 0x02 in byte 41) end.
 #include "host/dualsense.h"
 
 #include <windows.h>
@@ -47,7 +51,7 @@ constexpr char kChannel[] = "host.dualsense";
 constexpr USHORT kSony = 0x054C;
 constexpr USHORT kDualSense = 0x0CE6, kDualSenseEdge = 0x0DF2;
 constexpr USHORT kDualShock4 = 0x05C4, kDualShock4v2 = 0x09CC, kDualShock4Adapter = 0x0BA0;
-constexpr float kRadiansPerCount = 3.14159265f / 180.0f / 16.384f; // ±2000 degrees a second
+constexpr float kRadiansPerCount = 3.14159265f / 180.0f / 16.0f; // ±2000 degrees a second
 constexpr float kMetresPerCount = 9.81f / 8192.0f;                  // ±4 g
 
 bool IsDualShock4(USHORT product) {
@@ -66,6 +70,9 @@ struct Shared {
     bool dualshock4 = false;
     u8 sequence = 0;
     u8 large = 0, small = 0; // what the motors were last told
+    bool coloured = false;   // the game has asked for a light bar colour
+    u8 colour[3] = {};
+    bool released = false;   // the DualSense's own light animation was ended
 };
 
 u32 Crc32(u8 seed, const u8* data, size_t size) {
@@ -309,6 +316,7 @@ DWORD WINAPI Reader(void*) {
             shared.bluetooth = bluetooth;
             shared.dualshock4 = dualshock4;
             shared.large = shared.small = 0;
+            shared.released = false;
         }
         Fusion fusion;
         LARGE_INTEGER last{};
@@ -356,14 +364,14 @@ DWORD WINAPI Reader(void*) {
 
 } // namespace
 
-void Rumble(u8 large, u8 small) {
-    Shared& shared = GetShared();
-    std::lock_guard guard(shared.lock);
-    if (shared.device == INVALID_HANDLE_VALUE || (large == shared.large && small == shared.small)) {
+namespace {
+
+// The motors and the light bar as they should be now, in one output report (the lock held).
+void Send(Shared& shared) {
+    if (shared.device == INVALID_HANDLE_VALUE) {
         return;
     }
-    shared.large = large;
-    shared.small = small;
+    const u8 large = shared.large, small = shared.small;
     u8 report[78] = {};
     DWORD size = 0;
     if (shared.dualshock4) {
@@ -377,9 +385,12 @@ void Rumble(u8 large, u8 small) {
             report[0] = 0x05;
             size = 32;
         }
-        common[0] = 0x01; // the motors only (the light bar stays as it is)
+        common[0] = shared.coloured ? 0x03 : 0x01; // the motors, and the light bar once the game chose one
         common[3] = small;
         common[4] = large;
+        common[5] = shared.colour[0];
+        common[6] = shared.colour[1];
+        common[7] = shared.colour[2];
     } else {
         u8* common = report + 1;
         size = 48;
@@ -396,6 +407,18 @@ void Rumble(u8 large, u8 small) {
         common[0] = 0x03; // the motors, as a classic rumble
         common[2] = small;
         common[3] = large;
+        if (shared.coloured) {
+            common[1] = 0x04; // the light bar
+            if (!shared.released) { // first end the controller's own animation
+                shared.released = true;
+                common[1] |= 0x08;
+                common[38] = 0x02;
+                common[41] = 0x02;
+            }
+            common[44] = shared.colour[0];
+            common[45] = shared.colour[1];
+            common[46] = shared.colour[2];
+        }
     }
     if (shared.bluetooth) {
         const u32 crc = Crc32(0xA2, report, 74);
@@ -410,6 +433,32 @@ void Rumble(u8 large, u8 small) {
     if (shared.motors != INVALID_HANDLE_VALUE) {
         WriteFile(shared.motors, report, size, &written, nullptr);
     }
+}
+
+} // namespace
+
+void Rumble(u8 large, u8 small) {
+    Shared& shared = GetShared();
+    std::lock_guard guard(shared.lock);
+    if (large == shared.large && small == shared.small) {
+        return;
+    }
+    shared.large = large;
+    shared.small = small;
+    Send(shared);
+}
+
+void LightBar(u8 red, u8 green, u8 blue) {
+    Shared& shared = GetShared();
+    std::lock_guard guard(shared.lock);
+    if (shared.coloured && shared.colour[0] == red && shared.colour[1] == green && shared.colour[2] == blue) {
+        return;
+    }
+    shared.coloured = true;
+    shared.colour[0] = red;
+    shared.colour[1] = green;
+    shared.colour[2] = blue;
+    Send(shared);
 }
 
 bool Read(Reading* out) {

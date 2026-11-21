@@ -5,7 +5,7 @@
 // Its buttons, sticks, triggers, touch pad finger and motion sensor are what the player does with a
 // DualSense or DualShock 4 (its own sensor), an Xbox-style controller or the keyboard and mouse
 // (a pose made from keys: host/gamepad.cpp).
-// Light bar colours are accepted and logged; vibration goes to the controller in use.
+// The light bar colour goes to a Sony controller; vibration goes to the controller in use.
 #include <cstring>
 
 #include "base/log.h"
@@ -236,7 +236,9 @@ PS4_ABI s32 scePadReadState(s32 handle, PadData* data) {
         // The motion sensor: a Sony controller's own, or the pose made from keys (host/gamepad.h);
         // at rest, lying flat and still.
         std::memcpy(data->orientation, hands.orientation, sizeof(data->orientation));
-        std::memcpy(data->acceleration, hands.acceleration, sizeof(data->acceleration));
+        for (u32 i = 0; i < 3; ++i) { // the PS4 hands the game g (shadPS4 does the same; the legacy
+            data->acceleration[i] = hands.acceleration[i] / 9.80665f; // build's study of the shake: 2.5 g)
+        }
         std::memcpy(data->angular_velocity, hands.angular_velocity, sizeof(data->angular_velocity));
         // A finger on the touch pad (a key or the Xbox controller's Back): one point, the same id
         // while it stays, a new one for the next press (as the pad numbers its touches).
@@ -311,7 +313,8 @@ PS4_ABI s32 scePadSetLightBar(s32 handle, const LightBarParam* param) {
                          param->r, param->g, param->b);
         return kErrInvalidLightBarSetting;
     }
-    SYSLIB_CALL(kChannel, "scePadSetLightBar(handle=%d, rgb=%u,%u,%u): accepted, not shown anywhere",
+    Host::DualSense::LightBar(param->r, param->g, param->b);
+    SYSLIB_CALL(kChannel, "scePadSetLightBar(handle=%d, rgb=%u,%u,%u): to a Sony controller's light bar",
                 handle, param->r, param->g, param->b);
     return 0;
 }

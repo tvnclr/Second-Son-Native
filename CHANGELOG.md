@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Controle: a luz, e duas correções do sensor
+- A cor que o jogo pede para a luz do controle vai para o DualSense e o DualShock 4 (com fio ou Bluetooth). No DualSense por Bluetooth, a animação de luz do próprio controle é encerrada antes, como o Linux faz.
+- Correção: o PS4 entrega a aceleração ao jogo em g, não em m/s² (o shadPS4 faz o mesmo; o teste de chacoalhar do jogo é 2,5 g). Em m/s², o controle virado de lado contaria como chacoalhando o tempo todo.
+- Correção: a escala nominal do giroscópio é 16 unidades por grau por segundo (era 16,4).
+- Pesquisa na nuvem sobre os formatos do DualSense e do DualShock 4 (US\$ 2,82): endereços dos sensores, dos dedos, da vibração e da luz conferidos com o Linux e o SDL.
+
 ### 21/11/2026 — Controle: vibração no controle de Xbox
 - O pedido de vibração do jogo vai para o controle em uso: o Sony (como antes) e agora também o controle de Xbox, pelo XInput (motor esquerdo o forte, direito o leve). Ainda não conferido com o controle na mão.
 
