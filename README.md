@@ -194,7 +194,9 @@ game_patch_dir = D:\jogos\CUSA00004-patch
 - `--gpu_pipeline_memo=0`: todo desenho procura o pipeline, mesmo igual ao do desenho anterior.
 - `--gpu_frame_ahead=0` volta a esperar a placa no fim de cada quadro; `--gpu_async=0` espera a placa terminar cada lote; `--gpu_flush_submits=1` manda um lote pra placa a cada envio de comandos do jogo.
 - `--gpu_card_copies=0` volta a fazer no processador as cópias pequenas que o jogo pede à placa; `--gpu_mirror=0` faz a placa ler direto as páginas do jogo (lento); `--gpu_vertex_formats=0` traduz os shaders de vértice sem fixar o formato dos dados.
-- `--gpu_look_read_only=1` (desligada por padrão): a olhada na memória inteira só lê as marcas das páginas escritas e nada espera por ela. Sozinha ela custa uns 0,3 a 0,6 ms no mercado; só vale junto com o leitor numa thread própria (passo 1 do plano).
+- `--gpu_look_read_only=1` (desligada por padrão): a olhada na memória inteira só lê as marcas das páginas escritas e nada espera por ela. Sozinha ela custa uns 0,3 a 0,6 ms no mercado, e junto com o leitor numa thread própria os dois também perdem (16,1 e 15,4 contra 15,2 e 14,8 ms, 21/11).
+- `--gpu_reader_thread=1` (desligada por padrão): as chamadas do jogo só deixam bilhetes, e uma thread própria ("command reader") roda os comandos. Sozinha perde uns 0,7 ms no mercado; o teto do ganho é de uns 1,2 ms (`docs/jogo-e-porte-juntos.md`).
+- `--render_height=N` (teste, 21/11): o jogo inteiro, interface incluída, desenha com N linhas em vez de 1080 (720: 1280x720). Só com o executável da atualização 1.07. Para medir quanto a placa ganha com menos pixels (`docs/dlss.md`).
 - Testes: `--gpu_barrier_every_dispatch=1` faz cada programa de computação esperar os anteriores; `--gpu_honor_waits=1` (trava) faz o leitor esperar nos pontos em que o jogo manda a placa esperar.
 
 ## Saves novos com a tecla F7 (build antigo)

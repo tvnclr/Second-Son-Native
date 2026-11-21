@@ -585,6 +585,8 @@ struct State {
     std::vector<std::pair<u64, u64>> scan_ranges; // addresses [start, end)
     std::vector<std::array<u32, 7>> scan_found;
     bool scan_started = false;
+    bool foresee_back = false; // a program without textures was missing from `prepared` despite packs_ready:
+                               // the look ahead (Foresee) runs again for the rest of the run
     bool packs_ready = false; // the cache holds the programs of the game's files (KeepPackProgramsNow):
                               // the game's memory is then not looked through
     std::atomic<u64> scan_bytes{0}, scan_microseconds{0}, scan_passes{0};
@@ -2815,6 +2817,11 @@ AskNote& NextNote(State& s) {
     return a.notes[at & (kAskNotes - 1)];
 }
 
+// The store of `written` and the load of `asleep` may pass each other (x86 lets a load go before an
+// earlier store), as may the helper's store of `asleep` and its load of `written`: the helper can then
+// fall asleep with a note left. Nothing hangs on it: WaitForAsker, DrainRecorder and the full-ring
+// loops wake a sleeping helper while they wait. A fence here would cost every note (review of
+// 21/11/2026); the same holds for CloseRecordSlot.
 void LeaveNote() {
     Asker& a = GetAsker();
     a.written.store(++a.left, std::memory_order_release);
@@ -4848,7 +4855,7 @@ bool KeepPackProgramsNow() {
     LOG_INFO(kLog, "reading the game's shader packs for its compute programs (once)");
     Host::Window::SetTitle(L"Second Son Native — lendo os arquivos do jogo (só na primeira vez)");
     std::set<u64> seen, kept_hashes;
-    u32 written = 0, there = 0, with_textures = 0, not_read = 0;
+    u32 written = 0, there = 0, with_textures = 0, not_read = 0, write_failed = 0;
     static u32 sh[kSpaceSize]; // the registers ComputeSetupOf reads, from a pack's header
     const Gpu::ShaderPacks::Totals totals = Gpu::ShaderPacks::Scan(
         config.game_base_dir, config.game_patch_dir,
@@ -4897,7 +4904,9 @@ bool KeepPackProgramsNow() {
             if (GetFileAttributesW((folder + name).c_str()) != INVALID_FILE_ATTRIBUTES) {
                 ++there;
             } else {
-                written += KeepRecord(hash, record) ? 1 : 0;
+                const bool kept = KeepRecord(hash, record);
+                written += kept ? 1 : 0;
+                write_failed += kept ? 0 : 1;
             }
         },
         [](u32 done, u32 packs) {
@@ -4915,7 +4924,12 @@ bool KeepPackProgramsNow() {
     for (const std::wstring& name : totals.refused_names) {
         LOG_WARN(kLog, "pack left alone: %ls", name.c_str());
     }
-    const bool complete = totals.with_programs != 0 && totals.refused == 0;
+    // A record that could not be written leaves its program out of the cache: "partial" too
+    // (Foresee and the look through the game's memory then stay on).
+    if (write_failed != 0) {
+        LOG_WARN(kLog, "%u records of the game's compute programs could not be written to the cache", write_failed);
+    }
+    const bool complete = totals.with_programs != 0 && totals.refused == 0 && write_failed == 0;
     if (totals.with_programs != 0) {
         if (const HANDLE file = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                             FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -9888,6 +9902,16 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                                               : "prepared from the cache",
                      prepared->driver_ms);
         } else {
+            // A program without textures that the game's files did not give (packs_ready): the look
+            // ahead in the command buffers, skipped on that account, is back on for the rest of the
+            // run, as it was before 21/11/2026 (review of 21/11: a program outside the packs, or a
+            // record lost from the cache, would otherwise be made here at its first use every run).
+            if (s.packs_ready && !s.foresee_back && textures.empty() && !record.empty() && at == s.prepared.end()) {
+                s.foresee_back = true;
+                LOG_WARN(kLog, "compute program %#llx (%08X) was not among those made from the game's files: the look "
+                               "ahead in the command buffers runs again from now on",
+                         address, program.info.hash);
+            }
             LARGE_INTEGER start;
             QueryPerformanceCounter(&start);
             translation = Gcn::TranslateComputeProgram(address, setup);
@@ -11165,7 +11189,7 @@ void Foresee(const u32* words, u32 count, bool compute, u32 queue) {
     // in every setup its dispatches use, is already in `prepared` (made or queued), and
     // ForeseeDispatch passes over programs with textures: the walk would find nothing to do.
     static const bool always = Config::Get().gpu_foresee_always;
-    if (s.packs_ready && !always) {
+    if (s.packs_ready && !always && !s.foresee_back) {
         return;
     }
     u32 sh[kSpaceSize];

@@ -407,6 +407,9 @@ void FindResources(Program* out) {
                     forget(in.w0 & 0x7F, 2);
                 } else if (op == 256 + Vop2::kVReadlaneB32 || op == 384 + Vop1::kVReadfirstlaneB32) {
                     forget(in.w0 & 0x7F, 1); // the long forms of the two above
+                } else if ((op >= 256 + Vop2::kVAddI32 && op <= 256 + Vop2::kVSubbrevU32) ||
+                           op == Vop3::kVDivScaleF32 || op == Vop3::kVDivScaleF64) {
+                    forget((in.w0 >> 8) & 0x7F, 2); // the long forms that write a carry (or scale) mask to a pair
                 }
                 break;
             }

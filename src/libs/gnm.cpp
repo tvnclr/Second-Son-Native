@@ -974,6 +974,7 @@ PS4_ABI s32 sceGnmMapComputeQueue(u32 pipe, u32 queue, u64 ring_address, u32 rin
     if (read_pointer == nullptr || (reinterpret_cast<u64>(read_pointer) & 3) != 0) {
         return kErrorComputeInvalidReadPointer;
     }
+    Gpu::DrainReader(); // gpu_reader_thread: notes left for a queue that used this read pointer
     Kernel::Sync::Guard guard(g_queues_lock);
     for (u32 i = 0; i < kMaxComputeQueues; ++i) {
         if (!g_queues[i].mapped) {
@@ -995,6 +996,7 @@ PS4_ABI s32 sceGnmMapComputeQueueWithPriority(u32 pipe, u32 queue, u64 ring_addr
 }
 
 PS4_ABI s32 sceGnmUnmapComputeQueue(u32 number) {
+    Gpu::DrainReader(); // gpu_reader_thread: notes left that read this queue's ring or write its read pointer
     Kernel::Sync::Guard guard(g_queues_lock);
     if (number >= 1 && number <= kMaxComputeQueues) {
         g_queues[number - 1] = ComputeQueue{};

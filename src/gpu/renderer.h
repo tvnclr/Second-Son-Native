@@ -36,7 +36,8 @@ void OnPacket(u32 header, const u32* body, u32 body_words);
 void OnComputePacket(u32 queue, u32 header, const u32* body, u32 body_words);
 // A command buffer the game hands over, before its packets come one by one: the compute programs
 // it dispatches that nobody has made yet go to the helper threads all at once (`queue` for a
-// compute queue's buffer; graphics otherwise).
+// compute queue's buffer; graphics otherwise). Only when the game's files were not read (they give
+// every program), after a program was found missing from them, or with gpu_foresee_always.
 void Foresee(const u32* words, u32 count, bool compute, u32 queue);
 // What was recorded is sent to the card and waited for. `settling`: the command stream is about
 // to do something the game can see (write a label, copy memory), which stands for "the GPU got

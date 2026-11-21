@@ -850,6 +850,8 @@ struct Reader {
     std::condition_variable wake;
     std::deque<ReaderNote> notes;
     bool started = false;
+    u64 left = 0, done = 0;           // notes left and notes run to their end (DrainReader)
+    std::condition_variable drained;  // a note was run to its end
 };
 Reader& GetReader() {
     static Reader reader;
@@ -877,6 +879,11 @@ void ReaderThread() {
         case ReaderNote::kDone: SubmitsDoneNow(); break;
         case ReaderNote::kReadPointer: *reinterpret_cast<volatile u32*>(note.pointer) = note.count; break;
         }
+        {
+            std::lock_guard guard(r.lock);
+            ++r.done;
+        }
+        r.drained.notify_all();
     }
 }
 void LeaveReaderNote(const ReaderNote& note) {
@@ -888,10 +895,20 @@ void LeaveReaderNote(const ReaderNote& note) {
             std::thread(&ReaderThread).detach();
         }
         r.notes.push_back(note);
+        ++r.left;
     }
     r.wake.notify_one();
 }
 } // namespace
+
+void DrainReader() {
+    if (!ReaderOn()) {
+        return;
+    }
+    Reader& r = GetReader();
+    std::unique_lock guard(r.lock);
+    r.drained.wait(guard, [&r] { return r.done == r.left; });
+}
 
 void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_words, u32 constant_count) {
     if (!ReaderOn()) {

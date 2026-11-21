@@ -363,6 +363,50 @@ void Relocate(Modules::Module* module, Counters& counters) {
     }
 }
 
+// render_height (a test, docs/dlss.md): the game's renderer takes its sizes from eight 32-bit values
+// written in its code (executable of update 1.07, offsets from the image's start): the size setup
+// (0x1eff00) stores the render size and the output size, the 2D screen space function stores the
+// HUD's space, and the mode toggle (0x1f0be0) loads them again (in base-PS4 mode one pair serves both
+// render and output). Each holds 1920 or 1080. All eight are checked before any is written: another
+// executable is left as it is. Every buffer, the HUD and the camera follow the new size.
+void PatchRenderSize(Modules::Module* module) {
+    const u32 height = Config::Get().render_height;
+    if (height == 0 || height == 1080 || module->name != "eboot.bin") {
+        return;
+    }
+    if (height < 360 || height > 2160) {
+        LOG_WARN("linker", "render_height %u is outside 360..2160: the game draws at its own size", height);
+        return;
+    }
+    const u32 width = (height * 16 / 9 + 7) & ~7u; // 16:9, a multiple of 8 (720: 1280)
+    struct Site {
+        u64 offset;
+        bool width;
+    };
+    static constexpr Site kSites[] = {
+        {0x1eff4a, true}, {0x1eff51, false}, // render size
+        {0x1eff57, true}, {0x1eff5e, false}, // output size
+        {0x1f0403, true}, {0x1f03fb, false}, // 2D screen space
+        {0x1f0d3e, true}, {0x1f0d4d, false}, // mode toggle
+    };
+    for (const Site& site : kSites) {
+        u32 found = 0;
+        if (site.offset + 4 <= module->size) {
+            std::memcpy(&found, reinterpret_cast<const void*>(module->base + site.offset), 4);
+        }
+        if (found != (site.width ? 1920u : 1080u)) {
+            LOG_WARN("linker", "render_height: eboot.bin+%#llx holds %#x, not the size of update 1.07: the game "
+                               "draws at its own size", site.offset, found);
+            return;
+        }
+    }
+    for (const Site& site : kSites) {
+        const u32 value = site.width ? width : height;
+        std::memcpy(reinterpret_cast<void*>(module->base + site.offset), &value, 4);
+    }
+    LOG_INFO("linker", "render_height: the game draws at %ux%u (render, output and HUD sizes)", width, height);
+}
+
 // Rewrites the thread-pointer loads in the code and gives every segment its final access rights.
 bool Seal(Modules::Module* module, Counters& counters, std::string* error) {
     for (const Loader::Segment& segment : module->image.segments) {
@@ -371,6 +415,7 @@ bool Seal(Modules::Module* module, Counters& counters, std::string* error) {
                 reinterpret_cast<u8*>(module->base + segment.vaddr), segment.filesz);
         }
     }
+    PatchRenderSize(module);
     for (const Loader::Segment& segment : module->image.segments) {
         const u64 begin = AlignDown(module->base + segment.vaddr, AddrSpace::kPageSize);
         const u64 end = AlignUp(module->base + segment.vaddr + segment.memsz, AddrSpace::kPageSize);

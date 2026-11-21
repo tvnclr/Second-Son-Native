@@ -171,6 +171,9 @@ struct Settings {
     bool gpu_record_thread = true;   // a draw's own commands (state, constants, pipeline, the draw) are recorded
                                      // into the batch by a helper thread from notes the walker leaves; 0: the
                                      // walker replays its notes itself, at once (one thread, as before 21/11/2026)
+    u32 render_height = 0;           // test: the game draws everything (scene, buffers, HUD) at this height instead of
+                                     // 1080, the width following 16:9 (720: 1280x720); 0: the game's own size. Only
+                                     // with the executable of update 1.07 (docs/dlss.md)
     bool gpu_foresee_always = false; // walk every command buffer ahead for new compute programs even when the game's
                                      // files gave them all (gpu_pack_programs): then it finds nothing new and cost
                                      // ~0.3 ms a frame in the market (1: as before 21/11/2026)
