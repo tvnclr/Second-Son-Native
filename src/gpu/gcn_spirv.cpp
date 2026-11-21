@@ -396,11 +396,16 @@ void FindResources(Program* out) {
                     forget((in.w0 >> 17) & 0x7F, 1);
                 }
                 break;
-            case Format::Vop2: // the vector instructions that write a scalar register (review of 21/11/2026)
-                if (((in.w0 >> 25) & 0x3F) == Vop2::kVReadlaneB32) {
+            case Format::Vop2: { // the vector instructions that write a scalar register (review of 21/11/2026)
+                const u32 op = (in.w0 >> 25) & 0x3F;
+                if (op == Vop2::kVReadlaneB32) {
                     forget((in.w0 >> 17) & 0x7F, 1);
+                } else if (op >= Vop2::kVAddI32 && op <= Vop2::kVSubbrevU32) {
+                    forget(106, 2); // the carry goes to VCC
                 }
                 break;
+            }
+            case Format::Vopc: forget(106, 2); break; // compares write VCC
             case Format::Vop3: {
                 const u32 op = (in.w0 >> 17) & 0x1FF;
                 if (op < 256) { // compares: a pair of scalar registers
@@ -408,7 +413,8 @@ void FindResources(Program* out) {
                 } else if (op == 256 + Vop2::kVReadlaneB32 || op == 384 + Vop1::kVReadfirstlaneB32) {
                     forget(in.w0 & 0x7F, 1); // the long forms of the two above
                 } else if ((op >= 256 + Vop2::kVAddI32 && op <= 256 + Vop2::kVSubbrevU32) ||
-                           op == Vop3::kVDivScaleF32 || op == Vop3::kVDivScaleF64) {
+                           op == Vop3::kVDivScaleF32 || op == Vop3::kVDivScaleF64 || op == Vop3::kVMadU64U32 ||
+                           op == Vop3::kVMadI64I32) {
                     forget((in.w0 >> 8) & 0x7F, 2); // the long forms that write a carry (or scale) mask to a pair
                 }
                 break;

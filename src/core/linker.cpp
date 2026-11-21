@@ -417,8 +417,9 @@ void PatchRenderSize(Modules::Module* module) {
     if (module->name != "eboot.bin") {
         return;
     }
-    const u32 scene = Config::Get().render_scene_height;
-    if (Config::Get().render_height == 0 && scene != 0 && scene != 1080) {
+    const u32 scene = Config::Get().render_scene_height & ~7u; // a multiple of 8
+    const u32 whole = Config::Get().render_height & ~7u;
+    if ((whole == 0 || whole == 1080) && scene != 0 && scene != 1080) {
         if (scene < 360 || scene > 2160) {
             LOG_WARN("linker", "render_scene_height %u is outside 360..2160: the game draws at its own size", scene);
             return;
@@ -426,7 +427,7 @@ void PatchRenderSize(Modules::Module* module) {
         PatchSceneSize(module, scene);
         return;
     }
-    const u32 height = Config::Get().render_height;
+    const u32 height = whole;
     if (height == 0 || height == 1080) {
         return;
     }
@@ -435,22 +436,29 @@ void PatchRenderSize(Modules::Module* module) {
         return;
     }
     const u32 width = (height * 16 / 9 + 7) & ~7u; // 16:9, a multiple of 8 (720: 1280)
+    // The opcode bytes before each value too (review of 21/11/2026): mov [rbx+disp8], imm32 is
+    // C7 43 disp8; mov [r15]/[r12], imm32 is 41 C7 07 / 41 C7 04 24; mov esi/edi, imm32 is BE / BF.
     struct Site {
         u64 offset;
         bool width;
+        u8 opcode[4];
+        u32 opcode_bytes;
     };
     static constexpr Site kSites[] = {
-        {0x1eff4a, true}, {0x1eff51, false}, // render size
-        {0x1eff57, true}, {0x1eff5e, false}, // output size
-        {0x1f0403, true}, {0x1f03fb, false}, // 2D screen space
-        {0x1f0d3e, true}, {0x1f0d4d, false}, // mode toggle
+        {0x1eff4a, true, {0xC7, 0x43, 0x0C}, 3},  {0x1eff51, false, {0xC7, 0x43, 0x10}, 3}, // render size
+        {0x1eff57, true, {0xC7, 0x03}, 2},        {0x1eff5e, false, {0xC7, 0x43, 0x04}, 3}, // output size
+        {0x1f0403, true, {0x41, 0xC7, 0x04, 0x24}, 4}, {0x1f03fb, false, {0x41, 0xC7, 0x07}, 3}, // 2D space
+        {0x1f0d3e, true, {0xBE}, 1},              {0x1f0d4d, false, {0xBF}, 1},              // mode toggle
     };
     for (const Site& site : kSites) {
         u32 found = 0;
-        if (site.offset + 4 <= module->size) {
+        const bool inside = site.offset >= site.opcode_bytes && site.offset + 4 <= module->size;
+        if (inside) {
             std::memcpy(&found, reinterpret_cast<const void*>(module->base + site.offset), 4);
         }
-        if (found != (site.width ? 1920u : 1080u)) {
+        if (!inside || found != (site.width ? 1920u : 1080u) ||
+            std::memcmp(reinterpret_cast<const void*>(module->base + site.offset - site.opcode_bytes), site.opcode,
+                        site.opcode_bytes) != 0) {
             LOG_WARN("linker", "render_height: eboot.bin+%#llx holds %#x, not the size of update 1.07: the game "
                                "draws at its own size", site.offset, found);
             return;

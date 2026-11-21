@@ -1773,17 +1773,17 @@ void ClearFresh(VkCommandBuffer commands, Target& target) {
     }
 }
 
-// Sends a finished command buffer to the card and waits until the card is done with it.
-// Sends a batch of commands to the card and waits for it; `first`, when given, is a batch that
-// runs before it (the copies that bring the card's copy of the game's memory up to date).
 // gpu_submit_thread: the batches that go ahead are handed to the driver (vkQueueSubmit) by a thread
 // of their own, the "batch sender", in the order they were posted; the walker goes on recording.
 // The walker still takes the bytes of the game's pages into the staging buffer itself (SyncMemory),
 // before the game may see that the card got this far. Every other use of the queue (a batch that
 // is waited for, the textures' submissions, the window's picture) first waits until the sender has
 // handed over everything posted (DrainSender): the queue keeps the walker's order and is used by
-// one thread at a time. Fences are reset and timeline values counted by the walker before posting;
-// waiting on a fence or a value the sender has not handed over yet just waits a little longer.
+// one thread at a time. Fences are reset and timeline values counted by the walker before posting.
+// A fence is waited for only after a drain (FinishAll, ReleasePrevious): while vkQueueSubmit has it,
+// no other thread may use it (review of 21/11/2026). A submission that fails leaves its fence and
+// its timeline value never signaled: those waits are then skipped (SenderFailed), and WaitMark
+// waits in steps that look at it, so nothing hangs and the GPU view stops (s.broken).
 struct SendNote {
     VkCommandBuffer commands[2] = {};
     u32 command_count = 0;
@@ -1801,7 +1801,7 @@ struct Sender {
     u64 posted = 0, sent = 0;
     bool started = false;
     std::atomic<bool> failed{false};
-    std::atomic<u64> send_us{0}; // time in vkQueueSubmit, for the pace line
+    std::atomic<u64> send_ticks{0}; // QueryPerformanceCounter ticks in vkQueueSubmit, for the pace line
 };
 Sender& GetSender() {
     static Sender sender;
@@ -1841,10 +1841,11 @@ void SenderThread(VkQueue queue) {
             submit.pWaitSemaphores = &note.wait;
             submit.pWaitDstStageMask = &window_stage;
         }
-        LARGE_INTEGER start;
+        LARGE_INTEGER start, end;
         QueryPerformanceCounter(&start);
         const VkResult result = Vk::vkQueueSubmit(queue, 1, &submit, note.fence);
-        d.send_us.fetch_add(static_cast<u64>(MillisecondsSince(start) * 1000.0), std::memory_order_relaxed);
+        QueryPerformanceCounter(&end);
+        d.send_ticks.fetch_add(static_cast<u64>(end.QuadPart - start.QuadPart), std::memory_order_relaxed);
         if (result != VK_SUCCESS) {
             LOG_ERROR(kLog, "vkQueueSubmit (batch sender): %s", Vk::ResultName(result));
             d.failed.store(true);
@@ -1887,6 +1888,13 @@ void DrainSender(State& s) {
     }
 }
 
+// A submission of the batch sender failed: its fence and timeline value are never signaled.
+bool SenderFailed() {
+    return SendOnHelper() && GetSender().failed.load(std::memory_order_relaxed);
+}
+
+// Sends a batch of commands to the card and waits for it; `first`, when given, is a batch that
+// runs before it (the copies that bring the card's copy of the game's memory up to date).
 bool SubmitAndWait(State& s, VkCommandBuffer commands, const Host::Presenter::Target* target,
                    VkCommandBuffer first = VK_NULL_HANDLE) {
     DrainSender(s); // gpu_submit_thread: the batches posted before this one go first
@@ -3710,6 +3718,17 @@ void ReadOcclusion(State& s, u32 batch_index);
 // Waits for the batches that were sent ahead without waiting, if there are any, and brings what
 // they wrote back to the game's pages. After it the staging buffer is free again.
 void FinishAll(State& s) {
+    DrainSender(s); // gpu_submit_thread: no fence below is still in the sender's hands
+    if (!s.flying.empty() && SenderFailed()) {
+        // A submission failed (s.broken is set): its fence never comes, nothing more is drawn.
+        for (u32 n : s.flying) {
+            s.batches[n].marks.clear();
+            s.batch_busy[n] = false;
+        }
+        s.flying.clear();
+        s.flying_flags.clear();
+        s.flying_unknown = 0;
+    }
     if (!s.flying.empty()) {
         LARGE_INTEGER start, end, frequency;
         QueryPerformanceCounter(&start);
@@ -3743,6 +3762,11 @@ void FinishAll(State& s) {
 // With this, the card finishes one frame while the next is being recorded (PresentAhead).
 void ReleasePrevious(State& s) {
     if (s.prev_flying == 0) {
+        return;
+    }
+    DrainSender(s); // gpu_submit_thread: no fence below is still in the sender's hands
+    if (SenderFailed()) {
+        FinishAll(s); // lets go of everything without waiting for fences that never come
         return;
     }
     {
@@ -6582,7 +6606,7 @@ struct PixelMemo {
     static constexpr u32 kRegisters[] = {0x1B3, 0x1B4, 0x1C5, 0x203, 0x2DC, 0x1E0}; // and 0x191..0x1B0
     bool valid = false;
     u64 address = 0, frame = 0, submission = 0, pass = 0;
-    size_t targets = 0;
+    u64 changes = 0; // State::target_changes: no picture added, moved or grown since (FindTarget's answers hold)
     u32 parameters = 0;
     u32 user_data[16] = {};
     u32 inputs[32] = {};
@@ -6611,7 +6635,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     if (memo_on) {
         const u32* data = &s.sh[Pm4::kShPgmLoPs + 4];
         bool same = memo.valid && memo.address == address && memo.frame == s.frame &&
-                    memo.submission == s.submission && memo.pass == s.pass && memo.targets == s.targets.size() &&
+                    memo.submission == s.submission && memo.pass == s.pass && memo.changes == s.target_changes &&
                     memo.parameters == vertex.parameters && memo.colours == scope.colours &&
                     std::memcmp(memo.user_data, data, sizeof(memo.user_data)) == 0 &&
                     std::memcmp(memo.inputs, &s.ctx[0x191], sizeof(memo.inputs)) == 0;
@@ -6664,7 +6688,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     // the same registers, pictures and pass: everything PixelFor works out from here on is the same.
     static const bool memo_textures = Config::Get().gpu_pixel_memo_textures;
     if (memo_on && memo_textures && memo.valid && memo.address == address && memo.frame == s.frame &&
-        memo.submission == s.submission && memo.pass == s.pass && memo.targets == s.targets.size() &&
+        memo.submission == s.submission && memo.pass == s.pass && memo.changes == s.target_changes &&
         memo.parameters == vertex.parameters && memo.colours == scope.colours &&
         memo.textures.size() == textures.size() && memo.samplers.size() == samplers.size() &&
         std::memcmp(memo.inputs, &s.ctx[0x191], sizeof(memo.inputs)) == 0 &&
@@ -6911,7 +6935,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         memo.frame = s.frame;
         memo.submission = s.submission;
         memo.pass = s.pass;
-        memo.targets = s.targets.size();
+        memo.changes = s.target_changes;
         memo.parameters = vertex.parameters;
         memo.colours = scope.colours;
         std::memcpy(memo.user_data, user_data, sizeof(memo.user_data));
@@ -10626,7 +10650,9 @@ void PresentAhead(State& s) {
     s.present_target = nullptr;
     if (show && !s.broken) {
         DrainSender(s); // gpu_submit_thread: the batch with the picture is on the queue first
-        Host::Presenter::PresentTarget(window);
+        if (!s.broken) { // a failed submission: its picture's semaphore is never signaled
+            Host::Presenter::PresentTarget(window);
+        }
     }
     ReleasePrevious(s);
     if (s.flying.empty()) { // this frame was waited for after all: its watch is there too
@@ -10862,7 +10888,9 @@ void Present(State& s) {
     }
     if (show) {
         DrainSender(s); // gpu_submit_thread: the batch with the picture is on the queue first
-        Host::Presenter::PresentTarget(window);
+        if (!s.broken) { // a failed submission: its picture's semaphore is never signaled
+            Host::Presenter::PresentTarget(window);
+        }
     }
     if (watch && s.readback_data != nullptr) {
         LogWatch(s.readback_data, s.frame);
@@ -11518,12 +11546,17 @@ void WaitMark(u64 mark) {
     LARGE_INTEGER start;
     QueryPerformanceCounter(&start);
     u64 reached = 0;
-    Vk::vkGetSemaphoreCounterValue(s.g->device, s.timeline, &reached);
+    if (Vk::vkGetSemaphoreCounterValue(s.g->device, s.timeline, &reached) != VK_SUCCESS) {
+        reached = mark; // not known: counted as nothing left
+    }
     VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
     wait.semaphoreCount = 1;
     wait.pSemaphores = &s.timeline;
     wait.pValues = &mark;
-    Vk::vkWaitSemaphores(s.g->device, &wait, UINT64_MAX);
+    // In steps of 50 ms, so that a failed submission of the batch sender (its value never comes)
+    // does not hold this thread for ever.
+    while (Vk::vkWaitSemaphores(s.g->device, &wait, 50'000'000ull) == VK_TIMEOUT && !SenderFailed()) {
+    }
     s.mark_wait_us.fetch_add(static_cast<u64>(MillisecondsSince(start) * 1000.0), std::memory_order_relaxed);
     s.mark_waits.fetch_add(1, std::memory_order_relaxed);
     s.mark_batches_left.fetch_add(mark > reached ? mark - reached : 0, std::memory_order_relaxed);
@@ -11792,13 +11825,17 @@ void OnFlip() {
                      s.pace_sync_ms / 50, s.pace_inside_ms / 50, (s.pace_ms - s.pace_inside_ms) / 50);
             {
                 static const u64 tsc_rate = Kernel::Time::TscFrequency();
-                s.pace_send_ms += static_cast<double>(GetSender().send_us.exchange(0, std::memory_order_relaxed)) / 1000.0;
+                LARGE_INTEGER per_second;
+                QueryPerformanceFrequency(&per_second);
+                const double sender_ms = static_cast<double>(GetSender().send_ticks.exchange(0, std::memory_order_relaxed)) *
+                                         1000.0 / static_cast<double>(per_second.QuadPart);
                 LOG_INFO(kLog, "pace, the processor's time the walker's thread got in here: %.1f ms a frame; sending "
-                               "batches ahead (the calls that hand them to the driver): %.1f ms a frame",
+                               "batches ahead (the calls that hand them to the driver): %.1f ms a frame on the walker, "
+                               "%.1f ms on the batch sender (gpu_submit_thread)",
                          tsc_rate != 0 ? static_cast<double>(s.pace_inside_cycles) * 1000.0 /
                                              static_cast<double>(tsc_rate) / 50
                                        : 0.0,
-                         s.pace_send_ms / 50);
+                         s.pace_send_ms / 50, sender_ms / 50);
                 s.pace_inside_cycles = 0;
                 s.pace_send_ms = 0;
                 PROCESS_MEMORY_COUNTERS counters{};
