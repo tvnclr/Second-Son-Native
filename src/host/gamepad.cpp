@@ -46,6 +46,28 @@ Devices& GetDevices() {
     return devices;
 }
 
+// An Xbox-style stick as the PS4's two bytes. XInput sticks rest a little off centre, so their
+// own dead zone (about a quarter of the way) is cut out, and what is past it is spread over the
+// whole range starting just past the game's own small dead zone: without this the two dead zones
+// added up and the camera turned slowly (owner, 21/11/2026).
+void StickPair(SHORT x, SHORT y, SHORT dead_zone, u8* out_x, u8* out_y) {
+    const float fx = static_cast<float>(x) / 32767.0f, fy = -static_cast<float>(y) / 32767.0f; // PS4: down is +
+    const float m = std::sqrt(fx * fx + fy * fy);
+    const float dz = static_cast<float>(dead_zone) / 32767.0f;
+    float scale = 0.0f;
+    if (m > dz) {
+        constexpr float kGameDeadZone = 0.12f; // just past the 13 of 128 the controller information gives
+        const float pushed = std::min(1.0f, (m - dz) / (0.95f - dz));
+        scale = (kGameDeadZone + (1.0f - kGameDeadZone) * pushed) / m;
+    }
+    const auto byte = [](float v) {
+        const float b = 128.0f + v * 127.5f;
+        return static_cast<u8>(b < 0.0f ? 0.0f : b > 255.0f ? 255.0f : b);
+    };
+    *out_x = byte(std::clamp(fx * scale, -1.0f, 1.0f));
+    *out_y = byte(std::clamp(fy * scale, -1.0f, 1.0f));
+}
+
 u8 StickAxis(SHORT value, bool flip) {
     s32 v = flip ? -(static_cast<s32>(value) + 1) : value; // -32768..32767, flipped for y (PS4: down is up)
     return static_cast<u8>((v + 32768) >> 8);
@@ -130,10 +152,8 @@ void ReadController(Devices& d, State* out) {
             out->buttons |= b.ps4;
         }
     }
-    out->left_x = StickAxis(g.sThumbLX, false);
-    out->left_y = StickAxis(g.sThumbLY, true);
-    out->right_x = StickAxis(g.sThumbRX, false);
-    out->right_y = StickAxis(g.sThumbRY, true);
+    StickPair(g.sThumbLX, g.sThumbLY, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE, &out->left_x, &out->left_y);
+    StickPair(g.sThumbRX, g.sThumbRY, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE, &out->right_x, &out->right_y);
     out->l2 = g.bLeftTrigger;
     out->r2 = g.bRightTrigger;
 }
@@ -487,7 +507,10 @@ void Rumble(u8 large, u8 small) {
     }
     d.large = large;
     d.small = small;
-    XINPUT_VIBRATION motors{static_cast<WORD>(large * 257), static_cast<WORD>(small * 257)};
+    // The DualShock 4's motors spin up at much lower values than an Xbox controller's: a square
+    // root curve lifts the light ones (the game's light rumble felt weak and odd: owner, 21/11/2026).
+    const auto strength = [](u8 v) { return static_cast<WORD>(v == 0 ? 0 : std::sqrt(v / 255.0f) * 65535.0f); };
+    XINPUT_VIBRATION motors{strength(large), strength(small)};
     d.set_state(static_cast<DWORD>(d.slot), &motors);
 }
 

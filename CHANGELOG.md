@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Correções do primeiro teste do dono
+- Mapa branco no menu de pausa com o DLSS: o menu era tratado como quadro sem cena 3D e o desenho do mapa ia para a imagem errada. Agora só um filme tocando de verdade (um quadro do decodificador de vídeo nos últimos 250 ms) conta como quadro sem cena 3D. Conferido pelo dono.
+- Controle de Xbox: o analógico corta a zona morta do próprio controle e começa logo depois da zona morta do jogo (as duas somadas deixavam a câmera lenta); a vibração ganhou uma curva que fortalece as vibrações leves.
+- `--fullscreen=1`: a janela sem borda, cobrindo a tela inteira (a imagem é esticada até ela).
+- O log registra a cada 10 s quantos desenhos o DLSS deslocou (na cidade, de 400 a 4.000 por quadro).
+- Testado e desfeito: desligar o FXAA do jogo com o DLSS (o caminho "sem anti-serrilhado" do passo de ajuste de tons) deixou a imagem toda amarela.
+- As quedas de quadros ao correr pela cidade eram a primeira visita a um bairro novo (o Lantern District): o porte prepara os desenhos dele uma vez (2,4 s num quadro) e guarda para as próximas.
+
 ### 21/11/2026 — Controle de Xbox: direcional para cima suga
 - Como no build antigo, a pedido do dono: no controle de Xbox, o direcional para cima também põe um dedo no lado esquerdo do touchpad e o aperta (sugar fumaça, neon, dados a qualquer hora), continuando a ser o direcional para cima; o Back faz o mesmo no lado direito (antes, o meio). Os dois juntos são dois dedos, um em cada lado (a cena do carro com o Reggie pede os dois); no teclado, R e G juntos também.
 

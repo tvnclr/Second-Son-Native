@@ -15,6 +15,8 @@
 //
 // When Windows has no such decoder (editions without the media features), every access unit gets
 // a black picture, as the first version of this file did: a movie still lasts as long as it should.
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -23,6 +25,7 @@
 #include "base/types.h"
 #include "hle/hle.h"
 #include "host/h264_decoder.h"
+#include "libs/videodec.h"
 
 namespace {
 
@@ -131,6 +134,14 @@ void FillInfo(PictureInfo* picture, u32 width, u32 height) {
     }
 }
 
+// When the last picture was handed to the game, in milliseconds of the steady clock.
+std::atomic<long long> g_last_picture_ms{-1000000};
+
+long long NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 // The next decoded picture into the game's frame buffer. False when none is ready.
 bool GivePicture(Decoder* decoder, FrameBuffer* frame, PictureInfo* picture) {
     Host::H264Decoder::Picture source;
@@ -160,6 +171,7 @@ bool GivePicture(Decoder* decoder, FrameBuffer* frame, PictureInfo* picture) {
     }
     FillInfo(picture, source.width, source.height);
     ++decoder->pictures;
+    g_last_picture_ms.store(NowMs(), std::memory_order_relaxed);
     return true;
 }
 
@@ -317,3 +329,11 @@ PS4_ABI s32 sceVideodecFlush(Ctrl* ctrl, FrameBuffer* frame, PictureInfo* pictur
 HLE_FUNCTION("libSceVideodec", "sceVideodecFlush", sceVideodecFlush);
 
 } // namespace
+
+namespace Libs::Videodec {
+
+bool PlayingRecently() {
+    return NowMs() - g_last_picture_ms.load(std::memory_order_relaxed) < 250;
+}
+
+} // namespace Libs::Videodec

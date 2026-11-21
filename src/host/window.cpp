@@ -42,18 +42,19 @@ BOOL CALLBACK CollectMonitor(HMONITOR monitor, HDC, LPRECT, LPARAM parameter) {
 
 // The area of the chosen screen: 0 = primary, n = n-th from the left; the primary one when there
 // is no such screen.
-RECT DisplayArea(u32 display) {
+// The screen's usable area (without the taskbar), or with `whole` all of it.
+RECT DisplayArea(u32 display, bool whole = false) {
     std::vector<MONITORINFO> monitors;
     EnumDisplayMonitors(nullptr, nullptr, &CollectMonitor, reinterpret_cast<LPARAM>(&monitors));
     std::sort(monitors.begin(), monitors.end(), [](const MONITORINFO& a, const MONITORINFO& b) {
         return a.rcMonitor.left < b.rcMonitor.left;
     });
     if (display >= 1 && display <= monitors.size()) {
-        return monitors[display - 1].rcWork;
+        return whole ? monitors[display - 1].rcMonitor : monitors[display - 1].rcWork;
     }
     for (const MONITORINFO& monitor : monitors) {
         if (monitor.dwFlags & MONITORINFOF_PRIMARY) {
-            return monitor.rcWork;
+            return whole ? monitor.rcMonitor : monitor.rcWork;
         }
     }
     return RECT{0, 0, 1920, 1080};
@@ -156,14 +157,23 @@ DWORD WINAPI WindowThread(void* parameter) {
     window_class.lpszClassName = kClassName;
     RegisterClassExW(&window_class);
 
-    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    // fullscreen: a window without a border that covers the whole screen (the picture is scaled
+    // to it); otherwise a framed window of the asked size in the middle of the screen.
+    const bool fullscreen = Config::Get().fullscreen;
+    const DWORD style = fullscreen ? WS_POPUP : WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     RECT frame{0, 0, static_cast<LONG>(request->width), static_cast<LONG>(request->height)};
     AdjustWindowRectEx(&frame, style, FALSE, 0);
-    const int outer_width = frame.right - frame.left;
-    const int outer_height = frame.bottom - frame.top;
-    const RECT area = DisplayArea(request->display);
-    const int x = area.left + ((area.right - area.left) - outer_width) / 2;
-    const int y = area.top + ((area.bottom - area.top) - outer_height) / 2;
+    int outer_width = frame.right - frame.left;
+    int outer_height = frame.bottom - frame.top;
+    const RECT area = DisplayArea(request->display, fullscreen);
+    int x = area.left + ((area.right - area.left) - outer_width) / 2;
+    int y = area.top + ((area.bottom - area.top) - outer_height) / 2;
+    if (fullscreen) {
+        x = area.left;
+        y = area.top;
+        outer_width = area.right - area.left;
+        outer_height = area.bottom - area.top;
+    }
 
     const HWND hwnd = CreateWindowExW(0, kClassName, L"Second Son Native", style, x, y, outer_width,
                                       outer_height, nullptr, nullptr, instance, nullptr);

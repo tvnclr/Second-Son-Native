@@ -222,6 +222,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.trace_imports) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"frame_census") {
         return ParseU32(value, &s.frame_census) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"fullscreen") {
+        return ParseBool(value, &s.fullscreen) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"window") {
         return ParseBool(value, &s.window) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"display") {

@@ -33,6 +33,7 @@
 #include "core/addrspace.h"
 #include "gpu/shader_packs.h"
 #include "host/dlss.h"
+#include "libs/videodec.h"
 #include "host/window.h"
 #include "kernel/time.h"
 #include "core/runtime.h"
@@ -7647,9 +7648,10 @@ bool RunDlss(State& s, Target& colour, u32 out_width, u32 out_height) {
         LOG_INFO(kLog, "frame %llu: DLSS runs again after %llu frames without it (the scene at %ux%u)", s.frame,
                  s.frame - s.dlss_frame - 1, colour.width, colour.height);
     }
-    if (s.dlss_frames == 100) {
-        LOG_INFO(kLog, "frame %llu: DLSS's 100th frame; the scene shifted by (%.3f, %.3f) render pixels in %u draws", s.frame,
-                 frame.jitter_x, frame.jitter_y, s.dlss_jittered_frame == s.frame ? s.dlss_jittered_draws : 0);
+    if (s.dlss_frames % 600 == 100) { // now and then: is the scene shifted (DLSS needs it)?
+        LOG_INFO(kLog, "frame %llu: DLSS frame %llu; the scene shifted by (%.3f, %.3f) render pixels in %u draws",
+                 s.frame, s.dlss_frames, frame.jitter_x, frame.jitter_y,
+                 s.dlss_jittered_frame == s.frame ? s.dlss_jittered_draws : 0);
     }
     if (s.dlss_frames++ == 0) {
         LOG_INFO(kLog, "frame %llu: DLSS completes the scene at %#llx (%ux%u) to %ux%u; the game's last pass reads it",
@@ -7697,10 +7699,11 @@ bool DlssOverlay(State& s, u32 index_count, u64 index_address) {
     Target& scene = *s.dlss_scene;
     if (s.dlss_flat_frame != s.frame) { // the first draw into the scene picture in this frame
         s.dlss_flat_frame = s.frame;
-        // No motion pass in this frame or the one before, and no depth written yet (in the tunnel a
-        // 3D frame's first draw into the scene picture comes before any depth is written: the frame
-        // before decides there).
-        s.dlss_flat = s.dlss_motion_frame + 1 < s.frame && s.dlss_depth_written_frame != s.frame;
+        // A film is playing (a picture was decoded just now), with no motion pass in this frame or
+        // the one before, and no depth written yet. Only films: a menu over a frozen scene draws
+        // pictures the menu reads itself (the pause menu's map: owner, 21/11/2026), which must stay.
+        s.dlss_flat = Libs::Videodec::PlayingRecently() && s.dlss_motion_frame + 1 < s.frame &&
+                      s.dlss_depth_written_frame != s.frame;
     }
     if (s.dlss_flat && s.dlss_motion_frame == s.frame) { // a 3D frame after all (the first after a film)
         s.dlss_flat = false;

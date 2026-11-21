@@ -25,6 +25,7 @@ struct Settings {
     bool trace_imports = false;  // log every call to a missing import, not only the first of each
     u32 frame_census = 0;        // write a census of what this frame sends to the GPU (0 = off)
     bool window = false;         // open the window and present with Vulkan
+    bool fullscreen = false;     // the window without a border, covering its whole screen
     u32 display = 0;             // which screen the window opens on: 0 = primary, n = n-th from the left
     u32 geometry_view = 0;       // draw the scene's geometry on the CPU every N-th frame (0 = off)
     u32 geometry_save = 0;       // save that many of those pictures as PNG under local/captures
