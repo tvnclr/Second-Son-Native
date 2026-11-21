@@ -94,7 +94,7 @@ game_patch_dir = D:\jogos\CUSA00004-patch
 - `--window=1` abre uma janela; com `--gpu_view=1` ela mostra o jogo (a janela mostra a última imagem que o quadro desenhou). O título mostra os quadros por segundo do jogo (0 quando ele trava).
 - `--display=2` escolhe a segunda tela a partir da esquerda (0 = a principal).
 - `--vblank_hz=240` deixa o jogo desenhar mais de 60 quadros por segundo (o padrão é 60, o ritmo do PS4).
-- `--dlss=quality` (ou `dlaa`, `balanced`, `performance`, `ultra_performance`) liga o DLSS pela ponte `ssn_dlss.dll` (placa NVIDIA RTX; `nvngx_dlss.dll` em `--dlss_dir=` ou ao lado do programa): a cena 3D é desenhada menor (Qualidade 720 linhas, Equilíbrio 626, Desempenho 540, Ultra desempenho 360) e o DLSS a completa para 1920x1080; a interface fica nítida. Com o DLSS, o balanço da câmera do próprio jogo (SMAA T2x) é desligado e o porte usa o seu (Halton).
+- `--dlss=quality` (ou `dlaa`, `balanced`, `performance`, `ultra_performance`) liga o DLSS pela ponte `ssn_dlss.dll` (placa NVIDIA RTX; `nvngx_dlss.dll` em `--dlss_dir=` ou ao lado do programa): a cena 3D é desenhada menor (Qualidade 1280x720, Equilíbrio 1112x624, Desempenho 952x536, Ultra desempenho 640x360) e o DLSS a completa para 1920x1080; a interface fica nítida. Com o DLSS, o balanço da câmera do próprio jogo (SMAA T2x) é desligado e o porte usa o seu (Halton).
 - `--timeout_seconds=N` fecha o porte depois de N segundos (use sempre em testes).
 - `--save_backups=10` quantas cópias de cada save o porte guarda antes de o jogo alterá-lo, em `local\user\savedata-backup` (0 desliga).
 - `--sound=0` deixa o porte mudo (rodadas de teste).

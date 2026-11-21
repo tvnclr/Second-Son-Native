@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — DLSS: correções da revisão na nuvem
+- Revisão dos commits do DLSS (US\$ 2,51). Corrigido: `dlss=dlaa` desligava o balanço do jogo sem rodar o DLSS (agora avisa e deixa tudo como sem DLSS); sem `ssn_dlss.dll` ou `nvngx_dlss.dll` a cena ficava menor (agora o porte confere os arquivos no começo e, sem eles, nada muda); faltava barreira se a cena ou os vetores vieram de um programa de computação; o DLSS podia rodar duas vezes no mesmo quadro; a troca de textura no último passo agora usa a visão de mesmo formato de cada uma; as barreiras de imagem incluem as escritas de shaders; desenhos indiretos reconhecidos pelo endereço dos argumentos; textos velhos.
+- Os tamanhos reais (múltiplos de 8): Equilíbrio 1112x624, Desempenho 952x536.
+- Anotado: o passo dos vetores testa a profundidade deslocada ("maior ou igual") sem ser deslocado, como no porte de kam0n4ik; primeiro suspeito se houver defeito em movimento.
+- Conferido no túnel com combate: validação sem mensagens; sem a DLL da NVIDIA o jogo fica no tamanho e no balanço dele.
+
 ### 21/11/2026 — DLSS: histórico recomeça depois de uma pausa
 - O histórico do DLSS recomeça também quando passa mais de um quarto de segundo sem ele rodar (um menu, uma carga), como no porte de kam0n4ik; antes, só quando um quadro ficava sem DLSS. Conferido no túnel com combate.
 
