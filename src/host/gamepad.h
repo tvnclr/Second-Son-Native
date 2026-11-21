@@ -30,6 +30,15 @@ struct State {
     float orientation[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     float acceleration[3] = {0.0f, 9.81f, 0.0f};
     float angular_velocity[3] = {};
+    // Fingers on the touch pad of a Sony controller (up to two): where, on the DualShock 4's grid the PS4 hands the game
+    // (0..1919 across, 0..942 down), and the controller's number for each touch (a new one each time
+    // a finger comes down: a swipe is the same number moving).
+    struct Finger {
+        u16 x = 0, y = 0;
+        u8 id = 0;
+    };
+    u8 fingers = 0;
+    Finger finger[2];
 };
 
 void Read(State* out);

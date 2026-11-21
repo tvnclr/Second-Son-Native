@@ -4,6 +4,10 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Controle: o touchpad de verdade
+- No DualSense e no DualShock 4, o jogo recebe os dedos que estão no touchpad, até dois, onde estão e com o número de cada toque: deslizar, segurar e dois dedos chegam como no PS4 (antes, só um dedo fixo no meio, na esquerda ou na direita). O touchpad do DualSense, mais alto, é levado à grade do DualShock 4 que o jogo espera (1920x943). Teclado e controle de Xbox continuam com o dedo fixo.
+- Ainda não conferido pelo dono com o controle na mão.
+
 ### 21/11/2026 — Controle: o sensor de movimento e o DualShock 4
 - O jogo lê do controle onde ele aponta (um quaternion), a aceleração e a velocidade de giro: é assim que ele mira a lata de spray e pede o controle "de lado" (o tutorial do grafite). Antes o porte entregava o controle sempre parado, e um jogo novo travava ali.
 - DualSense e DualShock 4, com fio ou Bluetooth: o porte lê o giroscópio e o acelerômetro do relatório do controle e calcula para onde ele aponta (o giroscópio gira a estimativa; a gravidade, medida pelo acelerômetro, a puxa devagar de volta para o nível; o desvio do giroscópio é aprendido enquanto o controle está parado).

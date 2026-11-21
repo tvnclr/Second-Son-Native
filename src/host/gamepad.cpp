@@ -438,6 +438,10 @@ void Read(State* out) {
             std::memcpy(out->acceleration, pad.acceleration, sizeof(pad.acceleration));
             std::memcpy(out->angular_velocity, pad.angular_velocity, sizeof(pad.angular_velocity));
         }
+        out->fingers = pad.fingers;
+        for (u32 i = 0; i < pad.fingers; ++i) {
+            out->finger[i] = State::Finger{pad.finger[i].x, pad.finger[i].y, pad.finger[i].id};
+        }
         out->left_x = pad.left_x;
         out->left_y = pad.left_y;
         out->right_x = pad.right_x;

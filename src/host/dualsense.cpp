@@ -12,6 +12,10 @@
 //   - Buttons, the same bits on both: d-pad direction in the low 4 bits (0 up, clockwise, 8 none),
 //     square 0x10, cross 0x20, circle 0x40, triangle 0x80; L1 0x01, R1 0x02, L2 0x04, R2 0x08,
 //     create/share 0x10, options 0x20, L3 0x40, R3 0x80; PS 0x01, touch pad click 0x02.
+//   - Touch pad (both): two points of 4 bytes, the DualSense's at 32, the DualShock 4's at 34 (after
+//     a count of touch reports and a timestamp): a byte whose bit 7 is set while no finger is down
+//     and whose low 7 bits number the touch, then x in 12 bits and y in 12 bits, low bits first
+//     (x 0..1919; y 0..1079 on the DualSense, 0..942 on the DualShock 4).
 //   - Sensors (both): about 16.4 counts per degree a second (±2000) and 8192 per g (±4 g); x to
 //     the right, y up, z towards the player; flat on a table the accelerometer reads +1 g on y.
 //   - Motors: DualSense USB output report 0x02 of 48 bytes, Bluetooth 0x31 of 78 bytes (then a
@@ -146,7 +150,7 @@ bool Parse(bool dualshock4, const u8* report, DWORD length, Reading* out, float 
     } else {
         if (report[0] == 0x01 && length >= 64) {
             d = report + 1; // USB
-        } else if (report[0] == 0x31 && length >= 33) {
+        } else if (report[0] == 0x31 && length >= 42) {
             d = report + 2; // Bluetooth, full report
         } else {
             return false;
@@ -175,6 +179,22 @@ bool Parse(bool dualshock4, const u8* report, DWORD length, Reading* out, float 
     for (u32 i = 0; i < 3; ++i) {
         gyro[i] = Signed16(d + gyro_at + 2 * i) * kRadiansPerCount;
         accel[i] = Signed16(d + gyro_at + 6 + 2 * i) * kMetresPerCount;
+    }
+    const u8* points = d + (dualshock4 ? 34 : 32);
+    for (u32 i = 0; i < 2; ++i) {
+        const u8* point = points + 4 * i;
+        if ((point[0] & 0x80) != 0) {
+            continue; // no finger
+        }
+        Reading::Finger& f = r.finger[r.fingers++];
+        f.id = point[0] & 0x7F;
+        const u32 x = point[1] | ((point[2] & 0x0F) << 8);
+        u32 y = (point[2] >> 4) | (point[3] << 4);
+        if (!dualshock4) {
+            y = y * 943 / 1080; // the DualSense's taller grid onto the DualShock 4's
+        }
+        f.x = static_cast<u16>(x > 1919 ? 1919 : x);
+        f.y = static_cast<u16>(y > 942 ? 942 : y);
     }
     *out = r;
     return true;

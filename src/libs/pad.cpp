@@ -242,7 +242,13 @@ PS4_ABI s32 scePadReadState(s32 handle, PadData* data) {
         // while it stays, a new one for the next press (as the pad numbers its touches).
         static u8 touch_id = 0;
         static bool touching = false;
-        if (hands.touch != Host::Gamepad::kNoTouch) {
+        if (hands.fingers > 0) { // a Sony controller's own fingers, where they are (swipes, two fingers)
+            data->touch_data.touch_num = hands.fingers;
+            for (u32 i = 0; i < hands.fingers; ++i) {
+                data->touch_data.touch[i] = TouchPoint{hands.finger[i].x, hands.finger[i].y, hands.finger[i].id, {}};
+            }
+            touching = false;
+        } else if (hands.touch != Host::Gamepad::kNoTouch) {
             if (!touching) {
                 touch_id = static_cast<u8>((touch_id + 1) & 0x7F);
                 touching = true;
