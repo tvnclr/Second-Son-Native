@@ -4,10 +4,8 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
-#include <cctype>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -891,217 +889,241 @@ void DumpLevels(const Host::Presenter::Graphics& g, VkCommandBuffer commands, Vk
     }
 }
 
-// ---- Button icons (button_icons): keyboard and mouse pictures over the PS4 button glyphs ----
+// ---- Button icons (button_icons): the icons of the bound keys over the PS4 button glyphs ----
 // Every PS4 button glyph the game draws (prompts, menus, tutorials) comes from one texture, the UI
 // symbol atlas (entry 7 of lang_*_text.xpps, the same in every language): 512x512, one level, one
-// layer, 32 bits a pixel. While the keyboard and mouse were used last (Host::Gamepad::
-// KeyboardMouseLast), the rectangles <button_icons_dir>\replacements.txt lists are replaced by
-// pictures when the texture's pixels go to the card; the rest stays the game's. One picture a line
-// ('#' starts a comment):
-//   <key: 16 hex digits> <texture width> <texture height> <x> <y> <picture file> [noflip]
-// The key is FNV-1a 64 of all the texture's bytes in the game's memory (button_icons_find logs the
-// keys); x and y place the picture's top-left corner in the upright texture. The game keeps the
-// atlas upside down, so by default the picture's rows go in reversed: texture rows height - y - h
-// to height - y - 1. "noflip" keeps the rows as they are, from row y down.
+// layer, 32 bits a pixel, known by the FNV-1a 64 of its bytes in the game's memory (kAtlasKey;
+// button_icons_find logs the keys of the candidates). With button_icons on it goes to the card at
+// four times its size: the game's own pixels enlarged, and, while the keyboard and mouse were used
+// last (Host::Gamepad::KeyboardMouseLast), each glyph's cell painted with the icon of the key or
+// mouse button bound to that PS4 control (Host::Gamepad::IconName), from its @4x picture in
+// assets\button-icons. The translated programs keep seeing 512x512 (Gcn::kSlotFourTimes). The
+// game keeps the atlas upside down: the upright cell at (x, y), w x h, lies in texture rows
+// 512 - y - h to 512 - y - 1, in reverse order.
+constexpr u64 kAtlasKey = 0x12138d8479e36e34ull;
+constexpr u32 kAtlasSide = 512;
+constexpr u32 kAtlasScale = 4;
+constexpr u32 kAtlasCardSide = kAtlasSide * kAtlasScale;
+
+struct GlyphCell {
+    u32 x, y, width, height; // in the upright atlas, in the game's pixels
+    Host::Gamepad::Control control;
+};
+
+constexpr GlyphCell kGlyphCells[] = {
+    {102, 263, 50, 50, Host::Gamepad::Control::kCross},
+    {153, 263, 50, 50, Host::Gamepad::Control::kCircle},
+    {0, 263, 50, 50, Host::Gamepad::Control::kSquare},
+    {51, 263, 50, 50, Host::Gamepad::Control::kTriangle},
+    {0, 212, 58, 50, Host::Gamepad::Control::kL1},
+    {118, 212, 58, 50, Host::Gamepad::Control::kR1},
+    {59, 212, 58, 50, Host::Gamepad::Control::kL2},
+    {257, 0, 58, 50, Host::Gamepad::Control::kR2},
+    {354, 51, 58, 50, Host::Gamepad::Control::kL3},
+    {316, 0, 58, 50, Host::Gamepad::Control::kR3},
+    {295, 51, 58, 50, Host::Gamepad::Control::kLeftStick},
+    {413, 51, 58, 50, Host::Gamepad::Control::kRightStick},
+    {236, 212, 58, 50, Host::Gamepad::Control::kOptions}, // the one in running text
+    {177, 212, 58, 50, Host::Gamepad::Control::kOptions}, // the other drawing
+    {204, 263, 50, 50, Host::Gamepad::Control::kDpad},    // the whole d-pad
+    {255, 263, 50, 50, Host::Gamepad::Control::kRight},
+    {306, 102, 50, 50, Host::Gamepad::Control::kUp},
+    {357, 102, 50, 50, Host::Gamepad::Control::kLeft},
+    {408, 102, 50, 50, Host::Gamepad::Control::kDown},
+    {255, 314, 50, 50, Host::Gamepad::Control::kL2}, // the big ones
+    {357, 153, 50, 50, Host::Gamepad::Control::kR2},
+    {408, 153, 50, 50, Host::Gamepad::Control::kL3},
+    {459, 153, 50, 50, Host::Gamepad::Control::kR3},
+    {204, 314, 50, 50, Host::Gamepad::Control::kL1},
+    {306, 153, 50, 50, Host::Gamepad::Control::kR1},
+};
+
+// An icon's picture: rows from the top, red, green, blue, alpha (not premultiplied).
 struct IconPicture {
-    u32 x = 0, y = 0, width = 0, height = 0;
-    bool flip = true;
-    std::vector<u8> rgba; // rows from the top: red, green, blue, alpha
+    u32 width = 0, height = 0; // 0: it could not be read
+    std::vector<u8> rgba;
 };
 
-struct IconTarget {
-    u64 key = 0;
-    u32 width = 0, height = 0;
-    std::vector<IconPicture> pictures;
-};
-
-struct IconSet {
-    bool find = false;               // button_icons_find
-    std::vector<IconTarget> targets; // empty: nothing is replaced
-};
-
-constexpr u32 kIconFindSide = 512; // button_icons_find: the atlas's width and height
-
-// A whole word as a number: decimal digits, or hexadecimal ones for base 16.
-bool IconNumber(const std::string& word, int base, u64* out) {
-    if (word.empty() || word.size() > 16) {
-        return false;
-    }
-    for (const char c : word) {
-        const int digit = base == 16 ? std::isxdigit(static_cast<unsigned char>(c))
-                                     : std::isdigit(static_cast<unsigned char>(c));
-        if (digit == 0) {
-            return false;
+// The icons' folder: assets\button-icons in the project folder, else next to the program (a
+// release); empty when neither has it.
+const std::wstring& IconFolder() {
+    static const std::wstring folder = [] {
+        std::vector<std::wstring> places{Config::Get().root_dir + L"\\assets\\button-icons"};
+        wchar_t program[MAX_PATH] = {};
+        const DWORD length = GetModuleFileNameW(nullptr, program, MAX_PATH);
+        if (length != 0 && length < MAX_PATH) {
+            const std::wstring path(program, length);
+            places.push_back(path.substr(0, path.find_last_of(L"\\/")) + L"\\assets\\button-icons");
         }
-    }
-    *out = std::strtoull(word.c_str(), nullptr, base);
-    return true;
+        for (const std::wstring& place : places) {
+            std::error_code ignored;
+            if (std::filesystem::is_directory(std::filesystem::path(place) / L"keys", ignored)) {
+                return place;
+            }
+        }
+        return std::wstring{};
+    }();
+    return folder;
 }
 
-IconSet LoadIcons() {
-    IconSet set;
-    const Config::Settings& config = Config::Get();
-    set.find = config.button_icons_find;
-    if (!config.button_icons) {
-        return set;
+// An icon by name (key_Space, mouse_left, move_WASD...): keys\ or mouse\ in IconFolder, its @4x
+// picture (the plain one when that is missing). Read once, on first use; null when it cannot be.
+const IconPicture* IconOf(const std::string& name) {
+    static std::mutex mutex;
+    static std::map<std::string, IconPicture> icons;
+    std::lock_guard guard(mutex);
+    if (const auto known = icons.find(name); known != icons.end()) {
+        return known->second.width != 0 ? &known->second : nullptr;
     }
-    const std::filesystem::path folder(config.button_icons_dir);
-    const std::filesystem::path manifest = folder / L"replacements.txt";
-    FILE* file = _wfopen(manifest.c_str(), L"rb");
-    if (file == nullptr) {
-        LOG_INFO(kLog, "button icons: no %ls: the game's own button glyphs are shown", manifest.c_str());
-        return set;
+    IconPicture& icon = icons[name];
+    const std::wstring& folder = IconFolder();
+    if (folder.empty()) {
+        return nullptr;
     }
-    std::string text;
-    char chunk[4096];
-    size_t got;
-    while ((got = std::fread(chunk, 1, sizeof(chunk), file)) > 0) {
-        text.append(chunk, got);
+    const std::wstring path = folder + (name.starts_with("mouse_") ? L"\\mouse\\" : L"\\keys\\") +
+                              std::wstring(name.begin(), name.end());
+    std::string error;
+    if (!Png::Read(path + L"@4x.png", &icon.rgba, &icon.width, &icon.height, &error) &&
+        !Png::Read(path + L".png", &icon.rgba, &icon.width, &icon.height, &error)) {
+        icon = IconPicture{};
+        LOG_WARN(kLog, "button icons: %s could not be read (%s): the game's own glyph stays there", name.c_str(),
+                 error.c_str());
+        return nullptr;
     }
-    std::fclose(file);
-    if (text.size() >= 3 && text.compare(0, 3, "\xEF\xBB\xBF") == 0) {
-        text.erase(0, 3);
+    return &icon;
+}
+
+// The game's pixels (four bytes each, in any order) at kAtlasScale times the size, mixed as the
+// card's bilinear filter would: each new pixel's centre placed in the old picture, and the four old
+// pixels around it weighed by distance (the edges repeat).
+std::vector<u8> Enlarge(const u8* in, u32 width, u32 height) {
+    struct Tap {
+        u32 first, second; // the old pixels
+        u32 weight;        // of the second, in 1/256
+    };
+    const auto taps = [](u32 size) {
+        std::vector<Tap> list(static_cast<size_t>(size) * kAtlasScale);
+        for (size_t i = 0; i < list.size(); ++i) {
+            const double at = (static_cast<double>(i) + 0.5) / kAtlasScale - 0.5;
+            const double below = std::floor(at);
+            const s32 first = static_cast<s32>(below);
+            const s32 last = static_cast<s32>(size) - 1;
+            list[i] = Tap{static_cast<u32>(std::clamp(first, 0, last)), static_cast<u32>(std::clamp(first + 1, 0, last)),
+                          static_cast<u32>(std::lround((at - below) * 256.0))};
+        }
+        return list;
+    };
+    const std::vector<Tap> across = taps(width), down = taps(height);
+    const u32 out_width = width * kAtlasScale, out_height = height * kAtlasScale;
+    std::vector<u8> out(4ull * out_width * out_height);
+    for (u32 y = 0; y < out_height; ++y) {
+        const Tap& v = down[y];
+        const u8* upper = in + 4ull * v.first * width;
+        const u8* lower = in + 4ull * v.second * width;
+        u8* row = out.data() + 4ull * y * out_width;
+        for (u32 x = 0; x < out_width; ++x) {
+            const Tap& h = across[x];
+            for (u32 c = 0; c < 4; ++c) {
+                const u32 top = upper[4 * h.first + c] * (256 - h.weight) + upper[4 * h.second + c] * h.weight;
+                const u32 bottom = lower[4 * h.first + c] * (256 - h.weight) + lower[4 * h.second + c] * h.weight;
+                row[4 * x + c] = static_cast<u8>((top * (256 - v.weight) + bottom * v.weight + 32768) >> 16);
+            }
+        }
     }
-    size_t pictures = 0;
-    u32 line_number = 0;
-    for (size_t at = 0; at < text.size();) {
-        size_t end = text.find('\n', at);
-        end = end == std::string::npos ? text.size() : end;
-        std::string line = text.substr(at, end - at);
-        line = line.substr(0, line.find('#'));
-        at = end + 1;
-        ++line_number;
-        std::vector<std::string> words;
-        for (size_t w = 0; w < line.size();) {
-            if (std::isspace(static_cast<unsigned char>(line[w])) != 0) {
-                ++w;
+    return out;
+}
+
+// `icon` made to fit a cell of width x height, its shape kept and centred, with transparent pixels
+// around it (red, green, blue, alpha). Each new pixel mixes the icon's pixels under it with a tent
+// as wide as the step between them (a plain bilinear one when the icon grows), the colours weighed
+// by their alpha so that the edges do not darken.
+std::vector<u8> FitIcon(const IconPicture& icon, u32 width, u32 height) {
+    const double scale = std::min(static_cast<double>(width) / icon.width, static_cast<double>(height) / icon.height);
+    const u32 fit_width = std::clamp<u32>(static_cast<u32>(std::lround(icon.width * scale)), 1, width);
+    const u32 fit_height = std::clamp<u32>(static_cast<u32>(std::lround(icon.height * scale)), 1, height);
+    struct Weight {
+        u32 at;
+        float weight;
+    };
+    const auto weights = [](u32 from, u32 to) {
+        std::vector<std::vector<Weight>> list(to);
+        const double step = static_cast<double>(from) / to, reach = std::max(1.0, step);
+        for (u32 i = 0; i < to; ++i) {
+            const double centre = (i + 0.5) * step - 0.5;
+            float sum = 0.0f;
+            for (s64 j = static_cast<s64>(std::ceil(centre - reach)); j <= static_cast<s64>(std::floor(centre + reach)); ++j) {
+                const float weight = static_cast<float>(1.0 - std::abs(static_cast<double>(j) - centre) / reach);
+                if (weight > 0.0f) {
+                    list[i].push_back(Weight{static_cast<u32>(std::clamp<s64>(j, 0, from - 1)), weight});
+                    sum += weight;
+                }
+            }
+            for (Weight& w : list[i]) {
+                w.weight /= sum;
+            }
+        }
+        return list;
+    };
+    const auto across = weights(icon.width, fit_width), down = weights(icon.height, fit_height);
+    // Across first: the icon's rows at the new width, premultiplied (alpha 0..1, colours 0..255 times it).
+    std::vector<float> wide(4ull * fit_width * icon.height);
+    for (u32 y = 0; y < icon.height; ++y) {
+        const u8* row = icon.rgba.data() + 4ull * y * icon.width;
+        for (u32 x = 0; x < fit_width; ++x) {
+            float* sum = wide.data() + 4ull * (static_cast<u64>(y) * fit_width + x);
+            for (const Weight& w : across[x]) {
+                const u8* pixel = row + 4ull * w.at;
+                const float alpha = pixel[3] / 255.0f * w.weight;
+                for (u32 c = 0; c < 3; ++c) {
+                    sum[c] += pixel[c] * alpha;
+                }
+                sum[3] += alpha;
+            }
+        }
+    }
+    std::vector<u8> cell(4ull * width * height, 0);
+    const u32 left = (width - fit_width) / 2, top = (height - fit_height) / 2;
+    for (u32 y = 0; y < fit_height; ++y) {
+        for (u32 x = 0; x < fit_width; ++x) {
+            float sum[4] = {};
+            for (const Weight& w : down[y]) {
+                const float* pixel = wide.data() + 4ull * (static_cast<u64>(w.at) * fit_width + x);
+                for (u32 c = 0; c < 4; ++c) {
+                    sum[c] += pixel[c] * w.weight;
+                }
+            }
+            if (sum[3] <= 0.0f) {
                 continue;
             }
-            size_t w_end = w;
-            while (w_end < line.size() && std::isspace(static_cast<unsigned char>(line[w_end])) == 0) {
-                ++w_end;
+            u8* out = cell.data() + 4ull * (static_cast<u64>(top + y) * width + left + x);
+            for (u32 c = 0; c < 3; ++c) {
+                out[c] = static_cast<u8>(std::clamp(std::lround(sum[c] / sum[3]), 0L, 255L));
             }
-            words.push_back(line.substr(w, w_end - w));
-            w = w_end;
+            out[3] = static_cast<u8>(std::clamp(std::lround(sum[3] * 255.0f), 0L, 255L));
         }
-        if (words.empty()) {
-            continue;
-        }
-        const auto skip = [&](const std::string& why) {
-            LOG_WARN(kLog, "button icons: %ls line %u left out: %s", manifest.c_str(), line_number, why.c_str());
-        };
-        u64 key = 0, width = 0, height = 0, x = 0, y = 0;
-        if ((words.size() != 6 && words.size() != 7) || (words.size() == 7 && words[6] != "noflip")) {
-            skip("expected <key> <texture width> <texture height> <x> <y> <png file> [noflip]");
-            continue;
-        }
-        if (words[0].size() != 16 || !IconNumber(words[0], 16, &key)) {
-            skip("the key is not 16 hexadecimal digits");
-            continue;
-        }
-        if (!IconNumber(words[1], 10, &width) || !IconNumber(words[2], 10, &height) ||
-            !IconNumber(words[3], 10, &x) || !IconNumber(words[4], 10, &y) || width == 0 || height == 0 ||
-            width > 16384 || height > 16384) {
-            skip("bad texture size or place");
-            continue;
-        }
-        IconPicture picture;
-        std::string error;
-        const std::filesystem::path png =
-            folder / std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(words[5].data()),
-                                                         words[5].size()));
-        if (!Png::Read(png.wstring(), &picture.rgba, &picture.width, &picture.height, &error)) {
-            skip(words[5] + ": " + error);
-            continue;
-        }
-        if (x + picture.width > width || y + picture.height > height) {
-            skip(words[5] + " does not fit in the texture there");
-            continue;
-        }
-        picture.x = static_cast<u32>(x);
-        picture.y = static_cast<u32>(y);
-        picture.flip = words.size() == 6;
-        auto target = std::find_if(set.targets.begin(), set.targets.end(),
-                                   [key](const IconTarget& t) { return t.key == key; });
-        if (target == set.targets.end()) {
-            set.targets.push_back(IconTarget{key, static_cast<u32>(width), static_cast<u32>(height), {}});
-            target = std::prev(set.targets.end());
-        } else if (target->width != width || target->height != height) {
-            skip("the same key was given another texture size before");
-            continue;
-        }
-        target->pictures.push_back(std::move(picture));
-        ++pictures;
     }
-    if (set.targets.empty()) {
-        LOG_INFO(kLog, "button icons: %ls gives no usable picture: the game's own button glyphs are shown",
-                 manifest.c_str());
-    } else {
-        LOG_INFO(kLog, "button icons: %zu picture(s) for %zu texture(s) from %ls, shown while the keyboard and "
-                       "mouse are used last",
-                 pictures, set.targets.size(), manifest.c_str());
-    }
-    return set;
+    return cell;
 }
 
-// Read once (Cache::Start asks first, so that the log line comes at the start).
-const IconSet& Icons() {
-    static const IconSet icons = LoadIcons();
-    return icons;
-}
-
-// Whether the pictures may go into this texture, or button_icons_find looks at it: one level, one
-// layer, 32-bit colour, two-dimensional, of a size the manifest names (512x512 for
-// button_icons_find). Any other texture costs these few comparisons.
-bool IconCandidate(const Description& d) {
-    if (d.type != kTypeTwoDimensional || d.levels != 1 || d.stored_layers != 1 || d.data_format != 10 ||
-        (d.number_format != 0 && d.number_format != 9)) {
-        return false;
-    }
-    const IconSet& icons = Icons();
-    if (icons.find && d.width == kIconFindSide && d.height == kIconFindSide) {
-        return true;
-    }
-    for (const IconTarget& target : icons.targets) {
-        if (target.width == d.width && target.height == d.height) {
-            return true;
+// The icons of the current bindings over their cells of the enlarged atlas (`pixels`: rows as the
+// game keeps them, four bytes a pixel); a control with no icon keeps the game's glyph. Each of an
+// icon's channels goes to the byte the texture shows in that channel (`select`): a texture that
+// stores blue first shows that byte as its red, so it gets the icon's red there and the icon's blue
+// in its third byte. A channel the texture shows as a constant is left alone.
+void PaintIcons(const u32 select[4], u8* pixels) {
+    for (const GlyphCell& cell : kGlyphCells) {
+        const std::string name = Host::Gamepad::IconName(cell.control);
+        const IconPicture* icon = name.empty() ? nullptr : IconOf(name);
+        if (icon == nullptr) {
+            continue;
         }
-    }
-    return false;
-}
-
-// The manifest's key of a texture: FNV-1a 64 of its bytes in the game's memory.
-u64 IconKey(u64 address, u64 bytes) {
-    const u8* data = reinterpret_cast<const u8*>(address);
-    u64 hash = 0xCBF29CE484222325ull;
-    for (u64 i = 0; i < bytes; ++i) {
-        hash = (hash ^ data[i]) * 0x100000001B3ull;
-    }
-    return hash;
-}
-
-// The manifest's texture of this key and size (an index into Icons().targets), or -1.
-s32 IconTargetOf(u64 key, u32 width, u32 height) {
-    const std::vector<IconTarget>& targets = Icons().targets;
-    for (size_t n = 0; n < targets.size(); ++n) {
-        if (targets[n].key == key && targets[n].width == width && targets[n].height == height) {
-            return static_cast<s32>(n);
-        }
-    }
-    return -1;
-}
-
-// The pictures of `target` over its texture's pixels (rows in order, four bytes a pixel). Each of
-// the picture's channels goes to the byte the texture shows in that channel (`select`): a texture
-// that stores blue first shows that byte as its red, so it gets the picture's red there and the
-// picture's blue in its third byte. A channel the texture shows as a constant is left alone.
-void PaintIcons(const IconTarget& target, const u32 select[4], u8* pixels) {
-    for (const IconPicture& picture : target.pictures) {
-        for (u32 r = 0; r < picture.height; ++r) {
-            const u32 row = picture.flip ? target.height - picture.y - 1 - r : picture.y + r;
-            u8* out = pixels + (static_cast<u64>(row) * target.width + picture.x) * 4;
-            const u8* in = picture.rgba.data() + static_cast<u64>(r) * picture.width * 4;
-            for (u32 i = 0; i < picture.width; ++i) {
+        const u32 width = cell.width * kAtlasScale, height = cell.height * kAtlasScale;
+        const std::vector<u8> picture = FitIcon(*icon, width, height);
+        for (u32 r = 0; r < height; ++r) {
+            const u32 row = kAtlasCardSide - cell.y * kAtlasScale - 1 - r; // upside down
+            u8* out = pixels + (static_cast<u64>(row) * kAtlasCardSide + cell.x * kAtlasScale) * 4;
+            const u8* in = picture.data() + static_cast<u64>(r) * width * 4;
+            for (u32 i = 0; i < width; ++i) {
                 for (u32 c = 0; c < 4; ++c) {
                     if (select[c] >= 4) {
                         out[4 * i + select[c] - 4] = in[4 * i + c];
@@ -1110,6 +1132,25 @@ void PaintIcons(const IconTarget& target, const u32 select[4], u8* pixels) {
             }
         }
     }
+}
+
+// Whether a texture may be the glyph atlas, or button_icons_find looks at it: 512x512, one level,
+// one layer, 32-bit colour, two-dimensional. Any other texture costs these few comparisons.
+bool IconCandidate(const Description& d) {
+    const Config::Settings& config = Config::Get();
+    return (config.button_icons || config.button_icons_find) && d.type == kTypeTwoDimensional && d.levels == 1 &&
+           d.stored_layers == 1 && d.data_format == 10 && (d.number_format == 0 || d.number_format == 9) &&
+           d.width == kAtlasSide && d.height == kAtlasSide;
+}
+
+// A texture's key: FNV-1a 64 of its bytes in the game's memory.
+u64 IconKey(u64 address, u64 bytes) {
+    const u8* data = reinterpret_cast<const u8*>(address);
+    u64 hash = 0xCBF29CE484222325ull;
+    for (u64 i = 0; i < bytes; ++i) {
+        hash = (hash ^ data[i]) * 0x100000001B3ull;
+    }
+    return hash;
 }
 
 // button_icons_find: a candidate seen for the first time (by its key) is logged and saved as
@@ -1250,20 +1291,24 @@ u64 Cache::Reserve(u64 bytes) {
 void Cache::NewFrame() {
     ++frame_;
     new_this_frame_ = 0;
-    // Button icons: the hands used last are taken once a frame, so that every look at a texture in
-    // the frame agrees (Changed, Send). After a change, each matched texture is sent again the next
-    // time a draw asks for it.
+    // Button icons: the hands used last and the bindings are taken once a frame, so that every look
+    // at a texture in the frame agrees (Changed, Send). After a change, the glyph atlas is sent
+    // again the next time a draw asks for it.
     const bool keyboard = Host::Gamepad::KeyboardMouseLast();
-    if (keyboard != icons_keyboard_ && !Icons().targets.empty()) {
+    const u32 bindings = Host::Gamepad::BindingsVersion();
+    if (four_times_seen_ && (keyboard != icons_keyboard_ || (keyboard && bindings != icons_bindings_))) {
         size_t matched = 0;
         for (const auto& slot : slots_) {
-            matched += slot.second.icons >= 0 ? 1 : 0;
+            matched += slot.second.four_times ? 1 : 0;
         }
-        LOG_INFO(kLog, "button icons: %s used last: %zu matched texture(s) to be sent again with %s",
-                 keyboard ? "the keyboard and mouse" : "a controller", matched,
-                 keyboard ? "the keyboard and mouse pictures" : "the game's own glyphs");
+        LOG_INFO(kLog, "button icons: %s: %zu glyph atlas texture(s) to be sent again with %s",
+                 keyboard == icons_keyboard_ ? "the bindings changed"
+                 : keyboard                  ? "the keyboard and mouse used last"
+                                             : "a controller used last",
+                 matched, keyboard ? "the icons of the bound keys" : "the game's own glyphs");
     }
     icons_keyboard_ = keyboard;
+    icons_bindings_ = bindings;
     for (Flight& flight : flights_) {
         Land(flight, false);
     }
@@ -1294,7 +1339,15 @@ bool Cache::Submit() {
 
 bool Cache::Start(const Setup& setup) {
     setup_ = setup;
-    Icons(); // the button icon manifest is read here, before any helper thread asks
+    if (Config::Get().button_icons) { // the icons' folder is looked for here, before any helper thread asks
+        if (IconFolder().empty()) {
+            LOG_WARN(kLog, "button icons: no assets\\button-icons with the project or next to the program: the "
+                           "game's own button glyphs are shown (at 4x)");
+        } else {
+            LOG_INFO(kLog, "button icons from %ls, shown while the keyboard and mouse are used last; the glyph "
+                           "atlas goes to the card at 4x", IconFolder().c_str());
+        }
+    }
     const Host::Presenter::Graphics& g = *setup_.graphics;
     VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     allocate.commandPool = setup_.pool;
@@ -1464,9 +1517,10 @@ bool Cache::Changed(Entry& entry) {
     if (entry.image == VK_NULL_HANDLE) {
         return false;
     }
-    // Button icons: the hands used last are not the ones it was sent for (with the pictures, or
-    // with the game's own glyphs): sent again, whatever its bytes say.
-    if (entry.icons >= 0 && entry.icons_shown != icons_keyboard_) {
+    // Button icons: the glyph atlas was sent for other hands (with the icons, or with the game's own
+    // glyphs), or with icons of other bindings: sent again, whatever its bytes say.
+    if (entry.four_times &&
+        (entry.icons_shown != icons_keyboard_ || (entry.icons_shown && entry.icons_bindings != icons_bindings_))) {
         return true;
     }
     if (entry.checked == frame_) {
@@ -1627,6 +1681,15 @@ void Cache::Evict(bool volume) {
 }
 
 u32 Cache::Slot(const Gcn::TextureWords& texture, bool may_wait) {
+    const u32 slot = PlainSlot(texture, may_wait);
+    if (!four_times_seen_ || slot == kWaiting || slot == 0) {
+        return slot;
+    }
+    const Entry* entry = Find(KeyOf(texture));
+    return entry != nullptr && entry->four_times ? slot | Gcn::kSlotFourTimes : slot;
+}
+
+u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait) {
     const Key key = KeyOf(texture);
     Entry* known = Find(key);
     LARGE_INTEGER frequency, start, end;
@@ -1910,7 +1973,7 @@ bool Cache::CardUpload(const Gcn::TextureWords& texture, u32 slot, Entry* entry)
     }
     const Description d = Describe(texture);
     if (IconCandidate(d)) {
-        return false; // button icons: its pixels go through Send, which puts the pictures in
+        return false; // button icons: its pixels go through Send, which enlarges the glyph atlas
     }
     if ((d.type != kTypeTwoDimensional && d.type != kTypeLayers) ||
         (d.arrangement != kArrangeRows && d.arrangement != kArrangeTiles) || d.first_level >= d.levels ||
@@ -1998,23 +2061,27 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     std::vector<LevelPixels>& pixels = work.pixels;
     const u64 total = work.total;
     const auto& marks = work.marks;
-    // Button icons: a candidate's own pixels go to button_icons_find; a texture the manifest names
-    // gets its pictures while the keyboard and mouse were used last (as this frame sees it).
-    s32 icons = -1;
-    bool icons_shown = false;
+    // Button icons: a candidate's own pixels go to button_icons_find; the glyph atlas goes to the
+    // card at four times its size, with the icons of the bound keys while the keyboard and mouse
+    // were used last (as this frame sees it).
+    bool four_times = false, icons_shown = false;
     if (work.icon_candidate) {
-        if (Icons().find && d.width == kIconFindSide && d.height == kIconFindSide) {
+        if (Config::Get().button_icons_find) {
             FindIcons(work.icon_key, d, pixels[0].bytes.data());
         }
-        icons = IconTargetOf(work.icon_key, d.width, d.height);
-        icons_shown = icons >= 0 && icons_keyboard_;
-        if (icons_shown) {
-            PaintIcons(Icons().targets[static_cast<size_t>(icons)], d.select, pixels[0].bytes.data());
-            static u32 painted_logged = 0;
-            if (painted_logged < 8) {
-                ++painted_logged;
-                LOG_INFO(kLog, "button icons: the keyboard and mouse pictures painted over texture %016llx",
-                         static_cast<unsigned long long>(Icons().targets[static_cast<size_t>(icons)].key));
+        four_times = Config::Get().button_icons && work.icon_key == kAtlasKey;
+        if (four_times) {
+            LevelPixels large{kAtlasCardSide, kAtlasCardSide, Enlarge(pixels[0].bytes.data(), d.width, d.height)};
+            icons_shown = icons_keyboard_;
+            if (icons_shown) {
+                PaintIcons(d.select, large.bytes.data());
+            }
+            pixels[0] = std::move(large);
+            static u32 sent_logged = 0;
+            if (sent_logged < 8) {
+                ++sent_logged;
+                LOG_INFO(kLog, "button icons: glyph atlas at %#llx sent at %ux%u, %s", d.address, kAtlasCardSide,
+                         kAtlasCardSide, icons_shown ? "with the icons of the bound keys" : "with the game's own glyphs");
             }
         }
     }
@@ -2045,6 +2112,31 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     const VkComponentMapping mapping{Component(d.select[0]), Component(d.select[1]),
                                      Component(d.select[2]), Component(d.select[3])};
     VkImageView view = VK_NULL_HANDLE;
+    if (entry->image != VK_NULL_HANDLE && entry->four_times != four_times) {
+        // Its image has the other size (the atlas's bytes came after it was first sent, or went):
+        // made anew. Rare: the queue is waited for, as in Evict, and the slot shows the stand-in
+        // until the new image is in it.
+        if (setup_.before_queue) {
+            setup_.before_queue();
+        }
+        Vk::vkQueueWaitIdle(g.queue);
+        VkDescriptorImageInfo stand_in{};
+        stand_in.imageView = stand_in_view_;
+        stand_in.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = setup_.descriptor_set;
+        write.dstBinding = 0;
+        write.dstArrayElement = slot;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        write.pImageInfo = &stand_in;
+        Vk::vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
+        Vk::vkDestroyImageView(g.device, entry->view, nullptr);
+        Vk::vkDestroyImage(g.device, entry->image, nullptr);
+        GiveBackMemory(g, entry->memory);
+        entry->image = VK_NULL_HANDLE;
+        entry->view = VK_NULL_HANDLE;
+    }
     const bool again = entry->image != VK_NULL_HANDLE;
     const bool created =
         again ? SendPixels(g, flight.commands, entry->image, pixels, volume ? 1 : d.stored_layers,
@@ -2079,8 +2171,10 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     entry->address = d.address;
     entry->bytes = total;
     std::copy(std::begin(marks), std::end(marks), std::begin(entry->marks));
-    entry->icons = icons;
+    entry->four_times = four_times;
     entry->icons_shown = icons_shown;
+    entry->icons_bindings = icons_bindings_;
+    four_times_seen_ = four_times_seen_ || four_times;
     if (Config::Get().gpu_dump_texture != 0 && Config::Get().gpu_dump_texture == d.address) {
         // Test runs: the texture's bytes as the game keeps them, each time it is sent.
         wchar_t name[96];

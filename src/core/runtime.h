@@ -300,10 +300,9 @@ struct Settings {
     float mouse_sensitivity = 32.0f; // right-stick units per mouse count per controller read, when the mouse
                                      // tilts the stick: menus, scenes, mouse_camera=0 (16 until 20/11/2026;
                                      // there - and = change it while playing, from 1 to 256)
-    bool button_icons = true;        // while the keyboard and mouse were used last, the PS4 button glyphs the
-                                     // game draws show keyboard and mouse pictures instead (gpu/textures.cpp); on
-                                     // when replacements.txt in button_icons_dir gives at least one usable picture
-    std::wstring button_icons_dir;   // the pictures and their replacements.txt (default <root>\local\button-icons)
+    bool button_icons = true;        // the PS4 button glyphs the game draws go to the card at 4x and, while the
+                                     // keyboard and mouse were used last, show the icons of the keys and mouse
+                                     // buttons bound to them, from assets\button-icons (gpu/textures.cpp)
     bool button_icons_find = false;  // every texture of 512x512, one level, one layer and 32 bits a pixel is
                                      // logged once with its key and saved as local\captures\button-icons\<key>.png
     bool save_dialog_window = true; // the system's save dialogs ask the player in a window (0: they end at once

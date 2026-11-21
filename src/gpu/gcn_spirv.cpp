@@ -2414,6 +2414,13 @@ private:
         return m.Load(t_uint_, m.Op(spv::OpAccessChain, constant_pointer_, {constants_, Cu(member), Cu(index)}));
     }
 
+    // From a texture's slot word (its slot in the low 16 bits): 2 when the card holds the picture at
+    // four times the game's size (kSlotFourTimes), else 0; the bits a size or a pixel's place moves.
+    Id FourTimesShift(Id slot_word) {
+        static_assert(kSlotFourTimes == 1u << 15);
+        return Shl(And(Shr(slot_word, Cu(15)), Cu(1)), Cu(1));
+    }
+
     // A texture read. The operations come in families (GPU numbering): 0 and 1 read one pixel by
     // its number; 32..63 are filtered reads and 64..95 reads of the four pixels around a place,
     // each in groups of eight: plain, with a level clamp, with slopes, with both, with a level,
@@ -2474,8 +2481,10 @@ private:
             }
         } else {
             const bool integer = kind == kTextureUint, volume = kind == kTexture3D;
-            const Id slot = And(Shr(PushedWord(vertex ? 6 : 4, static_cast<u32>(texture) / 2), Cu(16 * (texture & 1))),
-                                Cu(0xFFFF));
+            const Id slot_word = Shr(PushedWord(vertex ? 6 : 4, static_cast<u32>(texture) / 2), Cu(16 * (texture & 1)));
+            const Id slot = And(slot_word, Cu(kSlotFourTimes - 1));
+            // Only a plain two-dimensional texture may be held at four times its size (FourTimesShift).
+            const bool may_be_larger = kind == kTexture2D;
             const Id type = integer ? integer_image_type_ : volume ? volume_image_type_ : image_type_;
             const Id image = m.Load(
                 type, m.Op(spv::OpAccessChain, m.Pointer(spv::StorageClassUniformConstant, type),
@@ -2500,9 +2509,17 @@ private:
             }
             if (read == Read::Load) {
                 const Id layer = given == 3 ? AsI(V(next + 2)) : line_layers ? AsI(V(next + 1)) : m.ConstI(0);
-                const Id where = m.Op(spv::OpCompositeConstruct, t_ivec3,
-                                      {AsI(V(next)), given >= 2 && !line_layers ? AsI(V(next + 1)) : m.ConstI(0),
-                                       layer});
+                Id x = 0, y = 0;
+                if (may_be_larger) { // a pixel of the game's: the card's one just past the middle of its 4x4
+                    const Id shift = FourTimesShift(slot_word);
+                    const Id middle = Shr(shift, Cu(1));
+                    x = AsI(Or(Shl(V(next), shift), middle));
+                    y = AsI(Or(Shl(V(next + 1), shift), middle));
+                } else {
+                    x = AsI(V(next));
+                    y = given >= 2 && !line_layers ? AsI(V(next + 1)) : m.ConstI(0);
+                }
+                const Id where = m.Op(spv::OpCompositeConstruct, t_ivec3, {x, y, layer});
                 const Id level = op == Mimg::kImageLoadMip ? AsI(V(next + given)) : m.ConstI(0);
                 const Id texel = m.Op(spv::OpImageFetch, integer ? t_uvec4_ : t_vec4_,
                                       {image, where, spv::ImageOperandsLodMask, level});
@@ -2511,9 +2528,11 @@ private:
                 m.Capability(spv::CapabilityImageQuery);
                 const Id size = m.Op(spv::OpImageQuerySizeLod, t_ivec3, {image, AsI(V(vaddr))});
                 const Id levels = m.Op(spv::OpImageQueryLevels, t_int_, {image});
+                const Id shift = may_be_larger ? FourTimesShift(slot_word) : 0;
                 for (u32 i = 0; i < 4; ++i) {
                     if (((mask >> i) & 1) != 0) {
-                        values[count++] = AsU(i == 3 ? levels : m.Op(spv::OpCompositeExtract, t_int_, {size, i}));
+                        const Id value = AsU(i == 3 ? levels : m.Op(spv::OpCompositeExtract, t_int_, {size, i}));
+                        values[count++] = shift != 0 && i < 2 ? Shr(value, shift) : value; // the game's width and height
                     }
                 }
             } else {
@@ -2540,11 +2559,15 @@ private:
                 if (offset) { // whole pixels, six signed bits each: x from bit 0, y from bit 8
                     m.Capability(spv::CapabilityImageQuery);
                     const Id size = m.Op(spv::OpImageQuerySizeLod, t_ivec3, {image, m.ConstI(0)});
+                    const Id shift = may_be_larger ? FourTimesShift(slot_word) : 0; // the game's pixels
                     const auto shifted = [&](Id coordinate, u32 bit, u32 axis) {
                         const Id pixels = m.Op(spv::OpConvertSToF, t_float_,
                                                {AsI(Sar(Shl(offsets, Cu(26 - bit)), Cu(26)))});
-                        const Id extent = m.Op(spv::OpConvertSToF, t_float_,
-                                               {m.Op(spv::OpCompositeExtract, t_int_, {size, axis})});
+                        Id texels = m.Op(spv::OpCompositeExtract, t_int_, {size, axis});
+                        if (shift != 0) {
+                            texels = AsI(Shr(AsU(texels), shift));
+                        }
+                        const Id extent = m.Op(spv::OpConvertSToF, t_float_, {texels});
                         return FBin(spv::OpFAdd, coordinate, FBin(spv::OpFDiv, pixels, extent));
                     };
                     x = shifted(x, 0, 0);

@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <array>
+#include <string>
+
 #include "base/types.h"
 
 // What the player does with their hands, in the PS4 controller's terms: a DualSense (read
 // directly, host/dualsense.h), the first Xbox-style controller Windows knows (XInput), and the
 // keyboard and mouse while the program's window has the focus. All count at once.
 //
-// Keyboard, the owner's layout of the legacy build (20/11/2026): W A S D = left stick, I J K L =
+// The keyboard and the mouse buttons go through a table of bindings (Bindings, below). It starts
+// as the owner's layout of the legacy build (20/11/2026): W A S D = left stick, I J K L =
 // right stick, Space = cross, left Shift = circle, C = square, F = triangle, Q / E = L1 / R1,
 // U / O = L3 / R3, Enter (or Esc, or M) = options, arrow keys = d-pad, numpad 8 / 6 / 2 / 4 =
 // triangle / circle / cross / square, R / G = a finger pressing the touch pad's left / right half,
@@ -19,7 +23,8 @@
 // right stick: in menus and scenes only sideways), left button = R2, right button = L2; - and =
 // make it slower or faster. The wheel (owner, 21/11/2026), in menus and scenes and with or without
 // the click: a notch pushes the right stick up (forward) or down for a moment, which zooms the
-// pause menu's map; while playing it does nothing.
+// pause menu's map; while playing it does nothing. The mouse's movement, its wheel and - / = are
+// not in the table yet.
 namespace Host::Gamepad {
 
 enum Touch : u8 { kNoTouch = 0, kTouchLeft = 1, kTouchRight = 2, kTouchMiddle = 3 };
@@ -63,5 +68,57 @@ bool AtRestForGame(const State& now);
 // starts as the controller; the test inputs (pad_* settings) do not count. The texture cache shows
 // keyboard and mouse pictures over the game's button glyphs while it is true (button_icons).
 bool KeyboardMouseLast();
+
+// ---- Bindings: the keys and mouse buttons that stand for each PS4 control ----
+// Read() reads the keyboard and the mouse buttons through this table. A control may have several
+// bindings (Space and numpad 2 are both cross); the first one is the one its icon shows
+// (IconName). Fixed for now; an in-game window to change them is planned (SetBindings).
+enum class Control : u8 {
+    kCross, kCircle, kSquare, kTriangle, kL1, kR1, kL2, kR2, kL3, kR3, kOptions,
+    kUp, kRight, kDown, kLeft, // the d-pad's directions, each on its own
+    kDpad,                     // the whole d-pad: four keys (Input::kKeys)
+    kLeftStick, kRightStick,   // four keys, or (the right one) the mouse's movement
+    kTouchPad,                 // a finger pressing the touch pad in its middle
+    kTouchPadLeft,             // ... on its left half
+    kTouchPadRight,            // ... on its right half (both halves held: two fingers)
+    kSideways, kShake,         // the motion sensor without one: the controller held sideways, shaken
+    kFinger,                   // a finger resting on the touch pad (no press), moved by the mouse
+    kCount
+};
+inline constexpr u32 kControls = static_cast<u32>(Control::kCount);
+
+enum class Input : u8 {
+    kNone,
+    kKey,         // code[0]: a Windows virtual-key code
+    kMouseButton, // code[0]: a MouseButton
+    kKeys,        // code[0..3]: the virtual keys for up, left, down and right (the d-pad or a stick)
+    kMouseMove,   // the mouse's movement (the right stick: the camera)
+};
+
+// The mouse's buttons, by the bit Window::TakeMouse reports each on (it reports only the left and
+// right ones yet; the wheel's notches are not buttons there).
+enum MouseButton : u8 { kMouseLeft, kMouseRight, kMouseMiddle, kMouse4, kMouse5, kMouseWheelUp, kMouseWheelDown };
+
+struct Binding {
+    Input input = Input::kNone;
+    u8 code[4] = {};
+};
+
+inline constexpr u32 kMostBindings = 4; // per control
+using Bindings = std::array<std::array<Binding, kMostBindings>, kControls>; // by Control, kNone ends a list
+
+// A copy of the bindings in use (any thread).
+Bindings CurrentBindings();
+// Puts other bindings in use and raises BindingsVersion (any thread).
+void SetBindings(const Bindings& bindings);
+// A number that goes up each time the bindings change (the texture cache paints the button icons
+// again then).
+u32 BindingsVersion();
+// The name of the icon (assets\button-icons) of the first binding of `control` that has one:
+// key_<name> for a key, mouse_<name> for a mouse button, move_WASD and move_Arrows for those four
+// keys, mouse_move for the mouse's movement. A d-pad direction with no binding of its own falls
+// back to its key among the whole d-pad's four. Empty when none has an icon (the game's own glyph
+// stays).
+std::string IconName(Control control);
 
 } // namespace Host::Gamepad

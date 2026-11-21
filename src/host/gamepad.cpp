@@ -173,32 +173,205 @@ bool Down(int key) {
     return (GetAsyncKeyState(key) & 0x8000) != 0;
 }
 
-// True when one of the keys it reads is down (the hands used last).
-bool ReadKeyboard(State* out) {
+// ---- Bindings (gamepad.h) ----
+
+constexpr Binding Key(int key) {
+    return Binding{Input::kKey, {static_cast<u8>(key)}};
+}
+
+constexpr Binding Mouse(MouseButton button) {
+    return Binding{Input::kMouseButton, {button}};
+}
+
+// Four keys: up, left, down, right.
+constexpr Binding FourKeys(int up, int left, int down, int right) {
+    return Binding{Input::kKeys,
+                   {static_cast<u8>(up), static_cast<u8>(left), static_cast<u8>(down), static_cast<u8>(right)}};
+}
+
+// The owner's layout of the legacy build (gamepad.h). The numpad's face buttons, Esc and M come
+// after the bindings the icons show.
+Bindings DefaultBindings() {
+    Bindings bindings{};
+    const auto add = [&bindings](Control control, Binding binding) {
+        for (Binding& place : bindings[static_cast<u32>(control)]) {
+            if (place.input == Input::kNone) {
+                place = binding;
+                return;
+            }
+        }
+    };
+    add(Control::kCross, Key(VK_SPACE));
+    add(Control::kCross, Key(VK_NUMPAD2));
+    add(Control::kCircle, Key(VK_LSHIFT));
+    add(Control::kCircle, Key(VK_NUMPAD6));
+    add(Control::kSquare, Key('C'));
+    add(Control::kSquare, Key(VK_NUMPAD4));
+    add(Control::kTriangle, Key('F'));
+    add(Control::kTriangle, Key(VK_NUMPAD8));
+    add(Control::kL1, Key('Q'));
+    add(Control::kR1, Key('E'));
+    add(Control::kL2, Mouse(kMouseRight));
+    add(Control::kR2, Mouse(kMouseLeft));
+    add(Control::kL3, Key('U'));
+    add(Control::kR3, Key('O'));
+    add(Control::kOptions, Key(VK_RETURN));
+    add(Control::kOptions, Key(VK_ESCAPE));
+    add(Control::kOptions, Key('M'));
+    add(Control::kDpad, FourKeys(VK_UP, VK_LEFT, VK_DOWN, VK_RIGHT));
+    add(Control::kLeftStick, FourKeys('W', 'A', 'S', 'D'));
+    add(Control::kRightStick, Binding{Input::kMouseMove, {}});
+    add(Control::kRightStick, FourKeys('I', 'J', 'K', 'L'));
+    add(Control::kTouchPad, Key(VK_TAB));
+    add(Control::kTouchPadLeft, Key('R'));
+    add(Control::kTouchPadRight, Key('G'));
+    add(Control::kSideways, Key('Z'));
+    add(Control::kShake, Key('X'));
+    add(Control::kFinger, Key('T'));
+    return bindings;
+}
+
+struct BindingTable {
+    std::mutex lock;
+    Bindings bindings = DefaultBindings();
+    std::atomic<u32> version{1};
+};
+
+BindingTable& Table() {
+    static BindingTable table;
+    return table;
+}
+
+// The PS4 button each control presses (L2 and R2 through their triggers), in Control's order; 0:
+// read apart (the whole d-pad, the sticks, the touch pad and the poses).
+static_assert(kControls == 24, "kButtonOf lists every control");
+constexpr u32 kButtonOf[kControls] = {kCross, kCircle, kSquare, kTriangle, kL1, kR1, kL2, kR2, kL3, kR3, kOptions,
+                                      kUp, kRight, kDown, kLeft, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+
+void PressButton(State* out, u32 button) {
+    if (button == kL2) {
+        out->l2 = 0xFF;
+    } else if (button == kR2) {
+        out->r2 = 0xFF;
+    } else {
+        out->buttons |= button;
+    }
+}
+
+// Whether one of the single keys bound to `control` is down.
+bool KeyHeld(const Bindings& bindings, Control control) {
+    for (const Binding& binding : bindings[static_cast<u32>(control)]) {
+        if (binding.input == Input::kKey && Down(binding.code[0])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Which ways (up, left, down, right) of `control`'s four-key bindings are down, into `ways`.
+void WaysHeld(const Bindings& bindings, Control control, bool ways[4]) {
+    for (const Binding& binding : bindings[static_cast<u32>(control)]) {
+        if (binding.input != Input::kKeys) {
+            continue;
+        }
+        for (u32 i = 0; i < 4; ++i) {
+            ways[i] = ways[i] || (binding.code[i] != 0 && Down(binding.code[i]));
+        }
+    }
+}
+
+// The icon of a key (assets\button-icons\keys) by its virtual-key code; empty for one with none.
+// The punctuation keys are named as on the US layout. The numpad's Enter has no code of its own
+// (Windows gives it Enter's), so key_NumEnter is not named here.
+std::string KeyIcon(u8 key) {
+    if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) {
+        return std::string("key_") + static_cast<char>(key);
+    }
+    if (key >= VK_F1 && key <= VK_F12) {
+        return "key_F" + std::to_string(key - VK_F1 + 1);
+    }
+    if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) {
+        return "key_Num" + std::to_string(key - VK_NUMPAD0);
+    }
+    static constexpr struct {
+        u8 key;
+        const char* name;
+    } kNames[] = {{VK_SPACE, "Space"},       {VK_RETURN, "Enter"},     {VK_ESCAPE, "Esc"},
+                  {VK_TAB, "Tab"},           {VK_BACK, "Backspace"},   {VK_CAPITAL, "Caps"},
+                  {VK_LSHIFT, "LShift"},     {VK_SHIFT, "LShift"},     {VK_RSHIFT, "RShift"},
+                  {VK_LCONTROL, "LCtrl"},    {VK_CONTROL, "LCtrl"},    {VK_RCONTROL, "RCtrl"},
+                  {VK_LMENU, "LAlt"},        {VK_MENU, "LAlt"},        {VK_RMENU, "RAlt"},
+                  {VK_INSERT, "Insert"},     {VK_DELETE, "Delete"},    {VK_HOME, "Home"},
+                  {VK_END, "End"},           {VK_PRIOR, "PageUp"},     {VK_NEXT, "PageDown"},
+                  {VK_ADD, "NumPlus"},       {VK_SUBTRACT, "NumMinus"}, {VK_OEM_MINUS, "Minus"},
+                  {VK_OEM_PLUS, "Equals"},   {VK_OEM_COMMA, "Comma"},  {VK_OEM_PERIOD, "Period"},
+                  {VK_OEM_2, "Slash"},       {VK_OEM_1, "Semicolon"},  {VK_OEM_7, "Quote"},
+                  {VK_OEM_4, "LBracket"},    {VK_OEM_6, "RBracket"},   {VK_OEM_5, "Backslash"},
+                  {VK_OEM_3, "Grave"},       {VK_UP, "Up"},            {VK_DOWN, "Down"},
+                  {VK_LEFT, "Left"},         {VK_RIGHT, "Right"}};
+    for (const auto& n : kNames) {
+        if (n.key == key) {
+            return std::string("key_") + n.name;
+        }
+    }
+    return {};
+}
+
+// The icon of one binding; empty for one with none (four keys other than W A S D and the arrows).
+std::string BindingIcon(const Binding& binding) {
+    const auto four = [&binding](int up, int left, int down, int right) {
+        return binding.code[0] == up && binding.code[1] == left && binding.code[2] == down && binding.code[3] == right;
+    };
+    static constexpr const char* kMouseNames[] = {"mouse_left", "mouse_right",    "mouse_middle",    "mouse_4",
+                                                  "mouse_5",    "mouse_wheel_up", "mouse_wheel_down"};
+    switch (binding.input) {
+    case Input::kKey: return KeyIcon(binding.code[0]);
+    case Input::kMouseButton: return binding.code[0] < std::size(kMouseNames) ? kMouseNames[binding.code[0]] : "";
+    case Input::kKeys:
+        if (four('W', 'A', 'S', 'D')) {
+            return "move_WASD";
+        }
+        return four(VK_UP, VK_LEFT, VK_DOWN, VK_RIGHT) ? "move_Arrows" : "";
+    case Input::kMouseMove: return "mouse_move";
+    default: return {};
+    }
+}
+
+// True when one of the keys it reads is down (the hands used last). The poses' keys (kSideways,
+// kShake, kFinger) are Read's.
+bool ReadKeyboard(State* out, const Bindings& bindings) {
     if (!Window::Focused()) {
         return false;
     }
-    const struct {
-        int key;
-        u32 ps4;
-    } kKeys[] = {{VK_SPACE, kCross},       {VK_LSHIFT, kCircle},   {'C', kSquare},         {'F', kTriangle},
-                 {'Q', kL1},               {'E', kR1},             {'U', kL3},             {'O', kR3},
-                 {VK_RETURN, kOptions},    {VK_ESCAPE, kOptions},  {VK_UP, kUp},           {VK_RIGHT, kRight},
-                 {VK_DOWN, kDown},         {VK_LEFT, kLeft},       {VK_NUMPAD8, kTriangle}, {VK_NUMPAD6, kCircle},
-                 {VK_NUMPAD2, kCross},     {VK_NUMPAD4, kSquare},  {'M', kOptions}};
     bool any = false;
-    for (const auto& k : kKeys) {
-        if (Down(k.key)) {
-            out->buttons |= k.ps4;
-            any = true;
+    const auto held = [&bindings, &any](Control control) {
+        const bool down = KeyHeld(bindings, control);
+        any = any || down;
+        return down;
+    };
+    const auto ways_held = [&bindings, &any](Control control, bool ways[4]) {
+        WaysHeld(bindings, control, ways);
+        any = any || ways[0] || ways[1] || ways[2] || ways[3];
+    };
+    for (u32 c = 0; c < kControls; ++c) {
+        if (kButtonOf[c] != 0 && held(static_cast<Control>(c))) {
+            PressButton(out, kButtonOf[c]);
         }
+    }
+    bool pad[4] = {};
+    ways_held(Control::kDpad, pad);
+    static constexpr u32 kPadButtons[4] = {kUp, kLeft, kDown, kRight};
+    for (u32 i = 0; i < 4; ++i) {
+        out->buttons |= pad[i] ? kPadButtons[i] : 0;
     }
     // The touch pad: the game wants a finger on it (where it presses), not only the click (in the
     // water, "return to shore" is a press of the pad).
-    if (Down('R') && Down('G')) {
+    const bool touch_left = held(Control::kTouchPadLeft), touch_right = held(Control::kTouchPadRight);
+    const bool touch_middle = held(Control::kTouchPad);
+    if (touch_left && touch_right) {
         TwoFingers(out); // both halves at once
     }
-    const u8 touch = Down('R') ? kTouchLeft : Down('G') ? kTouchRight : Down(VK_TAB) ? kTouchMiddle : kNoTouch;
+    const u8 touch = touch_left ? kTouchLeft : touch_right ? kTouchRight : touch_middle ? kTouchMiddle : kNoTouch;
     if (touch != kNoTouch) {
         out->buttons |= kTouchPad;
         out->touch = touch;
@@ -209,8 +382,10 @@ bool ReadKeyboard(State* out) {
     // W A S D as on a PC keyboard: one key is that direction at full speed, two keys together are
     // the 45-degree direction between them at the same speed (a point on the stick's circle, not
     // its square corner, which reads as a longer push at another angle).
-    const s32 keys_x = (Down('D') ? 1 : 0) - (Down('A') ? 1 : 0);
-    const s32 keys_y = (Down('S') ? 1 : 0) - (Down('W') ? 1 : 0);
+    bool move[4] = {};
+    ways_held(Control::kLeftStick, move);
+    const s32 keys_x = (move[3] ? 1 : 0) - (move[1] ? 1 : 0);
+    const s32 keys_y = (move[2] ? 1 : 0) - (move[0] ? 1 : 0);
     if (keys_x != 0 || keys_y != 0) {
         const float reach = keys_x != 0 && keys_y != 0 ? 128.0f * 0.70710678f : 128.0f;
         const auto place = [reach](s32 sign) -> u8 {
@@ -220,20 +395,19 @@ bool ReadKeyboard(State* out) {
         out->left_x = place(keys_x);
         out->left_y = place(keys_y);
     }
-    out->right_x = axis(Down('J'), Down('L'), out->right_x);
-    out->right_y = axis(Down('I'), Down('K'), out->right_y);
-    static constexpr int kMoreKeys[] = {'W', 'A', 'S', 'D', 'I', 'J', 'K', 'L', 'R', 'G', VK_TAB};
-    for (const int key : kMoreKeys) {
-        any = any || Down(key);
-    }
+    bool look[4] = {};
+    ways_held(Control::kRightStick, look);
+    out->right_x = axis(look[1], look[3], out->right_x);
+    out->right_y = axis(look[0], look[2], out->right_y);
     return any;
 }
 
 // The mouse held by the window: while playing, its movement since the last read turns the game's
 // camera directly (MouseCamera); in menus and scenes it tilts the right stick (the game turns at a
-// speed set by the tilt). Its left button is R2 (fire), its right one L2 (aim). Its wheel zooms the
-// pause menu's map, held or not (below). True while one of its buttons is down (the window holding it).
-bool ReadMouse(State* out, bool aim_pose, s32* pose_dx, s32* pose_dy) {
+// speed set by the tilt). Its buttons press what they are bound to (the left one R2, fire; the
+// right one L2, aim). Its wheel zooms the pause menu's map, held or not (below). True while one of
+// its buttons is down (the window holding it).
+bool ReadMouse(State* out, bool aim_pose, s32* pose_dx, s32* pose_dy, const Bindings& bindings) {
     s32 dx = 0, dy = 0;
     u32 buttons = 0;
     Window::TakeMouse(&dx, &dy, &buttons);
@@ -304,11 +478,13 @@ bool ReadMouse(State* out, bool aim_pose, s32* pose_dx, s32* pose_dy) {
     };
     out->right_x = tilt(dx, out->right_x);
     out->right_y = wheel_zoom ? wheel_y : tilt(dy, out->right_y);
-    if ((buttons & 1) != 0) {
-        out->r2 = 0xFF;
-    }
-    if ((buttons & 2) != 0) {
-        out->l2 = 0xFF;
+    for (u32 c = 0; c < kControls; ++c) {
+        for (const Binding& binding : bindings[c]) {
+            if (binding.input == Input::kMouseButton && kButtonOf[c] != 0 && binding.code[0] < 32 &&
+                ((buttons >> binding.code[0]) & 1) != 0) {
+                PressButton(out, kButtonOf[c]);
+            }
+        }
     }
     return buttons != 0;
 }
@@ -550,6 +726,46 @@ bool KeyboardMouseLast() {
     return g_keyboard_mouse_last.load(std::memory_order_relaxed);
 }
 
+Bindings CurrentBindings() {
+    BindingTable& table = Table();
+    std::lock_guard guard(table.lock);
+    return table.bindings;
+}
+
+void SetBindings(const Bindings& bindings) {
+    BindingTable& table = Table();
+    std::lock_guard guard(table.lock);
+    table.bindings = bindings;
+    LOG_INFO("host.gamepad", "keyboard and mouse bindings changed (version %u)", ++table.version);
+}
+
+u32 BindingsVersion() {
+    return Table().version.load();
+}
+
+std::string IconName(Control control) {
+    const Bindings bindings = CurrentBindings();
+    for (const Binding& binding : bindings[static_cast<u32>(control)]) {
+        std::string name = BindingIcon(binding);
+        if (!name.empty()) {
+            return name;
+        }
+    }
+    static constexpr Control kWays[4] = {Control::kUp, Control::kLeft, Control::kDown, Control::kRight};
+    for (u32 way = 0; way < 4; ++way) {
+        if (kWays[way] != control) {
+            continue;
+        }
+        for (const Binding& binding : bindings[static_cast<u32>(Control::kDpad)]) {
+            std::string name = binding.input == Input::kKeys ? KeyIcon(binding.code[way]) : std::string{};
+            if (!name.empty()) {
+                return name;
+            }
+        }
+    }
+    return {};
+}
+
 // The game's two motors (0..0xFF): to a Sony controller, and to the Xbox-style controller in use
 // (XInput: the left motor is the strong low one, the right the light high one, 0..65535).
 void Rumble(u8 large, u8 small) {
@@ -609,17 +825,20 @@ void Read(State* out) {
             g_keyboard_mouse_last.store(true, std::memory_order_relaxed);
         }
     }
-    const bool keyboard_used = ReadKeyboard(out);
+    const Bindings bindings = CurrentBindings();
+    const bool keyboard_used = ReadKeyboard(out, bindings);
     // Z held: the controller sideways; X held: shaking it (only when no Sony controller has its own
     // sensor). The mouse aims the pose while either is held, and the camera once both are let go.
-    const bool key_sideways = !sensor && Window::Focused() && Down('Z');
-    const bool key_shake = !sensor && Window::Focused() && Down('X');
+    const bool sideways_held = Window::Focused() && KeyHeld(bindings, Control::kSideways);
+    const bool shake_held = Window::Focused() && KeyHeld(bindings, Control::kShake);
+    const bool key_sideways = !sensor && sideways_held;
+    const bool key_shake = !sensor && shake_held;
     // T held: a finger on the touch pad (no press), moved by the mouse; it starts in the middle.
     static float finger_x = 960.0f, finger_y = 471.0f;
     static bool finger_down = false;
-    const bool finger = Window::Focused() && Down('T');
+    const bool finger = Window::Focused() && KeyHeld(bindings, Control::kFinger);
     s32 taken_dx = 0, taken_dy = 0;
-    const bool clicked = ReadMouse(out, key_sideways || key_shake || finger, &taken_dx, &taken_dy);
+    const bool clicked = ReadMouse(out, key_sideways || key_shake || finger, &taken_dx, &taken_dy, bindings);
     if (finger) {
         if (!finger_down) {
             finger_x = 960.0f;
@@ -638,8 +857,7 @@ void Read(State* out) {
     // The hands used last, from the real controls only (the test inputs below do not count): a press
     // that starts on one side switches to it, so something still held on the other does not fight
     // it. Moving the mouse does not count: a resting mouse would fight the controller.
-    const bool keys_used =
-        keyboard_used || clicked || finger || (Window::Focused() && (Down('Z') || Down('X')));
+    const bool keys_used = keyboard_used || clicked || finger || sideways_held || shake_held;
     static bool pad_before = false, keys_before = false;
     if (keys_used && !keys_before) {
         g_keyboard_mouse_last.store(true, std::memory_order_relaxed);

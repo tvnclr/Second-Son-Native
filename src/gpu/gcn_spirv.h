@@ -25,6 +25,12 @@ namespace Gcn {
 // Size of the texture array the programs index. The city uses more than 2048 textures within a
 // few seconds (16/11 long runs); a slot number travels as 16 bits (ShaderConstants).
 inline constexpr u32 kTextureSlots = 8192;
+// Added to a slot number by the renderer when the card holds that texture at four times the size
+// its descriptor gives (the button glyph atlas, gpu/textures.cpp). The programs index the arrays
+// without it, and keep the game's sizes: a size asked for is divided by four, a pixel read by its
+// whole-number place (image_load) and a pixel offset are taken in the game's pixels.
+inline constexpr u32 kSlotFourTimes = 0x8000;
+static_assert(kTextureSlots <= kSlotFourTimes);
 inline constexpr u32 kSamplerSlots = 128;
 inline constexpr u32 kIntegerTextureSlots = 32; // textures of whole numbers (stencil)
 inline constexpr u32 kStorageSlots = 4;         // textures one program can write to

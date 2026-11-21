@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Ícones próprios das teclas, nítidos (4x), seguindo a tecla de cada botão
+- As figuras emprestadas de `local\button-icons` não são mais usadas, nem a lista `replacements.txt` e a opção `--button_icons_dir`. No lugar delas entram os ícones desenhados do zero no projeto, em `assets\button-icons` (ou em `assets\button-icons` ao lado do programa). Cada ícone é lido uma vez, quando aparece pela primeira vez.
+- O ícone de cada botão do PS4 é o da tecla ou do botão do mouse ligado a ele hoje: Espaço no X, Shift esquerdo no círculo, C no quadrado, F no triângulo, Q e E em L1 e R1, botão direito e esquerdo do mouse em L2 e R2, U e O em L3 e R3, Enter no Options, as setas no direcional, WASD no analógico esquerdo e o mouse no direito. As teclas agora ficam numa tabela que o resto do porte lê; ela ainda é fixa, mas a janela para trocar as teclas dentro do jogo vai usar essa tabela, e os ícones mudam junto.
+- A textura dos botões vai para a placa de vídeo com 4 vezes o tamanho (2048x2048 em vez de 512x512): os desenhos do próprio jogo são aumentados com suavização e os ícones vêm das versões @4x, então tudo fica nítido em 1080p ou mais. Um ícone mais largo que o espaço (Espaço e Shift, 58x50, no lugar do X e do círculo, 50x50) é reduzido sem deformar e fica centralizado.
+- O jogo continua vendo a textura com 512x512: quando um programa da placa pergunta o tamanho, lê um pixel pela posição ou desloca a leitura em pixels, o porte faz a conta no tamanho do jogo. Como isso muda o tradutor, as traduções guardadas são refeitas uma vez.
+- A chave da textura dos botões agora é fixa no código. `--button_icons_find=1` continua mostrando as candidatas. Ainda não conferido com o jogo rodando.
+
 ### 21/11/2026 — Ícones de teclado e mouse no lugar dos botões do PS4
 - Como no build antigo do dono: enquanto o teclado e o mouse são o último controle usado, os botões do PS4 que o jogo desenha (avisos, menus, tutoriais) aparecem como figuras de teclas e do mouse. Um botão do controle, ou um analógico ou gatilho empurrado além da metade, traz de volta os desenhos do jogo, e a troca vale para os dois lados a qualquer momento.
 - Conta como teclado qualquer tecla que o porte usa, ou um clique com o mouse preso na janela. Só mover o mouse não troca nada, para um mouse parado não brigar com o controle. Os botões simulados dos testes (`pad_*`) não contam. O porte começa mostrando os desenhos do jogo.

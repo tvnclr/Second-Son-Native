@@ -26,8 +26,9 @@
 // The game may change a texture's pixels later (a movie frame, a texture loaded after its first
 // use, memory handed to another texture of the same shape). The first time a texture is asked for
 // in a frame, samples of its bytes are compared with what was sent, and it is sent again when
-// they differ. The texture of the PS4 button glyphs is also sent again when the hands used last
-// change: with keyboard and mouse pictures over the glyphs, or as the game's own (button_icons).
+// they differ. The texture of the PS4 button glyphs (button_icons) goes to the card at four times
+// its size, and is also sent again when the hands used last or the bindings change: with the icons
+// of the bound keys over the glyphs, or with the game's own.
 //
 // Not covered yet: a change that misses the samples, and the kinds Kind() turns down (integer
 // formats and the "2D tiled" arrangement), which read as zero.
@@ -116,7 +117,9 @@ public:
     // The texture's slot; 0, the stand-in, when it cannot be read. With `may_wait`, a texture not
     // seen yet has its pixels put in row order by another thread (Setup::later) and the answer is
     // kWaiting until they are ready: the caller leaves its draw out, as while a pipeline is made.
-    // Without, such a texture is finished here (the caller cannot leave its work out).
+    // Without, such a texture is finished here (the caller cannot leave its work out). The slot of
+    // a texture the card holds at four times the game's size (the button glyph atlas, button_icons)
+    // has Gcn::kSlotFourTimes added: the translated programs still see the game's size.
     static constexpr u32 kWaiting = ~0u;
     u32 Slot(const Gcn::TextureWords& texture, bool may_wait = false);
     // Where a texture the cache holds lies in the game's memory (false: not held).
@@ -172,13 +175,16 @@ private:
         u64 marks[kMarkPhases] = {};    // what those bytes looked like when they were sent
         u64 checked = 0;                // the frame they were last compared in (or asked for)
         std::shared_ptr<Straightened> pending; // its slot is taken, its pixels not sent yet
-        s32 icons = -1;                 // button icons: the manifest's texture its bytes matched (-1: none)
-        bool icons_shown = false;       // sent with the keyboard and mouse pictures
+        bool four_times = false;        // button icons: the glyph atlas, on the card at four times its size
+        bool icons_shown = false;       // sent with the icons of the bound keys
+        u32 icons_bindings = 0;         // the bindings those icons came from (Host::Gamepad::BindingsVersion)
     };
     // Gives back the slots of the textures of one kind that no draw asked for lately, the
     // oldest first: their images are destroyed and their slots used for new textures.
     void Evict(bool volume);
     static Key KeyOf(const Gcn::TextureWords& texture);
+    // Slot() without Gcn::kSlotFourTimes.
+    u32 PlainSlot(const Gcn::TextureWords& texture, bool may_wait);
     // The entry of a texture already sent, or null. A small table in front of the map: the same
     // few hundred textures come draw after draw (map entries never move, so pointers stay good).
     Entry* Find(const Key& key);
@@ -202,6 +208,8 @@ private:
                                                                          // they found, marks spared
     u32 dumped_ = 0; // gpu_dump_textures: textures read back so far
     bool icons_keyboard_ = false; // button icons: the keyboard and mouse were used last (taken in NewFrame)
+    u32 icons_bindings_ = 0;      // and the bindings' version (Host::Gamepad::BindingsVersion)
+    bool four_times_seen_ = false; // a glyph atlas was sent at four times its size (Slot looks then)
     bool Changed(Entry& entry);
     bool Submit();
 
