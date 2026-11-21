@@ -310,6 +310,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_look_audit) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_look_read_only") {
         return ParseBool(value, &s.gpu_look_read_only) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_reader_thread") {
+        return ParseBool(value, &s.gpu_reader_thread) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_touch_audit") {
         return ParseBool(value, &s.gpu_touch_audit) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_sync_gap_audit") {

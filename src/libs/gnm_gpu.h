@@ -25,6 +25,9 @@ void SubmitCompute(u32 pipe, const u32* words, u32 count);
 void SubmitsDone();
 // The game's call that hands over buffers starts (before its first SubmitGraphics/SubmitCompute).
 void CallStarts(bool compute);
+// The compute ring's read pointer: `value` written to it once everything submitted before has been
+// run (at once, or by the command reader with gpu_reader_thread).
+void ReadPointerAfter(u32* pointer, u32 value);
 
 struct Counters {
     u64 graphics_submits;

@@ -68,3 +68,7 @@ A olhada inteira custa 2,15 ms por quadro para achar umas 15 páginas que os ped
 - **A medida do tempo** (`OnSubmitTime`, "o trabalho próprio do jogo") muda de sentido: o tempo dentro da chamada vira só o de deixar bilhetes.
 - **Ligar junto `gpu_look_read_only`**, para o leitor não esperar a olhada na memória inteira.
 - **Riscos:** trava se o leitor esperar algo que só a thread do jogo faz enquanto o jogo espera uma marca de um bilhete ainda na fila; leitura de dados que o jogo já reescreveu. Conferir com a validação, fotos, o túnel com combate e `--gpu_sync_gap=2`, e rodadas longas na cidade.
+
+## Primeira medida (21/11, `gpu_reader_thread`)
+
+Mercado, ligada junto com `gpu_look_read_only`, contra o padrão: 15,2 e 14,8 ms contra 16,1 e 15,4 ms. O jogo passa a correr junto (o trabalho dele no caminho cai de 3,0 para 1,8 ms), mas o leitor fica uns 2 ms mais lento. As partes quentes vão de 0,4 para 2,0 ms, porque a olhada só de leitura deixa mais partes quentes. Os desenhos vão de 6,3 para 7,7 ms, porque o jogo e o leitor disputam o processador. Próximos: medir sem `gpu_look_read_only`; deixar as partes quentes mais baratas (olhar só as que os lotes não pedem); pôr o leitor e a thread do jogo em núcleos físicos diferentes.

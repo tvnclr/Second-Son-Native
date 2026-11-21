@@ -1034,7 +1034,7 @@ PS4_ABI void sceGnmDingDong(u32 number, u32 next_offset) {
     const u32 end = next_offset != 0 ? next_offset : queue.ring_words;
     Gpu::SubmitCompute(queue.pipe, queue.ring + first, end - first);
     Gpu::SubmitsDone();
-    *queue.read_pointer = next_offset; // everything up to here has been executed
+    Gpu::ReadPointerAfter(queue.read_pointer, next_offset); // everything up to here has run
 }
 
 PS4_ABI void sceGnmDingDongForWorkload(u32 number, u32 next_offset, u64 workload) {

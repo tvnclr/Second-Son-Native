@@ -180,6 +180,8 @@ struct Settings {
     bool gpu_look_read_only = false; // the once-a-frame look at all of the memory only reads the marks of written
                                      // pages (heat, quiet stamps for textures) and nothing waits for it; the
                                      // batches' own looks take the pages to the card
+    bool gpu_reader_thread = false;  // the game's calls only leave notes and a thread of its own runs the commands,
+                                     // so the game goes on with its next frame meanwhile (docs/jogo-e-porte-juntos.md)
     bool gpu_touch_audit = false;    // test: both ways for every draw and dispatch, one of them only counted; the
                                      // pace line says how many parts only one of them would ask about
     bool gpu_sync_gap_audit = false; // test, with gpu_sync_gap under 16: log the pages written in the gaps only

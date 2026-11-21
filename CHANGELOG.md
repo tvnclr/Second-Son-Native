@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — A leitura dos comandos numa thread própria (pronta, desligada)
+- Nova opção `gpu_reader_thread` (desligada por padrão). As chamadas do jogo só deixam bilhetes numa fila, e uma thread própria ("command reader") roda os comandos na mesma ordem. O ponteiro de leitura do anel de computação é escrito pelo leitor depois do trecho (`Gpu::ReadPointerAfter`).
+- Medido no mercado, ligada junto com `gpu_look_read_only`, contra o padrão, duas vezes cada: 15,2 e 14,8 ms (desligada) contra 16,1 e 15,4 ms (ligada). O trabalho do próprio jogo no caminho caiu de 3,0 para 1,8 ms (ele passa a correr ao mesmo tempo), mas o leitor ficou uns 2 ms mais lento:
+  - as partes quentes passaram de 0,4 para 2,0 ms por quadro: com a olhada inteira só lendo as marcas, mais partes ficam quentes e são olhadas a cada chamada;
+  - os desenhos, de 6,3 para 7,7 ms: o jogo e o leitor disputam o processador ao mesmo tempo.
+- Fica desligada. Próximos: medir a thread própria sem `gpu_look_read_only`; deixar as partes quentes mais baratas; pôr o leitor e a thread do jogo em núcleos diferentes.
+
 ### 21/11/2026 — Revisão na nuvem dos commits da noite e README novo
 - A pedido do dono, cada revisão em lote na nuvem passa a pedir também versões novas dos documentos. Eu confiro de leve (só os defeitos apontados e o que mudou nos documentos), guardo as versões antigas em `local\docs-antigos\<data>\` e troco. Desta vez (US\$ 8,20, o teto de US\$ 8) a sessão gastou o orçamento lendo o código e escrevendo o README: o relatório dos commits e os outros documentos não chegaram a sair.
 - **README novo:** as opções úteis organizadas em grupos e o "Próximo passo" reescrito na ordem combinada com o dono (o jogo e o porte ao mesmo tempo, mais threads ajudantes, DLSS, medir; depois programas da placa, esperas e o desenho no nível do motor), com o que está em aberto fora da ordem de velocidade e o que já foi feito. Versão anterior em `local\docs-antigos\2026-11-21\`.
