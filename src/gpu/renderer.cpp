@@ -386,6 +386,8 @@ struct State {
     std::vector<VkBufferCopy> sync_regions;
     std::vector<u64> sync_pages;
     std::future<std::vector<u64>> whole_pages; // gpu_early_whole_look: the look on its way
+    std::atomic<u64> whole_look_us{0};         // its helper's own time, summed for the pace line,
+    std::atomic<u32> whole_looks{0};           // and how many looks that was
     bool whole_pending = false;
     VkSemaphore timeline = VK_NULL_HANDLE; // raised by every batch sent ahead (gpu_deliver_late)
     u64 timeline_sent = 0;                 // the value the last of them raises it to
@@ -10106,7 +10108,10 @@ bool EarlyWholeLook(State& s) {
         return false;
     }
     const u64 base = s.memory_base, size = s.memory_size;
-    s.whole_pages = std::async(std::launch::async, [base, size] {
+    State* const state = &s;
+    s.whole_pages = std::async(std::launch::async, [base, size, state] {
+        LARGE_INTEGER start;
+        QueryPerformanceCounter(&start);
         std::vector<u64> found, pages(1u << 16);
         for (;;) {
             const size_t count = AddrSpace::TakeWrittenPages(base, size, pages.data(), pages.size());
@@ -10114,6 +10119,9 @@ bool EarlyWholeLook(State& s) {
                 found.push_back(pages[i] - base);
             }
             if (count < pages.size()) {
+                state->whole_look_us.fetch_add(static_cast<u64>(MillisecondsSince(start) * 1000.0),
+                                               std::memory_order_relaxed);
+                state->whole_looks.fetch_add(1, std::memory_order_relaxed);
                 return found;
             }
         }
@@ -11449,6 +11457,10 @@ void OnFlip() {
                      static_cast<double>(s.pace_looks) / 50, static_cast<double>(s.pace_looked_pages) / 50);
             LOG_INFO(kLog, "pace, full waits inside the looks in 50 frames: %u for a page in a buffer a batch on its way "
                            "writes, %u for room to stage pages", s.pace_late_met, s.pace_stage_waits);
+            const u32 looks = s.whole_looks.exchange(0, std::memory_order_relaxed);
+            const u64 look_us = s.whole_look_us.exchange(0, std::memory_order_relaxed);
+            LOG_INFO(kLog, "pace, the early whole look on its helper: %u looks in 50 frames, %.2f ms each",
+                     looks, looks != 0 ? static_cast<double>(look_us) / 1000.0 / looks : 0.0);
             WaitForAsker(); // the counters are the helper's while it has notes (gpu_touch_thread)
             if (s.touch_programs != 0) { // gpu_touch_analysed, gpu_touch_audit
                 LOG_INFO(kLog, "pace, a draw's reads from its programs' analysis (a frame): %.0f programs, %.0f of them "

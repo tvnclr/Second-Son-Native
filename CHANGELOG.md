@@ -4,6 +4,10 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Plano do jogo e do porte ao mesmo tempo; a olhada na memória inteira medida
+- A linha de ritmo agora mostra quanto a olhada na memória inteira (uma vez por quadro, num ajudante) leva sozinha: 2,15 ms por quadro no mercado à noite. Hoje ela fica escondida atrás do trabalho próprio do jogo (3,2 ms).
+- Plano em `docs/jogo-e-porte-juntos.md`. Só pôr a leitura dos comandos numa thread própria ganharia uns 1 ms (a olhada passaria a ser esperada); com a olhada fora do caminho, até uns 3 ms. A ideia nova para isso é as texturas pedirem as suas partes a cada lote, como os buffers, para que a olhada inteira deixe de ser obrigatória antes de cada quadro. Antes, uma auditoria vai contar o que só a olhada inteira acha.
+
 ### 21/11/2026 — Um desenho igual ao anterior recebe a mesma resposta do programa de pixel
 - **O que era:** para cada desenho, o porte relia na memória do jogo as tabelas de texturas e samplers do programa de pixel, montava o estado de que a tradução depende, procurava as imagens desenhadas que ele lê e o lugar de cada textura e sampler. No mercado isso custava 3,1 ms por quadro da thread principal. Mais da metade dos desenhos repete exatamente o que o desenho anterior pediu (o mesmo material em vários objetos).
 - **Agora** (`gpu_pixel_memo`, ligado por padrão): o porte guarda a resposta do desenho anterior e tudo de que ela saiu (o programa, as 16 palavras de dados, os 38 registros que a escolha lê, as imagens em que o desenho pinta e as saídas do programa de vértice). Se o desenho seguinte pede o mesmo, no mesmo quadro, na mesma chamada do jogo e na mesma etapa, sem imagem nova criada no meio, recebe a mesma resposta: o mesmo programa traduzido, os mesmos lugares de texturas e samplers e as mesmas imagens lidas. Não se guarda nada quando alguma textura do desenho ainda estava sendo preparada.
