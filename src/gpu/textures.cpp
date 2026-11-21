@@ -1980,9 +1980,6 @@ bool Cache::CardUpload(const Gcn::TextureWords& texture, u32 slot, Entry* entry)
         return false;
     }
     const Description d = Describe(texture);
-    if (IconCandidate(d)) {
-        return false; // button icons: its pixels go through Send, which enlarges the glyph atlas
-    }
     if ((d.type != kTypeTwoDimensional && d.type != kTypeLayers) ||
         (d.arrangement != kArrangeRows && d.arrangement != kArrangeTiles) || d.first_level >= d.levels ||
         d.first_layer + d.layers > d.stored_layers) {
@@ -2009,6 +2006,24 @@ bool Cache::CardUpload(const Gcn::TextureWords& texture, u32 slot, Entry* entry)
     }
     if (job.total > kLargestTexture || !Readable(d.address, job.total) || !setup_.card_fits(job)) {
         return false;
+    }
+    // Button icons: only the glyph atlas itself goes through Send (which enlarges it); every other
+    // texture of its shape stays on this way. Sending them all through Send turned some black (the
+    // soil of planters) and, with button_icons_find_all, the pause map white (owner, 21/11/2026).
+    // button_icons_find only looks at a copy put in order for it.
+    if (IconCandidate(d)) {
+        const u64 key = IconKey(d.address, job.total);
+        if (key == kAtlasKey && Config::Get().button_icons) {
+            return false;
+        }
+        if (Config::Get().button_icons_find) {
+            Straightened look;
+            look.texture = texture;
+            PutInOrder(look);
+            if (look.readable && !look.pixels.empty()) {
+                FindIcons(key, d, look.pixels[0].bytes.data());
+            }
+        }
     }
     const Host::Presenter::Graphics& g = *setup_.graphics;
     const VkComponentMapping mapping{Component(d.select[0]), Component(d.select[1]), Component(d.select[2]),
