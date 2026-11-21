@@ -2245,18 +2245,32 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     write.pImageInfo = &image;
     Vk::vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
-    // button_icons_find_all: every small one-level picture (any format, compressed too) read back from
+    // button_icons_find_all: every one-level picture (any format, compressed too) read back from
     // the card as local\captures\tex-*.png, to find the prompt pictures outside the glyph atlas.
-    if (Config::Get().button_icons_find && Config::Get().button_icons_find_all && !volume &&
-        d.type == kTypeTwoDimensional && pixels.size() == 1 && pixels[0].width >= 32 && pixels[0].height >= 32 &&
-        pixels[0].width <= 1024 && pixels[0].height <= 1024) {
-        static u32 found_dumped = 0;
-        if (found_dumped < 800) {
+    // Up to 4096 a side (2048 with several levels) and every layer of a stack (up to 8): the prompt
+    // pictures are not all in one-level sheets. Only for 15 s after F9 (the player presses it just
+    // before a prompt shows): saving every picture of the scene while it loads left the screen black.
+    static ULONGLONG find_until = 0;
+    if (Config::Get().button_icons_find && Config::Get().button_icons_find_all &&
+        (GetAsyncKeyState(VK_F9) & 0x8000) != 0) {
+        if (GetTickCount64() >= find_until) {
+            LOG_INFO(kLog, "button icons: F9, new pictures are saved for 15 s");
+        }
+        find_until = GetTickCount64() + 15000;
+    }
+    if (Config::Get().button_icons_find && Config::Get().button_icons_find_all && GetTickCount64() < find_until &&
+        !volume &&
+        (d.type == kTypeTwoDimensional || d.type == kTypeLayers) && !pixels.empty() && pixels[0].width >= 32 &&
+        pixels[0].height >= 32 && pixels[0].width <= (pixels.size() == 1 ? 4096u : 2048u) &&
+        pixels[0].height <= (pixels.size() == 1 ? 4096u : 2048u)) {
+        static u32 found_dumped = 0; // the largest level only, also of pictures with several levels
+        for (u32 layer = 0; layer < std::min(d.stored_layers, 8u) && found_dumped < 3000; ++layer) {
             ++found_dumped;
             if (setup_.before_queue) {
                 setup_.before_queue();
             }
-            DumpLevels(g, commands_, fence_, entry->image, layout.format, pixels[0].width, pixels[0].height, 1, d);
+            DumpLevels(g, commands_, fence_, entry->image, layout.format, pixels[0].width, pixels[0].height, 1, d,
+                       layer);
         }
     }
     // Cubes and stacks too (their last layer: the one a wrong count of stored layers shifts most).
