@@ -1148,6 +1148,9 @@ bool IconCandidate(const Description& d) {
     return d.width == kAtlasSide && d.height == kAtlasSide;
 }
 
+// button_icons_find_all: until when (GetTickCount64) new pictures are saved, after F9 (NewFrame).
+std::atomic<ULONGLONG> g_find_until{0};
+
 // A texture's key: FNV-1a 64 of its bytes in the game's memory.
 u64 IconKey(u64 address, u64 bytes) {
     const u8* data = reinterpret_cast<const u8*>(address);
@@ -1299,6 +1302,15 @@ u64 Cache::Reserve(u64 bytes) {
 void Cache::NewFrame() {
     ++frame_;
     new_this_frame_ = 0;
+    // button_icons_find_all: F9 (looked at once a frame, so a short press counts) arms the picture
+    // search for 15 s (Send).
+    if (Config::Get().button_icons_find && Config::Get().button_icons_find_all &&
+        (GetAsyncKeyState(VK_F9) & 0x8000) != 0) {
+        if (GetTickCount64() >= g_find_until.load(std::memory_order_relaxed)) {
+            LOG_INFO(kLog, "button icons: F9, new pictures are saved for 15 s");
+        }
+        g_find_until.store(GetTickCount64() + 15000, std::memory_order_relaxed);
+    }
     // Button icons: the hands used last and the bindings are taken once a frame, so that every look
     // at a texture in the frame agrees (Changed, Send). After a change, the glyph atlas is sent
     // again the next time a draw asks for it.
@@ -2250,15 +2262,8 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     // Up to 4096 a side (2048 with several levels) and every layer of a stack (up to 8): the prompt
     // pictures are not all in one-level sheets. Only for 15 s after F9 (the player presses it just
     // before a prompt shows): saving every picture of the scene while it loads left the screen black.
-    static ULONGLONG find_until = 0;
     if (Config::Get().button_icons_find && Config::Get().button_icons_find_all &&
-        (GetAsyncKeyState(VK_F9) & 0x8000) != 0) {
-        if (GetTickCount64() >= find_until) {
-            LOG_INFO(kLog, "button icons: F9, new pictures are saved for 15 s");
-        }
-        find_until = GetTickCount64() + 15000;
-    }
-    if (Config::Get().button_icons_find && Config::Get().button_icons_find_all && GetTickCount64() < find_until &&
+        GetTickCount64() < g_find_until.load(std::memory_order_relaxed) &&
         !volume &&
         (d.type == kTypeTwoDimensional || d.type == kTypeLayers) && !pixels.empty() && pixels[0].width >= 32 &&
         pixels[0].height >= 32 && pixels[0].width <= (pixels.size() == 1 ? 4096u : 2048u) &&
