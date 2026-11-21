@@ -809,6 +809,8 @@ struct State {
     // shifted), this frame's shift in render pixels, the frame it is for, and the last frame in which
     // a draw was shifted.
     u64 dlss_scene_depth = 0;
+    s32 dlss_texture_bias = 0; // for the shifted draws' samplers, in 1/256 of a mip level
+    s32 sampler_bias = 0;      // the current draw's (PixelFor)
     float dlss_jitter[2] = {};
     u64 dlss_jitter_frame = ~0ull;
     u64 dlss_jittered_frame = ~0ull;
@@ -6641,6 +6643,7 @@ struct PixelMemo {
     bool valid = false;
     u64 address = 0, frame = 0, submission = 0, pass = 0;
     u64 changes = 0; // State::target_changes: no picture added, moved or grown since (FindTarget's answers hold)
+    s32 bias = 0;    // State::sampler_bias the samplers were found with
     u32 parameters = 0;
     u32 user_data[16] = {};
     u32 inputs[32] = {};
@@ -6670,7 +6673,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         const u32* data = &s.sh[Pm4::kShPgmLoPs + 4];
         bool same = memo.valid && memo.address == address && memo.frame == s.frame &&
                     memo.submission == s.submission && memo.pass == s.pass && memo.changes == s.target_changes &&
-                    memo.parameters == vertex.parameters && memo.colours == scope.colours &&
+                    memo.bias == s.sampler_bias && memo.parameters == vertex.parameters && memo.colours == scope.colours &&
                     std::memcmp(memo.user_data, data, sizeof(memo.user_data)) == 0 &&
                     std::memcmp(memo.inputs, &s.ctx[0x191], sizeof(memo.inputs)) == 0;
         for (size_t i = 0; same && i < std::size(PixelMemo::kRegisters); ++i) {
@@ -6724,7 +6727,8 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     if (memo_on && memo_textures && memo.valid && memo.address == address && memo.frame == s.frame &&
         memo.submission == s.submission && memo.pass == s.pass && memo.changes == s.target_changes &&
         memo.parameters == vertex.parameters && memo.colours == scope.colours &&
-        memo.textures.size() == textures.size() && memo.samplers.size() == samplers.size() &&
+        memo.bias == s.sampler_bias && memo.textures.size() == textures.size() &&
+        memo.samplers.size() == samplers.size() &&
         std::memcmp(memo.inputs, &s.ctx[0x191], sizeof(memo.inputs)) == 0 &&
         (textures.empty() ||
          std::memcmp(memo.textures.data(), textures.data(), textures.size() * sizeof(Gcn::TextureWords)) == 0) &&
@@ -6955,10 +6959,10 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     part(3);
     for (size_t i = 0; i < samplers.size(); ++i) {
         const bool compare = program.info.resources.samplers[i].compare != 0;
-        u32 slot = s.textures.KnownSamplerSlot(samplers[i], compare);
+        u32 slot = s.textures.KnownSamplerSlot(samplers[i], compare, s.sampler_bias);
         if (slot == Textures::Cache::kUnknownSampler) {
             Flush(s, 2);
-            slot = s.textures.SamplerSlot(samplers[i], compare);
+            slot = s.textures.SamplerSlot(samplers[i], compare, s.sampler_bias);
         }
         constants->sampler_slot[i] = static_cast<u8>(slot);
     }
@@ -6970,6 +6974,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         memo.submission = s.submission;
         memo.pass = s.pass;
         memo.changes = s.target_changes;
+        memo.bias = s.sampler_bias;
         memo.parameters = vertex.parameters;
         memo.colours = scope.colours;
         std::memcpy(memo.user_data, user_data, sizeof(memo.user_data));
@@ -7493,6 +7498,8 @@ bool DlssJitter(State& s, const Scope& scope, u32 index_count, u32 depth_control
         s.dlss_jitter[0] = Halton(index, 2) - 0.5f;
         s.dlss_jitter[1] = Halton(index, 3) - 0.5f;
         s.dlss_jitter_frame = s.frame;
+        // NVIDIA's guide: textures read log2(render / output) - 1 levels sharper (-1.58 at Quality).
+        s.dlss_texture_bias = static_cast<s32>(std::lround((std::log2(1.0f / ratio) - 1.0f) * 256.0f));
     }
     jitter[0] = s.dlss_jitter[0];
     jitter[1] = s.dlss_jitter[1];
@@ -8376,8 +8383,14 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     const bool stand_in = Config::Get().gpu_stand_in && IsScenePass(s);
     bool textures_waiting = false;
     VertexTextureSlots(s, &constants, &uses, &textures_waiting);
+    // DLSS: a draw of the scene is shifted by part of a pixel (DlssJitter), and its textures are
+    // read a little sharper.
+    float jitter[2] = {};
+    const bool jittered = Host::Dlss::Ready() && DlssJitter(s, scope, index_count, depth_control, jitter);
+    s.sampler_bias = jittered ? s.dlss_texture_bias : 0;
     const PixelVariant* pixel =
         stand_in ? nullptr : PixelFor(s, *vertex, scope, &constants, &uses, &textures_waiting);
+    s.sampler_bias = 0;
     part(3);
     if (s.broken) {
         return;
@@ -8574,8 +8587,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     viewport.height = 2.0f * y_scale;
     viewport.minDepth = unit(z_minus_w_to_w ? z_offset - z_scale : z_offset);
     viewport.maxDepth = unit(z_offset + z_scale);
-    float jitter[2];
-    if (Host::Dlss::Ready() && DlssJitter(s, scope, index_count, depth_control, jitter)) {
+    if (jittered) {
         viewport.x += jitter[0];
         viewport.y += jitter[1];
     }

@@ -4,6 +4,10 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — DLSS: texturas mais nítidas nos desenhos da cena
+- Os desenhos que o DLSS desloca leem as texturas log2(desenho/saída) − 1 níveis de detalhe acima (o valor do guia da NVIDIA; −1,58 em Qualidade), para a cena menor não sair com texturas borradas. Cada sampler com esse viés é um sampler próprio (no túnel, de 36 para 57; o limite é 128); a resposta guardada do desenho anterior (`gpu_pixel_memo`) leva o viés em conta.
+- Conferido no túnel com combate: validação sem mensagens, foto certa.
+
 ### 21/11/2026 — DLSS: o balanço da câmera próprio
 - Com `--dlss`, o carregador troca uma instrução da função do jogo que balança a câmera para o SMAA T2x (`CameraJitter`, executável + `0x472905`: `and al, dl` vira `xor al, al`; os bytes são conferidos antes). A câmera do jogo não balança mais e o passo do anti-serrilhado roda o FXAA (fato do porte de kam0n4ik).
 - O porte desloca o viewport dos desenhos da cena por uma fração de pixel diferente a cada quadro (Halton 2,3 menos meio; 8·(saída/desenho)² posições, pelo menos 8: 18 em Qualidade) e passa o mesmo valor ao DLSS. Só os desenhos na profundidade da cena, com teste de profundidade, antes do passo dos vetores do quadro, e que não são de tela cheia.

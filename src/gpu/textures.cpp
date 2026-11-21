@@ -1831,11 +1831,12 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     return true;
 }
 
-u32 Cache::KnownSamplerSlot(const Gcn::SamplerWords& words, bool compare) const {
-    const std::array<u32, 5> key{words.w[0], words.w[1], words.w[2], words.w[3], compare ? 1u : 0u};
+u32 Cache::KnownSamplerSlot(const Gcn::SamplerWords& words, bool compare, s32 bias) const {
+    const u32 last = (compare ? 1u : 0u) | (static_cast<u32>(bias) << 1);
+    const std::array<u32, 5> key{words.w[0], words.w[1], words.w[2], words.w[3], last};
     // The table in front of the map, then the map: one hash, at most one search.
     const u32 hash = (words.w[0] * 0x9E3779B1u) ^ (words.w[1] * 0x85EBCA6Bu) ^ (words.w[2] * 0xC2B2AE35u) ^
-                     (words.w[3] * 0x27D4EB2Fu) ^ (compare ? 1u : 0u);
+                     (words.w[3] * 0x27D4EB2Fu) ^ last;
     RememberedSampler& memo = remembered_samplers_[(hash ^ (hash >> 15)) % remembered_samplers_.size()];
     if (memo.slot != ~0u && memo.key == key) {
         return memo.slot;
@@ -1848,11 +1849,12 @@ u32 Cache::KnownSamplerSlot(const Gcn::SamplerWords& words, bool compare) const 
     return found->second;
 }
 
-u32 Cache::SamplerSlot(const Gcn::SamplerWords& words, bool compare) {
-    if (const u32 known = KnownSamplerSlot(words, compare); known != kUnknownSampler) {
+u32 Cache::SamplerSlot(const Gcn::SamplerWords& words, bool compare, s32 bias) {
+    if (const u32 known = KnownSamplerSlot(words, compare, bias); known != kUnknownSampler) {
         return known;
     }
-    const std::array<u32, 5> key{words.w[0], words.w[1], words.w[2], words.w[3], compare ? 1u : 0u};
+    const std::array<u32, 5> key{words.w[0], words.w[1], words.w[2], words.w[3],
+                                 (compare ? 1u : 0u) | (static_cast<u32>(bias) << 1)};
     u32 slot = 0;
     if (next_sampler_slot_ < Gcn::kSamplerSlots) {
         const auto address_mode = [](u32 mode) {
@@ -1871,7 +1873,9 @@ u32 Cache::SamplerSlot(const Gcn::SamplerWords& words, bool compare) {
         info.addressModeU = address_mode(words.w[0] & 7);
         info.addressModeV = address_mode((words.w[0] >> 3) & 7);
         info.addressModeW = address_mode((words.w[0] >> 6) & 7);
-        info.mipLodBias = static_cast<float>(static_cast<s32>(words.w[2] << 18) >> 18) / 256.0f;
+        info.mipLodBias = static_cast<float>(static_cast<s32>(words.w[2] << 18) >> 18) / 256.0f +
+                          static_cast<float>(bias) / 256.0f;
+        info.mipLodBias = std::clamp(info.mipLodBias, -15.0f, 15.0f);
         info.anisotropyEnable = (magnify >= 2 || minify >= 2) && anisotropy != 0 ? VK_TRUE : VK_FALSE;
         info.maxAnisotropy = static_cast<float>(1u << (anisotropy > 4 ? 4 : anisotropy));
         info.minLod = static_cast<float>(words.w[1] & 0xFFF) / 256.0f;

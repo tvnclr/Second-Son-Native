@@ -123,9 +123,11 @@ public:
     // The sampler's slot when it has one already, else kUnknownSampler: then SamplerSlot would have
     // to change the descriptor set.
     static constexpr u32 kUnknownSampler = ~0u;
-    u32 KnownSamplerSlot(const Gcn::SamplerWords& sampler, bool compare) const;
+    // `bias`: added to the sampler's mip level bias, in 1/256 of a level (DLSS: scene draws read a
+    // little sharper); a sampler with another bias is another slot.
+    u32 KnownSamplerSlot(const Gcn::SamplerWords& sampler, bool compare, s32 bias = 0) const;
     // `compare`: for reads that compare with a reference value (shadow maps).
-    u32 SamplerSlot(const Gcn::SamplerWords& sampler, bool compare);
+    u32 SamplerSlot(const Gcn::SamplerWords& sampler, bool compare, s32 bias = 0);
     // A slot for a view made elsewhere (a picture the game draws into), or 0 when none is left.
     // `integer`: the view gives whole numbers and the slot is one of the integer array.
     // Changes the descriptor set: nothing recorded with it may be waiting.
