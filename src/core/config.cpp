@@ -456,6 +456,12 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         s.pad_script = value;
     } else if (key == L"pad_walk") {
         return ParseU32(value, &s.pad_walk) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_tilt") {
+        return ParseU32(value, &s.pad_tilt) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_tilt_ms") {
+        return ParseU32(value, &s.pad_tilt_ms) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_tilt_down") {
+        return ParseBool(value, &s.pad_tilt_down) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_turn_every") {
         return ParseU32(value, &s.pad_turn_every) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_hitch_ms") {

@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Reflexo do mar (relato do dono): primeiras medidas
+- Relato: faixas escuras no mar, em cima da caixa d'água do cais, que mudam com qualquer movimento da câmera. Um milímetro de câmera faz o reflexo do céu aparecer ou sumir quase inteiro.
+- Nova ajuda de teste `--pad_tilt=N --pad_tilt_ms=M` (e `--pad_tilt_down=0` para cima): inclina a câmera no segundo N. Com `--pad_turn=22 --pad_turn_ms=2700 --pad_tilt=25 --pad_tilt_ms=700`, o save 03 mostra o mar com as faixas.
+- O que o quadro faz: o jogo desenha uma segunda cena pequena e espelhada (480×270, em `0x1107980000`), vista de baixo da água. As estacas e as traves do cais aparecem nela como barras pretas, que viram as faixas no mar. Antes disso, um programa de computação monta uma imagem de 512×512 com 10 níveis (`0x10f9522000`): o porte lê e grava os níveis certos (conferido na desmontagem, `image_load_mip` na leitura e `image_store` com o nível do descritor na gravação).
+- Com a câmera parada olhando o mar, o brilho da água não pisca (1.224 quadros, nenhum salto). O reflexo só muda quando a câmera se mexe. Falta saber se o jogo de verdade mostra o reflexo assim: a comparação é com o build antigo no mesmo lugar.
+
 ### 20/11/2026 — Desenhos um pouco mais baratos, pelas ideias da pesquisa na nuvem
 - Pesquisa na nuvem (US$ 2,64): como o shadPS4 e o RPCS3 deixam cada desenho barato. O shadPS4 não é mais barato por desenho que o porte (o jeito de ligar as texturas do porte é melhor que o dele). As sobras apontadas estão no próprio porte: cada textura procurada duas vezes, o sampler fazendo a mesma conta três vezes, o pipeline procurado numa árvore mesmo quando é igual ao do desenho anterior (cerca de 3 em cada 4 desenhos), uma árvore por desenho só para contar desenhos por etapa, uma lista nova criada a cada desenho e leituras repetidas das opções dentro de laços.
 - Feito agora (as de risco baixo):

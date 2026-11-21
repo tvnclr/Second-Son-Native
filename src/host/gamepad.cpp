@@ -276,6 +276,13 @@ void Read(State* out) {
             out->right_x = 0xFF;
         }
     }
+    const u32 tilt = Config::Get().pad_tilt; // test runs: tilt the camera once (to look at the water, say)
+    if (tilt != 0) {
+        const u64 ms = Log::Milliseconds();
+        if (ms >= 1000ull * tilt && ms - 1000ull * tilt < Config::Get().pad_tilt_ms) {
+            out->right_y = Config::Get().pad_tilt_down ? 0xFF : 0x00;
+        }
+    }
     const u32 every = Config::Get().pad_cross_every; // test runs without hands
     if (every != 0) {
         const u64 ms = Log::Milliseconds();

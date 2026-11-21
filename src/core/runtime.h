@@ -245,6 +245,9 @@ struct Settings {
                                     // and the right one turns the camera slowly (0 = never)
     u32 pad_turn = 0;               // test runs: at this second the right stick is pushed fully right
     u32 pad_turn_ms = 1000;
+    u32 pad_tilt = 0;               // test runs: at this second the right stick is pushed fully down (or up,
+    u32 pad_tilt_ms = 500;          // pad_tilt_down=0) for this long, once: the camera tilts and stays
+    bool pad_tilt_down = true;
     u32 pad_turn_every = 0;         // test runs: the turn of pad_turn again every this many seconds (0: once)         // for this long, once: the camera turns and then stays still
     bool gpu_early_whole_look = true; // the look at all of the game's memory for the next frame is
                                       // taken at the frame's end, while the card finishes it
