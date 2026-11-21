@@ -61,7 +61,8 @@ RECT DisplayArea(u32 display, bool whole = false) {
 }
 
 // The mouse, for looking around: a click in the window takes it (hidden, kept inside the
-// window, its movement read raw); Alt, or the window losing the focus, gives it back.
+// window, its movement read raw); Alt (in a window, not in fullscreen), or the window losing the
+// focus, gives it back.
 std::atomic<s32> g_mouse_dx{0}, g_mouse_dy{0};
 // The wheel, in Windows' units (WHEEL_DELTA = one notch, forward positive): it counts whenever the
 // window has the focus, held or not (it zooms the map in the pause menu).
@@ -100,7 +101,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     case WM_SYSKEYDOWN:
     case WM_SYSKEYUP:
         if (wparam == VK_MENU) {
-            if (message == WM_SYSKEYDOWN) {
+            // In a window, Alt gives the mouse back. In fullscreen it does not: there it took the
+            // player out of the game (owner, 21/11/2026); Alt+Tab or the Windows key still do,
+            // since the window then loses the focus.
+            if (message == WM_SYSKEYDOWN && !Config::Get().fullscreen) {
                 HoldMouse(hwnd, false);
             }
             return 0; // Alt alone would open the window menu and stop the game's keys

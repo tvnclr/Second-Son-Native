@@ -4,6 +4,9 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Alt em tela cheia não tira mais o jogador do jogo
+- Em tela cheia, apertar Alt soltava o mouse e tirava o dono do jogo. Agora, em tela cheia, o Alt não faz nada; Alt+Tab e a tecla do Windows continuam saindo. Na janela comum, o Alt continua soltando o mouse.
+
 ### 21/11/2026 — Desfoque de movimento como no build antigo
 - O dono viu as luzes virando rastros longos ao girar a câmera, bem mais do que no build antigo. A causa: o porte marcava o ritmo da tela em 60 por segundo, e o build antigo roda este jogo com 240. O jogo usa esse ritmo na conta do desfoque.
 - Comparado no mercado à noite, com a câmera girando: com 60, as lanternas e as vitrines viram manchas compridas; com 240, ficam nítidas, com um desfoque leve.
