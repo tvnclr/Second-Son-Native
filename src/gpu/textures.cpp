@@ -1247,6 +1247,16 @@ void Cache::DropIdlePending() {
     }
 }
 
+bool Cache::Where(const Gcn::TextureWords& texture, u64* address, u64* bytes) {
+    const Entry* entry = Find(KeyOf(texture));
+    if (entry == nullptr) {
+        return false;
+    }
+    *address = entry->address;
+    *bytes = entry->bytes;
+    return true;
+}
+
 bool Cache::Known(const Gcn::TextureWords& texture) {
     Entry* entry = Find(KeyOf(texture));
     // A pending one still has to be sent: that uses the queue and the descriptor set.

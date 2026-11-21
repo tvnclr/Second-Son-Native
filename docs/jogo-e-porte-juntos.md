@@ -37,9 +37,22 @@ Ideia A (nova, mais barata): **as texturas também pedem as suas partes a cada l
 
 Ideia B: o "alarme nas gavetas" (proteger as páginas contra escrita; `docs/rastreio-por-protecao.md`). Acaba com a olhada inteira, mas exige mudar uma regra do AGENTS.md (exceções de hardware em threads do jogo) e reescrever instruções do jogo ao carregar. Engavetada em 20/11 porque sozinha valia uns 0,3 a 0,45 ms. Junto com o leitor numa thread própria, ela valeria os 2,15 ms da olhada.
 
+## Resultado da auditoria (21/11, `--gpu_look_audit=1`)
+
+As páginas que a olhada inteira acha em cada quadro, separadas pelo que leu as suas partes no quadro seguinte:
+
+| Lugar | Páginas por quadro | Em partes que os programas pediram (o lote acha sozinho) | Só em texturas | Nada leu |
+|---|---|---|---|---|
+| Mercado à noite | 9 a 14 | todas | 0 | 0 |
+| Túnel com combate | 19 a 24 | todas menos 0 a 1 | 0 | 0 a 1 |
+| Cidade parada | 13 a 16 | todas | 0 | 0 |
+| Cidade virando a câmera | 15 a 17 | todas | 0 | 0 |
+
+A olhada inteira custa 2,15 ms por quadro para achar umas 15 páginas que os pedidos de cada lote já achariam. Nestes lugares nenhuma textura foi reescrita pelo jogo no mesmo lugar. Texturas novas já pedem a sua memória antes de ir para a placa (`AskRange` na cópia). Uma textura reescrita no lugar, como um vídeo numa TV, só é achada hoje pela olhada inteira (a marca de "quieta" do cache de texturas vem das olhadas). Por isso, na ideia A, cada textura usada pede as suas partes uma vez por quadro.
+
 ## Ordem de trabalho
 
-1. **Medir o que só a olhada inteira acha.** Com uma auditoria, contar a cada lote as páginas escritas que a olhada inteira acha e que os pedidos do lote não achariam, e de que tipo são: textura, buffer ou nada lido. Se for quase só textura, a ideia A resolve.
+1. ~~**Medir o que só a olhada inteira acha.**~~ Feito (acima): nada que os pedidos de cada lote não achem. Com uma auditoria, contar a cada lote as páginas escritas que a olhada inteira acha e que os pedidos do lote não achariam, e de que tipo são: textura, buffer ou nada lido. Se for quase só textura, a ideia A resolve.
 2. **Ideia A, atrás de uma chave:** as texturas pedem as suas partes; a olhada inteira sai do caminho. Conferir com a validação, fotos, o túnel com combate e `--gpu_sync_gap=2`, e a auditoria de páginas perdidas (`--gpu_sync_whole_always=1`).
 3. **O leitor numa thread própria, atrás de uma chave.** Medir desligado e ligado no mercado, na mesma sessão.
 4. Se a ideia A não bastar, voltar à ideia B.

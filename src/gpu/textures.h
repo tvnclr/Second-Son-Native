@@ -115,6 +115,8 @@ public:
     // Without, such a texture is finished here (the caller cannot leave its work out).
     static constexpr u32 kWaiting = ~0u;
     u32 Slot(const Gcn::TextureWords& texture, bool may_wait = false);
+    // Where a texture the cache holds lies in the game's memory (false: not held).
+    bool Where(const Gcn::TextureWords& texture, u64* address, u64* bytes);
     // The sampler's slot when it has one already, else kUnknownSampler: then SamplerSlot would have
     // to change the descriptor set.
     static constexpr u32 kUnknownSampler = ~0u;

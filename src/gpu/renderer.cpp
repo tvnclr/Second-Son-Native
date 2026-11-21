@@ -386,6 +386,14 @@ struct State {
     std::vector<VkBufferCopy> sync_regions;
     std::vector<u64> sync_pages;
     std::future<std::vector<u64>> whole_pages; // gpu_early_whole_look: the look on its way
+    // gpu_look_audit: what only the once-a-frame whole look finds. The pages it found are classed
+    // when the next look comes: in a part a program's reads asked for since (its batch's look finds
+    // them anyway), in a part only a texture lies on, or in a part nothing read.
+    std::vector<u64> chunk_asked_frame;   // per part: the last frame a program's reads asked for it
+    std::vector<u64> chunk_texture_frame; // per part: the last frame a texture lying on it was used
+    std::vector<u32> look_found;          // the part of each page the last look found
+    u64 look_found_frame = 0;
+    u64 look_pages = 0, look_by_programs = 0, look_by_textures = 0, look_frames = 0;
     std::atomic<u64> whole_look_us{0};         // its helper's own time, summed for the pace line,
     std::atomic<u32> whole_looks{0};           // and how many looks that was
     bool whole_pending = false;
@@ -2196,6 +2204,10 @@ bool EnsureMemory(State& s) {
             s.memory = copy;
             s.chunk_heat.assign((size + kSyncChunk - 1) / kSyncChunk, 0);
             s.chunk_asked.assign(s.chunk_heat.size(), 0);
+            if (Config::Get().gpu_look_audit) {
+                s.chunk_asked_frame.assign(s.chunk_heat.size(), 0);
+                s.chunk_texture_frame.assign(s.chunk_heat.size(), 0);
+            }
             if (Config::Get().gpu_touch_audit) {
                 s.chunk_audit.assign(s.chunk_heat.size(), 0);
             }
@@ -2616,6 +2628,9 @@ void Touch(State& s, u64 start, u64 bytes, u8 sides = kSideBoth) {
         if (real && s.chunk_asked[n] != s.sync_batch) {
             s.chunk_asked[n] = s.sync_batch; // once per batch
             s.asked_chunks.push_back(static_cast<u32>(n));
+            if (!s.chunk_asked_frame.empty()) {
+                s.chunk_asked_frame[n] = s.frame; // gpu_look_audit
+            }
         }
         if (other && s.chunk_audit[n] != s.sync_batch) {
             s.chunk_audit[n] = s.sync_batch;
@@ -6221,6 +6236,20 @@ u32 TargetSlot(State& s, Target& target, const Textures::Shape& shape, u32 aspec
 // the new pixels is sent after it on the same queue and waits on the card for every read before
 // it (SendPixels). On a card without slot arrays, where a bound texture set may not change, the
 // batch is sent and waited for before any texture is added.
+// gpu_look_audit: the parts a texture a draw or dispatch reads lies on, marked for this frame.
+void NoteTextureUse(State& s, const Gcn::TextureWords& texture) {
+    u64 address = 0, bytes = 0;
+    if (s.chunk_texture_frame.empty() || !s.textures.Where(texture, &address, &bytes) || address < s.memory_base ||
+        address >= s.memory_base + s.memory_size) {
+        return;
+    }
+    const u64 first = (address - s.memory_base) / kSyncChunk;
+    const u64 last = std::min<u64>((address - s.memory_base + bytes) / kSyncChunk, s.chunk_texture_frame.size() - 1);
+    for (u64 n = first; n <= last; ++n) {
+        s.chunk_texture_frame[n] = s.frame;
+    }
+}
+
 void SendBeforeTexture(State& s, const Gcn::TextureWords& texture) {
     if (s.textures.Replaces(texture)) {
         Flush(s, 2, true);
@@ -6646,6 +6675,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
                 SendBeforeTexture(s, textures[i]);
             }
             slot = s.textures.Slot(textures[i], true);
+            NoteTextureUse(s, textures[i]);
             if (slot == Textures::Cache::kWaiting) {
                 *textures_waiting = true; // a helper puts its pixels in order: the draw waits
                 slot = 0;
@@ -6707,6 +6737,7 @@ void VertexTextureSlots(State& s, Gcn::ShaderConstants* constants, std::vector<T
         } else {
             SendBeforeTexture(s, s.vertex_textures[i]);
             slot = s.textures.Slot(s.vertex_textures[i], true);
+            NoteTextureUse(s, s.vertex_textures[i]);
             if (slot == Textures::Cache::kWaiting) {
                 *textures_waiting = true; // a helper puts its pixels in order: the draw waits
                 slot = 0;
@@ -9883,6 +9914,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         } else if (setup.texture_kind[i] != Gcn::kTextureNone) {
             SendBeforeTexture(s, textures[i]);
             slot = s.textures.Slot(textures[i]);
+            NoteTextureUse(s, textures[i]);
         }
         constants.texture_slot[i] = static_cast<u16>(slot);
     }
@@ -10138,6 +10170,22 @@ void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions) {
     }
     s.whole_pending = false;
     const std::vector<u64> pages = s.whole_pages.get();
+    if (!s.chunk_asked_frame.empty()) { // gpu_look_audit: the last look's pages, after a frame
+        for (const u32 chunk : s.look_found) {
+            if (s.chunk_asked_frame[chunk] >= s.look_found_frame) {
+                ++s.look_by_programs;
+            } else if (s.chunk_texture_frame[chunk] >= s.look_found_frame) {
+                ++s.look_by_textures;
+            }
+        }
+        s.look_pages += s.look_found.size();
+        ++s.look_frames;
+        s.look_found.clear();
+        for (const u64 offset : pages) {
+            s.look_found.push_back(static_cast<u32>(offset / kSyncChunk));
+        }
+        s.look_found_frame = s.frame;
+    }
     for (const u64 offset : pages) {
         CensusWake(s, offset / kSyncChunk);
         s.chunk_heat[offset / kSyncChunk] = SyncHeat();
@@ -11461,6 +11509,16 @@ void OnFlip() {
             const u64 look_us = s.whole_look_us.exchange(0, std::memory_order_relaxed);
             LOG_INFO(kLog, "pace, the early whole look on its helper: %u looks in 50 frames, %.2f ms each",
                      looks, looks != 0 ? static_cast<double>(look_us) / 1000.0 / looks : 0.0);
+            if (s.look_frames != 0) { // gpu_look_audit
+                const double f = static_cast<double>(s.look_frames);
+                LOG_INFO(kLog, "pace, what the whole look finds (pages a frame): %.0f, of them %.0f in parts a program's "
+                               "reads asked for in the next frame (its batch finds them anyway), %.0f in parts only a "
+                               "texture used, %.0f in parts nothing read",
+                         static_cast<double>(s.look_pages) / f, static_cast<double>(s.look_by_programs) / f,
+                         static_cast<double>(s.look_by_textures) / f,
+                         static_cast<double>(s.look_pages - s.look_by_programs - s.look_by_textures) / f);
+                s.look_pages = s.look_by_programs = s.look_by_textures = s.look_frames = 0;
+            }
             WaitForAsker(); // the counters are the helper's while it has notes (gpu_touch_thread)
             if (s.touch_programs != 0) { // gpu_touch_analysed, gpu_touch_audit
                 LOG_INFO(kLog, "pace, a draw's reads from its programs' analysis (a frame): %.0f programs, %.0f of them "
