@@ -42,6 +42,9 @@ struct State {
 };
 
 void Read(State* out);
+// The game's two rumble motors (0 = off .. 0xFF): `large` the strong low one, `small` the light
+// high one; to a Sony controller and to an Xbox-style controller, whichever is there.
+void Rumble(u8 large, u8 small);
 
 // While the port asks the player something in a window of its own (a system dialog of the PS4),
 // the game sees the controller at rest, as on the PS4; it gets it back once every button and

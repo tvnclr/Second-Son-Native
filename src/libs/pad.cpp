@@ -5,7 +5,7 @@
 // Its buttons, sticks, triggers, touch pad finger and motion sensor are what the player does with a
 // DualSense or DualShock 4 (its own sensor), an Xbox-style controller or the keyboard and mouse
 // (a pose made from keys: host/gamepad.cpp).
-// Light bar colours are accepted and logged; vibration goes to a DualSense when one is connected.
+// Light bar colours are accepted and logged; vibration goes to the controller in use.
 #include <cstring>
 
 #include "base/log.h"
@@ -317,8 +317,8 @@ PS4_ABI s32 scePadSetLightBar(s32 handle, const LightBarParam* param) {
 }
 HLE_FUNCTION("libScePad", "scePadSetLightBar", scePadSetLightBar);
 
-// scePadSetVibration: strength of the two rumble motors. Accepted and logged; no real controller
-// is driven.
+// scePadSetVibration: strength of the two rumble motors, sent to the controller in use (a Sony
+// controller, an Xbox-style one).
 PS4_ABI s32 scePadSetVibration(s32 handle, const VibrationParam* param) {
     if (!g_ports.Contains(handle)) {
         SYSLIB_WARN_ONCE(kChannel, "scePadSetVibration: invalid handle %d", handle);
@@ -328,7 +328,7 @@ PS4_ABI s32 scePadSetVibration(s32 handle, const VibrationParam* param) {
         SYSLIB_WARN_ONCE(kChannel, "scePadSetVibration: null parameter");
         return kErrInvalidArg;
     }
-    Host::DualSense::Rumble(param->large_motor, param->small_motor);
+    Host::Gamepad::Rumble(param->large_motor, param->small_motor);
     SYSLIB_CALL(kChannel, "scePadSetVibration(handle=%d, large=%u, small=%u) (logged once)",
                 handle, param->large_motor, param->small_motor);
     return 0;

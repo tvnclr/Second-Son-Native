@@ -29,10 +29,13 @@ constexpr u32 kCross = 0x4000, kSquare = 0x8000, kTouchPad = 0x100000;
 constexpr u8 kTriggerPressed = 30; // of 255: below it a trigger counts as released
 
 using GetStateFunction = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
+using SetStateFunction = DWORD(WINAPI*)(DWORD, XINPUT_VIBRATION*);
 
 struct Devices {
     std::mutex lock;
     GetStateFunction get_state = nullptr;
+    SetStateFunction set_state = nullptr;
+    u8 large = 0, small = 0; // what the Xbox-style controller's motors were last told
     bool loaded = false;
     s32 slot = -1;           // the controller in use, -1 none
     ULONGLONG next_look = 0; // asking about empty slots is slow: not every read
@@ -57,6 +60,7 @@ void ReadController(Devices& d, State* out) {
         }
         if (module != nullptr) {
             d.get_state = reinterpret_cast<GetStateFunction>(GetProcAddress(module, "XInputGetState"));
+            d.set_state = reinterpret_cast<SetStateFunction>(GetProcAddress(module, "XInputSetState"));
         }
         LOG_INFO("host.gamepad", "Xbox-style controllers: %s; the keyboard works while the window has the focus",
                  d.get_state != nullptr ? "read through XInput" : "XInput is missing");
@@ -422,6 +426,21 @@ bool AtRestForGame(const State& now) {
         return false;
     }
     return held != 0;
+}
+
+// The game's two motors (0..0xFF): to a Sony controller, and to the Xbox-style controller in use
+// (XInput: the left motor is the strong low one, the right the light high one, 0..65535).
+void Rumble(u8 large, u8 small) {
+    DualSense::Rumble(large, small);
+    Devices& d = GetDevices();
+    std::lock_guard guard(d.lock);
+    if (d.set_state == nullptr || d.slot < 0 || (large == d.large && small == d.small)) {
+        return;
+    }
+    d.large = large;
+    d.small = small;
+    XINPUT_VIBRATION motors{static_cast<WORD>(large * 257), static_cast<WORD>(small * 257)};
+    d.set_state(static_cast<DWORD>(d.slot), &motors);
 }
 
 void Read(State* out) {

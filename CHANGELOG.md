@@ -4,6 +4,9 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Controle: vibração no controle de Xbox
+- O pedido de vibração do jogo vai para o controle em uso: o Sony (como antes) e agora também o controle de Xbox, pelo XInput (motor esquerdo o forte, direito o leve). Ainda não conferido com o controle na mão.
+
 ### 21/11/2026 — Som: o alto-falante do controle
 - O jogo abre uma porta de som só para o alto-falante do controle (mono) e toca alguns sons ali, como no PS4. Antes esse som era descartado. Agora ele é misturado ao som principal, dos dois lados, como fazem os jogos de PC (no máximo dois blocos esperam, para não atrasar), e essa porta nunca toma o lugar da principal.
 - Conferido: o som principal continua sem perda (0 quadros perdidos em 30 s).
