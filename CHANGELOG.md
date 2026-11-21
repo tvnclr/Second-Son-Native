@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Alarme nas gavetas da memória: engavetado; engasgo ao virar a câmera conferido
+- A contagem ganhou uma segunda medida (com `--gpu_track_census=1`): das perguntas ao Windows sobre as partes que os programas de cada lote apontam, quantas são só sobre gavetas paradas há 300 quadros ou mais (o alarme não as faria) e quanto custam.
+- Medido: cidade virando a câmera, 0,56 ms por quadro nessas perguntas, das quais 0,22 ms só sobre gavetas paradas e 0,34 ms em perguntas mistas (83% das gavetas perguntadas estavam paradas); túnel com combate, 0,38 ms, 0,15 e 0,23. O alarme tiraria de 0,3 a 0,45 ms por quadro na cidade (uns 3%) e nada que encurte o quadro no túnel, onde o limite é a placa (9,9 ms contra 9,3 do leitor).
+- Decisão: a contagem passou, mas o ganho medido é pequeno demais para a mudança mais arriscada do plano. Fica engavetado (`docs/rastreio-por-protecao.md`, seção do resultado); as medidas continuam no porte.
+- Engasgo ao virar a câmera: 5 rodadas da cena de virada, de 0 a 2 quadros acima de 25 ms por rodada (o pior de 28 ms, fora um de 54 ms sem nada novo, já descrito). Quadro médio de 12,2 a 12,7 ms.
+
 ### 20/11/2026 — Testes de velocidade mais curtos (`tools\speed.ps1`)
 - Para onde iam os ~40 s antes de cada teste medir (caches prontos): 3 s abrindo, 10 s do vídeo de abertura do jogo (308 imagens, sempre inteiro: apertar botões não o pula), 4 s no menu e na carga do save, e a cena estável perto do segundo 20 (na cidade, 13,3 ms por quadro já no segundo 20). O resto era espera à toa.
 - Nova ferramenta `tools\speed.ps1`, que junta os scripts de teste de velocidade que viviam fora do projeto. Tem três cenas prontas (cidade parada, cidade virando a câmera, túnel com combate), alterna uma opção (A/B) e resume cada rodada. A cidade passa a ser medida a partir do segundo 23 a 25, e uma rodada leva de 70 a 85 s em vez de 90 a 120.

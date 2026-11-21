@@ -375,7 +375,15 @@ The burst peak in the camera-turn run decides whether open-ahead and the arm cap
 - Both runs are far below "about 5 or fewer": **go**. The offline replay is not needed.
 - The 60-frame cool time gives almost the same counts, so the cool time is not sensitive.
 - The page-finding pace in the same runs: city hot parts 0.4 ms, asked parts 0.7-0.8 ms, 480-490 questions a frame over ~390k pages; tunnel whole look 0.5 ms, hot 0.1-0.2 ms, asked 0.4 ms.
-- Not measured yet (the rest of M2, before S4): the lap-2 split into quiet and hot questions (how much of the asked-parts time the alarm would actually remove) and the guest `rsp` sample against the stack span.
+- Lap-2 split (same day, `tools\speed.ps1 -More --gpu_track_census=1`, one run each):
+
+| Run | Asked parts, total | Questions only about parts quiet 300+ frames | Other questions | Parts asked about: quiet / not |
+|---|---|---|---|---|
+| City, camera turns (scene `turn`), from second 23 | 0.56 ms | 151 a frame, 0.22 ms | 58 a frame, 0.34 ms | 2,697 / 565 |
+| Tunnel combat, from second 50 | 0.38 ms | 104 a frame, 0.15 ms | 47 a frame, 0.23 ms | 1,783 / 356 |
+
+- So the alarm would remove about 0.2 ms of asked questions outright, and narrow the mixed ones (83% of the parts asked about are quiet), for at most about 0.3-0.45 ms in the city. The tunnel is card-bound (card 9.9 ms against walker 9.3 ms), so processor time saved there does not shorten the frame.
+- **Decision (20/11/2026):** the count gate passes, but the measured gain is the low end of the 0.3-0.9 ms estimate, about 3% of the city frame, for the riskiest change in the plan (faults that resume in game threads, re-framing about 160 game functions). The plan is **shelved**: no M3-M5/S steps. The counters stay (`--gpu_track_census=1`) to measure again if the walker's other costs drop and this becomes the largest one. The guest `rsp` sample was not taken.
 
 ## 5. Staged plan
 

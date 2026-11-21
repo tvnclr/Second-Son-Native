@@ -393,6 +393,8 @@ struct State {
     u64 census_wakes[2] = {}, census_quiet[2] = {}; // gpu_track_census, since the last pace line: parts
                                                     // written again after a long / short quiet, and parts
                                                     // that reached that quiet (would have been locked)
+    u64 census_asked_questions[2] = {}, census_asked_parts[2] = {}; // the parts asked for: [0] questions only
+    double census_asked_ms[2] = {};                                 // about long-quiet parts, [1] the others
                                                 // (found by a look, or made by the card: StampWritten)
     // gpu_sync_whole_always: pages the usual looks of a batch would have missed, per chunk, for the
     // periodic audit line; and what that line counted over.
@@ -2578,7 +2580,28 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
             }
             const u64 start = s.asked_chunks[i] * kSyncChunk;
             const u64 end = (s.asked_chunks[j - 1] + 1) * kSyncChunk;
+            // gpu_track_census: whether every part of this question had been quiet kCensusLong frames
+            // (tracking by protection would not ask: those parts would be locked), and what it cost.
+            const bool census = Config::Get().gpu_track_census;
+            u32 kind = 0;
+            LARGE_INTEGER before{};
+            if (census) {
+                for (u64 c = start / kSyncChunk; c < end / kSyncChunk && c < s.chunk_written.size(); ++c) {
+                    const bool quiet = s.chunk_written[c] < s.frame && s.frame - s.chunk_written[c] >= kCensusLong;
+                    s.census_asked_parts[quiet ? 0 : 1] += 1;
+                    kind |= quiet ? 0 : 1;
+                }
+                QueryPerformanceCounter(&before);
+            }
             look(s.memory_base + start, (end < s.memory_size ? end : s.memory_size) - start);
+            if (census) {
+                LARGE_INTEGER after, per_second;
+                QueryPerformanceCounter(&after);
+                QueryPerformanceFrequency(&per_second);
+                s.census_asked_ms[kind] += static_cast<double>(after.QuadPart - before.QuadPart) * 1000.0 /
+                                           static_cast<double>(per_second.QuadPart);
+                s.census_asked_questions[kind] += 1;
+            }
             if (j < s.asked_chunks.size()) {
                 audit_gap(end, s.asked_chunks[j] * kSyncChunk, "asked");
             }
@@ -10797,8 +10820,17 @@ void OnFlip() {
                          kCensusLong, static_cast<double>(s.census_quiet[0]) / 50,
                          static_cast<double>(s.census_wakes[0]) / 50, kCensusShort,
                          static_cast<double>(s.census_quiet[1]) / 50, static_cast<double>(s.census_wakes[1]) / 50);
+                LOG_INFO(kLog, "pace, census, the parts asked for (a frame): questions only about parts quiet %llu "
+                               "frames %.1f (%.2f ms), the others %.1f (%.2f ms); parts asked about %.1f quiet and %.1f not",
+                         kCensusLong, static_cast<double>(s.census_asked_questions[0]) / 50, s.census_asked_ms[0] / 50,
+                         static_cast<double>(s.census_asked_questions[1]) / 50, s.census_asked_ms[1] / 50,
+                         static_cast<double>(s.census_asked_parts[0]) / 50,
+                         static_cast<double>(s.census_asked_parts[1]) / 50);
                 std::memset(s.census_wakes, 0, sizeof(s.census_wakes));
                 std::memset(s.census_quiet, 0, sizeof(s.census_quiet));
+                std::memset(s.census_asked_questions, 0, sizeof(s.census_asked_questions));
+                std::memset(s.census_asked_parts, 0, sizeof(s.census_asked_parts));
+                std::memset(s.census_asked_ms, 0, sizeof(s.census_asked_ms));
             }
             std::memset(s.pace_part_ms, 0, sizeof(s.pace_part_ms));
             std::memset(s.pace_sync_part_ms, 0, sizeof(s.pace_sync_part_ms));
