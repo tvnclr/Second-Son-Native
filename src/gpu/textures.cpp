@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <unordered_set>
 #include <bit>
 #include <cmath>
 #include <cstdio>
@@ -1150,6 +1151,8 @@ bool IconCandidate(const Description& d) {
 
 // button_icons_find_all: until when (GetTickCount64) new pictures are saved, after F9 (NewFrame).
 std::atomic<ULONGLONG> g_find_until{0};
+// ... and up to which frame every texture a draw uses is saved (NewFrame, PlainSlot: one thread).
+u64 g_find_frames_until = 0;
 
 // A texture's key: FNV-1a 64 of its bytes in the game's memory.
 u64 IconKey(u64 address, u64 bytes) {
@@ -1307,7 +1310,8 @@ void Cache::NewFrame() {
     if (Config::Get().button_icons_find && Config::Get().button_icons_find_all &&
         (GetAsyncKeyState(VK_F9) & 0x8000) != 0) {
         if (GetTickCount64() >= g_find_until.load(std::memory_order_relaxed)) {
-            LOG_INFO(kLog, "button icons: F9, new pictures are saved for 15 s");
+            LOG_INFO(kLog, "button icons: F9, the pictures of the next 3 frames and the new ones of 15 s are saved");
+            g_find_frames_until = frame_ + 3;
         }
         g_find_until.store(GetTickCount64() + 15000, std::memory_order_relaxed);
     }
@@ -1745,6 +1749,23 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait) {
             milliseconds_ += ms;
             ++split_.again;
             split_.again_ms += ms;
+        }
+        // button_icons_find_all: in the frames right after F9, every texture a draw uses is read
+        // back once, also the ones on the card since long ago (the interface's sheets are sent when
+        // the game starts, so a prompt on the screen is not a new picture).
+        if (Config::Get().button_icons_find && Config::Get().button_icons_find_all && frame_ <= g_find_frames_until &&
+            entry.image != VK_NULL_HANDLE && entry.view != stand_in_view_) {
+            static std::unordered_set<u64> dumped;
+            const Description d = Describe(texture);
+            if (d.type != kTypeVolume && d.width >= 16 && d.height >= 16 && d.width <= 4096 && d.height <= 4096 &&
+                dumped.insert(d.address).second) {
+                const Layout layout = LayoutOf(d.data_format, d.number_format);
+                if (setup_.before_queue) {
+                    setup_.before_queue();
+                }
+                DumpLevels(*setup_.graphics, commands_, fence_, entry.image, layout.format, d.width, d.height, 1, d,
+                           0);
+            }
         }
         return entry.slot;
     }
