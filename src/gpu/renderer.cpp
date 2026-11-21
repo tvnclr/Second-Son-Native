@@ -470,6 +470,7 @@ struct State {
     u64 pixel_ticks[5] = {}; // inside PixelFor: resources, setup and targets, variant, texture slots, samplers
     double pace_pixel_ms[5] = {};
     u64 pace_pixel_asks = 0, pace_pixel_reused = 0; // PixelFor calls, and those answered as the draw before (gpu_pixel_memo)
+    u64 pace_pixel_same_textures = 0; // answered as the draw before after reading the same textures (gpu_pixel_memo_textures)
     u64 pace_target_asks = 0, pace_target_reused = 0; // draws' pictures found, and taken from the draw before (gpu_target_memo)
     // WaitMark (the gpu deliverer's waits for the card before it makes the held-back writes the game
     // waits for): microseconds waited, waits, and the batches the card still had to run when each began.
@@ -6460,6 +6461,8 @@ struct PixelMemo {
     u16 texture_slot[Gcn::kMaxProgramTextures] = {};
     u8 sampler_slot[Gcn::kMaxProgramSamplers] = {};
     std::vector<TextureUse> uses;
+    std::vector<Gcn::TextureWords> textures; // what the program read through its user data
+    std::vector<Gcn::SamplerWords> samplers;
 };
 
 const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope& scope,
@@ -6492,7 +6495,8 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             ++s.pace_pixel_reused;
             return memo.variant;
         }
-        memo.valid = false;
+        // Not invalidated here: its answer still holds for its own key, and the second chance below
+        // (same textures and samplers, other user data) compares against it.
     }
     const size_t uses_before = uses->size();
     u64 mark = __rdtsc();
@@ -6523,6 +6527,36 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         return nullptr;
     }
     part(0);
+    // gpu_pixel_memo_textures: the user data differ from the draw before (often only a pointer to
+    // per-object constants) but the program reads the same textures and samplers through them, with
+    // the same registers, pictures and pass: everything PixelFor works out from here on is the same.
+    static const bool memo_textures = Config::Get().gpu_pixel_memo_textures;
+    if (memo_on && memo_textures && memo.valid && memo.address == address && memo.frame == s.frame &&
+        memo.submission == s.submission && memo.pass == s.pass && memo.targets == s.targets.size() &&
+        memo.parameters == vertex.parameters && memo.colours == scope.colours &&
+        memo.textures.size() == textures.size() && memo.samplers.size() == samplers.size() &&
+        std::memcmp(memo.inputs, &s.ctx[0x191], sizeof(memo.inputs)) == 0 &&
+        (textures.empty() ||
+         std::memcmp(memo.textures.data(), textures.data(), textures.size() * sizeof(Gcn::TextureWords)) == 0) &&
+        (samplers.empty() ||
+         std::memcmp(memo.samplers.data(), samplers.data(), samplers.size() * sizeof(Gcn::SamplerWords)) == 0) &&
+        memo.variant->state.load(std::memory_order_acquire) == kTranslated) {
+        bool same = true;
+        for (size_t i = 0; same && i < std::size(PixelMemo::kRegisters); ++i) {
+            same = memo.registers[i] == s.ctx[PixelMemo::kRegisters[i]];
+        }
+        if (same) {
+            std::memcpy(constants->pixel_user_data, user_data, sizeof(constants->pixel_user_data));
+            std::memcpy(constants->texture_slot, memo.texture_slot, sizeof(memo.texture_slot));
+            std::memcpy(constants->sampler_slot, memo.sampler_slot, sizeof(memo.sampler_slot));
+            uses->insert(uses->end(), memo.uses.begin(), memo.uses.end());
+            std::memcpy(memo.user_data, user_data, sizeof(memo.user_data)); // the next draw compares with these
+            ++s.pace_pixel_reused;
+            ++s.pace_pixel_same_textures;
+            return memo.variant;
+        }
+    }
+    memo.valid = false; // the answer worked out below takes its place
     Gcn::PixelSetup setup{};
     u64 key = 0xCBF29CE484222325ull;
     u32 needed = 0; // vertex parameters the program reads
@@ -6758,6 +6792,8 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         std::memcpy(memo.texture_slot, constants->texture_slot, sizeof(memo.texture_slot));
         std::memcpy(memo.sampler_slot, constants->sampler_slot, sizeof(memo.sampler_slot));
         memo.uses.assign(uses->begin() + static_cast<std::ptrdiff_t>(uses_before), uses->end());
+        memo.textures = textures;
+        memo.samplers = samplers;
     }
     return &found->second;
 }
@@ -11716,11 +11752,12 @@ void OnFlip() {
             std::memset(s.pace_wait_site_ms, 0, sizeof(s.pace_wait_site_ms));
             LOG_INFO(kLog, "pace, choosing pixel programs: reading resources %.1f ms, setup and pictures %.1f, "
                            "variant %.1f, texture slots %.1f, samplers %.1f; %.0f a frame, %.0f of them as the draw "
-                           "before (gpu_pixel_memo)",
+                           "before (gpu_pixel_memo), %.0f of those with other user data but the same textures "
+                           "(gpu_pixel_memo_textures)",
                      s.pace_pixel_ms[0] / 50, s.pace_pixel_ms[1] / 50, s.pace_pixel_ms[2] / 50, s.pace_pixel_ms[3] / 50,
                      s.pace_pixel_ms[4] / 50, static_cast<double>(s.pace_pixel_asks) / 50,
-                     static_cast<double>(s.pace_pixel_reused) / 50);
-            s.pace_pixel_asks = s.pace_pixel_reused = 0;
+                     static_cast<double>(s.pace_pixel_reused) / 50, static_cast<double>(s.pace_pixel_same_textures) / 50);
+            s.pace_pixel_asks = s.pace_pixel_reused = s.pace_pixel_same_textures = 0;
             std::memset(s.pace_pixel_ms, 0, sizeof(s.pace_pixel_ms));
             if (Config::Get().gpu_track_census) {
                 LOG_INFO(kLog, "pace, census for tracking by protection (parts of 256 KiB, a frame): after %llu quiet "

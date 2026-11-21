@@ -308,6 +308,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.render_height) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_foresee_always") {
         return ParseBool(value, &s.gpu_foresee_always) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_pixel_memo_textures") {
+        return ParseBool(value, &s.gpu_pixel_memo_textures) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_target_memo") {
         return ParseBool(value, &s.gpu_target_memo) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_pixel_memo") {

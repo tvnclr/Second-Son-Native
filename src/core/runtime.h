@@ -177,6 +177,9 @@ struct Settings {
     bool gpu_foresee_always = false; // walk every command buffer ahead for new compute programs even when the game's
                                      // files gave them all (gpu_pack_programs): then it finds nothing new and cost
                                      // ~0.3 ms a frame in the market (1: as before 21/11/2026)
+    bool gpu_pixel_memo_textures = true; // gpu_pixel_memo, second chance: a draw whose pixel program reads the same
+                                         // textures and samplers as the draw before (other user data) takes its
+                                         // answer too, after reading them (0: as before 21/11/2026)
     bool gpu_target_memo = true;     // a draw whose registers name the same pictures to draw into as the draw before
                                      // (and no picture added or grown since) takes that draw's pictures without
                                      // looking them up (0: always looked up, as before 21/11/2026)

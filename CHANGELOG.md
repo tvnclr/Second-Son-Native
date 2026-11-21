@@ -4,6 +4,16 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Escolha do programa de pixel: as mesmas texturas do desenho anterior (−0,15 ms)
+- Nova opção `gpu_pixel_memo_textures` (ligada por padrão), uma segunda chance da resposta guardada do desenho anterior (`gpu_pixel_memo`). Quando os dados do desenho mudam (muitas vezes só o endereço das constantes de cada objeto), o porte lê as texturas e os samplers como antes. Se eles forem os mesmos do desenho anterior, com os mesmos registradores, imagens e passada, o resto da escolha (achar as imagens lidas, os lugares das texturas, a variante) é o mesmo e é pulado. No mercado, uns 1.200 desenhos por quadro (28% dos que não repetiam o anterior).
+- Medido no mercado (desligada e ligada duas vezes): 13,75 e 13,60 ms contra 13,53 e 13,52 ms por quadro; o leitor de 10,55 para 10,34 ms. Validação sem mensagens no túnel com combate; fotos do mercado e do túnel certas.
+
+### 21/11/2026 — Medidas da manhã: 720p, o leitor numa thread própria de novo
+- **O jogo a 720p** (`--render_height=720`), mercado, duas vezes cada: a placa cai de 10,16 para 6,72 ms por quadro; o trabalho do jogo no caminho, de 3,13 para 2,79 ms; o quadro, de 13,81 e 13,65 para 13,21 e 13,34 ms (o leitor ainda segura o quadro). Anotado em `docs/dlss.md` (passo 2).
+- **O leitor numa thread própria, medido de novo** depois das melhorias da noite: ainda perde (14,49 e 14,24 contra 13,49 e 13,93 ms). A causa ficou clara: sem o trabalho do jogo entre um quadro e outro, o primeiro lote do quadro seguinte espera a olhada na memória inteira (1,6 a 1,7 ms contra 0,1 a 0,2). Continua desligada.
+- **Tentado e desfeito:** guardar as respostas de 16 desenhos para a escolha do programa de pixel, em vez de só a do anterior. Só 9 desenhos por quadro acharam uma resposta de alguns desenhos atrás: os que não repetem o anterior têm dados novos de verdade.
+- O programa Stream Deck estava usando uns 1,4 núcleos do processador o tempo todo. Numa rodada o jogo teve quadros de 40 a 118 ms que os contadores do porte não explicam (a thread perdeu o processador). Fica anotado para o dono.
+
 ### 21/11/2026 — Revisão na nuvem da manhã e o jogo desenhando com menos pixels (teste)
 - **Revisão na nuvem** dos commits de `058efd4` a `a7541fd` (US\$ 2,74). Nada achado nos contadores das ajudantes nem nas imagens lembradas do desenho anterior. Conferido e corrigido:
   - com `--gpu_reader_thread=1` (desligada por padrão), o jogo podia ligar ou desligar uma fila de computação enquanto o leitor ainda tinha bilhetes dela (o anel e o ponteiro de leitura). Agora as duas funções esperam o leitor terminar os bilhetes deixados (`Gpu::DrainReader`);
