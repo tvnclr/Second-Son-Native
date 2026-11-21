@@ -321,6 +321,7 @@ bool CreateDevice(Context& c, std::string* error) {
     // State of the game's draws: a depth range test, depth clamping, a limit on the depth offset.
     features.features.depthBounds = offered.features.depthBounds;
     features.features.depthClamp = offered.features.depthClamp;
+    features.features.shaderClipDistance = offered.features.shaderClipDistance; // the game's user clip plane
     features.features.depthBiasClamp = offered.features.depthBiasClamp;
     // Pixel and compute programs that write to memory and to textures.
     features.features.fragmentStoresAndAtomics = offered.features.fragmentStoresAndAtomics;

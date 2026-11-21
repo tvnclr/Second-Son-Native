@@ -6604,6 +6604,9 @@ void TraceDraw(State& s, u64 index_address, u32 index_count, u32 number) {
              number, index_count, index_address, s.instances, s.uconfig[0x242], vertex, pixel, s.ctx[0x000],
              s.ctx[0x003], s.ctx[0x004], s.ctx[0x200], s.ctx[0x203], s.ctx[0x202], s.ctx[0x08E], s.ctx[0x204],
              s.ctx[0x205], s.ctx[0x10B], s.ctx[0x10C], s.ctx[0x10D], s.ctx[0x1E0]);
+    LOG_INFO(kLog, "    vertex output control %#x, user clip plane 0: %g %g %g %g, plane 1: %g %g %g %g",
+             s.ctx[0x207], F(s.ctx[0x16F]), F(s.ctx[0x170]), F(s.ctx[0x171]), F(s.ctx[0x172]), F(s.ctx[0x173]),
+             F(s.ctx[0x174]), F(s.ctx[0x175]), F(s.ctx[0x176]));
     LOG_INFO(kLog, "    viewport x %g %g, y %g %g, z %g %g, z range %g..%g, depth offset %g %g %g, scissor %#x %#x, "
                    "depth info %#x, stencil info %#x",
              F(s.ctx[0x10F]), F(s.ctx[0x110]), F(s.ctx[0x111]), F(s.ctx[0x112]), F(s.ctx[0x113]), F(s.ctx[0x114]),
@@ -7174,6 +7177,22 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     std::memcpy(constants.vertex_user_data, draw.user_data, sizeof(constants.vertex_user_data));
     constants.memory_base = static_cast<u32>(s.memory_base);
     constants.memory_last_word = static_cast<u32>(s.memory_size / 4 - 1);
+    // The user clip plane 0 (PA_CL_CLIP_CNTL bit 0, plane in PA_CL_UCP_0_X..W): the game's water
+    // reflections cut what lies under the water with it. Planes 1 to 5 are not carried over (noted
+    // once); a plane meant only to cull whole triangles (bit 17) clips here.
+    const u32 clip_control_bits = s.ctx[0x204];
+    if ((clip_control_bits & 1) != 0 && Config::Get().gpu_clip_plane) {
+        for (u32 i = 0; i < 4; ++i) {
+            constants.clip_plane[i] = s.ctx[0x16F + i];
+        }
+    }
+    if ((clip_control_bits & 0x3E) != 0) {
+        static bool noted = false;
+        if (!noted) {
+            noted = true;
+            LOG_INFO(kLog, "a draw enables user clip planes %#x; only plane 0 is carried over", clip_control_bits & 0x3F);
+        }
+    }
     static thread_local std::vector<TextureUse> uses_room; // kept from draw to draw: no allocation
     std::vector<TextureUse>& uses = uses_room;
     uses.clear();

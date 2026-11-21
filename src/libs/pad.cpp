@@ -232,6 +232,23 @@ PS4_ABI s32 scePadReadState(s32 handle, PadData* data) {
         data->right_stick = {hands.right_x, hands.right_y};
         data->l2 = hands.l2;
         data->r2 = hands.r2;
+        // A finger on the touch pad (a key or the Xbox controller's Back): one point, the same id
+        // while it stays, a new one for the next press (as the pad numbers its touches).
+        static u8 touch_id = 0;
+        static bool touching = false;
+        if (hands.touch != Host::Gamepad::kNoTouch) {
+            if (!touching) {
+                touch_id = static_cast<u8>((touch_id + 1) & 0x7F);
+                touching = true;
+            }
+            const u16 x = hands.touch == Host::Gamepad::kTouchLeft    ? kTouchPadWidth / 4
+                          : hands.touch == Host::Gamepad::kTouchRight ? kTouchPadWidth * 3 / 4
+                                                                      : kTouchPadWidth / 2;
+            data->touch_data.touch_num = 1;
+            data->touch_data.touch[0] = TouchPoint{x, static_cast<u16>(kTouchPadHeight / 2), touch_id, {}};
+        } else {
+            touching = false;
+        }
     }
     SYSLIB_CALL(kChannel, "scePadReadState(handle=%d) -> connected=%d (polled; logged once)", handle,
                 port.has_controller ? 1 : 0);

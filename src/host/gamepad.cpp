@@ -93,6 +93,9 @@ void ReadController(Devices& d, State* out) {
                     {XINPUT_GAMEPAD_START, kOptions},    {XINPUT_GAMEPAD_BACK, kTouchPad},
                     {XINPUT_GAMEPAD_DPAD_UP, kUp},       {XINPUT_GAMEPAD_DPAD_RIGHT, kRight},
                     {XINPUT_GAMEPAD_DPAD_DOWN, kDown},   {XINPUT_GAMEPAD_DPAD_LEFT, kLeft}};
+    if ((g.wButtons & XINPUT_GAMEPAD_BACK) != 0 && out->touch == kNoTouch) {
+        out->touch = kTouchMiddle; // the touch pad's click comes with a finger on it
+    }
     for (const auto& b : kButtons) {
         if ((g.wButtons & b.xbox) != 0) {
             out->buttons |= b.ps4;
@@ -117,28 +120,30 @@ void ReadKeyboard(State* out) {
     const struct {
         int key;
         u32 ps4;
-    } kKeys[] = {{VK_RETURN, kCross},  {VK_SPACE, kCross},  {VK_BACK, kCircle},  {'R', kSquare},
-                 {'F', kTriangle},     {'Q', kL1},          {'E', kR1},          {VK_SHIFT, kL3},
-                 {VK_CONTROL, kR3},    {'I', kUp},          {'L', kRight},       {'K', kDown},
-                 {'J', kLeft},         {VK_ESCAPE, kOptions}, {VK_TAB, kTouchPad}};
+    } kKeys[] = {{VK_SPACE, kCross},       {VK_LSHIFT, kCircle},   {'C', kSquare},         {'F', kTriangle},
+                 {'Q', kL1},               {'E', kR1},             {'U', kL3},             {'O', kR3},
+                 {VK_RETURN, kOptions},    {VK_ESCAPE, kOptions},  {VK_UP, kUp},           {VK_RIGHT, kRight},
+                 {VK_DOWN, kDown},         {VK_LEFT, kLeft},       {VK_NUMPAD8, kTriangle}, {VK_NUMPAD6, kCircle},
+                 {VK_NUMPAD2, kCross},     {VK_NUMPAD4, kSquare}};
     for (const auto& k : kKeys) {
         if (Down(k.key)) {
             out->buttons |= k.ps4;
         }
     }
-    if (Down('Z')) {
-        out->l2 = 0xFF;
-    }
-    if (Down('C')) {
-        out->r2 = 0xFF;
+    // The touch pad: the game wants a finger on it (where it presses), not only the click (in the
+    // water, "return to shore" is a press of the pad).
+    const u8 touch = Down('R') ? kTouchLeft : Down('G') ? kTouchRight : Down(VK_TAB) ? kTouchMiddle : kNoTouch;
+    if (touch != kNoTouch) {
+        out->buttons |= kTouchPad;
+        out->touch = touch;
     }
     const auto axis = [](bool low, bool high, u8 now) -> u8 {
         return low && !high ? 0x00 : high && !low ? 0xFF : now;
     };
     out->left_x = axis(Down('A'), Down('D'), out->left_x);
     out->left_y = axis(Down('W'), Down('S'), out->left_y);
-    out->right_x = axis(Down(VK_LEFT), Down(VK_RIGHT), out->right_x);
-    out->right_y = axis(Down(VK_UP), Down(VK_DOWN), out->right_y);
+    out->right_x = axis(Down('J'), Down('L'), out->right_x);
+    out->right_y = axis(Down('I'), Down('K'), out->right_y);
 }
 
 // The mouse held by the window: its movement since the last read tilts the right stick (the game
@@ -147,11 +152,24 @@ void ReadMouse(State* out) {
     s32 dx = 0, dy = 0;
     u32 buttons = 0;
     Window::TakeMouse(&dx, &dy, &buttons);
+    // - and = make the mouse slower or faster while playing (a quarter a press), as in the legacy
+    // build; the value to keep goes in the log for ssn.cfg's mouse_sensitivity.
+    static float sensitivity = Config::Get().mouse_sensitivity;
+    static bool slower_held = false, faster_held = false;
+    const bool slower = Window::Focused() && Down(VK_OEM_MINUS), faster = Window::Focused() && Down(VK_OEM_PLUS);
+    if ((slower && !slower_held) || (faster && !faster_held)) {
+        sensitivity = slower ? sensitivity / 1.25f : sensitivity * 1.25f;
+        sensitivity = sensitivity < 1.0f ? 1.0f : sensitivity > 256.0f ? 256.0f : sensitivity;
+        LOG_INFO("host.gamepad", "mouse sensitivity %.1f (mouse_sensitivity = %.1f in ssn.cfg keeps it)", sensitivity,
+                 sensitivity);
+    }
+    slower_held = slower;
+    faster_held = faster;
     const auto tilt = [](s32 counts, u8 now) -> u8 {
         if (counts == 0) {
             return now;
         }
-        const s32 value = 0x80 + static_cast<s32>(static_cast<float>(counts) * Config::Get().mouse_sensitivity);
+        const s32 value = 0x80 + static_cast<s32>(static_cast<float>(counts) * sensitivity);
         return static_cast<u8>(value < 0 ? 0 : value > 0xFF ? 0xFF : value);
     };
     out->right_x = tilt(dx, out->right_x);

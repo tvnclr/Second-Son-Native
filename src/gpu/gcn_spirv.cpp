@@ -844,8 +844,8 @@ private:
         m.Decorate(sixteen_words, spv::DecorationArrayStride, {4});
         const Id four_words = m.Array(t_uint_, 4);
         m.Decorate(four_words, spv::DecorationArrayStride, {4});
-        const Id constants_type =
-            m.Struct({sixteen_words, t_uint_, t_uint_, sixteen_words, sixteen_words, four_words, four_words});
+        const Id constants_type = m.Struct(
+            {sixteen_words, t_uint_, t_uint_, sixteen_words, sixteen_words, four_words, four_words, four_words});
         m.Decorate(constants_type, spv::DecorationBlock);
         m.MemberDecorate(constants_type, 0, spv::DecorationOffset, {0});
         m.MemberDecorate(constants_type, 1, spv::DecorationOffset, {64});
@@ -854,12 +854,16 @@ private:
         m.MemberDecorate(constants_type, 4, spv::DecorationOffset, {136});
         m.MemberDecorate(constants_type, 5, spv::DecorationOffset, {200});
         m.MemberDecorate(constants_type, 6, spv::DecorationOffset, {216});
+        m.MemberDecorate(constants_type, 7, spv::DecorationOffset, {232}); // the user clip plane
         constants_ = m.Global(constants_type, spv::StorageClassPushConstant);
         constant_pointer_ = m.Pointer(spv::StorageClassPushConstant, t_uint_);
 
         if (stage_ == Stage::Vertex) {
             position_out_ = m.Global(t_vec4_, spv::StorageClassOutput);
             m.Decorate(position_out_, spv::DecorationBuiltIn, {spv::BuiltInPosition});
+            m.Capability(spv::CapabilityClipDistance);
+            clip_out_ = m.Global(m.Array(t_float_, 1), spv::StorageClassOutput);
+            m.Decorate(clip_out_, spv::DecorationBuiltIn, {spv::BuiltInClipDistance});
             if (capture_) {
                 m.Decorate(position_out_, spv::DecorationXfbBuffer, {0});
                 m.Decorate(position_out_, spv::DecorationXfbStride, {16});
@@ -3821,7 +3825,17 @@ private:
     }
 
     void WriteVertexOutputs() {
-        m.Store(position_out_, Compose(position_));
+        const Id position = Compose(position_);
+        m.Store(position_out_, position);
+        { // the user clip plane (ShaderConstants::clip_plane): its distance, in the game's clip space
+            Id plane[4];
+            for (u32 i = 0; i < 4; ++i) {
+                plane[i] = AsF(PushedWord(7, i));
+            }
+            const Id plane_vector = m.Op(spv::OpCompositeConstruct, t_vec4_, {plane[0], plane[1], plane[2], plane[3]});
+            const Id distance = m.Op(spv::OpDot, t_float_, {plane_vector, position});
+            m.Store(m.Op(spv::OpAccessChain, m.Pointer(spv::StorageClassOutput, t_float_), {clip_out_, Cu(0)}), distance);
+        }
         for (u32 n = 0; n < 32; ++n) {
             if ((parameters_ & (1u << n)) != 0) {
                 const Id out = m.Global(t_vec4_, spv::StorageClassOutput);
@@ -4058,6 +4072,7 @@ private:
     bool scalar_dirty_[128] = {}, vector_dirty_[256] = {}, scc_dirty_ = false;
     std::map<Id, Id> float_view_;
     Id position_[4] = {}, parameter_[32][4] = {};
+    Id clip_out_ = 0; // vertex: gl_ClipDistance[1]
     u32 parameters_ = 0;
     bool exec_dynamic_ = false;
     u32 linear_attributes_ = 0;     // pixel programs: bit n = attribute n is interpolated straight on the screen

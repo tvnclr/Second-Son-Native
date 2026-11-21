@@ -7,16 +7,21 @@
 // directly, host/dualsense.h), the first Xbox-style controller Windows knows (XInput), and the
 // keyboard and mouse while the program's window has the focus. All count at once.
 //
-// Keyboard: W A S D = left stick, arrow keys = right stick, Enter or Space = cross, Backspace =
-// circle, R = square, F = triangle, Q / E = L1 / R1, Z / C = L2 / R2, Shift = L3, Ctrl = R3,
-// I J K L = d-pad, Esc = options, Tab = touch pad click. Mouse (a click in the window takes it,
-// Alt gives it back): movement = right stick, left button = R2, right button = L2.
+// Keyboard, the owner's layout of the legacy build (20/11/2026): W A S D = left stick, I J K L =
+// right stick, Space = cross, left Shift = circle, C = square, F = triangle, Q / E = L1 / R1,
+// U / O = L3 / R3, Enter (or Esc) = options, arrow keys = d-pad, numpad 8 / 6 / 2 / 4 = triangle /
+// circle / cross / square, R / G = a finger pressing the touch pad's left / right half, Tab = its
+// middle. Mouse (a click in the window takes it, Alt gives it back): movement = right stick, left
+// button = R2, right button = L2.
 namespace Host::Gamepad {
+
+enum Touch : u8 { kNoTouch = 0, kTouchLeft = 1, kTouchRight = 2, kTouchMiddle = 3 };
 
 struct State {
     u32 buttons = 0; // the PS4's bits (libs/pad.cpp)
     u8 left_x = 0x80, left_y = 0x80, right_x = 0x80, right_y = 0x80;
     u8 l2 = 0, r2 = 0;
+    u8 touch = kNoTouch; // a finger pressing the touch pad (with its click), and where
 };
 
 void Read(State* out);

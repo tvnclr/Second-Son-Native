@@ -270,6 +270,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_deliver_late) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_flush_submits") {
         return ParseBool(value, &s.gpu_flush_submits) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_clip_plane") {
+        return ParseBool(value, &s.gpu_clip_plane) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_pipeline_memo") {
         return ParseBool(value, &s.gpu_pipeline_memo) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_track_census") {

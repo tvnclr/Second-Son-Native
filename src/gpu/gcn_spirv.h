@@ -68,8 +68,13 @@ struct ShaderConstants {
     u8 sampler_slot[kMaxProgramSamplers];  // and its n-th sampler
     u16 vertex_texture_slot[kMaxVertexTextures]; // the same for the vertex program's textures
     u8 vertex_sampler_slot[kMaxVertexSamplers];  // and samplers
+    // The draw's user clip plane 0 (PA_CL_UCP_0, enabled by PA_CL_CLIP_CNTL bit 0), as float bits:
+    // every vertex program writes dot(plane, position) as clip distance 0, and the card drops what
+    // is on the negative side (a water reflection drops what lies under the water). All zero when
+    // the plane is off: nothing is dropped.
+    u32 clip_plane[4];
 };
-static_assert(sizeof(ShaderConstants) == 232);
+static_assert(sizeof(ShaderConstants) == 248);
 
 struct Translation {
     bool ok = false;

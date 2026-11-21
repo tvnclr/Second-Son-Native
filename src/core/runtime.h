@@ -177,6 +177,8 @@ struct Settings {
                                        // a program of the batch itself (off: a copy after it)
     bool gpu_pipeline_stats = false; // measuring aid: log what the driver's compiled version of each compute
                                      // program uses (registers, shared memory...)
+    bool gpu_clip_plane = true;    // the draw's user clip plane 0 cuts what lies on its far side (0: ignored, as
+                                   // before 20/11/2026: the pilings under the water showed in its reflection)
     bool gpu_pipeline_memo = true; // a draw with the same pipeline key as the draw before takes its pipeline
                                    // without searching (0: every draw searches, as before)
     bool gpu_track_census = false; // test: count how often memory that tracking by protection would have locked
@@ -236,7 +238,8 @@ struct Settings {
     bool sound = true;              // the game's sound goes to the PC's speakers (0: silent test runs)
     u32 save_backups = 10;          // copies kept of each save from before the game changed it, in
                                     // <user_dir>\savedata-backup (0: none)
-    float mouse_sensitivity = 16.0f; // right-stick units per mouse count per controller read
+    float mouse_sensitivity = 32.0f; // right-stick units per mouse count per controller read (16 until 20/11/2026;
+                                     // - and = change it while playing)
     bool save_dialog_window = true; // the system's save dialogs ask the player in a window (0: they end at once
                                     // with the usual answer, for test runs without hands)
     std::wstring pad_script;        // test runs: buttons pressed at given moments, "second:button[:ms]" separated

@@ -4,6 +4,15 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Faixas escuras no mar corrigidas (plano de corte do reflexo); teclado igual ao do build antigo
+- **O defeito (relato e vídeo do dono, comparado com o build antigo no mesmo cais):** em cima da caixa d'água, o mar mostrava faixas escuras compridas que saíam das estacas e mudavam com qualquer movimento da câmera, "como se a fonte de luz fosse eu".
+- **A causa:** para refletir o cais no mar, o jogo desenha uma cena pequena e espelhada (480×270) e liga um plano de corte da placa, a linha da água (`PA_CL_CLIP_CNTL` bit 0, plano em `PA_CL_UCP_0`), para que o que está abaixo da água não entre no reflexo. O porte ignorava esse plano, então as estacas inteiras, até o fundo do mar, entravam no reflexo como barras pretas enormes.
+- **A correção:** todo programa de vértice traduzido calcula a distância do ponto ao plano (na posição que o jogo exporta) e a entrega à placa como distância de corte. O plano vai em quatro palavras novas no fim das constantes do desenho (de 232 para 248 bytes); com o plano desligado ficam zeradas e nada é cortado. Os planos 1 a 5 não são levados (anotado no log se aparecerem). `--gpu_clip_plane=0` volta ao defeito.
+- **Conferido:** fotos do mar no mesmo ângulo, com e sem a correção (o céu rosa e as árvores refletidos, sem as barras); o dono testou em cima da caixa d'água: "funcionando bonitinho". Camada de validação do Vulkan: 0 mensagens. Teste do pisca-pisca: 1 de 3 rodadas com saltos pequenos (±3 níveis), o mesmo defeito de vez em quando já anotado antes desta mudança.
+- **Como chegar ao ângulo nos testes:** `--pad_turn=22 --pad_turn_ms=2700 --pad_tilt=25 --pad_tilt_ms=700` no save 03. O rastreio de desenhos (`--gpu_trace_pass`) mostra agora o controle de saída do vértice e os dois primeiros planos de corte.
+- **Teclado:** o mesmo arranjo do build antigo (o `default.ini` do dono): W A S D andar, I J K L câmera, Espaço X, Shift esquerdo bola, C quadrado, F triângulo, Q / E L1 / R1, U / O L3 / R3, Enter (ou Esc) options, setas direcional, numérico 8 / 6 / 2 / 4 botões. O touchpad agora manda um dedo encostado, além do clique: R na metade esquerda, G na direita, Tab no meio (e o Back do controle Xbox). Sem o dedo, o jogo não aceitava o "voltar para a margem" na água.
+- **Mouse:** sensibilidade padrão de 16 para 32; `-` e `=` deixam mais lento ou mais rápido durante o jogo (um quarto por toque, como no build antigo), e o valor aparece no log para fixar em `mouse_sensitivity`. O mouse ainda inclina o analógico direito; no build antigo ele mexia direto no ângulo da câmera do jogo.
+
 ### 20/11/2026 — Reflexo do mar (relato do dono): primeiras medidas
 - Relato: faixas escuras no mar, em cima da caixa d'água do cais, que mudam com qualquer movimento da câmera. Um milímetro de câmera faz o reflexo do céu aparecer ou sumir quase inteiro.
 - Nova ajuda de teste `--pad_tilt=N --pad_tilt_ms=M` (e `--pad_tilt_down=0` para cima): inclina a câmera no segundo N. Com `--pad_turn=22 --pad_turn_ms=2700 --pad_tilt=25 --pad_tilt_ms=700`, o save 03 mostra o mar com as faixas.
