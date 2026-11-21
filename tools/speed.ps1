@@ -6,6 +6,8 @@
 #   .\tools\speed.ps1 -Scene city                                   # one run, the city standing still
 #   .\tools\speed.ps1 -Scene turn -Option gpu_texture_blocks -Rounds 2   # camera turns, off/on in turn
 #   .\tools\speed.ps1 -Scene tunnel -More '--gpu_track_census=1'
+#   .\tools\speed.ps1 -Scene market -Exes build\ab-old\ssn.exe,build\RelWithDebInfo\ssn.exe -Rounds 2
+#                                      # two builds in turn (a change with no option to switch it)
 #
 # Scenes (warm caches; the intro video ends near second 13 and the save's scene is drawn from about 17):
 #   city    save 10, standing still; steady from about second 20, measured from 25.
@@ -19,7 +21,7 @@
 # Uses tools\shots.ps1 (one picture of the port's window per run, at the middle of the measure).
 param([ValidateSet('city', 'turn', 'tunnel', 'market', 'roof')][string]$Scene = 'city', [string]$Option = '', [string[]]$Values = @('0', '1'),
       [int]$Rounds = 1, [int]$Seconds = 0, [double]$From = 0, [int]$Hitch = 25, [int]$Display = 2,
-      [string]$Name = '', [string[]]$More = @(), [switch]$Shared)
+      [string]$Name = '', [string[]]$More = @(), [switch]$Shared, [string[]]$Exes = @())
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $scenes = @{
@@ -38,6 +40,7 @@ if ($From -le 0) { $From = $s.from }
 if ($Seconds -le 0) { $Seconds = $s.seconds }
 if (-not $Name) { $Name = "speed-$Scene" }
 if (-not $Option) { $Values = @('') }
+if ($Exes.Count -gt 0 -and $Option) { 'Use -Option or -Exes, not both'; return }
 
 # One run's summary from its log.
 function Show-Run([string]$Log, [string]$Label) {
@@ -61,13 +64,16 @@ function Show-Run([string]$Log, [string]$Label) {
         ForEach-Object { '  pages: ' + $_.Matches[0].Groups[1].Value }
 }
 
+$builds = @(if ($Exes.Count -gt 0) { $Exes } else { 'build\RelWithDebInfo\ssn.exe' })
+if ($Exes.Count -gt 0) { $Values = @(0..($Exes.Count - 1) | ForEach-Object { "e$_" }) }
 for ($r = 1; $r -le $Rounds; $r++) {
     foreach ($v in $Values) {
-        $run = if ($Option) { "$Name-$v-$r" } else { "$Name-$r" }
+        $run = if ($Option -or $Exes.Count -gt 0) { "$Name-$v-$r" } else { "$Name-$r" }
+        $exe = if ($Exes.Count -gt 0) { $builds[[int]$v.Substring(1)] } else { $builds[0] }
         $a = @("--display=$Display", '--vblank_hz=240', '--gpu_times=1', "--gpu_hitch_ms=$Hitch") + $s.a + $More
         if ($Option) { $a += "--$Option=$v" }
         $shot = [int]($From + ($Seconds - $From) / 2)
-        $out = .\tools\shots.ps1 -Shared:$Shared -Save $s.save -At $shot -Seconds $Seconds -Name $run -A $a
+        $out = .\tools\shots.ps1 -Shared:$Shared -Save $s.save -At $shot -Seconds $Seconds -Name $run -A $a -Exe $exe
         if ("$out" -match 'NOT RUN') { $out | Select-Object -First 1; return }
         Show-Run "out\$run.log" $run
     }

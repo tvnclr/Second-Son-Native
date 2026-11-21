@@ -470,6 +470,7 @@ struct State {
     u64 pixel_ticks[5] = {}; // inside PixelFor: resources, setup and targets, variant, texture slots, samplers
     double pace_pixel_ms[5] = {};
     u64 pace_pixel_asks = 0, pace_pixel_reused = 0; // PixelFor calls, and those answered as the draw before (gpu_pixel_memo)
+    u64 pace_target_asks = 0, pace_target_reused = 0; // draws' pictures found, and taken from the draw before (gpu_target_memo)
     u64 frame_ticks_start = 0;
     double pace_part_ms[8] = {};
     double pace_sync_part_ms[3] = {}; // of finding written pages: the whole look, hot parts, parts asked for
@@ -539,6 +540,7 @@ struct State {
     // drawn at its own address), in the order they were added. Asked about ~25,000 times a frame
     // (every texture of every draw): a hash map, not a tree.
     std::unordered_map<u64, std::vector<Target*>> by_address;
+    u64 target_changes = 0; // pictures added, listed at another address or grown (gpu_target_memo)
 
     // Work for the helper threads that make pipelines.
     SRWLOCK jobs_lock = SRWLOCK_INIT;
@@ -1441,15 +1443,22 @@ struct RecPush {
 constexpr u32 kRecordSlotBytes = 1024; // a draw's notes fit in one (about 350 bytes)
 constexpr u64 kRecordSlots = 1ull << 12;
 
+// As with the memory asker's notes (AskNote): each slot and each thread's count on cache lines of
+// their own, and the walker reads the helper's count only when the ring looks full.
+struct alignas(64) RecordSlot {
+    u64 words[kRecordSlotBytes / 8];
+};
 struct Recorder {
-    std::vector<u64> ring = std::vector<u64>(kRecordSlotBytes / 8 * kRecordSlots); // 8-byte aligned slots
-    std::atomic<u64> written{0}; // slots complete (the walker's count)
-    std::atomic<u64> done{0};    // slots replayed (the helper's count)
-    std::atomic<bool> asleep{false};
+    std::vector<RecordSlot> ring = std::vector<RecordSlot>(kRecordSlots);
     bool started = false;
-    u64 local[kRecordSlotBytes / 8] = {}; // the slot when the walker replays its own notes
-    u8* at = nullptr;  // the slot being written: where the next note goes,
-    u8* end = nullptr; // and where its room ends (nullptr: no slot open)
+    alignas(64) std::atomic<u64> written{0}; // slots complete (the walker's count)
+    alignas(64) std::atomic<u64> done{0};    // slots replayed (the helper's count)
+    alignas(64) std::atomic<bool> asleep{false};
+    alignas(64) u64 left = 0; // the walker's: slots complete (what it stores in `written`)
+    u64 done_seen = 0;        // the helper's count when the walker last read it
+    u8* at = nullptr;         // the slot being written: where the next note goes,
+    u8* end = nullptr;        // and where its room ends (nullptr: no slot open)
+    alignas(64) u64 local[kRecordSlotBytes / 8] = {}; // the slot when the walker replays its own notes
 };
 
 Recorder& GetRecorder() {
@@ -1597,7 +1606,7 @@ void RecorderThread() {
             continue;
         }
         for (u64 n = from; n < until; ++n) {
-            ReplaySlot(reinterpret_cast<const u8*>(r.ring.data() + (n % kRecordSlots) * (kRecordSlotBytes / 8)));
+            ReplaySlot(reinterpret_cast<const u8*>(r.ring[n % kRecordSlots].words));
             r.done.store(n + 1, std::memory_order_release); // its slot may be written again
         }
     }
@@ -1616,7 +1625,7 @@ void CloseRecordSlot() {
         ReplaySlot(reinterpret_cast<const u8*>(r.local));
         return;
     }
-    r.written.store(r.written.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+    r.written.store(++r.left, std::memory_order_release);
     if (r.asleep.load(std::memory_order_relaxed)) {
         r.written.notify_one();
     }
@@ -1638,14 +1647,18 @@ u8* RecordRoom(VkCommandBuffer commands, u32 bytes) {
             r.started = true;
             std::thread(RecorderThread).detach();
         }
-        const u64 n = r.written.load(std::memory_order_relaxed);
-        while (n - r.done.load(std::memory_order_acquire) >= kRecordSlots) { // all slots wait to be replayed
+        const u64 n = r.left;
+        while (n - r.done_seen >= kRecordSlots) { // all slots seem to wait to be replayed: look again
+            r.done_seen = r.done.load(std::memory_order_acquire);
+            if (n - r.done_seen < kRecordSlots) {
+                break;
+            }
             if (r.asleep.load()) {
                 r.written.notify_one();
             }
             _mm_pause();
         }
-        slot = r.ring.data() + (n % kRecordSlots) * (kRecordSlotBytes / 8);
+        slot = r.ring[n % kRecordSlots].words;
     }
     r.at = reinterpret_cast<u8*>(slot);
     r.end = r.at + kRecordSlotBytes;
@@ -2716,8 +2729,12 @@ void TouchProgram(State& s, const Gcn::ProgramResources* resources, const u32* d
 // left is worked out before the next look at the memory (SyncMemory waits for them) and before the
 // pace line reads the counters: in between, asked_chunks, chunk_asked, the memos, `places` and the
 // counters belong to the helper. The notes are read in the order they were left.
+// The walker's and the helper's counts sit on cache lines of their own, and so does each note: a
+// thread writes only its own line, and the walker keeps copies (left, done_seen), so leaving a note
+// does not wait for a line the helper has just written (the "pace" profile showed ~0.45 ms a frame
+// of such waits when they shared one).
 constexpr u64 kAskNotes = 1ull << 14;
-struct AskNote {
+struct alignas(64) AskNote {
     bool program;                           // a program's reads (TouchProgram), else a range (Touch)
     const Gcn::ProgramResources* resources; // the program's analysis (nullptr: none, guessed)
     u64 start, bytes;                       // the range
@@ -2725,10 +2742,12 @@ struct AskNote {
 };
 struct Asker {
     std::vector<AskNote> notes = std::vector<AskNote>(kAskNotes);
-    std::atomic<u64> written{0}; // notes left so far (the walker's count)
-    std::atomic<u64> done{0};    // notes worked out (the helper's count)
-    std::atomic<bool> asleep{false};
     bool started = false;
+    alignas(64) std::atomic<u64> written{0}; // notes left so far (the walker's count)
+    alignas(64) std::atomic<u64> done{0};    // notes worked out (the helper's count)
+    alignas(64) std::atomic<bool> asleep{false};
+    alignas(64) u64 left = 0; // the walker's: notes left (what it stores in `written`)
+    u64 done_seen = 0;        // the helper's count when the walker last read it
 };
 
 Asker& GetAsker() {
@@ -2779,8 +2798,12 @@ AskNote& NextNote(State& s) {
         a.started = true;
         std::thread(AskerThread, &s).detach();
     }
-    const u64 at = a.written.load(std::memory_order_relaxed);
-    while (at - a.done.load(std::memory_order_acquire) >= kAskNotes) {
+    const u64 at = a.left;
+    while (at - a.done_seen >= kAskNotes) { // the ring looks full: see how far the helper got
+        a.done_seen = a.done.load(std::memory_order_acquire);
+        if (at - a.done_seen < kAskNotes) {
+            break;
+        }
         if (a.asleep.load()) {
             a.written.notify_one();
         }
@@ -2791,7 +2814,7 @@ AskNote& NextNote(State& s) {
 
 void LeaveNote() {
     Asker& a = GetAsker();
-    a.written.store(a.written.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+    a.written.store(++a.left, std::memory_order_release);
     if (a.asleep.load(std::memory_order_relaxed)) {
         a.written.notify_one();
     }
@@ -5898,6 +5921,7 @@ Target* NewTarget(State& s, u64 address, u32 width, u32 height, u32 layers, VkFo
         return nullptr;
     }
     s.by_address[address].push_back(&target);
+    ++s.target_changes;
     return &target;
 }
 
@@ -5938,6 +5962,7 @@ VkImageView MakeTextureView(State& s, const Target& target, u64 key) {
 bool Grow(State& s, Target& target, u32 layers) {
     Flush(s);
     target.layers = layers;
+    ++s.target_changes;
     if (!CreateTargetImage(s, &target)) { // the old image and its views are left behind
         return false;
     }
@@ -5959,6 +5984,7 @@ bool GrowKeeping(State& s, Target& target, u32 layers) {
     const u32 old_layers = target.layers;
     const bool nothing_drawn = target.fresh;
     target.layers = layers;
+    ++s.target_changes;
     if (!CreateTargetImage(s, &target)) { // the old image and its views are left behind
         return false;
     }
@@ -6064,6 +6090,7 @@ Target* ColourTarget(State& s, u32 n, u32 width, u32 height, u32* layer) {
                 target = t;
                 *layer = at;
                 s.by_address[address].push_back(t);
+                ++s.target_changes;
                 if (at == 1) {
                     LOG_INFO(kLog, "the pictures at %#llx and after it (%ux%u, Vulkan format %d) are drawn one layer "
                                    "at a time: kept as the layers of one picture",
@@ -6111,6 +6138,7 @@ Target* DepthTarget(State& s, u32 width, u32 height, u32* layer) {
     if (stencil != 0 && stencil != address && target->stencil_address != stencil) {
         target->stencil_address = stencil;
         s.by_address[stencil].push_back(target);
+        ++s.target_changes;
     }
     return target;
 }
@@ -7618,6 +7646,36 @@ void NoteWaiting(State& s, const Scope& scope, u32 cause) {
     }
 }
 
+// gpu_target_memo: the pictures the draw before drew into, and the registers that named them.
+// ColourTarget and DepthTarget find the same pictures for the same registers as long as no picture
+// was added, listed at another address or grown (State::target_changes); the first call of the two
+// did whatever they do besides (a new picture, more layers, the stencil's address), so taking its
+// answer leaves nothing out. Nearly every draw draws into the pictures of the draw before.
+struct TargetMemo {
+    static constexpr u32 kWords = 3 * kMaxTargets + 6;
+    bool valid = false;
+    u64 changes = 0;
+    u32 colour_mode = 0, width = 0, height = 0;
+    u32 registers[kWords] = {};
+    Scope scope;
+    std::array<VkFormat, kMaxTargets> formats{};
+    bool any_colour = false;
+    // The registers ColourTarget and DepthTarget read, and those that say which of them run.
+    static void Read(const State& s, u32* out) {
+        for (u32 n = 0; n < kMaxTargets; ++n) {
+            out[3 * n] = s.ctx[0x318 + 15 * n];     // address
+            out[3 * n + 1] = s.ctx[0x31B + 15 * n]; // layers
+            out[3 * n + 2] = s.ctx[0x31C + 15 * n]; // format
+        }
+        out[3 * kMaxTargets] = s.ctx[0x08E]; // the targets written
+        out[3 * kMaxTargets + 1] = s.ctx[0x010];
+        out[3 * kMaxTargets + 2] = s.ctx[0x011];
+        out[3 * kMaxTargets + 3] = s.ctx[0x014];
+        out[3 * kMaxTargets + 4] = s.ctx[0x015];
+        out[3 * kMaxTargets + 5] = s.ctx[0x002];
+    }
+};
+
 void DrawOne(State& s, u64 index_address, u32 index_count) {
     if (s.broken) {
         return;
@@ -7640,24 +7698,52 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     Scope scope;
     PipelineKey key;
     bool any_colour = false;
-    for (u32 n = 0; n < kMaxTargets && colour_mode == 1; ++n) {
-        if (s.ctx[0x318 + 15 * n] == 0 || ((s.ctx[0x08E] >> (4 * n)) & 0xF) == 0 ||
-            ((s.ctx[0x31C + 15 * n] >> 2) & 0x1F) == 0) { // no address, nothing written, or no format
-            continue;
-        }
-        scope.colours[n] = ColourTarget(s, n, width, height, &scope.layers[n]);
-        if (scope.colours[n] == nullptr) {
-            ++s.frame_other;
-            return;
-        }
-        key.formats[n] = scope.colours[n]->format;
-        any_colour = true;
+    static TargetMemo memo;
+    static const bool memo_on = Config::Get().gpu_target_memo;
+    u32 registers[TargetMemo::kWords];
+    if (memo_on) {
+        TargetMemo::Read(s, registers);
     }
-    if ((s.ctx[0x010] & 3) != 0 && s.ctx[0x014] != 0) {
-        scope.depth = DepthTarget(s, width, height, &scope.depth_layer);
-        if (scope.depth == nullptr) {
-            ++s.frame_other;
-            return;
+    ++s.pace_target_asks;
+    if (memo_on && memo.valid && memo.changes == s.target_changes && memo.colour_mode == colour_mode &&
+        memo.width == width && memo.height == height &&
+        std::memcmp(memo.registers, registers, sizeof(registers)) == 0) {
+        scope = memo.scope;
+        key.formats = memo.formats;
+        any_colour = memo.any_colour;
+        ++s.pace_target_reused;
+    } else {
+        memo.valid = false;
+        for (u32 n = 0; n < kMaxTargets && colour_mode == 1; ++n) {
+            if (s.ctx[0x318 + 15 * n] == 0 || ((s.ctx[0x08E] >> (4 * n)) & 0xF) == 0 ||
+                ((s.ctx[0x31C + 15 * n] >> 2) & 0x1F) == 0) { // no address, nothing written, or no format
+                continue;
+            }
+            scope.colours[n] = ColourTarget(s, n, width, height, &scope.layers[n]);
+            if (scope.colours[n] == nullptr) {
+                ++s.frame_other;
+                return;
+            }
+            key.formats[n] = scope.colours[n]->format;
+            any_colour = true;
+        }
+        if ((s.ctx[0x010] & 3) != 0 && s.ctx[0x014] != 0) {
+            scope.depth = DepthTarget(s, width, height, &scope.depth_layer);
+            if (scope.depth == nullptr) {
+                ++s.frame_other;
+                return;
+            }
+        }
+        if (memo_on) { // the answer, for a draw after this one whose registers name the same pictures
+            memo.valid = true;
+            memo.changes = s.target_changes;
+            memo.colour_mode = colour_mode;
+            memo.width = width;
+            memo.height = height;
+            std::memcpy(memo.registers, registers, sizeof(registers));
+            memo.scope = scope;
+            memo.formats = key.formats;
+            memo.any_colour = any_colour;
         }
     }
     const u32 depth_control = scope.depth != nullptr ? s.ctx[0x200] : 0;
@@ -8125,6 +8211,7 @@ Target* NewWritten(State& s, const Textures::Shape& shape) {
         return nullptr;
     }
     s.by_address[shape.address].push_back(&target);
+    ++s.target_changes;
     LOG_INFO(kLog, "a compute program writes the texture at %#llx: %ux%u, %u level(s), Vulkan format %d, "
                    "component order %u",
              shape.address, shape.width, shape.height, shape.levels, static_cast<int>(shape.format),
@@ -11515,10 +11602,13 @@ void OnFlip() {
             }
             LOG_INFO(kLog, "pace, the walker's own time: draws %.1f ms (targets %.1f, asking for memory %.1f, "
                            "vertex programs %.1f, pixel programs %.1f, pipelines %.1f, recording %.1f), "
-                           "dispatches %.1f ms; waits and page finding inside them count too",
+                           "dispatches %.1f ms; waits and page finding inside them count too; %.0f draws' "
+                           "pictures a frame, %.0f of them as the draw before (gpu_target_memo)",
                      s.pace_part_ms[7] / 50, s.pace_part_ms[0] / 50, s.pace_part_ms[1] / 50,
                      s.pace_part_ms[2] / 50, s.pace_part_ms[3] / 50, s.pace_part_ms[4] / 50,
-                     s.pace_part_ms[5] / 50, s.pace_part_ms[6] / 50);
+                     s.pace_part_ms[5] / 50, s.pace_part_ms[6] / 50,
+                     static_cast<double>(s.pace_target_asks) / 50, static_cast<double>(s.pace_target_reused) / 50);
+            s.pace_target_asks = s.pace_target_reused = 0;
             LOG_INFO(kLog, "pace, finding written pages: the whole look %.1f ms, the hot parts %.1f ms, the "
                            "parts asked for %.1f ms, taking the bytes and the rest %.1f ms; %.0f questions a frame on "
                            "this thread over %.0f pages",

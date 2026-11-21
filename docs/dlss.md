@@ -1,0 +1,54 @@
+# DLSS no porte (plano)
+
+Passo 3 da ordem combinada com o dono para chegar a 144 quadros por segundo (6,9 ms por quadro). Aqui ficam os fatos que já se sabem e a ordem dos passos. Regra do `AGENTS.md`: de outros projetos, só fatos e o jeito de fazer, nunca código.
+
+## Por que e quando
+
+- O DLSS desenha a cena com menos pixels e completa a imagem final. Ele corta o trabalho da **placa de vídeo** (no mercado à noite, uns 10,2 ms por quadro em 21/11).
+- Hoje o quadro não é segurado pela placa. É segurado pelo **leitor** dos comandos (uns 11,2 ms) mais o trabalho próprio do jogo (uns 3 ms), um depois do outro, enquanto a placa trabalha ao mesmo tempo e espera ~0 ms. Então o DLSS só dá quadros a mais **depois** que o leitor cair abaixo do tempo da placa. Por isso ele vem depois do passo 2 (mais threads ajudantes).
+- Para os 144: o leitor e o jogo juntos abaixo de 6,9 ms, e a placa também. O DLSS é a parte da placa.
+
+## Fatos do build antigo (trabalho anterior deste projeto)
+
+- O anti-serrilhado do jogo é o **SMAA T2x**. O desenho final dele (o "resolve", programa de pixel `a6d23116`) lê exatamente o que o DLSS pede: a cor depois do ajuste de tons (RGBA8), a profundidade da cena e os vetores de movimento (RG16F). A interface é desenhada por cima do resultado dele.
+- O jogo mexe a câmera entre duas posições de 1/4 de pixel, quadro sim, quadro não (o "jitter" do T2x). O índice da posição fica na constante do desenho de pesos do SMAA, dois desenhos antes do resolve.
+- O tamanho em que o jogo desenha vem de oito valores 1920 e 1080 escritos no próprio código, na função que monta os tamanhos do renderizador. O build antigo trocava esses valores na carga (720p, 480p, ou acima de 1080p) e tudo o que o jogo cria segue o tamanho novo: as imagens, a interface e a câmera.
+- Nas cenas de vídeo do motor o jogo desliga o SMAA e desenha a 720p; o build antigo passava esses quadros pelo DLSS também.
+- O DLSS do build antigo entrava pelo Streamline da NVIDIA, com as DLLs do próprio jogador numa pasta ao lado do programa. O dono achou o resultado fraco.
+
+## Fatos da comunidade (pesquisa na nuvem de 21/11, US$ 4,05)
+
+Relatório completo em `C:\Claude folder\cloud-research\relatorios\2026-11-21_0428-dlss-no-bloodborne-emulado\relatorio.md`.
+
+- **Bloodborne, fork do shadPS4 de eFMann** (o mais completo, DLSS em versão lançada):
+  - baixa a resolução trocando bytes do executável na carga ("Resolution" e "Decoupled UI" da comunidade); no modo "Decoupled" só a cena 3D encolhe, o pós-processamento e a interface ficam no tamanho da tela;
+  - o DLSS entra no primeiro desenho da interface (achado pelo código do programa) ou no lugar da passada que aumenta a cena;
+  - desligam o anti-serrilhado, a aberração cromática e a profundidade de campo do jogo; o desfoque de movimento vira cópia simples (ele deixava rastros);
+  - o jitter é deles (sequência de Halton, 8 posições ou mais), só nos desenhos da cena: telas cheias, desenhos de até 6 índices, interface e máscaras de stencil ficam sem;
+  - texturas: viés de nível de detalhe de log2(render/saída) − 1, senão ficam borradas;
+  - o DLSS é chamado pela NGX da NVIDIA, por uma DLL ponte pequena carregada na hora; `nvngx_dlss.dll` vai ao lado do programa.
+- **bbport** (porte nativo do Bloodborne, dono das próprias imagens, como nós): tentou imagens menores "por baixo" com o jogo achando que desenhava em 1080p; ficou caro (cópias a cada quadro) e voltou a trocar o tamanho do jogo na carga.
+- **Porte de Second Son de kam0n4ik** (o mesmo jogo, a mesma atualização 1.07):
+  - o motor guarda dois tamanhos, o da tela e o de desenho (caminho do PS4 Pro), ambos escritos no código; eles gravam um tamanho de desenho menor antes de começar, e o motor deriva sozinho os buffers de metade, um quarto e a grade de luz. O desenho final do próprio jogo escala a cena para a imagem da tela;
+  - a passada `CFxVelocityBuffer` grava vetores de movimento RG16F no tamanho de desenho (câmera e objetos); a profundidade é D32F **invertida**; o ajuste de tons mais o SMAA T2x gravam RGBA8 no tamanho de desenho;
+  - a interface sobrescreve a profundidade da cena: copiam a profundidade e os vetores quando a passada de velocidade termina;
+  - o DLSS entra no primeiro desenho na imagem da tela que lê a cena RGBA8 do tamanho de desenho; a saída do DLSS toma o lugar dessa textura e o jogo desenha a interface em 1080p por cima. Vídeos e menus não passam no teste e ficam como estão;
+  - jitter próprio (Halton) nos desenhos da cena antes da passada de velocidade, e **o jitter do SMAA T2x desligado** (com os dois juntos a imagem borrava);
+  - armadilha da NVIDIA: a extensão `VK_NVX_binary_import` liga o CUDA, que quer uns 48 GiB de endereços abaixo de 1 TiB. A memória do jogo já tinha ocupado essa área e a criação do dispositivo falhava; a saída foi ligar o CUDA antes de reservar a memória do jogo;
+  - custo do DLSS numa RTX 2060: 2,6 ms (Qualidade), 4,2 ms (Desempenho).
+
+## Como encaixa neste porte
+
+- **Imagens menores sem truque:** o porte cria cada imagem com o tamanho que os registradores do desenho dão (`ColourTarget`, `DepthTarget`, `CreateTargetImage`). Se o jogo desenhar num tamanho menor, as imagens do porte encolhem sozinhas.
+- **Presos em 1920x1080 hoje:** `IsScenePass` e `kWidth`/`kHeight` em `src/gpu/renderer.cpp`, e `geometry_view.cpp`. Precisam seguir o tamanho de desenho.
+- **Modo base:** `sceKernelIsNeoMode` responde 0 (PS4 comum). Falta conferir se o caminho de dois tamanhos funciona nesse modo.
+- **Endereços abaixo de 1 TiB:** a memória do jogo também fica abaixo de 1 TiB (`src/core/addrspace.h`). Conferir a armadilha do CUDA antes de tudo.
+- **Código da NVIDIA:** a NGX tem licença própria da NVIDIA. Como entra (só cabeçalhos em `third_party\`, como o Vulkan, ou uma DLL ponte à parte) é decisão do dono.
+
+## Ordem dos passos
+
+1. **Ler, sem mudar nada:** os oito valores do tamanho no executável 1.07 (e o caminho de dois tamanhos); capturar um quadro para confirmar a passada de velocidade, a profundidade invertida, o SMAA T2x e o desenho que escala a cena.
+2. **Tamanho de desenho menor, sem DLSS:** trocar os valores na carga (por exemplo 1280x720) e deixar o desenho final do jogo escalar. Medir quanto a placa ganha: é o teto do que o DLSS pode dar. Conferir fotos (interface, partículas, chuva, reflexos).
+3. **DLSS** no desenho que escala a cena (ou no resolve do T2x), com a profundidade e os vetores copiados antes da interface; a interface em 1080p por cima.
+4. **Jitter próprio** só nos desenhos da cena, jitter do T2x desligado, viés de nível de detalhe das texturas; histórico zerado em menus, cargas e cortes de câmera; cenas de vídeo do motor.
+5. Medir o custo do DLSS na RTX 4060 e o quadro inteiro; fotos lado a lado com o build antigo e com a foto do PS5 do dono.

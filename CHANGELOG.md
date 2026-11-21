@@ -4,6 +4,21 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — As imagens de cada desenho, lembradas do desenho anterior (−0,2 ms); plano do DLSS
+- Nova opção `gpu_target_memo` (ligada por padrão). Cada desenho procurava de novo as imagens em que desenha (até 8 de cor e a de profundidade) numa tabela por endereço. Agora, quando os registradores que dão essas imagens são os mesmos do desenho anterior e nenhuma imagem foi criada, mudou de endereço ou cresceu desde então, o desenho usa as mesmas imagens sem procurar. No mercado, 98,7% dos desenhos (uns 9.800 de 9.900 por quadro) acertam.
+- Medido no mercado, desligada e ligada duas vezes: 14,04 e 14,07 ms contra 13,87 e 13,84 ms. A parte "imagens" do leitor caiu de 0,5 para 0,3 ms por quadro. Validação sem mensagens e foto certa no túnel com combate; túnel com combate e `--gpu_sync_gap=2` até o fim, sem quadro acima de 25 ms.
+- **Tentado e desfeito:** a mesma ideia para os programas de vértice (`gpu_vertex_memo`). Nenhum desenho acertou (0 de 9.900): os dados de cada desenho mudam sempre (a posição do objeto, por exemplo). A conferência custava uns 0,1 ms. Removida.
+- **Plano do DLSS** em `docs/dlss.md`, com os fatos do build antigo e a pesquisa na nuvem de 21/11 (US\$ 4,05): o fork do shadPS4 de eFMann para o Bloodborne (o mais completo), o bbport e um outro porte do próprio Second Son. O achado mais útil: o jogo tem um tamanho de desenho separado do tamanho da tela, os seus próprios vetores de movimento e um desenho final que escala a cena, e é nesse desenho que o DLSS entra. Hoje o DLSS não daria quadros a mais: quem segura o quadro é o leitor, não a placa. Falta uma decisão do dono sobre como entra o código da NVIDIA.
+
+### 21/11/2026 — O leitor e as duas threads ajudantes param de disputar a mesma memória (−0,6 ms)
+- O perfil do leitor mostrava uns 0,45 ms por quadro só em passar bilhetes para as duas threads ajudantes ("memory asker" e "draw recorder"). Os contadores de bilhetes do leitor e da ajudante ficavam no mesmo pedaço de 64 bytes da memória (a "linha" que o processador move inteira de um núcleo para o outro). Cada bilhete fazia essa linha ir e voltar entre os dois núcleos, e o leitor esperava por ela. Isso acontece umas 20 mil vezes por quadro no "memory asker" e umas 10 mil no "draw recorder" (cada desenho fecha o seu bilhete).
+- Agora cada contador e cada bilhete fica numa linha só sua. O leitor guarda a sua própria cópia de até onde a ajudante chegou e só relê o contador dela quando a fila parece cheia.
+- Medido no mercado, o build anterior contra o novo, duas vezes cada: 14,98 e 14,94 ms contra 14,50 e 14,24 ms por quadro. A parte do leitor caiu de 12,0 para 11,2 a 11,4 ms. Validação sem mensagens e foto certa no túnel com combate.
+- `tools\speed.ps1` ganhou `-Exes`: alterna entre dois programas compilados (para medir uma mudança que não tem opção para ligar e desligar).
+- **Tentados e desfeitos:**
+  - perguntar ao Windows por uma parte quieta da memória só uma vez por chamada do jogo, e não a cada lote: 14,79 contra 14,75 ms, e as mesmas ~505 perguntas por quadro. Não economizava nada. As páginas perdidas não subiram (40 contra 43 por lote). Removido;
+  - a olhada adiante nos programas de computação copiando só os registradores de que precisa: nada mudou (0,28 ms por quadro dos dois jeitos). Desfeito.
+
 ### 21/11/2026 — A leitura numa thread própria tem teto baixo (cerca de 1 ms)
 - Medido no mercado, `gpu_reader_thread` sozinha contra o padrão, duas vezes cada: 14,7 e 14,8 ms (desligada) contra 15,5 e 15,5 ms (ligada). A espera pela olhada na memória inteira sobe de 0,2 a 0,4 para 1,6 ms, como previsto.
 - O achado principal: com a thread própria, o trabalho do jogo no caminho cai só de 3,0 para 1,8 ms. Depois de esperar a placa terminar a computação, o jogo faz mais um trecho do seu trabalho que depende desse resultado, e esse trecho não pode correr junto com o leitor. O ganho máximo deste passo é de uns 1,2 ms, menos o que a thread própria custa, e não os 3 ms estimados.
