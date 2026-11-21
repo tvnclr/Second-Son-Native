@@ -4,6 +4,10 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Controle: teclas fixas para a lata de spray
+- A pedido do dono, o teclado não tem mais o modo sensor do F6. Z segurado = controle de lado, X segurado = chacoalhar (os dois juntos: chacoalhar de lado), e o mouse mira a lata enquanto Z ou X está segurado; soltando os dois, ele volta a girar a câmera. Espaço e C continuam sendo X e quadrado o tempo todo.
+- M também é o botão Options, como Enter e Esc. O modo sensor do controle de Xbox (L3+R3) e o dedo no touchpad do T não mudaram.
+
 ### 21/11/2026 — Controle: botões separados para de lado e chacoalhar; dedo no touchpad
 - A pedido do dono, de lado e chacoalhar têm botões próprios (no tutorial é preciso fazer os dois juntos). Controle de Xbox, no modo sensor (L3+R3): A segurado = de lado, X segurado = chacoalhar, analógico direito mira, e o analógico esquerdo vira um dedo no touchpad onde é empurrado. Teclado, no modo sensor (F6): Espaço = de lado, C = chacoalhar, o mouse mira. O Z saiu.
 - Teclado: T segurado põe um dedo no touchpad (sem apertar), no meio, e o mouse o move enquanto T está segurado (sugar fumaça, neon, dados). R, G e Tab continuam apertando o touchpad à esquerda, à direita e no meio; no controle de Xbox, o Back aperta no meio.

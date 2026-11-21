@@ -132,7 +132,7 @@ void ReadKeyboard(State* out) {
                  {'Q', kL1},               {'E', kR1},             {'U', kL3},             {'O', kR3},
                  {VK_RETURN, kOptions},    {VK_ESCAPE, kOptions},  {VK_UP, kUp},           {VK_RIGHT, kRight},
                  {VK_DOWN, kDown},         {VK_LEFT, kLeft},       {VK_NUMPAD8, kTriangle}, {VK_NUMPAD6, kCircle},
-                 {VK_NUMPAD2, kCross},     {VK_NUMPAD4, kSquare}};
+                 {VK_NUMPAD2, kCross},     {VK_NUMPAD4, kSquare},  {'M', kOptions}};
     for (const auto& k : kKeys) {
         if (Down(k.key)) {
             out->buttons |= k.ps4;
@@ -173,7 +173,7 @@ void ReadMouse(State* out, bool aim_pose, s32* pose_dx, s32* pose_dy) {
     s32 dx = 0, dy = 0;
     u32 buttons = 0;
     Window::TakeMouse(&dx, &dy, &buttons);
-    if (aim_pose) { // the mouse aims the sensor mode's pose, or moves the T finger: not the camera
+    if (aim_pose) { // the mouse aims the pose (Z or X held), or moves the T finger: not the camera
         *pose_dx = dx;
         *pose_dy = dy;
         dx = dy = 0;
@@ -224,12 +224,14 @@ void ReadMouse(State* out, bool aim_pose, s32* pose_dx, s32* pose_dy) {
 // sideways and shaken (facts from the legacy build's study of the game, 14/10/2026: about 0.35
 // radians of turn and 0.25 of tilt cover the whole cursor; sideways is the controller rolled a
 // quarter turn; a shake is an acceleration over 2.5 g while rolled more than 30 degrees). Without
-// a sensor, a sensor mode makes a pose (the owner's layout, 21/11/2026):
-//   - Xbox-style controller: L3 and R3 pressed together turn the mode on and off. In it, A held =
-//     the controller sideways, X held = shaking it, the right stick aims, and the left stick is a
-//     finger on the touch pad where it is pushed. A, X and both sticks are kept from the game.
-//   - Keyboard (the window having the focus): F6 turns the mode on and off. In it, Space held =
-//     sideways, C held = shaking, the mouse aims. Space and C are kept from the game.
+// a sensor, buttons and keys make a pose (the owner's layout, 21/11/2026):
+//   - Xbox-style controller: L3 and R3 pressed together turn a sensor mode on and off. In it, A
+//     held = the controller sideways, X held = shaking it, the right stick aims, and the left stick
+//     is a finger on the touch pad where it is pushed. A, X and both sticks are kept from the game.
+//   - Keyboard (the window having the focus), with no mode: Z held = sideways, X held = shaking,
+//     and the mouse aims while either is held (once both are let go it turns the camera again).
+//     Z and X are not PS4 buttons, so the game loses nothing: Space and C stay cross and square.
+//     Elsewhere, T held is a finger on the touch pad that the mouse moves, and M is Options.
 // Sideways turns the controller a quarter turn in 0.4 s; shaking alone tips it 45 degrees (enough
 // for the game's shake test, short of sideways); both at once shake it while sideways.
 struct Pose {
@@ -237,7 +239,6 @@ struct Pose {
     ULONGLONG shake_from = 0;
     bool shaking = false;
     bool pad_mode = false, both_clicks = false; // the Xbox-style controller's sensor mode
-    bool key_mode = false, f6_held = false;     // the keyboard's
     bool pad_finger = false;                    // the left stick's finger is down
     u8 finger_id = 0;
     float last_q[4] = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -263,22 +264,10 @@ void QuatMul(const float a[4], const float b[4], float out[4]) {
     out[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
 }
 
-// The keyboard's sensor mode: F6 turns it on and off (the window having the focus).
-bool KeyboardSensorMode() {
-    Pose& p = GetPose();
-    const bool f6 = Window::Focused() && Down(VK_F6);
-    if (f6 && !p.f6_held) {
-        p.key_mode = !p.key_mode;
-        LOG_INFO("host.gamepad", "keyboard sensor mode %s: Space held = the controller sideways, C held = shaking it, "
-                                 "the mouse aims", p.key_mode ? "on" : "off");
-    }
-    p.f6_held = f6;
-    return p.key_mode;
-}
-
 // The pose for this read, into `out` (only while it is used: otherwise the controller rests flat).
-// `mouse_dx` / `mouse_dy`: the mouse's counts taken for aiming (the keyboard's sensor mode).
-void MakePose(State* out, bool key_mode, s32 mouse_dx, s32 mouse_dy) {
+// `key_sideways` / `key_shake`: the keyboard's Z / X held; `mouse_dx` / `mouse_dy`: the mouse's
+// counts taken for aiming while one of them is held.
+void MakePose(State* out, bool key_sideways, bool key_shake, s32 mouse_dx, s32 mouse_dy) {
     Pose& p = GetPose();
     constexpr float kPi = 3.14159265f;
     LARGE_INTEGER now, frequency;
@@ -328,16 +317,14 @@ void MakePose(State* out, bool key_mode, s32 mouse_dx, s32 mouse_dy) {
         }
         out->left_x = out->left_y = 0x80;
     }
-    if (key_mode) {
-        sideways = sideways || (Window::Focused() && Down(VK_SPACE));
-        shake = shake || (Window::Focused() && Down('C'));
-        out->buttons &= ~(kCross | kSquare);
-    }
+    // The keyboard's Z and X are not PS4 buttons: there is nothing to take from the game.
+    sideways = sideways || key_sideways;
+    shake = shake || key_shake;
     if (shake && !p.shaking) {
         p.shake_from = ms;
     }
     p.shaking = shake;
-    if (!sideways && !shake && p.roll < 0.01f && !p.pad_mode && !key_mode) {
+    if (!sideways && !shake && p.roll < 0.01f && !p.pad_mode) {
         p.yaw = p.pitch = p.roll = 0.0f; // back at rest: the next pose starts flat and straight
         p.last_q[0] = p.last_q[1] = p.last_q[2] = 0.0f;
         p.last_q[3] = 1.0f;
@@ -511,13 +498,16 @@ void Read(State* out) {
         ReadController(d, out);
     }
     ReadKeyboard(out);
-    const bool key_mode = !sensor && KeyboardSensorMode();
+    // Z held: the controller sideways; X held: shaking it (only when no Sony controller has its own
+    // sensor). The mouse aims the pose while either is held, and the camera once both are let go.
+    const bool key_sideways = !sensor && Window::Focused() && Down('Z');
+    const bool key_shake = !sensor && Window::Focused() && Down('X');
     // T held: a finger on the touch pad (no press), moved by the mouse; it starts in the middle.
     static float finger_x = 960.0f, finger_y = 471.0f;
     static bool finger_down = false;
     const bool finger = Window::Focused() && Down('T');
     s32 taken_dx = 0, taken_dy = 0;
-    ReadMouse(out, key_mode || finger, &taken_dx, &taken_dy);
+    ReadMouse(out, key_sideways || key_shake || finger, &taken_dx, &taken_dy);
     if (finger) {
         if (!finger_down) {
             finger_x = 960.0f;
@@ -534,7 +524,7 @@ void Read(State* out) {
     }
     finger_down = finger;
     if (!sensor) {
-        MakePose(out, key_mode, taken_dx, taken_dy);
+        MakePose(out, key_sideways, key_shake, taken_dx, taken_dy);
     }
     const u32 walk = Config::Get().pad_walk; // test runs without hands: walk and look around
     if (walk != 0 && Log::Milliseconds() >= 1000ull * walk) {
