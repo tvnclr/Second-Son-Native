@@ -2509,15 +2509,18 @@ private:
             }
             if (read == Read::Load) {
                 const Id layer = given == 3 ? AsI(V(next + 2)) : line_layers ? AsI(V(next + 1)) : m.ConstI(0);
+                // A line texture (given 1, or a line with layers) has no y: it is 0, whatever the next
+                // register holds (taking it there turned roads white and soil black: owner, 21/11/2026).
+                const bool has_y = given >= 2 && !line_layers;
                 Id x = 0, y = 0;
                 if (may_be_larger) { // a pixel of the game's: the card's one just past the middle of its 4x4
                     const Id shift = FourTimesShift(slot_word);
                     const Id middle = Shr(shift, Cu(1));
                     x = AsI(Or(Shl(V(next), shift), middle));
-                    y = AsI(Or(Shl(V(next + 1), shift), middle));
+                    y = has_y ? AsI(Or(Shl(V(next + 1), shift), middle)) : m.ConstI(0);
                 } else {
                     x = AsI(V(next));
-                    y = given >= 2 && !line_layers ? AsI(V(next + 1)) : m.ConstI(0);
+                    y = has_y ? AsI(V(next + 1)) : m.ConstI(0);
                 }
                 const Id where = m.Op(spv::OpCompositeConstruct, t_ivec3, {x, y, layer});
                 const Id level = op == Mimg::kImageLoadMip ? AsI(V(next + given)) : m.ConstI(0);
