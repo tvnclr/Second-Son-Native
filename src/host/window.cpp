@@ -106,6 +106,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             return 0; // Alt alone would open the window menu and stop the game's keys
         }
         break;
+    case WM_SYSCOMMAND:
+        if ((wparam & 0xFFF0) == SC_KEYMENU) {
+            return 0; // Alt never opens the window menu (the fullscreen window left the screen: owner, 21/11/2026)
+        }
+        break;
     case WM_KILLFOCUS:
         HoldMouse(hwnd, false);
         break;
