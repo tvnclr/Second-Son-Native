@@ -471,6 +471,9 @@ struct State {
     double pace_pixel_ms[5] = {};
     u64 pace_pixel_asks = 0, pace_pixel_reused = 0; // PixelFor calls, and those answered as the draw before (gpu_pixel_memo)
     u64 pace_target_asks = 0, pace_target_reused = 0; // draws' pictures found, and taken from the draw before (gpu_target_memo)
+    // WaitMark (the gpu deliverer's waits for the card before it makes the held-back writes the game
+    // waits for): microseconds waited, waits, and the batches the card still had to run when each began.
+    std::atomic<u64> mark_wait_us{0}, mark_waits{0}, mark_batches_left{0};
     u64 frame_ticks_start = 0;
     double pace_part_ms[8] = {};
     double pace_sync_part_ms[3] = {}; // of finding written pages: the whole look, hot parts, parts asked for
@@ -11314,15 +11317,22 @@ u64 SentMark() {
 }
 
 void WaitMark(u64 mark) {
-    const State& s = GetState(); // only what does not change after the start is read here
+    State& s = GetState(); // only what does not change after the start is read here, and the atomics
     if (mark == 0 || s.timeline == VK_NULL_HANDLE) {
         return;
     }
+    LARGE_INTEGER start;
+    QueryPerformanceCounter(&start);
+    u64 reached = 0;
+    Vk::vkGetSemaphoreCounterValue(s.g->device, s.timeline, &reached);
     VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
     wait.semaphoreCount = 1;
     wait.pSemaphores = &s.timeline;
     wait.pValues = &mark;
     Vk::vkWaitSemaphores(s.g->device, &wait, UINT64_MAX);
+    s.mark_wait_us.fetch_add(static_cast<u64>(MillisecondsSince(start) * 1000.0), std::memory_order_relaxed);
+    s.mark_waits.fetch_add(1, std::memory_order_relaxed);
+    s.mark_batches_left.fetch_add(mark > reached ? mark - reached : 0, std::memory_order_relaxed);
 }
 
 void OnGameCall(bool compute) {
@@ -11628,6 +11638,13 @@ void OnFlip() {
             const u64 look_us = s.whole_look_us.exchange(0, std::memory_order_relaxed);
             LOG_INFO(kLog, "pace, the early whole look on its helper: %u looks in 50 frames, %.2f ms each",
                      looks, looks != 0 ? static_cast<double>(look_us) / 1000.0 / looks : 0.0);
+            const u64 mark_waits = s.mark_waits.exchange(0, std::memory_order_relaxed);
+            const u64 mark_us = s.mark_wait_us.exchange(0, std::memory_order_relaxed);
+            const u64 mark_left = s.mark_batches_left.exchange(0, std::memory_order_relaxed);
+            LOG_INFO(kLog, "pace, the gpu deliverer's waits for the card (the game waits for the writes it then "
+                           "makes): %.2f ms a frame, %.1f waits a frame, %.1f batches still to run when one began",
+                     static_cast<double>(mark_us) / 1000.0 / 50, static_cast<double>(mark_waits) / 50,
+                     mark_waits != 0 ? static_cast<double>(mark_left) / mark_waits : 0.0);
             if (s.look_frames != 0) { // gpu_look_audit
                 const double f = static_cast<double>(s.look_frames);
                 LOG_INFO(kLog, "pace, what the whole look finds (pages a frame): %.0f, of them %.0f in parts a program's "

@@ -58,6 +58,7 @@
     X(vkWaitForFences)                                                                             \
     X(vkGetFenceStatus)                                                                            \
     X(vkWaitSemaphores)                                                                            \
+    X(vkGetSemaphoreCounterValue)                                                                  \
     X(vkResetFences)                                                                               \
     X(vkQueueSubmit)                                                                               \
     X(vkQueueWaitIdle)                                                                             \

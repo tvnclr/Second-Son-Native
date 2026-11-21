@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Medida: o jogo espera a placa 0,86 ms por quadro
+- Um perfil do processador no mercado mostrou 0,86 ms por quadro numa só instrução do jogo: um laço que espera um contador na memória, de 50 em 50 microssegundos. É o jogo esperando o resultado da computação que acabou de mandar (`sceGnmDingDong`), antes de mandar os desenhos. Quem escreve o contador é o ajudante "gpu deliverer", depois que a placa roda o lote.
+- Nova linha de ritmo, "the gpu deliverer's waits": o ajudante espera a placa uns 4,4 ms por quadro, em 2 a 3 esperas, com uns 7 lotes ainda por rodar quando cada uma começa. No começo de cada quadro a placa ainda está terminando o quadro anterior, e a computação do jogo fica na fila atrás. Uma placa mais rápida no fim do quadro (DLSS, menos pixels) diminui essa espera. Detalhes em `docs/jogo-e-porte-juntos.md`.
+- Também medido e deixado como estava: perguntas mais estreitas ao Windows sobre a memória escrita (`--gpu_sync_gap` 4 ou 2 em vez de 16). As perguntas passam por 25% menos páginas, mas o ganho ficou dentro do ruído (13,33 e 13,50 ms com 4, 13,61 e 13,71 com 2, contra 13,81 e 13,56 com 16).
+
 ### 21/11/2026 — A olhada adiante nos comandos só quando falta algum programa (−0,3 ms)
 - A cada envio do jogo, o porte percorria a lista de comandos inteira antes de ler, procurando programas de computação novos para preparar mais cedo ("olhada adiante", de 16/11). Desde 18/11 o porte prepara, a partir dos arquivos do jogo, todos os programas de computação que essa olhada poderia achar (os que leem texturas ela já pulava). Nas 709 rodadas guardadas em `out\` desde então, ela não achou nenhum programa novo, e custava 0,29 ms por quadro no mercado.
 - Agora ela só roda quando os arquivos do jogo não puderam ser lidos. Nova opção `gpu_foresee_always=1` para rodar sempre, como antes.
