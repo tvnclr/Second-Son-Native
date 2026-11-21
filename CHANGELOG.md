@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — A olhada adiante nos comandos só quando falta algum programa (−0,3 ms)
+- A cada envio do jogo, o porte percorria a lista de comandos inteira antes de ler, procurando programas de computação novos para preparar mais cedo ("olhada adiante", de 16/11). Desde 18/11 o porte prepara, a partir dos arquivos do jogo, todos os programas de computação que essa olhada poderia achar (os que leem texturas ela já pulava). Nas 709 rodadas guardadas em `out\` desde então, ela não achou nenhum programa novo, e custava 0,29 ms por quadro no mercado.
+- Agora ela só roda quando os arquivos do jogo não puderam ser lidos. Nova opção `gpu_foresee_always=1` para rodar sempre, como antes.
+- Medido no mercado (pulando e rodando, duas vezes cada): 13,92 e 13,63 ms contra 13,99 e 14,37 ms por quadro. Túnel com combate: 11,70 ms, sem quadro acima de 25 ms (nenhum efeito trava na primeira vez).
+
 ### 21/11/2026 — As imagens de cada desenho, lembradas do desenho anterior (−0,2 ms); plano do DLSS
 - Nova opção `gpu_target_memo` (ligada por padrão). Cada desenho procurava de novo as imagens em que desenha (até 8 de cor e a de profundidade) numa tabela por endereço. Agora, quando os registradores que dão essas imagens são os mesmos do desenho anterior e nenhuma imagem foi criada, mudou de endereço ou cresceu desde então, o desenho usa as mesmas imagens sem procurar. No mercado, 98,7% dos desenhos (uns 9.800 de 9.900 por quadro) acertam.
 - Medido no mercado, desligada e ligada duas vezes: 14,04 e 14,07 ms contra 13,87 e 13,84 ms. A parte "imagens" do leitor caiu de 0,5 para 0,3 ms por quadro. Validação sem mensagens e foto certa no túnel com combate; túnel com combate e `--gpu_sync_gap=2` até o fim, sem quadro acima de 25 ms.

@@ -11158,6 +11158,13 @@ void Foresee(const u32* words, u32 count, bool compute, u32 queue) {
     if (!s.enabled || s.broken || !Config::Get().gpu_compute || s.memory == VK_NULL_HANDLE) {
         return;
     }
+    // With the game's files read (StartPrepare, packs_ready) every compute program without textures,
+    // in every setup its dispatches use, is already in `prepared` (made or queued), and
+    // ForeseeDispatch passes over programs with textures: the walk would find nothing to do.
+    static const bool always = Config::Get().gpu_foresee_always;
+    if (s.packs_ready && !always) {
+        return;
+    }
     u32 sh[kSpaceSize];
     const auto found = compute ? s.queue_sh.find(queue) : s.queue_sh.end();
     if (!compute) {

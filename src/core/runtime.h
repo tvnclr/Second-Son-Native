@@ -171,6 +171,9 @@ struct Settings {
     bool gpu_record_thread = true;   // a draw's own commands (state, constants, pipeline, the draw) are recorded
                                      // into the batch by a helper thread from notes the walker leaves; 0: the
                                      // walker replays its notes itself, at once (one thread, as before 21/11/2026)
+    bool gpu_foresee_always = false; // walk every command buffer ahead for new compute programs even when the game's
+                                     // files gave them all (gpu_pack_programs): then it finds nothing new and cost
+                                     // ~0.3 ms a frame in the market (1: as before 21/11/2026)
     bool gpu_target_memo = true;     // a draw whose registers name the same pictures to draw into as the draw before
                                      // (and no picture added or grown since) takes that draw's pictures without
                                      // looking them up (0: always looked up, as before 21/11/2026)
