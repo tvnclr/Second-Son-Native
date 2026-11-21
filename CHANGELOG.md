@@ -5,7 +5,7 @@ One step per entry, with the date.
 ## Unreleased (branch `dev`)
 
 ### 21/11/2026 — The F1 hint follows the OPTIONS page; review fixes; everything in English
-- In the pause menu's OPTIONS page, with the keyboard and mouse, a hint at the bottom left reads "F1   Keyboard controls". The port tells the page is on the screen by two of the pictures only that page draws with (found by comparing a frame of the pause map with one of the OPTIONS page: `button_icons_find_all` with F9 writes `local\capturesrame-sig-*.txt`). A first try by the page's drawing programs failed: those programs are shared with the rest of the game.
+- In the pause menu's OPTIONS page, with the keyboard and mouse, a hint at the bottom left reads "F1   Keyboard controls". The port tells the page is on the screen by two of the pictures only that page draws with (found by comparing a frame of the pause map with one of the OPTIONS page: `button_icons_find_all` with F9 writes `local\captures\frame-sig-*.txt`). A first try by the page's drawing programs failed: those programs are shared with the rest of the game.
 - A real "Keyboard Controls" row inside the game's own OPTIONS > CONTROLS is noted for later.
 - Fixed after a code review: a pipeline list with a record cut short is cut back before more are appended; the notice box no longer holds the controller read up to 2 s, lets clicks through and shows only over the game; F9 no longer starts the slow texture dump (now F10).
 - Correction: 4781 of the 4856 shipped pipeline recipes need a fetch routine that is not in the game's packs, so on a fresh install most of them are only made from the second start.
