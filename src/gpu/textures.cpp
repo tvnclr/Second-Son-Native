@@ -1138,9 +1138,14 @@ void PaintIcons(const u32 select[4], u8* pixels) {
 // one layer, 32-bit colour, two-dimensional. Any other texture costs these few comparisons.
 bool IconCandidate(const Description& d) {
     const Config::Settings& config = Config::Get();
-    return (config.button_icons || config.button_icons_find) && d.type == kTypeTwoDimensional && d.levels == 1 &&
-           d.stored_layers == 1 && d.data_format == 10 && (d.number_format == 0 || d.number_format == 9) &&
-           d.width == kAtlasSide && d.height == kAtlasSide;
+    if (!(config.button_icons || config.button_icons_find) || d.type != kTypeTwoDimensional || d.levels != 1 ||
+        d.stored_layers != 1 || d.data_format != 10 || (d.number_format != 0 && d.number_format != 9)) {
+        return false;
+    }
+    if (config.button_icons_find && config.button_icons_find_all) { // the other prompt pictures too
+        return d.width >= 16 && d.height >= 16 && d.width <= 1024 && d.height <= 1024;
+    }
+    return d.width == kAtlasSide && d.height == kAtlasSide;
 }
 
 // A texture's key: FNV-1a 64 of its bytes in the game's memory.
@@ -1169,10 +1174,13 @@ void FindIcons(u64 key, const Description& d, const u8* pixels) {
     const auto channel = [&d](const u8* pixel, u32 c) -> u32 {
         return d.select[c] >= 4 ? pixel[d.select[c] - 4] : d.select[c] == 1 ? 255u : 0u;
     };
+    // Laid over a dark grey (Png::Write keeps no alpha): white glyphs on a clear background show.
     std::vector<u32> argb(static_cast<size_t>(d.width) * d.height);
     for (size_t i = 0; i < argb.size(); ++i) {
         const u8* pixel = pixels + 4 * i;
-        argb[i] = (channel(pixel, 3) << 24) | (channel(pixel, 0) << 16) | (channel(pixel, 1) << 8) | channel(pixel, 2);
+        const u32 a = channel(pixel, 3);
+        const auto over = [a](u32 c) { return (c * a + 48u * (255u - a)) / 255u; };
+        argb[i] = 0xFF000000u | (over(channel(pixel, 0)) << 16) | (over(channel(pixel, 1)) << 8) | over(channel(pixel, 2));
     }
     const std::wstring folder = Config::Get().root_dir + L"\\local\\captures\\button-icons";
     std::error_code ignored;

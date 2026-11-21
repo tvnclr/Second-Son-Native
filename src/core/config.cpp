@@ -517,6 +517,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.button_icons) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"button_icons_find") {
         return ParseBool(value, &s.button_icons_find) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"button_icons_find_all") {
+        return ParseBool(value, &s.button_icons_find_all) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"save_dialog_window") {
         return ParseBool(value, &s.save_dialog_window) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_script") {

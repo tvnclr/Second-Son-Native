@@ -305,6 +305,8 @@ struct Settings {
                                      // buttons bound to them, from assets\button-icons (gpu/textures.cpp)
     bool button_icons_find = false;  // every texture of 512x512, one level, one layer and 32 bits a pixel is
                                      // logged once with its key and saved as local\captures\button-icons\<key>.png
+    bool button_icons_find_all = false; // with button_icons_find: every single-level 32-bit 2D texture of 16 to 1024
+                                        // pixels a side, not only 512x512 (other prompt pictures: touch pad, d-pad)
     bool save_dialog_window = true; // the system's save dialogs ask the player in a window (0: they end at once
                                     // with the usual answer, for test runs without hands)
     std::wstring pad_script;        // test runs: buttons pressed at given moments, "second:button[:ms]" separated
