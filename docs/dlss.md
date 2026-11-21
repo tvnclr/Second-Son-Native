@@ -46,9 +46,26 @@ Relatório completo em `C:\Claude folder\cloud-research\relatorios\2026-11-21_04
 - **Endereços abaixo de 1 TiB:** a memória do jogo também fica abaixo de 1 TiB (`src/core/addrspace.h`). Conferir a armadilha do CUDA antes de tudo.
 - **Código da NVIDIA:** a NGX tem licença própria da NVIDIA. Como entra (só cabeçalhos em `third_party\`, como o Vulkan, ou uma DLL ponte à parte) é decisão do dono.
 
+## O fim do quadro, visto no porte (21/11, túnel com combate, `--render_scene_height=720`)
+
+Rastreio de um quadro (`--gpu_trace`, `--gpu_trace_pass`). Endereços e números de etapa variam de cena para cena; os papéis não.
+
+| Etapa | O que faz | Lê | Grava |
+|---|---|---|---|
+| 8 | os materiais (G-buffer) | | 5 imagens de cor + profundidade `106b200000` (1280x720) |
+| 61 | os **vetores de movimento** | | `1101e90000`, RG16F, 1280x720 |
+| 97 | o ajuste de tons | a cena com luz (`10fa9b0000`, RGBA16F) e o brilho (480x270) | `10f9330000`, RGBA8 |
+| 99 | preparo do SMAA T2x | a cor, os vetores, `1102288000` | `10fb130000` (RGBA8) e `1103890000` (R16F) |
+| 100 | o **resolve do SMAA T2x** (anti-serrilhado temporal) | os vetores, a cor, as duas imagens do quadro anterior | `106b6c8000`, RGBA8, 1280x720 |
+| 101, 102 | guarda o histórico para o quadro seguinte | | `1102648000`, `1102a08000` |
+| 107 | 25 desenhos por cima da cena, no tamanho de desenho | texturas pequenas | `106b6c8000` |
+| 108 | o **último passo**: aumenta a cena para a imagem final | `106b6c8000` | `106c280000`, 1920x1080 |
+
+Para o DLSS: a cor antes do anti-serrilhado (a saída do ajuste de tons, RGBA8, sem exposição), os vetores de movimento da etapa 61 e a profundidade do G-buffer. Ele toma o lugar das etapas 100 e 108 (o resolve e o aumento); os desenhos da etapa 107 precisam ir para a imagem final, no tamanho dela. Bate com o que o build antigo já sabia (o resolve do T2x lê exatamente o que o DLSS pede).
+
 ## Ordem dos passos
 
-1. **Ler, sem mudar nada:** os oito valores do tamanho no executável 1.07 (e o caminho de dois tamanhos); capturar um quadro para confirmar a passada de velocidade, a profundidade invertida, o SMAA T2x e o desenho que escala a cena.
+1. ~~**Ler, sem mudar nada:**~~ feito em 21/11: os oito valores do tamanho, o caminho de dois tamanhos e o fim do quadro (tabela acima). Falta conferir se a profundidade é invertida.
 2. **Tamanho de desenho menor, sem DLSS:** trocar os valores na carga (por exemplo 1280x720) e deixar o desenho final do jogo escalar. Medir quanto a placa ganha: é o teto do que o DLSS pode dar. Conferir fotos (interface, partículas, chuva, reflexos).
    - **Medido em 21/11** com o teste `--render_height=720` (o jogo inteiro a 1280x720, interface incluída, do jeito do build antigo; os oito valores conferidos antes da troca). Mercado, duas vezes cada: a placa cai de 10,16 para 6,72 ms por quadro (34% a menos); o trabalho do jogo no caminho, de 3,13 para 2,79 ms (ele espera menos a computação na placa); o quadro, de 13,81 e 13,65 para 13,21 e 13,34 ms, porque o leitor (uns 10,5 ms) ainda segura o quadro. A foto do mercado sai certa, só menor.
    - **No túnel com combate (21/11)** a conta é outra: a 720p o quadro cai de 11,62 para 8,22 ms (de 86 para 122 quadros por segundo); a placa de 10,15 para 6,73 ms e o trabalho do jogo de 4,74 para 2,51 ms (ele esperava a placa). Nos lugares mais leves que o mercado, a placa já segura o quadro: o DLSS dá quadros a mais já agora.
