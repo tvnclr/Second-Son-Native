@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — O porte reconhece o último passo do jogo (o lugar do DLSS)
+- Com a cena menor (`--render_scene_height`), o porte acha sozinho o último passo do jogo: um triângulo sobre uma imagem de 1920x1080 que lê uma só imagem menor, de proporção 16:9, a cena. Por enquanto só anota no log, uma vez por tamanho; nada muda na imagem. É o gancho onde o DLSS vai entrar. Achado igual na cidade, no telhado, no mercado e no túnel.
+- De quebra, a cena a 720p nos outros lugares: cidade parada 8,77 ms (uns 114 quadros por segundo, contra 88), telhado 10,93 ms (91, contra 80), mercado 12,21 ms (82, contra 77).
+- A placa roda na velocidade cheia durante o jogo (túnel: 2.685 MHz, estado P0, 93 a 94% ocupada): para os 144 quadros por segundo o trabalho dela tem que cair um terço.
+
 ### 21/11/2026 — O teste da cena menor em outros tamanhos; o programa de iluminação
 - `--render_scene_height` em outros tamanhos (quadros por segundo, túnel com combate / mercado): 1080 (normal) 86 / 77; 960 linhas 97 / 82; 864 linhas 107 / 82; 720 linhas 122 / 81. No mercado, abaixo de 960 não ganha mais: ali o leitor segura o quadro. Anotado em `docs/dlss.md` e para o dono.
 - O programa de iluminação (CE1675E0) desmontado: dos uns 418 comandos de vetor, só uns 136 (um terço) rodam com todas as pistas ligadas; o resto fica dentro de trechos com pistas desligadas, onde estão os laços. Uma análise por trecho no tradutor ganharia pouco nesse programa; fica de lado.

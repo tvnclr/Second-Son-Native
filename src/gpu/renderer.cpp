@@ -556,6 +556,7 @@ struct State {
     // (every texture of every draw): a hash map, not a tree.
     std::unordered_map<u64, std::vector<Target*>> by_address;
     u64 target_changes = 0; // pictures added, listed at another address or grown (gpu_target_memo)
+    u64 last_pass_frame = ~0ull; // the frame in which the game's last pass was last found (docs/dlss.md)
 
     // Work for the helper threads that make pipelines.
     SRWLOCK jobs_lock = SRWLOCK_INIT;
@@ -8152,6 +8153,26 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         // A helper is translating it, or putting a texture's pixels in order.
         NoteWaiting(s, scope, pixel != nullptr && pixel->state.load(std::memory_order_acquire) != kTranslated ? 1 : 2);
         return;
+    }
+    // The game's last pass (docs/dlss.md): one triangle over a 1920x1080 picture that reads one
+    // smaller picture, the scene, which it scales up (render_scene_height; the PS4 Pro's path). Only
+    // found and noted for now: DLSS takes its place later. Noted once per run and per size.
+    if (pixel != nullptr && index_count == 3 && index_address == 0 && uses.size() == 1 &&
+        scope.colours[0] != nullptr && scope.colours[1] == nullptr && scope.colours[0]->width == kWidth &&
+        scope.colours[0]->height == kHeight && uses[0].target != nullptr && uses[0].target->width < kWidth &&
+        uses[0].target->height < kHeight && uses[0].target->width * 9 == uses[0].target->height * 16) {
+        s.last_pass_frame = s.frame;
+        static u64 noted_size = 0;
+        const u64 size = (static_cast<u64>(uses[0].target->width) << 32) | uses[0].target->height;
+        if (noted_size != size) {
+            noted_size = size;
+            LOG_INFO(kLog, "frame %llu: the game's last pass (pixel program %#llx) scales the scene at %#llx (%ux%u) "
+                           "up to the picture at %#llx (%ux%u): where DLSS goes",
+                     s.frame, (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+                                  (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40),
+                     uses[0].target->address, uses[0].target->width, uses[0].target->height,
+                     scope.colours[0]->address, kWidth, kHeight);
+        }
     }
     if (pixel == nullptr && any_colour && !stand_in) {
         ++s.frame_no_pixel; // without its pixel program a draw has no colours to write

@@ -63,6 +63,8 @@ Rastreio de um quadro (`--gpu_trace`, `--gpu_trace_pass`). Endereços e números
 
 Para o DLSS: a cor antes do anti-serrilhado (a saída do ajuste de tons, RGBA8, sem exposição), os vetores de movimento da etapa 61 e a profundidade do G-buffer. Ele toma o lugar das etapas 100 e 108 (o resolve e o aumento); os desenhos da etapa 107 precisam ir para a imagem final, no tamanho dela. Bate com o que o build antigo já sabia (o resolve do T2x lê exatamente o que o DLSS pede).
 
+Desde 21/11 o porte reconhece o último passo sozinho (um triângulo numa imagem de 1920x1080 que lê uma só imagem menor, de proporção 16:9) e escreve no log uma vez: "the game's last pass (pixel program ...) scales the scene at ... up to the picture at ...: where DLSS goes". Achado igual na cidade, no telhado, no mercado e no túnel (programa `0x10ecfcc000`). É onde o DLSS vai entrar.
+
 ## Ordem dos passos
 
 1. ~~**Ler, sem mudar nada:**~~ feito em 21/11: os oito valores do tamanho, o caminho de dois tamanhos e o fim do quadro (tabela acima). Falta conferir se a profundidade é invertida.
