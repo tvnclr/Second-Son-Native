@@ -4,10 +4,18 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Notas revistas com as respostas do dono
+- **Carro do túnel:** o dono disse que não sai diferente do PS5; tirado da lista.
+- **Cor geral:** deixada para depois. O dono prefere que eu foque em defeitos de imagem concretos.
+- **Chuva, fumaça e faíscas de longe, objetos atrasados:** "provavelmente" resolvidos. No save da cidade, reflexos, pingos e névoa estão "quase perfeitos".
+- **Pisca-pisca de vez em quando (20/11):** o dono não o viu mais, e o teste do cais passou nas 6 rodadas seguidas de 21/11. Fica encerrado; o teste continua rodando a cada mudança de risco.
+- O README ("Próximo passo") e a lista da área de trabalho do dono (agora em inglês) foram limpos dos itens resolvidos e dos pedidos que ele já respondeu.
+- **Busca de textura lembrando a última:** testada e desfeita. No mercado, 18,0 e 18,4 ms por quadro, contra 17,9 e 18,0 antes; os programas de pixel ficaram em 3,3 a 3,4 ms. A segunda busca já era barata.
+
 ### 21/11/2026 — DLSS entra no plano; fumaça do túnel deixada de lado
 - **DLSS** (pedido do dono): ainda falta no porte e entrou no "Próximo passo" do README, antes do contador de FPS. Ajuda na velocidade, e a do build antigo não ficou boa. A referência será o trabalho da comunidade com Bloodborne emulado (só fatos e o jeito de fazer, nunca código). Fato anotado do build antigo: ele também passa pelo DLSS os quadros de 720p das cenas de vídeo do motor (`SHADPS4_DLSS_CUTSCENES`), misturando quadros.
 - **Fumaça com o Delsin deitado no túnel** (save 06, cena logo depois da abertura): o dono achou forte demais e pediu todos os quadros dos dois builds. O porte gravou os 1.400 quadros da cena (`--gpu_frame_at=33 --gpu_save=1 --gpu_save_burst=1400`). As fotos gravadas pelo porte têm as mesmas cores da janela (média medida igual). O build antigo só aguenta cerca de 1 s de fotos por quadro por rodada: depois disso a memória da placa acaba e ele fecha. Com o DLSS ligado, a foto "só do jogo" dele sai preta; a que funciona é a da tela. O dono olhou e disse que a diferença é pequena: o trabalho foi interrompido e as fotos apagadas.
-- **Referência de PS5** (foto 4K do dono, início da luta no túnel): o build antigo fica bem perto dela. No porte, a lateral do carro vermelho sai marrom-escura nesse ponto. Fica anotado para olhar depois.
+- **Referência de PS5** (foto 4K do dono, início da luta no túnel): o build antigo fica bem perto dela. Achei a lateral do carro mais escura no porte; o dono olhou e disse que não é.
 
 ### 21/11/2026 — Cada desenho pede ao Windows só a memória que os programas dele leem
 - **Antes:** antes de cada lote ir para a placa, o porte pergunta ao Windows quais partes da memória o jogo escreveu, para levar à cópia da placa o que os programas do lote vão ler. Para saber o que eles leem, o porte olhava as 16 palavras de dados de cada programa e tratava como lugar lido tudo o que parecia um endereço, mais 64 palavras de cada tabela apontada. Isso dava muitas partes que nenhum programa lê.
