@@ -165,6 +165,8 @@ O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado
 
 Depois (marco 6): ordenação das partículas, passar de 60 quadros por segundo, idioma e DLC.
 
+DLSS (pedido do dono em 21/11): ainda falta no porte. Ajuda na velocidade, e a do build antigo não ficou boa. Referência: o trabalho da comunidade com Bloodborne emulado, que o dono considera o projeto mais avançado da cena (só fatos e o jeito de fazer, nunca código). Vem antes do contador de FPS.
+
 Por último, depois de tudo (pedido do dono em 20/11): um contador de FPS desenhado num canto da imagem, no estilo do contador da Steam (pequeno, com cor de fundo, posição escolhível), escrito do zero neste projeto. Até lá, o FPS aparece no título da janela.
 
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).
