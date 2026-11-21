@@ -29,10 +29,6 @@ void Start(VkInstance instance, VkPhysicalDevice physical, VkDevice device);
 // True once DLSS can run.
 bool Ready();
 
-// The size the scene is drawn at for an output of out_width x out_height, in the mode the
-// settings ask for. False when DLSS is not ready.
-bool RenderSize(u32 out_width, u32 out_height, u32* width, u32* height);
-
 // Records DLSS for one frame (dlss-bridge/ssn_dlss.h; the mode is filled in from the settings).
 // False when DLSS is not ready or did not run. Only the renderer's thread calls it.
 bool Evaluate(SsnDlssFrame* frame);

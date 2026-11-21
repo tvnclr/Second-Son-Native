@@ -178,8 +178,11 @@ struct Settings {
                                      // scales it to the 1920x1080 picture and the HUD stays at 1080 (the path the
                                      // PS4 Pro takes, and where DLSS goes, docs/dlss.md). 0: off; a render_height other than 0 or 1080 wins
     u32 dlss = 0;                    // DLSS through the optional bridge ssn_dlss.dll (docs/dlss.md): 0 or off, 1 or dlaa,
-                                     // 2 or quality, 3 or balanced, 4 or performance, 5 or ultra_performance. For now it
-                                     // only starts NVIDIA's NGX and logs the render sizes (the first step)
+                                     // 2 or quality, 3 or balanced, 4 or performance, 5 or ultra_performance. The scene is
+                                     // drawn smaller and DLSS completes it at the game's last pass. DLAA (the scene at
+                                     // full size) is not done yet: it leaves DLSS off
+    bool dlss_files = false;         // set at the start: ssn_dlss.dll and nvngx_dlss.dll were found (else, as with
+                                     // dlss off, the scene stays at its size and the game keeps its own jitter)
     std::wstring dlss_dir;           // a folder with nvngx_dlss.dll, searched before the program's own (may be empty)
     bool dlss_motion_flip = false;   // test: the game's motion values taken with the other sign
     bool dlss_verbose = false;       // NVIDIA's NGX logs everything it does (into the log and local\logs\ngx)

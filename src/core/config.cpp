@@ -730,11 +730,25 @@ bool Load(int argc, wchar_t** argv, std::string* error) {
             return false;
         }
     }
-    // DLSS completes a smaller scene: unless render_scene_height says otherwise, the scene's height
-    // follows the mode (NVIDIA's ratios for a picture of 1080 lines; DLAA keeps the full size).
-    if (g_settings.dlss >= 2 && g_settings.dlss <= 5 && g_settings.render_scene_height == 0) {
-        static const u32 kHeights[] = {0, 0, 720, 626, 540, 360};
-        g_settings.render_scene_height = kHeights[g_settings.dlss];
+    // DLSS completes a smaller scene, when its files are there (the bridge next to the program,
+    // nvngx_dlss.dll in dlss_dir or next to the program): unless render_scene_height says
+    // otherwise, the scene's height follows the mode (NVIDIA's ratios for 1080 lines, rounded down
+    // to a multiple of 8 as the linker does: 720, 624, 536, 360).
+    if (g_settings.dlss >= 2 && g_settings.dlss <= 5) {
+        wchar_t program[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, program, MAX_PATH);
+        std::wstring folder(program);
+        folder = folder.substr(0, folder.find_last_of(L"\\/"));
+        const auto there = [](const std::wstring& path) {
+            return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+        };
+        g_settings.dlss_files = there(folder + L"\\ssn_dlss.dll") &&
+                                ((!g_settings.dlss_dir.empty() && there(g_settings.dlss_dir + L"\\nvngx_dlss.dll")) ||
+                                 there(folder + L"\\nvngx_dlss.dll"));
+        if (g_settings.dlss_files && g_settings.render_scene_height == 0) {
+            static const u32 kHeights[] = {0, 0, 720, 624, 536, 360};
+            g_settings.render_scene_height = kHeights[g_settings.dlss];
+        }
     }
     return true;
 }

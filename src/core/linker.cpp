@@ -434,7 +434,7 @@ void PatchRenderSize(Modules::Module* module) {
     if (module->name != "eboot.bin") {
         return;
     }
-    if (Config::Get().dlss != 0) {
+    if (Config::Get().dlss >= 2 && Config::Get().dlss_files) {
         PatchGameJitter(module);
     }
     const u32 scene = Config::Get().render_scene_height & ~7u; // a multiple of 8

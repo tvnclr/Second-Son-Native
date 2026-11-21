@@ -1754,7 +1754,8 @@ void ImageBarrier(VkCommandBuffer commands, VkImage image, VkImageAspectFlags as
                   VkImageLayout from, VkImageLayout to) {
     VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT |
-                            VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                            VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_SHADER_WRITE_BIT;
     barrier.dstAccessMask = barrier.srcAccessMask | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
     barrier.oldLayout = from;
@@ -7488,7 +7489,7 @@ bool DlssJitter(State& s, const Scope& scope, u32 index_count, u32 depth_control
     if (s.dlss_scene_depth == 0 || s.dlss_off || scope.depth == nullptr ||
         scope.depth->address != s.dlss_scene_depth || scope.depth->width >= kWidth ||
         s.dlss_motion_frame == s.frame || (depth_control & 2) == 0 ||
-        (index_count <= 6 && s.instances <= 1 && !s.indirect_indexed) ||
+        (index_count <= 6 && s.instances <= 1 && s.indirect_args == 0) ||
         (scope.colours[0] != nullptr && scope.colours[0]->format == VK_FORMAT_R16G16_SFLOAT)) {
         return false;
     }
@@ -7526,13 +7527,17 @@ u32 SlotWithKey(State& s, Target& target, u64 key) {
 
 // DLSS at the game's last pass: the scene (`colour`, after the game's anti-aliasing and the draws
 // that follow it), the depth kept when the motion pass ended and the motion picture go in; a
-// picture of our own the size of the game's finished picture (`picture`) comes out. The game's
-// last pass then reads that picture instead of the scene (as in kam0n4ik's port: whatever else the
-// pass does stays). Returns the texture slot to read it through, 0 when DLSS did not run.
-u32 RunDlss(State& s, Target& colour, const Target& picture) {
+// picture of our own the size of the game's finished picture (`picture`), s.dlss_output, comes
+// out. The game's last pass then reads that picture instead of the scene (as in kam0n4ik's port:
+// whatever else the pass does stays). True when DLSS's picture is there for this frame (it runs
+// once a frame: a second such draw reads the same picture).
+bool RunDlss(State& s, Target& colour, const Target& picture) {
+    if (s.dlss_frame == s.frame && s.dlss_output != nullptr) {
+        return true;
+    }
     if (s.dlss_off || s.dlss_motion == nullptr || s.dlss_motion_frame != s.frame || s.dlss_depth == nullptr ||
         colour.layer_views.empty() || s.dlss_motion->layer_views.empty()) {
-        return 0;
+        return false;
     }
     if (s.dlss_output == nullptr || s.dlss_output->width != picture.width ||
         s.dlss_output->height != picture.height || s.dlss_output->format != colour.format) {
@@ -7543,7 +7548,7 @@ u32 RunDlss(State& s, Target& colour, const Target& picture) {
                            "pass from now on",
                      static_cast<int>(colour.format));
             s.dlss_off = true;
-            return 0;
+            return false;
         }
         auto output = std::make_unique<Target>();
         output->width = picture.width;
@@ -7552,7 +7557,7 @@ u32 RunDlss(State& s, Target& colour, const Target& picture) {
         output->swap = colour.swap;
         if (!CreateTargetImage(s, output.get())) {
             s.dlss_off = true;
-            return 0;
+            return false;
         }
         s.dlss_output = std::move(output); // a picture it replaces stays behind (sizes change only at the start)
     }
@@ -7562,6 +7567,7 @@ u32 RunDlss(State& s, Target& colour, const Target& picture) {
     if (!s.recording) {
         BeginRecording(s);
     }
+    ComputeBarrier(s); // the scene or the motion may have been written by a compute program last
     EndScope(s);
     VkCommandBuffer commands = Direct(s);
     MoveTo(commands, colour, ReadLayout(colour));
@@ -7610,14 +7616,9 @@ u32 RunDlss(State& s, Target& colour, const Target& picture) {
     if (!ran) {
         LOG_WARN(kLog, "DLSS did not run: the game's own last pass from now on");
         s.dlss_off = true;
-        return 0;
+        return false;
     }
     MoveTo(commands, output, ReadLayout(output));
-    u32 slot = 0;
-    for (const auto& [key, view] : colour.texture_views) {
-        slot = SlotWithKey(s, output, key); // the scene's view, the same shape
-        break;
-    }
     if (s.dlss_frames == 100) {
         LOG_INFO(kLog, "frame %llu: DLSS's 100th frame; the scene shifted by (%.3f, %.3f) render pixels in %u draws", s.frame,
                  frame.jitter_x, frame.jitter_y, s.dlss_jittered_frame == s.frame ? s.dlss_jittered_draws : 0);
@@ -7628,7 +7629,7 @@ u32 RunDlss(State& s, Target& colour, const Target& picture) {
     }
     s.dlss_frame = s.frame;
     s.dlss_time = now;
-    return slot;
+    return true;
 }
 
 // A pass is over. Keeps a copy of one of its pictures when a setting asks to see it as it is now
@@ -8392,6 +8393,15 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     // read a little sharper.
     float jitter[2] = {};
     const bool jittered = Host::Dlss::Ready() && DlssJitter(s, scope, index_count, depth_control, jitter);
+    if (Host::Dlss::Ready() && scope.colours[0] != nullptr && scope.colours[0]->format == VK_FORMAT_R16G16_SFLOAT &&
+        scope.colours[0]->width < kWidth && scope.depth != nullptr) {
+        static bool noted = false; // the motion pass is not shifted: does it test the shifted depth?
+        if (!noted) {
+            noted = true;
+            LOG_INFO(kLog, "DLSS: the motion pass's depth control is %#x (test %u, write %u, function %u)", depth_control,
+                     (depth_control >> 1) & 1, (depth_control >> 2) & 1, (depth_control >> 4) & 7);
+        }
+    }
     s.sampler_bias = jittered ? s.dlss_texture_bias : 0;
     const PixelVariant* pixel =
         stand_in ? nullptr : PixelFor(s, *vertex, scope, &constants, &uses, &textures_waiting);
@@ -8407,7 +8417,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     }
     // The game's last pass (docs/dlss.md): one triangle over a 1920x1080 picture that reads one
     // smaller picture, the scene, which it scales up (render_scene_height; the PS4 Pro's path). Only
-    // found and noted for now: DLSS takes its place later. Noted once per run and per size.
+    // noted once per run and per size; with DLSS (RunDlss) it reads DLSS's picture instead.
     // The scene's width is the linker's (render_scene_height): 16:9 rounded up to a multiple of 8.
     static const bool scene_smaller = Config::Get().render_scene_height != 0;
     if (scene_smaller && pixel != nullptr && index_count == 3 && index_address == 0 && uses.size() == 1 &&
@@ -8417,13 +8427,17 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         uses[0].target->width == ((uses[0].target->height * 16 / 9 + 7) & ~7u)) {
         static std::set<u64> noted;
         const u64 size = (static_cast<u64>(uses[0].target->width) << 32) | uses[0].target->height;
-        if (Host::Dlss::Ready()) {
+        if (Host::Dlss::Ready() && RunDlss(s, *uses[0].target, *scope.colours[0])) {
             Target& scene = *uses[0].target;
-            const u32 slot = RunDlss(s, scene, *scope.colours[0]);
-            for (u32 i = 0; slot != 0 && i < Gcn::kMaxProgramTextures; ++i) {
+            for (u32 i = 0; i < Gcn::kMaxProgramTextures; ++i) {
                 for (const auto& [key, view] : scene.texture_views) {
-                    if (constants.texture_slot[i] == view.slot) {
-                        constants.texture_slot[i] = static_cast<u16>(slot); // DLSS's picture instead of the scene
+                    if (view.slot != 0 && constants.texture_slot[i] == view.slot) {
+                        // DLSS's picture instead of the scene, through a view of the same shape
+                        const u32 slot = SlotWithKey(s, *s.dlss_output, key);
+                        if (slot != 0) {
+                            constants.texture_slot[i] = static_cast<u16>(slot);
+                        }
+                        break;
                     }
                 }
             }

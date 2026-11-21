@@ -72,6 +72,16 @@ const SsnDlssApi* Load() {
     if (settings.dlss == SSN_DLSS_OFF) {
         return nullptr;
     }
+    if (settings.dlss == SSN_DLSS_DLAA) {
+        LOG_WARN(kLog, "dlss=dlaa: DLAA needs the scene at full size, which the port does not complete yet: the game "
+                       "runs without DLSS");
+        return nullptr;
+    }
+    if (!settings.dlss_files) {
+        LOG_WARN(kLog, "dlss is on in the settings, but ssn_dlss.dll (next to the program) or nvngx_dlss.dll (in "
+                       "dlss_dir or next to the program) is missing: the game runs without DLSS, at its own size");
+        return nullptr;
+    }
     const std::wstring bridge = ProgramDir() + L"\\ssn_dlss.dll";
     const HMODULE module = LoadLibraryExW(bridge.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (module == nullptr) {
@@ -208,17 +218,6 @@ bool Evaluate(SsnDlssFrame* frame) {
     }
     frame->mode = static_cast<int>(Config::Get().dlss);
     return s.api->evaluate(frame) != 0;
-}
-
-bool RenderSize(u32 out_width, u32 out_height, u32* width, u32* height) {
-    State& s = g_state;
-    SsnDlssSizes size{};
-    if (!s.ready || !s.api->render_size(out_width, out_height, static_cast<int>(Config::Get().dlss), &size)) {
-        return false;
-    }
-    *width = size.width;
-    *height = size.height;
-    return true;
 }
 
 } // namespace Host::Dlss
