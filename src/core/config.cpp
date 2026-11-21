@@ -445,6 +445,21 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.sound) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"save_backups") {
         return ParseU32(value, &s.save_backups) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"mouse_camera") {
+        return ParseBool(value, &s.mouse_camera) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"mouse_camera_bound") {
+        return ParseBool(value, &s.mouse_camera_bound) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"mouse_camera_flip_x") {
+        return ParseBool(value, &s.mouse_camera_flip_x) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"mouse_camera_flip_y") {
+        return ParseBool(value, &s.mouse_camera_flip_y) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"mouse_camera_speed") {
+        const double number = _wtof(value.c_str());
+        if (!(number > 0.0) || number > 100.0) {
+            return SetResult::BadValue;
+        }
+        s.mouse_camera_speed = static_cast<float>(number);
+        return SetResult::Ok;
     } else if (key == L"mouse_sensitivity") {
         const double number = _wtof(value.c_str());
         if (!(number > 0.0) || number > 1000.0) {

@@ -238,6 +238,11 @@ struct Settings {
     bool sound = true;              // the game's sound goes to the PC's speakers (0: silent test runs)
     u32 save_backups = 10;          // copies kept of each save from before the game changed it, in
                                     // <user_dir>\savedata-backup (0: none)
+    bool mouse_camera = true;        // the mouse turns the game's camera directly (host/mouse_camera.h), as in
+                                     // the legacy build; 0: it tilts the right stick (mouse_sensitivity)
+    float mouse_camera_speed = 5.12f; // degrees per 100 mouse counts (- and = change it while playing)
+    bool mouse_camera_bound = true;  // the mouse's tilt stays within the game's own limits
+    bool mouse_camera_flip_x = false, mouse_camera_flip_y = false; // the mouse's directions reversed
     float mouse_sensitivity = 32.0f; // right-stick units per mouse count per controller read (16 until 20/11/2026;
                                      // - and = change it while playing)
     bool save_dialog_window = true; // the system's save dialogs ask the player in a window (0: they end at once

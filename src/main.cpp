@@ -20,6 +20,7 @@
 #include "core/runtime.h"
 #include "core/tls.h"
 #include "hle/hle.h"
+#include "host/mouse_camera.h"
 #include "host/presenter.h"
 #include "libs/gnm_gpu.h"
 
@@ -154,6 +155,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!Linker::LoadGame(&error)) {
         Runtime::Shutdown(1, "the game could not be loaded: %s", error.c_str());
     }
+    Host::MouseCamera::Install(); // before the game's entry: the camera's store gets the mouse's routine
     if (config.load_only) {
         Runtime::Shutdown(0, "load only, as asked");
     }

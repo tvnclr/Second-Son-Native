@@ -6,6 +6,7 @@
 #include <Xinput.h>
 
 #include <atomic>
+#include <cmath>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -13,6 +14,7 @@
 #include "base/log.h"
 #include "core/runtime.h"
 #include "host/dualsense.h"
+#include "host/mouse_camera.h"
 #include "host/window.h"
 
 namespace Host::Gamepad {
@@ -140,8 +142,20 @@ void ReadKeyboard(State* out) {
     const auto axis = [](bool low, bool high, u8 now) -> u8 {
         return low && !high ? 0x00 : high && !low ? 0xFF : now;
     };
-    out->left_x = axis(Down('A'), Down('D'), out->left_x);
-    out->left_y = axis(Down('W'), Down('S'), out->left_y);
+    // W A S D as on a PC keyboard: one key is that direction at full speed, two keys together are
+    // the 45-degree direction between them at the same speed (a point on the stick's circle, not
+    // its square corner, which reads as a longer push at another angle).
+    const s32 keys_x = (Down('D') ? 1 : 0) - (Down('A') ? 1 : 0);
+    const s32 keys_y = (Down('S') ? 1 : 0) - (Down('W') ? 1 : 0);
+    if (keys_x != 0 || keys_y != 0) {
+        const float reach = keys_x != 0 && keys_y != 0 ? 128.0f * 0.70710678f : 128.0f;
+        const auto place = [reach](s32 sign) -> u8 {
+            const s32 value = 0x80 + static_cast<s32>(std::lround(static_cast<float>(sign) * reach));
+            return static_cast<u8>(value < 0 ? 0 : value > 0xFF ? 0xFF : value);
+        };
+        out->left_x = place(keys_x);
+        out->left_y = place(keys_y);
+    }
     out->right_x = axis(Down('J'), Down('L'), out->right_x);
     out->right_y = axis(Down('I'), Down('K'), out->right_y);
 }
@@ -158,13 +172,23 @@ void ReadMouse(State* out) {
     static bool slower_held = false, faster_held = false;
     const bool slower = Window::Focused() && Down(VK_OEM_MINUS), faster = Window::Focused() && Down(VK_OEM_PLUS);
     if ((slower && !slower_held) || (faster && !faster_held)) {
-        sensitivity = slower ? sensitivity / 1.25f : sensitivity * 1.25f;
-        sensitivity = sensitivity < 1.0f ? 1.0f : sensitivity > 256.0f ? 256.0f : sensitivity;
-        LOG_INFO("host.gamepad", "mouse sensitivity %.1f (mouse_sensitivity = %.1f in ssn.cfg keeps it)", sensitivity,
-                 sensitivity);
+        if (MouseCamera::Active()) { // the mouse turns the camera itself: its speed
+            const float speed = MouseCamera::ScaleSpeed(slower ? 1.0f / 1.25f : 1.25f);
+            LOG_INFO("host.gamepad", "mouse camera speed %.2f degrees per 100 counts (mouse_camera_speed = %.2f in "
+                                     "ssn.cfg keeps it)", speed, speed);
+        } else {
+            sensitivity = slower ? sensitivity / 1.25f : sensitivity * 1.25f;
+            sensitivity = sensitivity < 1.0f ? 1.0f : sensitivity > 256.0f ? 256.0f : sensitivity;
+            LOG_INFO("host.gamepad", "mouse sensitivity %.1f (mouse_sensitivity = %.1f in ssn.cfg keeps it)",
+                     sensitivity, sensitivity);
+        }
     }
     slower_held = slower;
     faster_held = faster;
+    if (MouseCamera::Active()) { // gameplay: the motion goes to the camera's angles, not the stick
+        MouseCamera::AddMotion(dx, dy);
+        dx = dy = 0;
+    }
     const auto tilt = [](s32 counts, u8 now) -> u8 {
         if (counts == 0) {
             return now;

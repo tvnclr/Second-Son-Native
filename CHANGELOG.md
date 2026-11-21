@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Mouse direto na câmera e W A S D em oito direções (pedido do dono)
+- **Mouse na câmera:** imitando o analógico, o mouse tinha a mesma velocidade máxima dele: mesmo com a sensibilidade em 256, a câmera não girava mais rápido. Agora, como no build antigo, o mouse mexe direto no ângulo da câmera do jogo. A última instrução da atualização da câmera (a gravação de pan e inclinação em `câmera + 0x330`, no `eboot.bin` em 0x14ebce, atualização 1.07) vira um desvio para uma rotina curta do porte, numa página reservada logo depois do executável. A rotina soma o movimento do mouse desde a última atualização, mantém a inclinação dentro dos limites do próprio jogo e faz a gravação original. O analógico continua com o comportamento do jogo.
+- O porte confere os bytes do jogo nesse ponto antes de mudar qualquer coisa; se não baterem, o mouse volta a mexer o analógico. Também avisa o jogo de que o jogador está guiando a câmera (sem isso a câmera volta sozinha para trás do personagem) e respeita as opções "Vertical" e "Horizontal" do jogo. Nos menus e nas cenas, o mouse continua no analógico.
+- Opções: `mouse_camera=0` desliga; `mouse_camera_speed` (5,12 graus por 100 pontos do mouse, o padrão do build antigo); `-` e `=` ajustam durante o jogo; `mouse_camera_flip_x` / `_flip_y` invertem; `mouse_camera_bound=0` tira o limite de inclinação. Os endereços e o jeito de fazer vêm do estudo da câmera feito para o build antigo; o código é deste projeto.
+- **W A S D:** duas teclas juntas empurravam o analógico até o canto do quadrado (um empurrão mais comprido e em outro ângulo: "W+D fica bugando"). Agora cada tecla vai a toda velocidade na sua direção e duas juntas dão os 45 graus entre elas, na borda do círculo.
+- Testado pelo dono no cais (save 03): "ta perfeito". O sentido vertical saiu invertido no primeiro teste e foi corrigido.
+
 ### 20/11/2026 — Faixas escuras no mar corrigidas (plano de corte do reflexo); teclado igual ao do build antigo
 - **O defeito (relato e vídeo do dono, comparado com o build antigo no mesmo cais):** em cima da caixa d'água, o mar mostrava faixas escuras compridas que saíam das estacas e mudavam com qualquer movimento da câmera, "como se a fonte de luz fosse eu".
 - **A causa:** para refletir o cais no mar, o jogo desenha uma cena pequena e espelhada (480×270) e liga um plano de corte da placa, a linha da água (`PA_CL_CLIP_CNTL` bit 0, plano em `PA_CL_UCP_0`), para que o que está abaixo da água não entre no reflexo. O porte ignorava esse plano, então as estacas inteiras, até o fundo do mar, entravam no reflexo como barras pretas enormes.
