@@ -57,3 +57,14 @@ A olhada inteira custa 2,15 ms por quadro para achar umas 15 páginas que os ped
    Feito em 21/11 (`gpu_look_read_only`, desligada): com uma thread só ela custa 0,3 a 0,6 ms no mercado (as partes quentes pegam o que a olhada inteira pegava); só ligar junto com o passo 3.
 3. **O leitor numa thread própria, atrás de uma chave.** Com `gpu_look_read_only` ligada junto. O código da tentativa de 19/11 não foi guardado no repositório: escrever de novo. Medir desligado e ligado no mercado, na mesma sessão.
 4. Se a ideia A não bastar, voltar à ideia B.
+
+## Desenho do leitor numa thread própria (anotações de 21/11)
+
+- **As entradas do jogo** (`src/libs/gnm_gpu.cpp`): `CallStarts(compute)`, `SubmitGraphics(draw, constants)`, `SubmitCompute(pipe, trecho do anel)` e `SubmitsDone()`. Hoje todas rodam na thread do jogo, sob a trava do estado do `gnm_gpu`. O fim da chamada já não espera a placa (`gpu_deliver_late`: um ajudante, o "gpu deliverer", faz as escritas que esperam a placa).
+- **Com a thread própria** (chave `gpu_reader_thread`, a criar): cada entrada vira um bilhete numa fila em ordem (tipo, ponteiros, tamanhos), e uma thread "command reader" roda as mesmas funções, na mesma ordem. A chamada do jogo volta logo depois de deixar os bilhetes.
+- **O que o jogo observa** (escritas de marca, interrupções, a troca de tela por `VideoOut::FlipReady`) acontece quando o leitor chega lá, como numa placa de verdade. O jogo já espera por essas marcas. `IsWaitedWord` só serve para o log.
+- **As listas de comandos de desenho** ficam na memória do jogo até as marcas dizerem que a placa terminou (o jogo do PS4 não as reaproveita antes). Por isso não precisam ser copiadas.
+- **O anel de computação:** conferir como o porte informa ao jogo até onde leu o anel. Se o jogo puder sobrescrever as entradas logo que a chamada volta, os bilhetes têm que levar uma cópia das palavras do trecho (trechos pequenos).
+- **A medida do tempo** (`OnSubmitTime`, "o trabalho próprio do jogo") muda de sentido: o tempo dentro da chamada vira só o de deixar bilhetes.
+- **Ligar junto `gpu_look_read_only`**, para o leitor não esperar a olhada na memória inteira.
+- **Riscos:** trava se o leitor esperar algo que só a thread do jogo faz enquanto o jogo espera uma marca de um bilhete ainda na fila; leitura de dados que o jogo já reescreveu. Conferir com a validação, fotos, o túnel com combate e `--gpu_sync_gap=2`, e rodadas longas na cidade.
