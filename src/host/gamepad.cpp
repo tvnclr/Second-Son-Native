@@ -51,6 +51,15 @@ u8 StickAxis(SHORT value, bool flip) {
     return static_cast<u8>((v + 32768) >> 8);
 }
 
+// Two fingers on the touch pad, one on each half (held together: the legacy build's way for the
+// scenes that ask for both), pressing it.
+void TwoFingers(State* out) {
+    out->fingers = 2;
+    out->finger[0] = State::Finger{480, 471, 1};
+    out->finger[1] = State::Finger{1440, 471, 2};
+    out->buttons |= kTouchPad;
+}
+
 void ReadController(Devices& d, State* out) {
     if (!d.loaded) {
         d.loaded = true;
@@ -99,14 +108,21 @@ void ReadController(Devices& d, State* out) {
                     {XINPUT_GAMEPAD_LEFT_SHOULDER, kL1}, {XINPUT_GAMEPAD_RIGHT_SHOULDER, kR1},
                     {XINPUT_GAMEPAD_LEFT_THUMB, kL3},    {XINPUT_GAMEPAD_RIGHT_THUMB, kR3},
                     {XINPUT_GAMEPAD_START, kOptions},    {XINPUT_GAMEPAD_BACK, kTouchPad},
-                    {XINPUT_GAMEPAD_DPAD_UP, kTouchPad}, {XINPUT_GAMEPAD_DPAD_RIGHT, kRight},
+                    {XINPUT_GAMEPAD_DPAD_UP, kUp},       {XINPUT_GAMEPAD_DPAD_RIGHT, kRight},
                     {XINPUT_GAMEPAD_DPAD_DOWN, kDown},   {XINPUT_GAMEPAD_DPAD_LEFT, kLeft}};
-    // The touch pad, as in the legacy build (the owner liked it): d-pad up presses its left half
-    // (draining smoke, neon, ... at any time), Back its right half. The click comes with a finger.
-    if ((g.wButtons & XINPUT_GAMEPAD_DPAD_UP) != 0 && out->touch == kNoTouch) {
-        out->touch = kTouchLeft;
+    // The touch pad, as in the legacy build (the owner liked it): d-pad up also puts a finger on
+    // its left half and presses it (draining smoke, neon, ... at any time; it stays d-pad up too),
+    // Back on its right half; both at once are two fingers (the car scene with Reggie wants both
+    // halves held).
+    const bool up = (g.wButtons & XINPUT_GAMEPAD_DPAD_UP) != 0, back = (g.wButtons & XINPUT_GAMEPAD_BACK) != 0;
+    if (up || back) {
+        out->buttons |= kTouchPad;
     }
-    if ((g.wButtons & XINPUT_GAMEPAD_BACK) != 0 && out->touch == kNoTouch) {
+    if (up && back) {
+        TwoFingers(out);
+    } else if (up && out->touch == kNoTouch) {
+        out->touch = kTouchLeft;
+    } else if (back && out->touch == kNoTouch) {
         out->touch = kTouchRight;
     }
     for (const auto& b : kButtons) {
@@ -145,6 +161,9 @@ void ReadKeyboard(State* out) {
     }
     // The touch pad: the game wants a finger on it (where it presses), not only the click (in the
     // water, "return to shore" is a press of the pad).
+    if (Down('R') && Down('G')) {
+        TwoFingers(out); // both halves at once
+    }
     const u8 touch = Down('R') ? kTouchLeft : Down('G') ? kTouchRight : Down(VK_TAB) ? kTouchMiddle : kNoTouch;
     if (touch != kNoTouch) {
         out->buttons |= kTouchPad;

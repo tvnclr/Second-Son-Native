@@ -5,7 +5,7 @@ Um passo por entrada, com data.
 ## Não lançado (branch `dev`)
 
 ### 21/11/2026 — Controle de Xbox: direcional para cima suga
-- Como no build antigo, a pedido do dono: no controle de Xbox, o direcional para cima aperta o lado esquerdo do touchpad (sugar fumaça, neon, dados a qualquer hora) e o Back o lado direito (antes, o meio). O direcional para cima deixa de ser o direcional para cima do PS4, como lá.
+- Como no build antigo, a pedido do dono: no controle de Xbox, o direcional para cima também põe um dedo no lado esquerdo do touchpad e o aperta (sugar fumaça, neon, dados a qualquer hora), continuando a ser o direcional para cima; o Back faz o mesmo no lado direito (antes, o meio). Os dois juntos são dois dedos, um em cada lado (a cena do carro com o Reggie pede os dois); no teclado, R e G juntos também.
 
 ### 21/11/2026 — Controle: teclas fixas para a lata de spray
 - A pedido do dono, o teclado não tem mais o modo sensor do F6. Z segurado = controle de lado, X segurado = chacoalhar (os dois juntos: chacoalhar de lado), e o mouse mira a lata enquanto Z ou X está segurado; soltando os dois, ele volta a girar a câmera. Espaço e C continuam sendo X e quadrado o tempo todo.
