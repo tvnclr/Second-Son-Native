@@ -19,6 +19,7 @@
 #define SSN_VK_GLOBAL_FUNCTIONS(X)                                                                 \
     X(vkCreateInstance)                                                                            \
     X(vkEnumerateInstanceLayerProperties)                                                          \
+    X(vkEnumerateInstanceExtensionProperties)                                                      \
     X(vkEnumerateInstanceVersion)
 
 #define SSN_VK_INSTANCE_FUNCTIONS(X)                                                               \
@@ -155,6 +156,8 @@ SSN_VK_DEVICE_OPTIONAL_FUNCTIONS(SSN_VK_DECLARE)
 
 // Opens vulkan-1.dll and finds the global functions.
 bool LoadGlobal(std::string* error);
+// vkGetInstanceProcAddr itself, once LoadGlobal has run (for code that looks up functions on its own).
+PFN_vkGetInstanceProcAddr GetInstanceProcAddr();
 bool LoadInstance(VkInstance instance, std::string* error);
 bool LoadDevice(VkDevice device, std::string* error);
 

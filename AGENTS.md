@@ -4,7 +4,7 @@ Instruções pra qualquer agente que trabalhe neste repositório. Leia antes: `R
 
 ## Regras do projeto
 
-1. **Autoria.** Todo código aqui é escrito neste projeto. Outros projetos (shadPS4, portes da comunidade) podem ser lidos pra aprender fatos: formatos de arquivo, significado de uma função do PS4, layout de uma estrutura, endereços no executável. Nunca copie nem translitere código deles. Um layout ditado pelo PS4 é um fato; escreva-o a partir do fato. Interfaces oficiais do sistema não entram nessa regra: o kit do Windows e os cabeçalhos do Vulkan e do SPIR-V (Khronos) são dependências, ficam em `third_party\` fora do repositório e são baixados por `tools\fetch-deps.ps1`.
+1. **Autoria.** Todo código aqui é escrito neste projeto. Outros projetos (shadPS4, portes da comunidade) podem ser lidos pra aprender fatos: formatos de arquivo, significado de uma função do PS4, layout de uma estrutura, endereços no executável. Nunca copie nem translitere código deles. Um layout ditado pelo PS4 é um fato; escreva-o a partir do fato. Interfaces oficiais do sistema não entram nessa regra: o kit do Windows e os cabeçalhos do Vulkan e do SPIR-V (Khronos) são dependências, ficam em `third_party\` fora do repositório e são baixados por `tools\fetch-deps.ps1`. O kit do DLSS da NVIDIA (licença própria) também fica em `third_party\` (`tools\fetch-deps.ps1 -Dlss`), mas só a ponte opcional `dlss-bridge\` (licença MIT, carregada pelo porte na hora) o usa: o código do porte não inclui nada da NVIDIA, e nenhum arquivo da NVIDIA (nem `nvngx_dlss.dll`) entra no repositório.
 2. **Nada do jogo no repositório.** Executáveis, desmontagens, dados, saves e análises que contenham código do jogo ficam em `local\`.
 3. **Entender antes de medir.** Primeiro o que o jogo faz e pede (arquivos dele, censo de importações, log de execução); medição só confirma uma mudança específica.
 4. **Documentação faz parte do passo.** Cada passo atualiza `README.md` (estado e "Próximo passo") e `CHANGELOG.md` (entrada com data).
@@ -12,7 +12,7 @@ Instruções pra qualquer agente que trabalhe neste repositório. Leia antes: `R
 ## Convenções
 
 - **Idioma:** documentos em português do Brasil; código, comentários e mensagens de commit em inglês.
-- **Código:** C++20, clang-cl. Tipos e funções em `PascalCase`, variáveis em `snake_case`, constantes `kPascalCase`. Cabeçalhos com `#pragma once` e a linha `// SPDX-License-Identifier: GPL-3.0-or-later`.
+- **Código:** C++20, clang-cl. Tipos e funções em `PascalCase`, variáveis em `snake_case`, constantes `kPascalCase`. Cabeçalhos com `#pragma once` e a linha `// SPDX-License-Identifier: GPL-3.0-or-later` (em `dlss-bridge\`, `MIT`).
 - **Funções chamadas pelo jogo** levam `PS4_ABI` e são registradas com `HLE_FUNCTION("biblioteca", "nome", funcao)` (`src/hle/hle.h`). Comentário curto dizendo o que a função do PS4 faz e o que esta implementação ainda não cobre.
 - **Log** com `LOG_INFO("canal", ...)` (`src/base/log.h`); canal por área: `loader`, `linker`, `kernel.mem`, `kernel.thread`, `kernel.fs`...
 - **Sem exceções de C++ atravessando código do jogo.** Funções chamadas pelo jogo devolvem código de erro.

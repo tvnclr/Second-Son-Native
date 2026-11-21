@@ -177,6 +177,11 @@ struct Settings {
     u32 render_scene_height = 0;     // test: only the 3D scene draws at this height (16:9); the game's own last pass
                                      // scales it to the 1920x1080 picture and the HUD stays at 1080 (the path the
                                      // PS4 Pro takes, and where DLSS goes, docs/dlss.md). 0: off; a render_height other than 0 or 1080 wins
+    u32 dlss = 0;                    // DLSS through the optional bridge ssn_dlss.dll (docs/dlss.md): 0 or off, 1 or dlaa,
+                                     // 2 or quality, 3 or balanced, 4 or performance, 5 or ultra_performance. For now it
+                                     // only starts NVIDIA's NGX and logs the render sizes (the first step)
+    std::wstring dlss_dir;           // a folder with nvngx_dlss.dll, searched before the program's own (may be empty)
+    bool dlss_verbose = false;       // NVIDIA's NGX logs everything it does (into the log and local\logs\ngx)
     bool gpu_foresee_always = false; // walk every command buffer ahead for new compute programs even when the game's
                                      // files gave them all (gpu_pack_programs): then it finds nothing new and cost
                                      // ~0.3 ms a frame in the market (1: as before 21/11/2026)

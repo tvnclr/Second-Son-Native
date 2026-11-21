@@ -43,8 +43,33 @@ Relatório completo em `C:\Claude folder\cloud-research\relatorios\2026-11-21_04
 - **Imagens menores sem truque:** o porte cria cada imagem com o tamanho que os registradores do desenho dão (`ColourTarget`, `DepthTarget`, `CreateTargetImage`). Se o jogo desenhar num tamanho menor, as imagens do porte encolhem sozinhas.
 - **Presos em 1920x1080 hoje:** `IsScenePass` e `kWidth`/`kHeight` em `src/gpu/renderer.cpp`, e `geometry_view.cpp`. Precisam seguir o tamanho de desenho.
 - **Modo base:** `sceKernelIsNeoMode` responde 0 (PS4 comum). Falta conferir se o caminho de dois tamanhos funciona nesse modo.
-- **Endereços abaixo de 1 TiB:** a memória do jogo também fica abaixo de 1 TiB (`src/core/addrspace.h`). Conferir a armadilha do CUDA antes de tudo.
-- **Código da NVIDIA:** a NGX tem licença própria da NVIDIA. Como entra (só cabeçalhos em `third_party\`, como o Vulkan, ou uma DLL ponte à parte) é decisão do dono.
+- **Endereços abaixo de 1 TiB:** a memória do jogo também fica abaixo de 1 TiB (`src/core/addrspace.h`), mas o porte só reserva o que usa e deixa livre de `0x50'0000'0000` até 1 TiB. **Conferido em 21/11:** com a memória do jogo já reservada, o dispositivo é criado com as extensões da NVIDIA (que ligam o CUDA) e a NGX inicia; a armadilha do outro porte não aparece aqui.
+- **Código da NVIDIA (decidido em 21/11):** entra por uma DLL ponte à parte, `dlss-bridge\ssn_dlss.dll`, com licença MIT, a única parte que fala com a NGX. O porte (GPL-3) a carrega na hora e roda como antes sem ela. O kit da NVIDIA (cabeçalhos, biblioteca de importação e licença, 4,5 MB) fica em `third_party\DLSS`, baixado por `tools\fetch-deps.ps1 -Dlss`; `nvngx_dlss.dll` fica em `local\dlss\` (`dlss_dir`) ou ao lado do programa. Nada da NVIDIA entra no repositório.
+
+## A ponte (21/11)
+
+- `--dlss=quality` (ou `dlaa`, `balanced`, `performance`, `ultra_performance`; `off` é o padrão) carrega `ssn_dlss.dll`, pede à NGX as extensões do Vulkan que o DLSS quer, cria o dispositivo com elas e inicia a NGX. `--dlss_dir=` diz onde está `nvngx_dlss.dll`; `--dlss_verbose=1` põe as linhas da NGX no log (ela sempre escreve as dela em `local\logs\ngx\`).
+- Na RTX 4060 (21/11): instância `VK_KHR_get_physical_device_properties2`; dispositivo `VK_NVX_binary_import`, `VK_NVX_image_view_handle`, `VK_KHR_buffer_device_address`, `VK_KHR_push_descriptor`, e o recurso `bufferDeviceAddress` ligado.
+- Tamanhos que o DLSS pede para 1920x1080, lidos dele: DLAA 1920x1080, Qualidade 1280x720, Equilíbrio 1114x626, Desempenho 960x540, Ultra desempenho 640x360.
+- O identificador: um GUID próprio do projeto com o tipo de motor "custom" (sem um número dado pela NVIDIA, é o caminho que o guia manda).
+- Ainda não muda a imagem.
+
+## Fatos do guia da NVIDIA (pesquisa na nuvem de 21/11, US$ 3,72)
+
+Relatório completo em `C:\Claude folder\cloud-research\relatorios\2026-11-21_1156-dlss-vulkan-fatos\relatorio.md` (guia `DLSS_Programming_Guide_Release.pdf` e cabeçalhos do kit 310.9.16).
+
+- **Criar:** o tamanho de entrada tem que ser exatamente o que a consulta deu; a saída, pelo menos 64x32; trocar o tamanho de saída pede criar de novo. A criação grava num lote de comandos aberto (o Streamline cria e usa no mesmo quadro, sem esperar).
+- **Modelos (presets):** K (transformer) é o padrão de DLAA, Qualidade e Equilíbrio; M o de Desempenho; L o de Ultra desempenho. Cada recurso guarda o seu modelo. A nitidez extra não existe mais.
+- **Imagens:** as entradas com uso SAMPLED (o Streamline as deixa em `SHADER_READ_ONLY_OPTIMAL`); a saída com uso STORAGE, em `GENERAL`. Vetores RG16F ou RG32F; profundidade em qualquer formato de um canal.
+- **Jitter:** em pixels do tamanho de desenho, entre −0,5 e 0,5, sequência de Halton; posições = 8·(saída/desenho)²: Qualidade 18, Equilíbrio 24, Desempenho 32, Ultra 72, DLAA 8 (o guia recomenda pelo menos 16). Somado à projeção de todos os desenhos que alimentam o DLSS e passado a ele em cada quadro. O sinal segue o dos vetores (sem fórmula explícita; a DLL de desenvolvimento troca o sinal com Ctrl+Alt+F9/F10, para testar).
+- **Vetores:** em pixels do tamanho de desenho, do quadro atual para o anterior (uma escala própria é permitida). Marcar `MVLowRes`; `MVJittered` só se incluírem o jitter.
+- **Profundidade:** a do hardware; invertida, marcar `DepthInverted` (a do jogo é D32F invertida, pelo outro porte de Second Son).
+- **Cor:** o guia prefere antes do ajuste de tons (HDR, com exposição); depois do ajuste (RGBA8 entre 0 e 1, como o jogo entrega ao SMAA) também serve, com `IsHDR` desligado.
+- **Reset:** no primeiro quadro depois de um corte de câmera.
+- **Viés das texturas:** log2(desenho/saída) − 1: Qualidade −1,58, Equilíbrio −1,79, Desempenho −2, DLAA −1. Não em texturas de alta frequência (telas de LED).
+- **Depois da chamada:** o porte tem que religar pipeline, conjuntos de descritores, constantes e estado dinâmico (o guia não lista o que a NGX muda).
+- **Desligar:** esperar a placa, soltar o recurso, os parâmetros, e `Shutdown1` antes de destruir o dispositivo. A NGX não pode ser chamada de duas threads ao mesmo tempo.
+- **Se o porte for distribuído:** as marcas da NVIDIA na abertura, no "sobre" e nos créditos; só para placas NVIDIA; mostrar só os modos disponíveis, com o DLAA como opção à parte.
 
 ## O fim do quadro, visto no porte (21/11, túnel com combate, `--render_scene_height=720`)
 
@@ -75,5 +100,6 @@ Desde 21/11 o porte reconhece o último passo sozinho (um triângulo numa imagem
    - Outros tamanhos (21/11, quadros por segundo; túnel com combate / mercado): 1080 (normal) 86 / 77; 960 linhas 97 / 82; 864 linhas 107 / 82; 720 linhas 122 / 81. No mercado, abaixo de 960 não ganha mais (o leitor segura o quadro ali).
    - Era a pendência: o tamanho de desenho menor só para a cena, com a interface e a imagem final em 1080p (o caminho do outro porte de Second Son). No modo do PS4 comum o mesmo par de valores serve aos dois tamanhos na função de troca de modo, então ali é preciso trocar duas instruções, não só valores.
 3. **DLSS** no desenho que escala a cena (ou no resolve do T2x), com a profundidade e os vetores copiados antes da interface; a interface em 1080p por cima.
+   - Feito em 21/11: a ponte, o teste da memória e os tamanhos (seção "A ponte").
 4. **Jitter próprio** só nos desenhos da cena, jitter do T2x desligado, viés de nível de detalhe das texturas; histórico zerado em menus, cargas e cortes de câmera; cenas de vídeo do motor.
 5. Medir o custo do DLSS na RTX 4060 e o quadro inteiro; fotos lado a lado com o build antigo e com a foto do PS5 do dono.

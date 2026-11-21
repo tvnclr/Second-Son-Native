@@ -26,6 +26,8 @@ endif()
 target_include_directories(ssn SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/Vulkan-Headers/include"
                                               "${CMAKE_SOURCE_DIR}/third_party/SPIRV-Headers/include")
 target_compile_definitions(ssn PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+# The interface of the optional DLSS bridge (plain C, see the end of this file).
+target_include_directories(ssn PRIVATE "${CMAKE_SOURCE_DIR}/dlss-bridge")
 # The shader translator's own source files: translations kept between runs are named after their
 # hash (src/gpu/renderer.cpp, TranslatorStamp), so a build that leaves them alone keeps them.
 set(SSN_TRANSLATOR_FILES src/gpu/gcn_spirv.cpp src/gpu/gcn_spirv.h src/gpu/gcn_opcodes.h src/gpu/spirv.cpp src/gpu/spirv.h)
@@ -56,3 +58,22 @@ target_include_directories(save-capture PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_compile_definitions(save-capture PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
 target_compile_options(save-capture PRIVATE /W3 /EHsc /utf-8)
 target_link_libraries(save-capture PRIVATE user32 gdi32 shell32 d3d11 dxgi winmm)
+
+# ssn_dlss.dll, the optional DLSS bridge (dlss-bridge/, MIT license): the only part that talks to
+# NVIDIA's NGX. Built only when NVIDIA's DLSS SDK was fetched (tools/fetch-deps.ps1 -Dlss);
+# ssn.exe loads it at run time when the setting dlss is on, and runs without it otherwise.
+set(SSN_DLSS_SDK "${CMAKE_SOURCE_DIR}/third_party/DLSS")
+if(EXISTS "${SSN_DLSS_SDK}/include/nvsdk_ngx_vk.h" AND EXISTS "${SSN_DLSS_SDK}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")
+    add_library(ssn_dlss SHARED "${CMAKE_SOURCE_DIR}/dlss-bridge/ssn_dlss.cpp")
+    target_include_directories(ssn_dlss PRIVATE "${CMAKE_SOURCE_DIR}/dlss-bridge")
+    target_include_directories(ssn_dlss SYSTEM PRIVATE "${SSN_DLSS_SDK}/include"
+                                                       "${CMAKE_SOURCE_DIR}/third_party/Vulkan-Headers/include")
+    target_compile_options(ssn_dlss PRIVATE /W3 /EHsc /Zi /utf-8)
+    target_link_options(ssn_dlss PRIVATE /DEBUG)
+    # NVIDIA's import library is built for the release C runtime in a DLL (/MD), in every configuration.
+    set_target_properties(ssn_dlss PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+    target_link_libraries(ssn_dlss PRIVATE "${SSN_DLSS_SDK}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")
+    add_dependencies(ssn ssn_dlss)
+else()
+    message(STATUS "NVIDIA's DLSS SDK is not in third_party (tools/fetch-deps.ps1 -Dlss): the DLSS bridge is not built")
+endif()

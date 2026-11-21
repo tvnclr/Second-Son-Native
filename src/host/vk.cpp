@@ -51,6 +51,10 @@ bool LoadGlobal(std::string* error) {
     return true;
 }
 
+PFN_vkGetInstanceProcAddr GetInstanceProcAddr() {
+    return g_get_instance_proc;
+}
+
 bool LoadInstance(VkInstance instance, std::string* error) {
 #define SSN_VK_LOAD(name)                                                                          \
     name = reinterpret_cast<PFN_##name>(g_get_instance_proc(instance, #name));                     \

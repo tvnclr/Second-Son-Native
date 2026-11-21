@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — DLSS, primeiro passo: a ponte e o teste da memória
+- Decisão do dono: o código da NVIDIA entra por uma DLL ponte à parte. `dlss-bridge\ssn_dlss.dll` (licença MIT) é a única parte que fala com a NGX da NVIDIA; o porte (GPL-3) a carrega na hora com `--dlss=<modo>` e roda como antes sem ela. O kit da NVIDIA (cabeçalhos, biblioteca de importação e licença, 4,5 MB) fica em `third_party\DLSS`, baixado por `tools\fetch-deps.ps1 -Dlss`; `nvngx_dlss.dll` (310.9.16, a mesma do build antigo) fica em `local\dlss\` (`dlss_dir`).
+- O teste da memória: com a memória do jogo já reservada, o dispositivo foi criado com as extensões da NVIDIA (que ligam o CUDA) e a NGX iniciou nele; o jogo rodou normal (2.023 quadros em 40 s). A armadilha de memória do outro porte não aparece aqui. Tamanhos para 1920x1080, lidos do DLSS: DLAA 1920x1080, Qualidade 1280x720, Equilíbrio 1114x626, Desempenho 960x540, Ultra desempenho 640x360.
+- Pesquisa na nuvem sobre o guia da NVIDIA (US\$ 3,72): os fatos (jitter, vetores, profundidade, cor, viés das texturas, ordem de criar e desligar) em `docs/dlss.md`.
+- A imagem ainda não muda.
+
 ### 21/11/2026 — Revisão final na nuvem da noite
 - Revisão dos commits de `ea6907a` a `b81060d` (US\$ 2,47). Nada de corrida nem de trava na thread que entrega os lotes; as tabelas de espalhamento estão certas. Corrigido:
   - se uma entrega à placa falhar (caso raro), os lotes que já estavam na placa eram soltos sem esperar, e eles ainda podiam estar lendo dados que o porte reaproveita. Agora a fila da placa é esperada antes;

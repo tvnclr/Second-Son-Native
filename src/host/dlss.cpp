@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "host/dlss.h"
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#include "base/log.h"
+#include "core/runtime.h"
+#include "ssn_dlss.h"
+
+namespace Host::Dlss {
+namespace {
+
+constexpr const char* kLog = "dlss";
+// The size of the game's finished picture (the HUD's size), for the sizes logged at the start.
+constexpr u32 kGameWidth = 1920;
+constexpr u32 kGameHeight = 1080;
+
+struct State {
+    bool tried = false;
+    const SsnDlssApi* api = nullptr;
+    bool instance_ok = false;
+    bool device_ok = false;
+    bool ready = false;
+    SsnDlssExtensions instance_extensions{};
+    SsnDlssExtensions device_extensions{};
+    std::wstring data_dir;
+};
+
+State g_state;
+
+void OnLine(const char* line) {
+    LOG_INFO(kLog, "%s", line);
+}
+
+const char* ModeName(u32 mode) {
+    switch (mode) {
+    case SSN_DLSS_DLAA: return "DLAA";
+    case SSN_DLSS_QUALITY: return "quality";
+    case SSN_DLSS_BALANCED: return "balanced";
+    case SSN_DLSS_PERFORMANCE: return "performance";
+    case SSN_DLSS_ULTRA_PERFORMANCE: return "ultra performance";
+    default: return "off";
+    }
+}
+
+std::wstring ProgramDir() {
+    wchar_t path[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::wstring dir(path);
+    const size_t slash = dir.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? L"." : dir.substr(0, slash);
+}
+
+std::string Names(const SsnDlssExtensions& list) {
+    std::string text;
+    for (u32 i = 0; i < list.count; ++i) {
+        text += i == 0 ? "" : ", ";
+        text += list.names[i];
+    }
+    return text.empty() ? "none" : text;
+}
+
+const SsnDlssApi* Load() {
+    State& s = g_state;
+    if (s.tried) {
+        return s.api;
+    }
+    s.tried = true;
+    const Config::Settings& settings = Config::Get();
+    if (settings.dlss == SSN_DLSS_OFF) {
+        return nullptr;
+    }
+    const std::wstring bridge = ProgramDir() + L"\\ssn_dlss.dll";
+    const HMODULE module = LoadLibraryExW(bridge.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (module == nullptr) {
+        LOG_WARN(kLog, "dlss is on in the settings, but the bridge ssn_dlss.dll did not load (Windows error %lu; "
+                       "it is built when tools\\fetch-deps.ps1 -Dlss has run): the game runs without DLSS",
+                 GetLastError());
+        return nullptr;
+    }
+    const auto get = reinterpret_cast<PFN_SsnDlssGetApi>(
+        reinterpret_cast<void*>(GetProcAddress(module, SSN_DLSS_EXPORT_NAME)));
+    const SsnDlssApi* api = get != nullptr ? get(SSN_DLSS_INTERFACE_VERSION) : nullptr;
+    if (api == nullptr) {
+        LOG_WARN(kLog, "the bridge ssn_dlss.dll does not speak interface version %u: the game runs without DLSS",
+                 SSN_DLSS_INTERFACE_VERSION);
+        return nullptr;
+    }
+    s.data_dir = settings.root_dir + L"\\local\\logs\\ngx";
+    CreateDirectoryW(s.data_dir.c_str(), nullptr);
+    SsnDlssSetup setup{};
+    setup.dll_dir = settings.dlss_dir.empty() ? nullptr : settings.dlss_dir.c_str();
+    setup.data_dir = s.data_dir.c_str();
+    setup.log = &OnLine;
+    setup.verbose = settings.dlss_verbose ? 1 : 0;
+    api->setup(&setup);
+    s.api = api;
+    return api;
+}
+
+bool Offered(const std::vector<VkExtensionProperties>& offered, const char* name) {
+    for (const VkExtensionProperties& extension : offered) {
+        if (std::strcmp(extension.extensionName, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void AddMissing(const SsnDlssExtensions& list, std::vector<const char*>* extensions) {
+    for (u32 i = 0; i < list.count; ++i) {
+        bool present = false;
+        for (const char* name : *extensions) {
+            present = present || std::strcmp(name, list.names[i]) == 0;
+        }
+        if (!present) {
+            extensions->push_back(list.names[i]);
+        }
+    }
+}
+
+} // namespace
+
+void AddInstanceExtensions(std::vector<const char*>* extensions) {
+    State& s = g_state;
+    const SsnDlssApi* api = Load();
+    if (api == nullptr || !api->instance_extensions(&s.instance_extensions)) {
+        return;
+    }
+    u32 count = 0;
+    Vk::vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
+    std::vector<VkExtensionProperties> offered(count);
+    Vk::vkEnumerateInstanceExtensionProperties(nullptr, &count, offered.data());
+    for (u32 i = 0; i < s.instance_extensions.count; ++i) {
+        if (!Offered(offered, s.instance_extensions.names[i])) {
+            LOG_WARN(kLog, "the Vulkan loader lacks %s, which DLSS needs: the game runs without DLSS",
+                     s.instance_extensions.names[i]);
+            return;
+        }
+    }
+    AddMissing(s.instance_extensions, extensions);
+    s.instance_ok = true;
+    LOG_INFO(kLog, "instance extensions for DLSS: %s", Names(s.instance_extensions).c_str());
+}
+
+bool AddDeviceExtensions(VkInstance instance, VkPhysicalDevice physical,
+                         const std::vector<VkExtensionProperties>& offered,
+                         std::vector<const char*>* extensions) {
+    State& s = g_state;
+    if (s.api == nullptr || !s.instance_ok ||
+        !s.api->device_extensions(instance, physical, &s.device_extensions)) {
+        return false;
+    }
+    for (u32 i = 0; i < s.device_extensions.count; ++i) {
+        if (!Offered(offered, s.device_extensions.names[i])) {
+            LOG_WARN(kLog, "the graphics card lacks %s, which DLSS needs: the game runs without DLSS",
+                     s.device_extensions.names[i]);
+            return false;
+        }
+    }
+    AddMissing(s.device_extensions, extensions);
+    s.device_ok = true;
+    LOG_INFO(kLog, "device extensions for DLSS: %s", Names(s.device_extensions).c_str());
+    return true;
+}
+
+void Start(VkInstance instance, VkPhysicalDevice physical, VkDevice device) {
+    State& s = g_state;
+    if (s.api == nullptr || !s.device_ok) {
+        return;
+    }
+    SsnDlssDevice handles{};
+    handles.instance = instance;
+    handles.physical = physical;
+    handles.device = device;
+    handles.get_instance_proc = Vk::GetInstanceProcAddr();
+    handles.get_device_proc = Vk::vkGetDeviceProcAddr;
+    s.ready = s.api->start(&handles) != 0;
+    if (!s.ready) {
+        LOG_WARN(kLog, "DLSS did not start: the game runs without it");
+        return;
+    }
+    const u32 mode = Config::Get().dlss;
+    std::string sizes;
+    for (u32 each = SSN_DLSS_DLAA; each <= SSN_DLSS_ULTRA_PERFORMANCE; ++each) {
+        SsnDlssSizes size{};
+        if (s.api->render_size(kGameWidth, kGameHeight, static_cast<int>(each), &size)) {
+            char text[96];
+            std::snprintf(text, sizeof(text), "%s%s %ux%u", sizes.empty() ? "" : ", ", ModeName(each),
+                          size.width, size.height);
+            sizes += text;
+        }
+    }
+    LOG_INFO(kLog, "DLSS is ready on the port's device; mode %s. Render sizes for %ux%u: %s", ModeName(mode),
+             kGameWidth, kGameHeight, sizes.c_str());
+}
+
+bool Ready() {
+    return g_state.ready;
+}
+
+bool RenderSize(u32 out_width, u32 out_height, u32* width, u32* height) {
+    State& s = g_state;
+    SsnDlssSizes size{};
+    if (!s.ready || !s.api->render_size(out_width, out_height, static_cast<int>(Config::Get().dlss), &size)) {
+        return false;
+    }
+    *width = size.width;
+    *height = size.height;
+    return true;
+}
+
+} // namespace Host::Dlss

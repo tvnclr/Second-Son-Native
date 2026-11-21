@@ -304,6 +304,20 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_touch_thread) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_record_thread") {
         return ParseBool(value, &s.gpu_record_thread) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss") {
+        static const wchar_t* const kModes[] = {L"off", L"dlaa", L"quality", L"balanced", L"performance",
+                                                L"ultra_performance"};
+        for (u32 i = 0; i < 6; ++i) {
+            if (value == kModes[i]) {
+                s.dlss = i;
+                return SetResult::Ok;
+            }
+        }
+        return ParseU32(value, &s.dlss) && s.dlss <= 5 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_dir") {
+        s.dlss_dir = ResolvePath(value);
+    } else if (key == L"dlss_verbose") {
+        return ParseBool(value, &s.dlss_verbose) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"render_scene_height") {
         return ParseU32(value, &s.render_scene_height) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"render_height") {

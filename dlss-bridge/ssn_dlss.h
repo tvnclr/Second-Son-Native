@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: MIT
+// The interface between the port (ssn.exe) and its optional DLSS bridge (ssn_dlss.dll).
+//
+// The bridge is the only part of this project that talks to NVIDIA's NGX library. It is built
+// against NVIDIA's DLSS SDK (fetched by tools/fetch-deps.ps1 -Dlss, never versioned here) and
+// is a separate program under the MIT license, so the port itself (GPL-3.0-or-later) holds no
+// NVIDIA code. The port loads the bridge at run time; without it, or without nvngx_dlss.dll,
+// or on a card that cannot run DLSS, the port runs as before.
+//
+// Only plain C types cross this line: each side has its own C runtime.
+#pragma once
+
+#include <stdint.h>
+#include <wchar.h>
+
+#include <vulkan/vulkan_core.h>
+
+#define SSN_DLSS_INTERFACE_VERSION 1u
+#define SSN_DLSS_MAX_EXTENSIONS 16u
+#define SSN_DLSS_EXPORT_NAME "SsnDlssGetApi"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// The quality modes. The number of pixels the scene is drawn with goes down from DLAA (the
+// output's size) to ultra performance (a third of it in each direction).
+enum SsnDlssMode {
+    SSN_DLSS_OFF = 0,
+    SSN_DLSS_DLAA = 1,
+    SSN_DLSS_QUALITY = 2,
+    SSN_DLSS_BALANCED = 3,
+    SSN_DLSS_PERFORMANCE = 4,
+    SSN_DLSS_ULTRA_PERFORMANCE = 5,
+};
+
+// One line of text from the bridge or from NGX, without a line break. May be called from any
+// thread, also from several at once.
+typedef void (*SsnDlssLog)(const char* line);
+
+typedef struct SsnDlssSetup {
+    const wchar_t* dll_dir;  // a folder searched for nvngx_dlss.dll before the program's own (may be null)
+    const wchar_t* data_dir; // NGX's own logs and temporary files: must exist and be writable
+    SsnDlssLog log;          // may be null
+    int verbose;             // NGX tells everything it does
+} SsnDlssSetup;
+
+typedef struct SsnDlssExtensions {
+    uint32_t count;
+    char names[SSN_DLSS_MAX_EXTENSIONS][VK_MAX_EXTENSION_NAME_SIZE];
+} SsnDlssExtensions;
+
+typedef struct SsnDlssDevice {
+    VkInstance instance;
+    VkPhysicalDevice physical;
+    VkDevice device;
+    PFN_vkGetInstanceProcAddr get_instance_proc;
+    PFN_vkGetDeviceProcAddr get_device_proc;
+} SsnDlssDevice;
+
+typedef struct SsnDlssSizes {
+    uint32_t width, height;         // the render size the mode asks for
+    uint32_t min_width, min_height; // the smallest and largest render sizes DLSS takes in that mode
+    uint32_t max_width, max_height;
+} SsnDlssSizes;
+
+typedef struct SsnDlssApi {
+    uint32_t version; // SSN_DLSS_INTERFACE_VERSION
+    // First, once. Returns 1.
+    int (*setup)(const SsnDlssSetup* setup);
+    // The instance extensions DLSS needs, before vkCreateInstance. Returns 1, or 0 (logged) when
+    // they cannot be known.
+    int (*instance_extensions)(SsnDlssExtensions* out);
+    // The device extensions DLSS needs on this card, before vkCreateDevice. Returns 0 (logged)
+    // when the card, its driver or Windows cannot run DLSS.
+    int (*device_extensions)(VkInstance instance, VkPhysicalDevice physical, SsnDlssExtensions* out);
+    // Starts NGX on the device, after vkCreateDevice. Returns 1 when DLSS can run.
+    int (*start)(const SsnDlssDevice* device);
+    // The render size of `mode` for an output of out_width x out_height. Returns 0 before start.
+    int (*render_size)(uint32_t out_width, uint32_t out_height, int mode, SsnDlssSizes* out);
+    // Before vkDestroyDevice.
+    void (*stop)(void);
+} SsnDlssApi;
+
+// The bridge's one export: its table for `version`, or null when it does not speak that version.
+typedef const SsnDlssApi* (*PFN_SsnDlssGetApi)(uint32_t version);
+
+#ifdef __cplusplus
+}
+#endif

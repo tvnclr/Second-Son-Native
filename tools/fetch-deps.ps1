@@ -4,12 +4,17 @@
 #
 #   Vulkan-Headers (Khronos Group, Apache-2.0 OR MIT): the C declarations of the Vulkan API.
 #   SPIRV-Headers  (Khronos Group, MIT): the numbers of the SPIR-V shader format.
+#   DLSS SDK       (NVIDIA, its own license, only with -Dlss): the NGX headers and the import library
+#                  the optional DLSS bridge (dlss-bridge\) links against. Only those files are fetched;
+#                  nvngx_dlss.dll itself is not (the player puts it next to the program or in dlss_dir).
 #
 # The Vulkan loader itself (vulkan-1.dll) comes with the graphics driver and is opened at run time.
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$VulkanHeadersTag = 'vulkan-sdk-1.4.363.0',
-    [string]$SpirvHeadersTag = 'vulkan-sdk-1.4.363.0'
+    [string]$SpirvHeadersTag = 'vulkan-sdk-1.4.363.0',
+    [switch]$Dlss,
+    [string]$DlssSdkCommit = '9981c6350dc58c0ce21f024fd65e31e851c31689' # "DLSS 310.9.16 SDK"
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -32,4 +37,23 @@ if (Test-Path (Join-Path $spirv 'include\spirv\unified1\spirv.hpp')) {
     git clone --quiet --depth 1 --branch $SpirvHeadersTag https://github.com/KhronosGroup/SPIRV-Headers.git $spirv
     if ($LASTEXITCODE -ne 0) { throw "git clone of SPIRV-Headers failed" }
     Write-Host "SPIRV-Headers $SpirvHeadersTag fetched into $spirv"
+}
+
+if ($Dlss) {
+    # A partial clone: only the trees, then the blobs of the files named below (about 5 MB).
+    $ngx = Join-Path $dir 'DLSS'
+    if (Test-Path (Join-Path $ngx 'include\nvsdk_ngx_vk.h')) {
+        Write-Host "DLSS SDK already present: $ngx"
+    } else {
+        git clone --quiet --depth 1 --filter=blob:none --no-checkout https://github.com/NVIDIA/DLSS.git $ngx
+        if ($LASTEXITCODE -ne 0) { throw "git clone of the DLSS SDK failed" }
+        if ((git -C $ngx rev-parse HEAD) -ne $DlssSdkCommit) {
+            git -C $ngx fetch --quiet --depth 1 --filter=blob:none origin $DlssSdkCommit
+            if ($LASTEXITCODE -ne 0) { throw "fetching DLSS SDK commit $DlssSdkCommit failed" }
+        }
+        git -C $ngx sparse-checkout set --no-cone '/include/' '/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib' '/LICENSE.txt'
+        git -C $ngx checkout --quiet $DlssSdkCommit
+        if ($LASTEXITCODE -ne 0) { throw "checkout of the DLSS SDK failed" }
+        Write-Host "DLSS SDK $DlssSdkCommit (headers, import library, license) fetched into $ngx"
+    }
 }

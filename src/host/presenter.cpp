@@ -9,6 +9,7 @@
 
 #include "base/log.h"
 #include "core/runtime.h"
+#include "host/dlss.h"
 #include "host/vk.h"
 #include "host/window.h"
 #include "libs/videoout.h"
@@ -142,6 +143,7 @@ bool CreateInstance(Context& c, std::string* error) {
                                   "settings says where the SDK is); the run goes on without it");
         validate = false;
     }
+    Host::Dlss::AddInstanceExtensions(&extensions); // when the setting dlss is on
     VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     info.pApplicationInfo = &app;
     if (validate) {
@@ -381,6 +383,11 @@ bool CreateDevice(Context& c, std::string* error) {
         *chain = &executable;
         chain = &executable.pNext;
     }
+    // DLSS (when the setting is on and the card can run it): NVIDIA's extensions, and buffer
+    // addresses, which its programs use.
+    if (Host::Dlss::AddDeviceExtensions(c.instance, c.physical, available, &extensions)) {
+        features12.bufferDeviceAddress = offered12.bufferDeviceAddress;
+    }
     VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     info.pNext = &features;
     info.queueCreateInfoCount = 1;
@@ -395,6 +402,7 @@ bool CreateDevice(Context& c, std::string* error) {
         return false;
     }
     Vk::vkGetDeviceQueue(c.device, c.queue_family, 0, &c.queue);
+    Host::Dlss::Start(c.instance, c.physical, c.device);
 
     if (host_memory) {
         VkPhysicalDeviceExternalMemoryHostPropertiesEXT host{
