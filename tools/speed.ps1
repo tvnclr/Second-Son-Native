@@ -16,7 +16,7 @@
 #
 # Uses tools\shots.ps1 (one picture of the port's window per run, at the middle of the measure).
 param([ValidateSet('city', 'turn', 'tunnel')][string]$Scene = 'city', [string]$Option = '', [string[]]$Values = @('0', '1'),
-      [int]$Rounds = 1, [int]$Seconds = 0, [double]$From = 0, [int]$Hitch = 25, [int]$Display = 1,
+      [int]$Rounds = 1, [int]$Seconds = 0, [double]$From = 0, [int]$Hitch = 25, [int]$Display = 2,
       [string]$Name = '', [string[]]$More = @(), [switch]$Shared)
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
