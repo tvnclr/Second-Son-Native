@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Duas cenas de teste mais adiante no jogo
+- O dono pôs saves de pontos mais avançados (11 a 34). Todos abriram no porte e as fotos não mostraram defeito novo.
+- `tools\speed.ps1` ganhou `-Scene market` (o mercado à noite, save 34, 59% do jogo) e `-Scene roof` (um telhado ao pôr do sol com a cidade lá embaixo, save 32, 44%). As duas são medidas a partir do segundo 27, em rodadas de 75 s.
+- Primeiras medidas: mercado 20,1 ms por quadro (placa 9,8, leitura dos comandos 16,9, quase 9.800 desenhos); telhado 19,8 ms (placa 9,6, leitura 16,8). A cidade dá 13,3 ms. No mercado, perguntar pela memória de cada desenho custa 2,1 ms por quadro, os programas de pixel 3,4 e a gravação dos comandos 2,6.
+- Os saves 11 (um vídeo) e 17 (um carregamento) não servem para medir velocidade.
+
 ### 20/11/2026 — Mouse direto na câmera e W A S D em oito direções (pedido do dono)
 - **Mouse na câmera:** imitando o analógico, o mouse tinha a mesma velocidade máxima dele: mesmo com a sensibilidade em 256, a câmera não girava mais rápido. Agora, como no build antigo, o mouse mexe direto no ângulo da câmera do jogo. A última instrução da atualização da câmera (a gravação de pan e inclinação em `câmera + 0x330`, no `eboot.bin` em 0x14ebce, atualização 1.07) vira um desvio para uma rotina curta do porte, numa página reservada logo depois do executável. A rotina soma o movimento do mouse desde a última atualização, mantém a inclinação dentro dos limites do próprio jogo e faz a gravação original. O analógico continua com o comportamento do jogo.
 - O porte confere os bytes do jogo nesse ponto antes de mudar qualquer coisa; se não baterem, o mouse volta a mexer o analógico. Também avisa o jogo de que o jogador está guiando a câmera (sem isso a câmera volta sozinha para trás do personagem) e respeita as opções "Vertical" e "Horizontal" do jogo. Nos menus e nas cenas, o mouse continua no analógico.

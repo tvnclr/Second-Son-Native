@@ -13,9 +13,11 @@
 #           each side is what makes hitches; walking turns the camera slowly all the time, which spreads
 #           the first looks over many frames and hides them); measured from 23.
 #   tunnel  save 06 with combat (an attack every 3 s); its fight settles later, measured from 50.
+#   market  save 34 (59% of the game), the market street at night: the most draws; measured from 27.
+#   roof    save 32 (44%), a rooftop at sunset with the city far below; measured from 27.
 #
 # Uses tools\shots.ps1 (one picture of the port's window per run, at the middle of the measure).
-param([ValidateSet('city', 'turn', 'tunnel')][string]$Scene = 'city', [string]$Option = '', [string[]]$Values = @('0', '1'),
+param([ValidateSet('city', 'turn', 'tunnel', 'market', 'roof')][string]$Scene = 'city', [string]$Option = '', [string[]]$Values = @('0', '1'),
       [int]$Rounds = 1, [int]$Seconds = 0, [double]$From = 0, [int]$Hitch = 25, [int]$Display = 2,
       [string]$Name = '', [string[]]$More = @(), [switch]$Shared)
 $root = Split-Path -Parent $PSScriptRoot
@@ -25,6 +27,11 @@ $scenes = @{
     turn   = @{ save = '10-f7-2026-11-16_00h59m46s'; from = 23; seconds = 85
                 a = @('--pad_turn=24', '--pad_turn_every=4', '--pad_turn_ms=600') }
     tunnel = @{ save = '06-f7-2026-11-16_00h22m01s'; from = 50; seconds = 85; a = @('--pad_attack_every=3') }
+    # Later in the game (59%): the market street at night, lanterns and wet stones, about 9,800 draws a
+    # frame; the heaviest scene for the walker (about 17 ms of its own against 10 of the card).
+    market = @{ save = '34-f7-2026-11-18_00h08m42s'; from = 27; seconds = 75; a = @() }
+    # A rooftop at sunset over the city (44%): far view, walker-bound as well (17 against 9.6 ms).
+    roof   = @{ save = '32-f7-2026-11-17_21h50m55s'; from = 27; seconds = 75; a = @() }
 }
 $s = $scenes[$Scene]
 if ($From -le 0) { $From = $s.from }
