@@ -41,32 +41,32 @@ struct Row {
 };
 
 constexpr Row kRows[] = {
-    {L"X (pular)", Control::kCross},
-    {L"Bolinha (esquivar/soltar)", Control::kCircle},
-    {L"Quadrado (corpo a corpo)", Control::kSquare},
-    {L"Triângulo (interagir)", Control::kTriangle},
+    {L"Cross (jump)", Control::kCross},
+    {L"Circle (dodge / drop)", Control::kCircle},
+    {L"Square (melee)", Control::kSquare},
+    {L"Triangle (interact)", Control::kTriangle},
     {L"L1", Control::kL1},
     {L"R1", Control::kR1},
-    {L"L2 (mirar)", Control::kL2},
-    {L"R2 (atirar)", Control::kR2},
+    {L"L2 (aim)", Control::kL2},
+    {L"R2 (shoot)", Control::kR2},
     {L"L3", Control::kL3},
     {L"R3", Control::kR3},
     {L"Options", Control::kOptions},
-    {L"Touch pad (meio)", Control::kTouchPad},
-    {L"Touch pad (metade esquerda)", Control::kTouchPadLeft},
-    {L"Touch pad (metade direita)", Control::kTouchPadRight},
-    {L"Direcional para cima", Control::kDpad, 0},
-    {L"Direcional para baixo", Control::kDpad, 2},
-    {L"Direcional para a esquerda", Control::kDpad, 1},
-    {L"Direcional para a direita", Control::kDpad, 3},
-    {L"Andar para a frente (analógico esquerdo)", Control::kLeftStick, 0},
-    {L"Andar para trás (analógico esquerdo)", Control::kLeftStick, 2},
-    {L"Andar para a esquerda (analógico esquerdo)", Control::kLeftStick, 1},
-    {L"Andar para a direita (analógico esquerdo)", Control::kLeftStick, 3},
-    {L"Olhar para cima (analógico direito)", Control::kRightStick, 0},
-    {L"Olhar para baixo (analógico direito)", Control::kRightStick, 2},
-    {L"Olhar para a esquerda (analógico direito)", Control::kRightStick, 1},
-    {L"Olhar para a direita (analógico direito)", Control::kRightStick, 3},
+    {L"Touch pad (middle)", Control::kTouchPad},
+    {L"Touch pad (left half)", Control::kTouchPadLeft},
+    {L"Touch pad (right half)", Control::kTouchPadRight},
+    {L"D-pad up", Control::kDpad, 0},
+    {L"D-pad down", Control::kDpad, 2},
+    {L"D-pad left", Control::kDpad, 1},
+    {L"D-pad right", Control::kDpad, 3},
+    {L"Walk forward (left stick)", Control::kLeftStick, 0},
+    {L"Walk back (left stick)", Control::kLeftStick, 2},
+    {L"Walk left (left stick)", Control::kLeftStick, 1},
+    {L"Walk right (left stick)", Control::kLeftStick, 3},
+    {L"Look up (right stick)", Control::kRightStick, 0},
+    {L"Look down (right stick)", Control::kRightStick, 2},
+    {L"Look left (right stick)", Control::kRightStick, 1},
+    {L"Look right (right stick)", Control::kRightStick, 3},
 };
 constexpr int kRowCount = static_cast<int>(std::size(kRows));
 
@@ -217,9 +217,9 @@ void RemoveUse(Bindings& bindings, const Use& use) {
 
 std::wstring ControlName(Control control) {
     switch (control) {
-    case Control::kDpad: return L"o direcional";
-    case Control::kLeftStick: return L"o analógico esquerdo";
-    case Control::kRightStick: return L"o analógico direito";
+    case Control::kDpad: return L"the d-pad";
+    case Control::kLeftStick: return L"the left stick";
+    case Control::kRightStick: return L"the right stick";
     default: break;
     }
     for (const Row& row : kRows) {
@@ -227,7 +227,7 @@ std::wstring ControlName(Control control) {
             return row.name;
         }
     }
-    return L"outro controle";
+    return L"another control";
 }
 
 // A key as written on the keyboard.
@@ -244,21 +244,21 @@ std::wstring KeyName(u8 key) {
     static constexpr struct {
         u8 key;
         const wchar_t* name;
-    } kNames[] = {{VK_SPACE, L"Espaço"},
+    } kNames[] = {{VK_SPACE, L"Space"},
                   {VK_RETURN, L"Enter"},
                   {VK_ESCAPE, L"Esc"},
                   {VK_TAB, L"Tab"},
                   {VK_BACK, L"Backspace"},
                   {VK_CAPITAL, L"Caps Lock"},
                   {VK_SHIFT, L"Shift"},
-                  {VK_LSHIFT, L"Shift esq."},
-                  {VK_RSHIFT, L"Shift dir."},
+                  {VK_LSHIFT, L"Left Shift"},
+                  {VK_RSHIFT, L"Right Shift"},
                   {VK_CONTROL, L"Ctrl"},
-                  {VK_LCONTROL, L"Ctrl esq."},
-                  {VK_RCONTROL, L"Ctrl dir."},
+                  {VK_LCONTROL, L"Left Ctrl"},
+                  {VK_RCONTROL, L"Right Ctrl"},
                   {VK_MENU, L"Alt"},
-                  {VK_LMENU, L"Alt esq."},
-                  {VK_RMENU, L"Alt dir."},
+                  {VK_LMENU, L"Left Alt"},
+                  {VK_RMENU, L"Right Alt"},
                   {VK_LWIN, L"Windows"},
                   {VK_RWIN, L"Windows"},
                   {VK_APPS, L"Menu"},
@@ -268,10 +268,10 @@ std::wstring KeyName(u8 key) {
                   {VK_END, L"End"},
                   {VK_PRIOR, L"Page Up"},
                   {VK_NEXT, L"Page Down"},
-                  {VK_UP, L"Seta para cima"},
-                  {VK_DOWN, L"Seta para baixo"},
-                  {VK_LEFT, L"Seta para a esquerda"},
-                  {VK_RIGHT, L"Seta para a direita"},
+                  {VK_UP, L"Up arrow"},
+                  {VK_DOWN, L"Down arrow"},
+                  {VK_LEFT, L"Left arrow"},
+                  {VK_RIGHT, L"Right arrow"},
                   {VK_NUMLOCK, L"Num Lock"},
                   {VK_SCROLL, L"Scroll Lock"},
                   {VK_PAUSE, L"Pause"},
@@ -295,7 +295,7 @@ std::wstring KeyName(u8 key) {
         return text;
     }
     wchar_t text[16];
-    swprintf(text, std::size(text), L"Tecla %02X", key);
+    swprintf(text, std::size(text), L"Key %02X", key);
     return text;
 }
 
@@ -304,12 +304,12 @@ std::wstring InputName(const Binding& binding) {
         return KeyName(binding.code[0]);
     }
     static constexpr const wchar_t* kMouseNames[] = {
-        L"Botão esq. do mouse", L"Botão dir. do mouse",      L"Botão do meio do mouse",  L"Botão 4 do mouse",
-        L"Botão 5 do mouse",    L"Rodinha para a frente",     L"Rodinha para trás"};
+        L"Left mouse button", L"Right mouse button", L"Middle mouse button", L"Mouse button 4",
+        L"Mouse button 5",    L"Mouse wheel up",     L"Mouse wheel down"};
     if (binding.input == Input::kMouseButton && binding.code[0] < std::size(kMouseNames)) {
         return kMouseNames[binding.code[0]];
     }
-    return L"(nenhuma)";
+    return L"(none)";
 }
 
 // The text of a row's second column: its key or mouse button, and the extra ones the control has.
@@ -327,27 +327,27 @@ std::wstring RowText(const Bindings& bindings, const Row& row) {
         }
     } else {
         for (const Binding& binding : list) {
-            extras = binding.input == Input::kMouseMove ? L"o mouse" : extras;
+            extras = binding.input == Input::kMouseMove ? L"the mouse" : extras;
         }
     }
-    return extras.empty() ? text : text + L" (também " + extras + L")";
+    return extras.empty() ? text : text + L" (also " + extras + L")";
 }
 
 // Why the port keeps a key for itself, or null when it may be bound.
 const wchar_t* Reserved(u8 key) {
     switch (key) {
     case VK_OEM_MINUS:
-    case VK_OEM_PLUS: return L"muda a velocidade do mouse";
+    case VK_OEM_PLUS: return L"it changes the mouse speed";
     case 'Z':
-    case 'X': return L"é o sensor de movimento (lata de spray)";
-    case 'T': return L"é o dedo parado no touch pad";
-    case VK_F9: return L"é a busca de figuras";
-    case VK_F1: return L"abre esta janela";
+    case 'X': return L"it is the motion sensor (spray can)";
+    case 'T': return L"it is the finger resting on the touch pad";
+    case VK_F9: return L"it is the picture search";
+    case VK_F1: return L"it opens this window";
     case VK_MENU:
     case VK_LMENU:
     case VK_RMENU:
     case VK_LWIN:
-    case VK_RWIN: return L"fica com o Windows";
+    case VK_RWIN: return L"it is kept for Windows";
     default: return nullptr;
     }
 }
@@ -393,7 +393,7 @@ struct Dialog {
     HFONT font = nullptr;
     int waiting = -1;          // the row waiting for its new key, -1 none
     ULONGLONG mouse_from = 0;  // a wait started by a click: mouse buttons count from then (not the double click)
-    int place = 0;             // where the controller is: 0 the list, 1 Restaurar padrão, 2 Fechar
+    int place = 0;             // where the controller is: 0 the list, 1 Restore defaults, 2 Close
     // As in ChoiceDialog: the controller's buttons at the last look (all at first, so that a press
     // has to start while the window is open), and the keys pressed while it is open (the F1 that
     // opened it repeats here unseen).
@@ -437,8 +437,8 @@ void StartWaiting(Dialog& d, int row, bool by_mouse) {
     d.waiting = row;
     d.mouse_from = GetTickCount64() + (by_mouse ? GetDoubleClickTime() : 0);
     SendMessageW(d.list, LB_SETCURSEL, static_cast<WPARAM>(row), 0);
-    Say(d, std::wstring(L"Aperte a nova tecla ou o botão do mouse para ") + kRows[row].name +
-               L". Esc (ou bolinha) cancela.");
+    Say(d, std::wstring(L"Press the new key or mouse button for ") + kRows[row].name +
+               L". Esc (or circle) cancels.");
     InvalidateRect(d.list, nullptr, TRUE);
 }
 
@@ -454,10 +454,10 @@ void Bind(Dialog& d, int self, const Binding& input) {
     const Binding old = RowInput(d.bindings, row);
     const std::wstring name = InputName(input);
     if (old.input == input.input && old.code[0] == input.code[0]) {
-        Say(d, std::wstring(row.name) + L" já é " + name + L".");
+        Say(d, std::wstring(row.name) + L" is already " + name + L".");
         return;
     }
-    std::wstring said = std::wstring(row.name) + L" agora é " + name + L".";
+    std::wstring said = std::wstring(row.name) + L" is now " + name + L".";
     bool swapped = false;
     Use use;
     for (int guard = 0; guard < 64 && FindUse(d.bindings, input, &use); ++guard) {
@@ -466,13 +466,13 @@ void Bind(Dialog& d, int self, const Binding& input) {
             swapped = true;
             SetRowInput(d.bindings, kRows[other], old);
             const Binding now = RowInput(d.bindings, kRows[other]);
-            said += L" " + name + L" era de " + kRows[other].name +
-                    (now.input == Input::kNone ? std::wstring(L", que ficou sem tecla.")
-                                               : L", que ficou com " + InputName(now) + L".");
+            said += L" " + name + L" was on " + kRows[other].name +
+                    (now.input == Input::kNone ? std::wstring(L", which now has no key.")
+                                               : L", which now has " + InputName(now) + L".");
         } else {
             RemoveUse(d.bindings, use);
             if (use.control != row.control) {
-                said += L" " + name + L" deixou de ser " + ControlName(use.control) + L".";
+                said += L" " + name + L" is no longer " + ControlName(use.control) + L".";
             }
         }
     }
@@ -489,11 +489,11 @@ void Caught(Dialog& d, const Binding& input) {
     const int row = d.waiting;
     if (input.input == Input::kKey) {
         if (const wchar_t* why = Reserved(input.code[0])) {
-            Say(d, KeyName(input.code[0]) + L" não pode ser usada: " + why + L". Aperte outra; Esc cancela.");
+            Say(d, KeyName(input.code[0]) + L" can't be used: " + why + L". Press another; Esc cancels.");
             return;
         }
     } else if (kRows[row].way >= 0) {
-        Say(d, L"O direcional e os analógicos só aceitam teclas. Aperte uma tecla; Esc cancela.");
+        Say(d, L"The d-pad and the sticks only take keys. Press a key; Esc cancels.");
         return;
     }
     StopWaiting(d);
@@ -504,7 +504,7 @@ void Restore(Dialog& d) {
     StopWaiting(d);
     d.bindings = Gamepad::DefaultBindings();
     Apply(d);
-    Say(d, L"As teclas padrão voltaram.");
+    Say(d, L"The default keys are back.");
     LOG_INFO(kLog, "default bindings restored");
 }
 
@@ -530,7 +530,7 @@ void LookAtPad(Dialog& d) {
     if (d.waiting >= 0) {
         if ((pressed & kCircle) != 0) {
             StopWaiting(d);
-            Say(d, L"Nada mudou.");
+            Say(d, L"Nothing changed.");
         }
         return;
     }
@@ -579,7 +579,7 @@ void DrawRow(const Dialog& d, const DRAWITEMSTRUCT& item) {
     name.right = name.left + kNameWidth < item.rcItem.right ? name.left + kNameWidth : item.rcItem.right;
     DrawTextW(dc, row.name, -1, &name, kFormat);
     const std::wstring keys =
-        d.waiting == static_cast<int>(item.itemID) ? std::wstring(L"aperte a nova tecla…") : RowText(d.bindings, row);
+        d.waiting == static_cast<int>(item.itemID) ? std::wstring(L"press the new key…") : RowText(d.bindings, row);
     RECT place = item.rcItem;
     place.left = name.right + 8;
     place.right -= 8;
@@ -647,7 +647,7 @@ bool Intercept(Dialog& d, const MSG& message) {
             // A key pressed with Alt (Alt+Tab, Alt+F4) is not taken: Alt is refused by itself.
             if (fresh && key == VK_ESCAPE) {
                 StopWaiting(d);
-                Say(d, L"Nada mudou.");
+                Say(d, L"Nothing changed.");
             } else if (fresh && (key == VK_MENU || GetKeyState(VK_MENU) >= 0)) {
                 Caught(d, Binding{Input::kKey, {KeyOf(message.wParam, message.lParam)}});
             }
@@ -715,7 +715,7 @@ void Run(bool take_mouse_back) {
         GetWindowRect(owner, &area);
     }
     const int x = (area.left + area.right - width) / 2, y = (area.top + area.bottom - height) / 2;
-    d.window = CreateWindowExW(extended, ClassName(), L"Controles", style, x, y, width, height, owner, nullptr,
+    d.window = CreateWindowExW(extended, ClassName(), L"Controls", style, x, y, width, height, owner, nullptr,
                                instance, nullptr);
     if (d.window == nullptr) {
         LOG_WARN(kLog, "the controls window could not be made (error %lu)", GetLastError());
@@ -734,8 +734,8 @@ void Run(bool take_mouse_back) {
         return made;
     };
     child(L"STATIC",
-          L"Escolha um controle e aperte Enter (ou clique nele); depois aperte a nova tecla ou o botão do mouse. "
-          L"No controle: X escolhe, bolinha fecha.",
+          L"Choose a control and press Enter (or click it); then press the new key or mouse button. "
+          L"On the controller: cross chooses, circle closes.",
           SS_LEFT, kMargin, kMargin, kWidth - 2 * kMargin, kTextHeight, kText);
     int top = kMargin + kTextHeight;
     d.list = child(L"LISTBOX", L"",
@@ -746,11 +746,11 @@ void Run(bool take_mouse_back) {
     }
     SendMessageW(d.list, LB_SETCURSEL, 0, 0);
     top += kListHeight + 8;
-    d.status = child(L"STATIC", L"Cada troca vale na hora e fica guardada para a próxima vez.", SS_LEFT, kMargin, top,
+    d.status = child(L"STATIC", L"Each change works at once and is kept for next time.", SS_LEFT, kMargin, top,
                      kWidth - 2 * kMargin, kStatusHeight, kStatus);
-    d.restore = child(L"BUTTON", L"Restaurar padrão", BS_PUSHBUTTON | WS_TABSTOP, kMargin, buttons_top, kButtonWidth,
+    d.restore = child(L"BUTTON", L"Restore defaults", BS_PUSHBUTTON | WS_TABSTOP, kMargin, buttons_top, kButtonWidth,
                       kButtonHeight, kRestore);
-    d.close = child(L"BUTTON", L"Fechar", BS_PUSHBUTTON | WS_TABSTOP, kWidth - kMargin - kButtonWidth, buttons_top,
+    d.close = child(L"BUTTON", L"Close", BS_PUSHBUTTON | WS_TABSTOP, kWidth - kMargin - kButtonWidth, buttons_top,
                     kButtonWidth, kButtonHeight, IDCANCEL);
     // While the window is open the game sees the controller at rest (it is used here); the
     // keyboard is the window's, and the game's window gave the mouse back when it lost the focus.

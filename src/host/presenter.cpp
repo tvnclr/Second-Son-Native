@@ -755,10 +755,10 @@ DWORD WINAPI PresentThread(void*) {
                                          static_cast<double>(now - last_title_time)
                                    : 0.0;
             std::swprintf(title, std::size(title),
-                          L"Second Son Native \u2014 %.0f FPS \u2014 %ls \u2014 quadro %llu do jogo", fps,
+                          L"Second Son Native \u2014 %.0f FPS \u2014 %ls \u2014 game frame %llu", fps,
                           renderer_draws    ? status
-                          : c.have_picture ? L"geometria do jogo (sem texturas)"
-                                           : L"carregando",
+                          : c.have_picture ? L"game geometry (no textures)"
+                                           : L"loading",
                           flips);
             Window::SetTitle(title);
             last_title_time = now;

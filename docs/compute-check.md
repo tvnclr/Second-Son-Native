@@ -384,7 +384,7 @@ Give it the same address as `DumpCode` (R:2863-2885) so `tools\gcndis.py` can di
 6. **Renderer: `PrepareComputeCheck` without the GPU copies.** Wait 1, interpreter, copy lists, copy-back coverage, RSRC2 note; log the sizes only. Test: per program, the log shows groups (direct or indirect), threads, steps, pages read, words written and ms. This settles Study 2's unverified dispatch sizes.
 7. **Renderer: input copies, wait 2 and input verification only.** Test: "inputs agree" for the candidates and zero messages with `--vk_validation=1`; run once more with `--gpu_mirror=0`.
 8. **Renderer: output copies, comparison, copy-back delivery, report and dump.** Test: the 7 candidates are compared. Then a mutation test: in a scratch build, temporarily swap the two words of the dwordx2 store in `EmitBufferStore` (T:2938-2958) or drop the store range check. Confirm the check reports the right store offset, then revert.
-9. **Docs.** Update README (state, option, "Próximo passo" item 2), CHANGELOG (dated entry with the census and the results), and AGENTS "Execução segura": add `--compute_check=1` to the translator-change run.
+9. **Docs.** Update README (state, option, "Next step" item 2), CHANGELOG (dated entry with the census and the results), and AGENTS "Safe running": add `--compute_check=1` to the translator-change run.
 
 ## 15. Growth steps (after step 1)
 

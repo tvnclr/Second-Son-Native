@@ -1164,6 +1164,34 @@ u64 IconKey(u64 address, u64 bytes) {
     return hash;
 }
 
+// The pictures only the game's OPTIONS page draws with (its controller picture and others),
+// found by comparing what a frame of the pause map and a frame of the OPTIONS page draw with (F9
+// in button_icons_find_all, 21/11/2026; the programs alone are shared with the rest of the game).
+// Known by their shape and the first 4 KiB of their bytes, so wherever the game loads them; the
+// places they were seen at are a stopgap until their keys are listed (logged once each).
+constexpr u64 kOptionsPageKeys[] = {0};
+constexpr u64 kOptionsPageSeenAt[] = {0x10dfd61000ull, 0x10dfd61900ull, 0x10dfd62500ull,
+                                      0x10e47e8000ull, 0x10e483e800ull, 0x10eadd8800ull};
+
+bool IsOptionsPagePicture(const Description& d, u64 bytes) {
+    const u64 first = std::min<u64>(bytes, 4096);
+    if (first == 0 || !Readable(d.address, first)) {
+        return false;
+    }
+    u64 key = IconKey(d.address, first) ^ (static_cast<u64>(d.width) << 48) ^ (static_cast<u64>(d.height) << 32) ^
+              (static_cast<u64>(d.data_format) << 16) ^ d.number_format;
+    const bool by_key = std::find(std::begin(kOptionsPageKeys), std::end(kOptionsPageKeys), key) !=
+                        std::end(kOptionsPageKeys);
+    const bool by_place = std::find(std::begin(kOptionsPageSeenAt), std::end(kOptionsPageSeenAt), d.address) !=
+                          std::end(kOptionsPageSeenAt);
+    if (by_place) {
+        LOG_INFO(kLog, "OPTIONS page picture %#llx: %ux%u, format %u/%u, key %016llx%s", d.address, d.width,
+                 d.height, d.data_format, d.number_format, static_cast<unsigned long long>(key),
+                 by_key ? "" : ", not yet in kOptionsPageKeys");
+    }
+    return by_key || by_place;
+}
+
 // button_icons_find: a candidate seen for the first time (by its key) is logged and saved as
 // local\captures\button-icons\<key>.png, rows as the game stores them (the glyph atlas shows
 // upside down) and channels as the texture shows them (Png::Write keeps no alpha).
@@ -1305,6 +1333,7 @@ u64 Cache::Reserve(u64 bytes) {
 void Cache::NewFrame() {
     ++frame_;
     new_this_frame_ = 0;
+    options_this_frame_ = 0;
     // button_icons_find_all: F10 (looked at once a frame, so a short press counts) arms the picture
     // search for 15 s (Send). Not F9: saving every texture of 3 frames takes a minute or more, and
     // F9 is the quick frame signature (renderer.cpp).
@@ -1768,6 +1797,14 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait) {
                            0);
             }
         }
+        // The game's OPTIONS page on the screen: two of its own pictures drawn with in one frame
+        // (the pause menu's F1 hint follows it, Host::Gamepad).
+        if (entry.options_page && entry.options_frame != frame_) {
+            entry.options_frame = frame_;
+            if (++options_this_frame_ == 2) {
+                Host::Gamepad::NoteOptionsPageDrawn();
+            }
+        }
         return entry.slot;
     }
     QueryPerformanceFrequency(&frequency);
@@ -2084,6 +2121,7 @@ bool Cache::CardUpload(const Gcn::TextureWords& texture, u32 slot, Entry* entry)
     }
     setup_.card_upload(job);
     entry->address = d.address;
+    entry->options_page = IsOptionsPagePicture(d, job.total);
     entry->bytes = job.total;
     entry->view = view;
     VkDescriptorImageInfo image{};
@@ -2226,6 +2264,7 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
         return false;
     }
     entry->address = d.address;
+    entry->options_page = IsOptionsPagePicture(d, total);
     entry->bytes = total;
     std::copy(std::begin(marks), std::end(marks), std::begin(entry->marks));
     entry->four_times = four_times;

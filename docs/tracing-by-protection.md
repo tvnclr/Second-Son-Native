@@ -1,17 +1,17 @@
 # Design: tracking the game's CPU writes to GPU-visible memory with page protection (revised)
 
-## Resumo (para quem não programa)
+## Summary (for non-programmers)
 
-1. Hoje, para saber o que o jogo mudou na memória, o porte pergunta ao Windows sobre a memória inteira a cada quadro. É como abrir todas as gavetas de um armário enorme toda vez para ver o que mudou.
-2. A ideia nova é trancar as gavetas que ninguém mexe há algum tempo. Quando o jogo abre uma delas, toca um alarme e só aquela gaveta é anotada.
-3. O alarme tem um defeito. Quando ele toca, o Windows rabisca um pedacinho de rascunho que algumas funções do jogo guardam logo abaixo da pilha.
-4. Só umas 200 das 45 mil funções do jogo usam esse rascunho. Na hora de carregar o jogo, o porte reescreve essas poucas para guardarem o rascunho num lugar onde o alarme não rabisca.
-5. Se o alarme tocar num ponto que não foi reescrito, o jogo fecha com um relatório. Ele nunca segue com dado estragado.
-6. As gavetas que o jogo usa a cada quadro continuam sendo conferidas do jeito de hoje. Só as paradas são trancadas.
-7. Antes de construir qualquer coisa, uma contagem barata no código de hoje diz se vale a pena. Se as gavetas "acordam" demais, o plano para ali.
-8. O ganho esperado é modesto: menos de 1 ms no caminho principal. Também libera o ajudante (cerca de 2 ms) para tentar de novo o leitor de comandos numa thread própria.
-9. Cada passo tem uma chave para desligar e passa pelos testes de sempre: pisca, fotos, giro de câmera e partidas longas.
-10. A regra do AGENTS.md muda só o necessário: o alarme que retoma vale só no rastreador, e nunca em código do jogo que usa o rascunho sem ter sido reescrito.
+1. Today, to know what the game changed in memory, the port asks Windows about the whole memory every frame. It is like opening every drawer of a huge cabinet every time to see what changed.
+2. The new idea is to lock the drawers nobody has touched for a while. When the game opens one of them, an alarm goes off and only that drawer is noted.
+3. The alarm has a flaw. When it goes off, Windows scribbles over a small piece of scratch space that some of the game's functions keep just below the stack.
+4. Only about 200 of the game's 45 thousand functions use this scratch space. When the game is loaded, the port rewrites these few so that they keep the scratch space in a place where the alarm does not scribble.
+5. If the alarm goes off at a point that was not rewritten, the game closes with a report. It never goes on with spoiled data.
+6. The drawers the game uses every frame keep being checked the way they are today. Only the still ones are locked.
+7. Before building anything, a cheap count in today's code says whether it is worth it. If the drawers "wake up" too much, the plan stops there.
+8. The expected gain is modest: less than 1 ms on the main path. It also frees the helper (about 2 ms) to try the command reader on its own thread again.
+9. Each step has a switch to turn it off and goes through the usual tests: flicker, pictures, camera turn and long runs.
+10. The AGENTS.md rule changes only as much as needed: the resuming alarm applies only in the tracker, and never in game code that uses the scratch space without having been rewritten.
 
 ---
 
@@ -403,7 +403,7 @@ New settings go in src/core/runtime.h (next to :133-243) and src/core/config.cpp
 
 From S4 on, add dedicated runs for fast travel, district loads, cutscenes and save loads.
 
-**If a step fails twice with no cause found,** stop and read the references (docs\PROJETO.md table, then the legacy build's facts).
+**If a step fails twice with no cause found,** stop and read the references (docs\PROJECT.md table, then the legacy build's facts).
 
 | Step | What | Off switch | Measure | Stops the plan if |
 |---|---|---|---|---|
@@ -427,7 +427,7 @@ From S4 on, add dedicated runs for fast travel, district loads, cutscenes and sa
 
 Replace AGENTS.md:19 with:
 
-> - **Exceção de hardware que retoma, em thread do jogo, só no rastreador de escritas** (`src/core/write_track.cpp`, chave `gpu_track_protect`): só uma falha de escrita numa página que o próprio rastreador travou, dentro da faixa da memória do jogo que a placa lê, pode ser resolvida e retomada; qualquer outra falha continua fatal e relatada pelo `Crash`. O código do PS4 guarda dados nos 128 bytes abaixo do ponteiro de pilha e o Windows escreve ali ao entregar a exceção. Por isso: (1) as funções do jogo que usam essa área e escrevem na memória são reescritas no carregamento (`Linker::Seal`), numa cópia própria que guarda essa área acima da pilha; (2) uma falha em função do jogo que usa essa área sem estar reescrita, ou em código do jogo que não foi analisado, é fatal, nunca retomada; (3) funções do porte chamadas pelo jogo são compiladas sem zona vermelha (`-mno-red-zone`, com teste que falha se aparecer); (4) escritas do próprio porte e do Windows na memória do jogo (pacotes, leitura de arquivo, números aleatórios, mapeamentos) destravam a página antes de escrever, sem depender de falha. Fora isso, nada de rastrear memória por falha de página.
+> - **A resuming hardware exception, on a game thread, only in the write tracker** (`src/core/write_track.cpp`, switch `gpu_track_protect`): only a write fault on a page the tracker itself locked, inside the range of the game's memory the card reads, may be resolved and resumed; any other fault stays fatal and is reported by `Crash`. The PS4 code keeps data in the 128 bytes below the stack pointer and Windows writes there when it delivers the exception. So: (1) the game functions that use this area and write to memory are rewritten at load time (`Linker::Seal`), in a copy of their own that keeps this area above the stack; (2) a fault in a game function that uses this area without being rewritten, or in game code that was not analysed, is fatal, never resumed; (3) the port's functions called by the game are compiled with no red zone (`-mno-red-zone`, with a test that fails if one shows up); (4) writes by the port itself and by Windows to the game's memory (packets, file reads, random numbers, mappings) unlock the page before writing, without relying on a fault. Apart from that, no tracking memory by page faults.
 
 Also:
 - update docs/m1-contract.md:31 (English, same content);

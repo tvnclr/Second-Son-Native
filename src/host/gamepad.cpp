@@ -716,10 +716,10 @@ void MakePose(State* out, bool key_sideways, bool key_shake, s32 mouse_dx, s32 m
                                  "the right stick aims, the left stick is a finger on the touch pad",
                  p.pad_mode ? "on" : "off");
         // A notice on the screen too (the owner, 21/11/2026: the log is not where a player looks).
-        Notice::Show(p.pad_mode ? L"Sensor de movimento no controle: LIGADO\n"
-                                  L"A segurado = de lado   •   X segurado = sacudir   •   analógico direito = mirar\n"
-                                  L"(L3 + R3 desliga)"
-                                : L"Sensor de movimento no controle: DESLIGADO\n(L3 + R3 liga de novo)",
+        Notice::Show(p.pad_mode ? L"Controller motion sensor: ON\n"
+                                  L"Hold A = sideways   •   Hold X = shake   •   right stick = aim\n"
+                                  L"(L3 + R3 turns it off)"
+                                : L"Controller motion sensor: OFF\n(L3 + R3 turns it on again)",
                      p.pad_mode ? 4000u : 2500u);
     }
     p.both_clicks = both;

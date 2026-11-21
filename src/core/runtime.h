@@ -209,7 +209,7 @@ struct Settings {
                                      // pages (heat, quiet stamps for textures) and nothing waits for it; the
                                      // batches' own looks take the pages to the card
     bool gpu_reader_thread = false;  // the game's calls only leave notes and a thread of its own runs the commands,
-                                     // so the game goes on with its next frame meanwhile (docs/jogo-e-porte-juntos.md)
+                                     // so the game goes on with its next frame meanwhile (docs/game-and-port-together.md)
     bool gpu_touch_audit = false;    // test: both ways for every draw and dispatch, one of them only counted; the
                                      // pace line says how many parts only one of them would ask about
     bool gpu_sync_gap_audit = false; // test, with gpu_sync_gap under 16: log the pages written in the gaps only
@@ -233,7 +233,7 @@ struct Settings {
     bool gpu_pipeline_memo = true; // a draw with the same pipeline key as the draw before takes its pipeline
                                    // without searching (0: every draw searches, as before)
     bool gpu_track_census = false; // test: count how often memory that tracking by protection would have locked
-                                   // is written again (docs/rastreio-por-protecao.md, step M2; with gpu_times)
+                                   // is written again (docs/tracing-by-protection.md, step M2; with gpu_times)
     bool gpu_translation_preload = true; // the kept translations this translator used before are read into
                                          // memory at the start (0: each read from its file when a draw asks)
     bool gpu_texture_blocks = true; // texture images take their card memory from large blocks kept for them

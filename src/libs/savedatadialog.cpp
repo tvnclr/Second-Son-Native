@@ -124,7 +124,7 @@ struct Asked {
 };
 
 std::wstring KindVerb(u32 kind) {
-    return kind == kKindSave ? L"Salvar" : kind == kKindLoad ? L"Carregar" : kind == kKindDelete ? L"Apagar" : L"OK";
+    return kind == kKindSave ? L"Save" : kind == kKindLoad ? L"Load" : kind == kKindDelete ? L"Delete" : L"OK";
 }
 
 // The list of saves the game hands over: one line per save that exists (title, subtitle, date),
@@ -132,11 +132,11 @@ std::wstring KindVerb(u32 kind) {
 Asked AskList(const void* param, u32 kind) {
     Asked asked;
     asked.question.title = L"Second Son - " + KindVerb(kind);
-    asked.question.text = kind == kKindSave   ? L"Escolha onde salvar o jogo."
-                          : kind == kKindLoad ? L"Escolha o save que vai ser carregado."
-                                              : L"Escolha o save que vai ser apagado.";
+    asked.question.text = kind == kKindSave   ? L"Choose where to save the game."
+                          : kind == kKindLoad ? L"Choose the save to load."
+                                              : L"Choose the save to delete.";
     asked.question.yes = KindVerb(kind);
-    asked.question.no = L"Voltar";
+    asked.question.no = L"Back";
     const void* items = Read<const void*>(param, kParamItems);
     if (items == nullptr) {
         asked.ask = false;
@@ -148,7 +148,7 @@ Asked AskList(const void* param, u32 kind) {
     if (kind == kKindSave && new_item != nullptr) {
         const char* title = Read<const char*>(new_item, kNewItemTitle);
         asked.saves.emplace_back();
-        asked.question.items.push_back(L"(novo save)  " + Widen(title != nullptr ? title : ""));
+        asked.question.items.push_back(L"(new save)  " + Widen(title != nullptr ? title : ""));
     }
     const size_t first_save = asked.saves.size();
     std::vector<s64> times;
@@ -174,7 +174,7 @@ Asked AskList(const void* param, u32 kind) {
         times.push_back(shown.mtime);
     }
     if (asked.saves.empty()) {
-        asked.question.text = L"Não há nenhum save.";
+        asked.question.text = L"There are no saves.";
         asked.question.no.clear();
         asked.question.yes = L"OK";
         return asked;
@@ -220,44 +220,44 @@ Asked AskMessage(const void* param, u32 mode, u32 kind) {
         const u32 type = message != nullptr ? Read<u32>(message, kSystemType) : 0;
         LOG_INFO(kChannel, "sceSaveDataDialogOpen: system message %u (kind %u)", type, kind);
         switch (type) {
-        case 1: asked.question.text = L"Não há nenhum save."; break;
+        case 1: asked.question.text = L"There are no saves."; break;
         case 2:
-            asked.question.text = kind == kKindSave   ? L"Salvar o jogo?"
-                                  : kind == kKindLoad ? L"Carregar este save?"
-                                                      : L"Apagar este save?";
+            asked.question.text = kind == kKindSave   ? L"Save the game?"
+                                  : kind == kKindLoad ? L"Load this save?"
+                                                      : L"Delete this save?";
             asked.buttons = kButtonsYesNo;
             break;
         case 3:
-            asked.question.text = L"Salvar por cima deste save?";
+            asked.question.text = L"Save over this save?";
             asked.buttons = kButtonsYesNo;
             break;
-        case 4: asked.question.text = L"Não há espaço suficiente para salvar."; break;
-        case 6: asked.question.text = L"Este save está corrompido."; break;
+        case 4: asked.question.text = L"There is not enough space to save."; break;
+        case 6: asked.question.text = L"This save is corrupted."; break;
         case 8:
-            asked.question.text = L"Não há espaço suficiente para salvar. Continuar mesmo assim?";
+            asked.question.text = L"There is not enough space to save. Continue anyway?";
             asked.buttons = kButtonsYesNo;
             break;
         case 10:
         case 11:
-        case 13: asked.question.text = L"Um save corrompido foi tratado pelo sistema."; break;
-        case 14: asked.question.text = L"O save ficou grande demais."; break;
+        case 13: asked.question.text = L"The system dealt with a corrupted save."; break;
+        case 14: asked.question.text = L"The save is too big."; break;
         default: asked.ask = false; break; // 5 progress, 7 finished: they go by
         }
     } else { // an error code
         const void* error = Read<const void*>(param, kParamErrorCode);
         const u32 code = error != nullptr ? Read<u32>(error, 0) : 0;
         wchar_t text[96];
-        std::swprintf(text, std::size(text), L"Erro no sistema de saves: 0x%08X.", code);
+        std::swprintf(text, std::size(text), L"Save system error: 0x%08X.", code);
         asked.question.text = text;
         LOG_INFO(kChannel, "sceSaveDataDialogOpen: error code %#x (kind %u)", code, kind);
     }
     if (asked.buttons == kButtonsNone) {
         asked.ask = false; // a message the game closes itself
     } else if (asked.buttons == kButtonsYesNo) {
-        asked.question.yes = L"Sim";
-        asked.question.no = L"Não";
+        asked.question.yes = L"Yes";
+        asked.question.no = L"No";
     } else if (asked.buttons == kButtonsOkCancel) {
-        asked.question.no = L"Cancelar";
+        asked.question.no = L"Cancel";
     }
     return asked;
 }

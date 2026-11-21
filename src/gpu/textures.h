@@ -176,6 +176,8 @@ private:
         u64 checked = 0;                // the frame they were last compared in (or asked for)
         std::shared_ptr<Straightened> pending; // its slot is taken, its pixels not sent yet
         bool four_times = false;        // button icons: the glyph atlas, on the card at four times its size
+        bool options_page = false;      // one of the pictures only the game's OPTIONS page draws with
+        u64 options_frame = 0;          // the frame it was last drawn with (options_this_frame_)
         bool icons_shown = false;       // sent with the icons of the bound keys
         u32 icons_bindings = 0;         // the bindings those icons came from (Host::Gamepad::BindingsVersion)
     };
@@ -204,6 +206,7 @@ private:
     static constexpr u32 kSentHerePerFrame = 32; // new textures a frame sent by the caller (Slot)
     static constexpr u64 kTinyTexels = 64 * 64;  // a texture this small is always sent by the caller
     u32 new_this_frame_ = 0;
+    u32 options_this_frame_ = 0; // OPTIONS page pictures drawn with in this frame (PlainSlot)
     u64 fingerprints_ = 0, fingerprint_changes_ = 0, quiet_skips_ = 0; // Changed(): marks made, changes
                                                                          // they found, marks spared
     u32 dumped_ = 0; // gpu_dump_textures: textures read back so far

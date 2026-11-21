@@ -1,6 +1,6 @@
 # Milestone 1 contract
 
-Technical agreement between the parts of the program for milestone 1: load the game and run its start-up until the first GPU command submission. The owner-facing description is `docs/PROJETO.md`; this file is for whoever writes the code.
+Technical agreement between the parts of the program for milestone 1: load the game and run its start-up until the first GPU command submission. The owner-facing description is `docs/PROJECT.md`; this file is for whoever writes the code.
 
 ## 1. What runs
 

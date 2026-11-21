@@ -185,7 +185,6 @@ struct PixelVariant {
 
 struct PixelProgram {
     bool analysed = false;
-    bool options_page = false; // one of the programs only the game's OPTIONS page draws with (PixelFor)
     Gcn::ProgramInfo info;
     std::unordered_map<u64, PixelVariant, KeyHash> variants; // by the GPU state the translation depends on
 };
@@ -2021,7 +2020,7 @@ bool Init(State& s) {
         return false;
     }
     Host::Presenter::TakeOver();
-    Host::Presenter::SetStatus(L"cena do jogo desenhada pela placa de vídeo");
+    Host::Presenter::SetStatus(L"game scene drawn by the graphics card");
 
     VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pool.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -3132,7 +3131,7 @@ void LeaveOut(std::vector<VkBufferCopy>& regions, const std::vector<std::pair<u6
     regions.swap(kept);
 }
 
-// gpu_track_census (the first step of docs/rastreio-por-protecao.md, "M2"): how often memory that
+// gpu_track_census (the first step of docs/tracing-by-protection.md, "M2"): how often memory that
 // tracking by page protection would have locked is written again. A 256 KiB part found written
 // after kCensusLong (or kCensusShort) frames without a write would have been locked by then: one
 // "wake" (a fault, an unlock and a lock again). Counted once per part and frame, before the part's
@@ -5226,7 +5225,7 @@ bool KeepPackProgramsNow() {
         return have == want + L"complete\n";
     }
     LOG_INFO(kLog, "reading the game's shader packs for its compute programs (once)");
-    Host::Window::SetTitle(L"Second Son Native — lendo os arquivos do jogo (só na primeira vez)");
+    Host::Window::SetTitle(L"Second Son Native — reading the game's files (first time only)");
     std::set<u64> seen, kept_hashes;
     u32 written = 0, there = 0, with_textures = 0, not_read = 0, write_failed = 0;
     static u32 sh[kSpaceSize]; // the registers ComputeSetupOf reads, from a pack's header
@@ -5285,10 +5284,10 @@ bool KeepPackProgramsNow() {
         [](u32 done, u32 packs) {
             wchar_t title[160];
             std::swprintf(title, std::size(title),
-                          L"Second Son Native — lendo os arquivos do jogo: %u de %u (só na primeira vez)", done,
+                          L"Second Son Native — reading the game's files: %u of %u (first time only)", done,
                           packs);
             Host::Window::SetTitle(title);
-            std::swprintf(title, std::size(title), L"Lendo os arquivos do jogo: %u de %u pacotes (só na primeira vez)",
+            std::swprintf(title, std::size(title), L"Reading the game's files: %u of %u packs (first time only)",
                           done, packs);
             Host::ProgressWindow::Set(title, packs != 0 ? static_cast<double>(done) / packs : -1.0);
         });
@@ -5548,7 +5547,7 @@ void StartPrepare(State& s) {
         // gpu_prepare_at_start: everything below is made now, before the game's first frame, in
         // the open (the window's title is hidden in fullscreen).
         Host::ProgressWindow::Open(L"Second Son Native");
-        Host::ProgressWindow::Set(L"Preparando os efeitos visuais do jogo...", -1.0);
+        Host::ProgressWindow::Set(L"Preparing the game's visual effects...", -1.0);
     } else {
         // The graphics pipelines kept by earlier runs, the newest first (the scenes played last),
         // behind every other job of the helpers (RunPremadeJob). With gpu_prepare_at_start the
@@ -7404,7 +7403,7 @@ void FindPackCode(State& s, const std::unordered_set<u64>& missing, std::unorder
         config.game_base_dir, config.game_patch_dir, [](const Gpu::ShaderPacks::ComputeProgram&) {},
         [](u32 done, u32 packs) {
             wchar_t line[160];
-            std::swprintf(line, std::size(line), L"Procurando os programas nos arquivos do jogo: %u de %u pacotes",
+            std::swprintf(line, std::size(line), L"Looking for the programs in the game's files: %u of %u packs",
                           done, packs);
             Host::ProgressWindow::Set(line, packs != 0 ? static_cast<double>(done) / packs : -1.0);
         },
@@ -7662,7 +7661,7 @@ void PrepareGraphics(State& s, const std::vector<std::vector<u8>>& listed, Start
     }
     counts->programs = programs.size();
     OnAllCores(programs.size(), [&](size_t n) { TranslateForStart(programs[n], code); },
-               L"Preparando os efeitos visuais (2 de 3): %u de %u programas de desenho");
+               L"Preparing the visual effects (2 of 3): %u of %u drawing programs");
     u32 refusals_said = 0;
     for (StartProgram& p : programs) {
         counts->translated += p.translated && p.ok ? 1 : 0;
@@ -7732,7 +7731,7 @@ void PrepareGraphics(State& s, const std::vector<std::vector<u8>>& listed, Start
             }
             made.fetch_add(1, std::memory_order_relaxed);
         },
-        L"Preparando os efeitos visuais (3 de 3): %u de %u pipelines");
+        L"Preparing the visual effects (3 of 3): %u of %u pipelines");
     counts->made = made.load();
     counts->failed = failed.load();
     s.premade_made.fetch_add(counts->made, std::memory_order_relaxed);
@@ -7769,7 +7768,7 @@ void PrepareAtStart(State& s, const std::vector<Prepared*>& compute, const std::
                 RunPrepared(s, p);
             }
         },
-        L"Preparando os efeitos visuais (1 de 3): %u de %u programas de computação");
+        L"Preparing the visual effects (1 of 3): %u of %u compute programs");
     const double compute_ms = MillisecondsSince(from);
     StartCounts counts;
     PrepareGraphics(s, recipes, &counts);
@@ -7814,32 +7813,6 @@ struct PixelMemo {
     std::vector<Gcn::SamplerWords> samplers;
 };
 
-// The programs only the game's OPTIONS page draws with (its controller picture), found by
-// comparing what a frame of the pause map and a frame of the OPTIONS page draw with (F9 in
-// button_icons_find_all, 21/11/2026): known by their code and description, so wherever the game
-// loads them. The first two were seen at 0x10d809ef00 and 0x10d80a9300; their hashes are logged
-// once, to be listed in kOptionsPageCode (the addresses are a stopgap: the game loaded its
-// programs at the same places in two runs).
-constexpr u64 kOptionsPageCode[] = {0};
-constexpr u64 kOptionsPageSeenAt[] = {0x10d809ef00ull, 0x10d80a9300ull};
-
-bool IsOptionsPageProgram(u64 address) {
-    const u32 bytes = CodeBytes(address);
-    u64 hash = 0xCBF29CE484222325ull;
-    for (u32 i = 0; i < bytes; ++i) {
-        hash = (hash ^ reinterpret_cast<const u8*>(address)[i]) * 0x100000001B3ull;
-    }
-    const bool by_code = bytes != 0 && std::find(std::begin(kOptionsPageCode), std::end(kOptionsPageCode), hash) !=
-                                           std::end(kOptionsPageCode);
-    const bool by_place = std::find(std::begin(kOptionsPageSeenAt), std::end(kOptionsPageSeenAt), address) !=
-                          std::end(kOptionsPageSeenAt);
-    if (by_place) {
-        LOG_INFO(kLog, "pixel program %#llx of the OPTIONS page: code hash %016llx (%u bytes)%s", address,
-                 static_cast<unsigned long long>(hash), bytes, by_code ? "" : ", not yet in kOptionsPageCode");
-    }
-    return by_code || by_place;
-}
-
 const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope& scope,
                              Gcn::ShaderConstants* constants, std::vector<TextureUse>* uses,
                              bool* textures_waiting) {
@@ -7883,7 +7856,6 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     PixelProgram& program = s.pixel_programs[address];
     if (!program.analysed) {
         program.analysed = true;
-        program.options_page = IsOptionsPageProgram(address);
         program.info = Gcn::AnalyzeProgram(address);
         if (!program.info.ok) {
             LOG_WARN(kLog, "pixel program at %#llx is not translated: %s", address,
@@ -7891,9 +7863,6 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             DumpRefused("ps", address);
             ++s.pixel_failed;
         }
-    }
-    if (program.options_page) {
-        Host::Gamepad::NoteOptionsPageDrawn(); // the pause menu's OPTIONS page is on the screen
     }
     if (!program.info.ok) {
         return nullptr;
@@ -10499,7 +10468,7 @@ void HoldForPrograms(State& s) {
             last_title = now;
             wchar_t title[200];
             std::swprintf(title, std::size(title),
-                          L"Second Son Native \u2014 preparando os efeitos: %u de %u (demora s\u00f3 na primeira vez)",
+                          L"Second Son Native \u2014 preparing the effects: %u of %u (slow only the first time)",
                           s.scan_done.load(std::memory_order_relaxed), s.scan_queued);
             Host::Window::SetTitle(title);
         }
@@ -10581,8 +10550,8 @@ bool HoldForDraws(State& s) {
             last_title = now;
             wchar_t title[200];
             std::swprintf(title, std::size(title),
-                          L"Second Son Native \u2014 preparando os desenhos da cena: %u de %u (demora s\u00f3 na "
-                          L"primeira vez)",
+                          L"Second Son Native \u2014 preparing the scene's drawings: %u of %u (slow only the "
+                          L"first time)",
                           s.draw_jobs_done.load(std::memory_order_relaxed) - done_before,
                           s.draw_jobs_queued.load(std::memory_order_relaxed) - done_before);
             Host::Window::SetTitle(title);

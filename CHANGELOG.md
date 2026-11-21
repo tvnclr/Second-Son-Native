@@ -1,1790 +1,1797 @@
 # CHANGELOG
 
-Um passo por entrada, com data.
-
-## Não lançado (branch `dev`)
-
-### 21/11/2026 — Aviso na tela do modo de sensor no controle de Xbox
-- Ao ligar ou desligar o modo de sensor de movimento num controle de Xbox (L3 + R3 juntos), aparece um aviso por cima do jogo, também em tela cheia, dizendo se ficou ligado e quais botões fazem o quê (A de lado, X sacudir, analógico direito mira). Some sozinho em poucos segundos e não tira o foco do jogo.
-
-### 21/11/2026 — Trocar as teclas dentro do jogo (F1)
-- F1 abre a janela "Controles" por cima do jogo, também em tela cheia. O jogo continua rodando por trás, como nas janelas de save. Enquanto ela está aberta o mouse fica solto; quando ela fecha, ele volta a ficar preso (se estava preso antes). F1 ou Esc fecham a janela.
-- Uma linha por botão do PS4 que o teclado e o mouse comandam: X (pular), bolinha (esquivar/soltar), quadrado (corpo a corpo), triângulo (interagir), L1, R1, L2 (mirar), R2 (atirar), L3, R3, Options, o touchpad (meio, metade esquerda, metade direita) e as quatro direções do direcional, do analógico esquerdo (andar) e do direito (olhar). Cada linha mostra a tecla como está escrita no teclado ("Espaço", "Shift esq.", "Botão esq. do mouse") e as teclas extras do mesmo botão ("também Num 2").
-- Para trocar: escolha a linha e aperte Enter, ou clique nela, e depois aperte a nova tecla ou o botão do mouse. Esc cancela. Com o controle: para cima e para baixo, X escolhe, bolinha cancela ou fecha.
-- Uma tecla que já era de outro botão troca de lugar com a dele, e a janela avisa ("Shift esq. era de Bolinha, que ficou com Espaço"). "Restaurar padrão" volta ao arranjo do build antigo.
-- A janela recusa, com um aviso curto, as teclas que o porte usa: `-` e `=` (velocidade do mouse), Z, X e T (sensor e dedo no touchpad), F9 (busca de figuras), F1 (a própria janela), Alt e Windows. O direcional e os analógicos só aceitam teclas, não botões do mouse.
-- Cada troca vale na hora: os ícones dos botões no jogo mudam junto. As teclas ficam guardadas em `<user_dir>\controls.ini` (por padrão `local\user\controls.ini`) e são lidas quando o porte abre. O jogador não precisa mexer nesse arquivo: é só a memória do porte. Se ele faltar ou estiver estragado, valem as teclas padrão.
-- O botão do meio e os dois botões laterais do mouse agora também chegam ao porte (com o mouse preso), para poderem ser escolhidos.
-- Conferida só a compilação (clang, com os cabeçalhos do Windows do MinGW). Ainda não conferido com o jogo rodando.
-
-### 21/11/2026 — Efeitos prontos antes de jogar
-- Agora tudo o que a placa de vídeo precisa é preparado antes do primeiro quadro do jogo, usando todos os núcleos do processador: os programas de computação, os programas de vértice e de pixel e os pipelines que eles formam. Uma janelinha por cima do jogo mostra o andamento (o título da janela some em tela cheia), e o log também. Quem baixar o porte não deve mais ver chão e objetos faltando na primeira visita a um lugar, nem travadas para montar um efeito.
-- Cada pipeline é guardado como uma "receita": quais programas (pelo hash do código), o estado de que a tradução depende e o estado fixo do pipeline, sem a tradução. Assim uma mudança no tradutor não joga mais a lista fora: a partida seguinte traduz tudo de novo antes de começar, e só essa partida demora.
-- Duas listas: a do jogador, em `<user_dir>\gpu\pipelines.bin`, que ganha na hora cada pipeline novo (com uma linha no log, para sabermos o que faltava), e a distribuída com o porte, `assets\pipelines.bin`, gerada pelas nossas rodadas de teste com `--pipeline_list_out` (o passo a passo está no README). A lista distribuída ainda não foi gerada.
-- As traduções da última preparação ficam num arquivo só por versão do tradutor, e o cache de pipelines do driver é guardado em `<user_dir>\gpu\driver_cache.bin` (refeito quando é de outra placa ou driver): da segunda partida em diante o preparo leva poucos segundos.
-- Se ainda aparecer um pipeline que nenhuma lista tinha, ele continua sendo feito sem parar o jogo (os desenhos dele ficam de fora por alguns quadros, como antes) e entra na lista do jogador.
-- `--gpu_prepare_at_start=0` volta ao jeito antigo, para testes rápidos.
-- Ainda não rodado com o jogo: falta medir o tempo da primeira partida e conferir a validação do Vulkan. As rotinas de leitura de vértices que o jogo monta enquanto roda não vão para o repositório; num computador novo, as receitas que dependem delas só ficam prontas a partir da segunda partida.
-
-### 21/11/2026 — Ícones próprios das teclas, nítidos (4x), seguindo a tecla de cada botão
-- As figuras emprestadas de `local\button-icons` não são mais usadas, nem a lista `replacements.txt` e a opção `--button_icons_dir`. No lugar delas entram os ícones desenhados do zero no projeto, em `assets\button-icons` (ou em `assets\button-icons` ao lado do programa). Cada ícone é lido uma vez, quando aparece pela primeira vez.
-- O ícone de cada botão do PS4 é o da tecla ou do botão do mouse ligado a ele hoje: Espaço no X, Shift esquerdo no círculo, C no quadrado, F no triângulo, Q e E em L1 e R1, botão direito e esquerdo do mouse em L2 e R2, U e O em L3 e R3, Enter no Options, as setas no direcional, WASD no analógico esquerdo e o mouse no direito. As teclas agora ficam numa tabela que o resto do porte lê; ela ainda é fixa, mas a janela para trocar as teclas dentro do jogo vai usar essa tabela, e os ícones mudam junto.
-- A textura dos botões vai para a placa de vídeo com 4 vezes o tamanho (2048x2048 em vez de 512x512): os desenhos do próprio jogo são aumentados com suavização e os ícones vêm das versões @4x, então tudo fica nítido em 1080p ou mais. Um ícone mais largo que o espaço (Espaço e Shift, 58x50, no lugar do X e do círculo, 50x50) é reduzido sem deformar e fica centralizado.
-- O jogo continua vendo a textura com 512x512: quando um programa da placa pergunta o tamanho, lê um pixel pela posição ou desloca a leitura em pixels, o porte faz a conta no tamanho do jogo. Como isso muda o tradutor, as traduções guardadas são refeitas uma vez.
-- A chave da textura dos botões agora é fixa no código. `--button_icons_find=1` continua mostrando as candidatas. Ainda não conferido com o jogo rodando.
-
-### 21/11/2026 — Ícones de teclado e mouse no lugar dos botões do PS4
-- Como no build antigo do dono: enquanto o teclado e o mouse são o último controle usado, os botões do PS4 que o jogo desenha (avisos, menus, tutoriais) aparecem como figuras de teclas e do mouse. Um botão do controle, ou um analógico ou gatilho empurrado além da metade, traz de volta os desenhos do jogo, e a troca vale para os dois lados a qualquer momento.
-- Conta como teclado qualquer tecla que o porte usa, ou um clique com o mouse preso na janela. Só mover o mouse não troca nada, para um mouse parado não brigar com o controle. Os botões simulados dos testes (`pad_*`) não contam. O porte começa mostrando os desenhos do jogo.
-- Todos os botões do PS4 ficam numa textura só do jogo (a de símbolos da interface, 512x512, igual em todos os idiomas). Só os retângulos da lista são trocados; o resto continua o do jogo. A cada troca de controle, essa textura vai de novo para a placa de vídeo, com as figuras ou com os bytes do próprio jogo. O log ganha uma linha quando a lista é lida e uma a cada troca.
-- As figuras são PNG numa pasta, por padrão `local\button-icons` (`--button_icons_dir=` muda; `--button_icons=0` desliga), com a lista `replacements.txt`. Uma figura por linha: `<chave> <largura> <altura> <x> <y> <arquivo.png> [noflip]`, e `#` começa um comentário. A chave tem 16 dígitos hexadecimais; largura e altura são as da textura; x e y são o canto de cima à esquerda da figura na textura em pé. O jogo guarda essa textura de cabeça para baixo, e o porte vira a figura sozinho; `noflip` deixa as linhas como estão. O nome do arquivo não pode ter espaços.
-- Para achar a chave, rode com `--button_icons_find=1`: cada textura candidata (512x512, um nível, uma camada, 32 bits) vai para o log uma vez, com a chave, o endereço e o tamanho, e é salva em `local\captures\button-icons\<chave>.png` com as linhas na ordem em que o jogo guarda (a textura dos botões aparece de cabeça para baixo; a transparência não é salva). A chave agora é o FNV-1a de 64 bits dos bytes da textura, e não o XXH3 do build antigo: a lista antiga precisa ser reescrita com as chaves do porte.
-- Os PNG são lidos pelo Windows (Windows Imaging Component), em `src\base\png_read.cpp`. Ainda não conferido com o jogo rodando.
-
-### 21/11/2026 — Alt em tela cheia não tira mais o jogador do jogo
-- Em tela cheia, apertar Alt soltava o mouse e tirava o dono do jogo. Agora, em tela cheia, o Alt não faz nada; Alt+Tab e a tecla do Windows continuam saindo. Na janela comum, o Alt continua soltando o mouse.
-
-### 21/11/2026 — Desfoque de movimento como no build antigo
-- O dono viu as luzes virando rastros longos ao girar a câmera, bem mais do que no build antigo. A causa: o porte marcava o ritmo da tela em 60 por segundo, e o build antigo roda este jogo com 240. O jogo usa esse ritmo na conta do desfoque.
-- Comparado no mercado à noite, com a câmera girando: com 60, as lanternas e as vitrines viram manchas compridas; com 240, ficam nítidas, com um desfoque leve.
-- O padrão de `vblank_hz` passou de 60 para 240. Isso também tira a trava de 60 quadros por segundo de quem abre o jogo sem a opção.
-- A exposição automática foi conferida no caminho e está certa: o jogo mede a cena escura do mercado e sobe a exposição como deve.
-
-### 21/11/2026 — Mouse: a rodinha dá o zoom do mapa
-- A pedido do dono, a rodinha do mouse dá o zoom do mapa do menu de pausa, como nos jogos de PC: para a frente aproxima, para trás afasta (cada clique da rodinha empurra o analógico direito para cima ou para baixo por 120 ms). Vale com a janela em primeiro plano, com o mouse preso ou não. Durante o jogo a rodinha não faz nada.
-- Nos menus, mover o mouse para cima e para baixo não mexe mais no analógico direito (era isso que dava o zoom sem querer); para os lados continua como antes. Ainda não conferido com o mouse na mão.
-
-### 21/11/2026 — Correções do primeiro teste do dono
-- Mapa branco no menu de pausa com o DLSS: o menu era tratado como quadro sem cena 3D e o desenho do mapa ia para a imagem errada. Agora só um filme tocando de verdade (um quadro do decodificador de vídeo nos últimos 250 ms) conta como quadro sem cena 3D. Conferido pelo dono.
-- Controle de Xbox: o analógico corta a zona morta do próprio controle e começa logo depois da zona morta do jogo (as duas somadas deixavam a câmera lenta); a vibração ganhou uma curva que fortalece as vibrações leves.
-- `--fullscreen=1`: a janela sem borda, cobrindo a tela inteira (a imagem é esticada até ela).
-- O log registra a cada 10 s quantos desenhos o DLSS deslocou (na cidade, de 400 a 4.000 por quadro).
-- Testado e desfeito: desligar o FXAA do jogo com o DLSS (o caminho "sem anti-serrilhado" do passo de ajuste de tons) deixou a imagem toda amarela.
-- As quedas de quadros ao correr pela cidade eram a primeira visita a um bairro novo (o Lantern District): o porte prepara os desenhos dele uma vez (2,4 s num quadro) e guarda para as próximas.
-
-### 21/11/2026 — Controle de Xbox: direcional para cima suga
-- Como no build antigo, a pedido do dono: no controle de Xbox, o direcional para cima também põe um dedo no lado esquerdo do touchpad e o aperta (sugar fumaça, neon, dados a qualquer hora), continuando a ser o direcional para cima; o Back faz o mesmo no lado direito (antes, o meio). Os dois juntos são dois dedos, um em cada lado (a cena do carro com o Reggie pede os dois); no teclado, R e G juntos também.
-
-### 21/11/2026 — Controle: teclas fixas para a lata de spray
-- A pedido do dono, o teclado não tem mais o modo sensor do F6. Z segurado = controle de lado, X segurado = chacoalhar (os dois juntos: chacoalhar de lado), e o mouse mira a lata enquanto Z ou X está segurado; soltando os dois, ele volta a girar a câmera. Espaço e C continuam sendo X e quadrado o tempo todo.
-- M também é o botão Options, como Enter e Esc. O modo sensor do controle de Xbox (L3+R3) e o dedo no touchpad do T não mudaram.
-
-### 21/11/2026 — Controle: botões separados para de lado e chacoalhar; dedo no touchpad
-- A pedido do dono, de lado e chacoalhar têm botões próprios (no tutorial é preciso fazer os dois juntos). Controle de Xbox, no modo sensor (L3+R3): A segurado = de lado, X segurado = chacoalhar, analógico direito mira, e o analógico esquerdo vira um dedo no touchpad onde é empurrado. Teclado, no modo sensor (F6): Espaço = de lado, C = chacoalhar, o mouse mira. O Z saiu.
-- Teclado: T segurado põe um dedo no touchpad (sem apertar), no meio, e o mouse o move enquanto T está segurado (sugar fumaça, neon, dados). R, G e Tab continuam apertando o touchpad à esquerda, à direita e no meio; no controle de Xbox, o Back aperta no meio.
-
-### 21/11/2026 — Controle: a luz, e duas correções do sensor
-- A cor que o jogo pede para a luz do controle vai para o DualSense e o DualShock 4 (com fio ou Bluetooth). No DualSense por Bluetooth, a animação de luz do próprio controle é encerrada antes, como o Linux faz.
-- Correção: o PS4 entrega a aceleração ao jogo em g, não em m/s² (o shadPS4 faz o mesmo; o teste de chacoalhar do jogo é 2,5 g). Em m/s², o controle virado de lado contaria como chacoalhando o tempo todo.
-- Correção: a escala nominal do giroscópio é 16 unidades por grau por segundo (era 16,4).
-- Pesquisa na nuvem sobre os formatos do DualSense e do DualShock 4 (US\$ 2,82): endereços dos sensores, dos dedos, da vibração e da luz conferidos com o Linux e o SDL.
-
-### 21/11/2026 — Controle: vibração no controle de Xbox
-- O pedido de vibração do jogo vai para o controle em uso: o Sony (como antes) e agora também o controle de Xbox, pelo XInput (motor esquerdo o forte, direito o leve). Ainda não conferido com o controle na mão.
-
-### 21/11/2026 — Som: o alto-falante do controle
-- O jogo abre uma porta de som só para o alto-falante do controle (mono) e toca alguns sons ali, como no PS4. Antes esse som era descartado. Agora ele é misturado ao som principal, dos dois lados, como fazem os jogos de PC (no máximo dois blocos esperam, para não atrasar), e essa porta nunca toma o lugar da principal.
-- Conferido: o som principal continua sem perda (0 quadros perdidos em 30 s).
-
-### 21/11/2026 — Controle: o touchpad de verdade
-- No DualSense e no DualShock 4, o jogo recebe os dedos que estão no touchpad, até dois, onde estão e com o número de cada toque: deslizar, segurar e dois dedos chegam como no PS4 (antes, só um dedo fixo no meio, na esquerda ou na direita). O touchpad do DualSense, mais alto, é levado à grade do DualShock 4 que o jogo espera (1920x943). Teclado e controle de Xbox continuam com o dedo fixo.
-- Ainda não conferido pelo dono com o controle na mão.
-
-### 21/11/2026 — Controle: o sensor de movimento e o DualShock 4
-- O jogo lê do controle onde ele aponta (um quaternion), a aceleração e a velocidade de giro: é assim que ele mira a lata de spray e pede o controle "de lado" (o tutorial do grafite). Antes o porte entregava o controle sempre parado, e um jogo novo travava ali.
-- DualSense e DualShock 4, com fio ou Bluetooth: o porte lê o giroscópio e o acelerômetro do relatório do controle e calcula para onde ele aponta (o giroscópio gira a estimativa; a gravidade, medida pelo acelerômetro, a puxa devagar de volta para o nível; o desvio do giroscópio é aprendido enquanto o controle está parado).
-- O DualShock 4 passa a ser reconhecido (antes só o DualSense): botões, analógicos, gatilhos, sensor e vibração, por USB e por Bluetooth.
-- Sem sensor, uma pose feita por teclas (fatos do estudo do jogo feito no build antigo): Z segurado no teclado deixa o controle de lado (depois de um quarto de segundo, um quarto de volta em 0,4 s), um toque rápido chacoalha, e o mouse mira enquanto Z está segurado; no controle de Xbox, L3+R3 juntos ligam o modo sensor, em que A faz o mesmo e o analógico direito mira.
-- Parado, o controle agora é entregue deitado (a gravidade no eixo y), como um controle de verdade numa mesa; antes a aceleração era zero.
-- Ainda não conferido no tutorial do grafite: precisa do dono com o controle na mão.
-
-### 21/11/2026 — DLSS: filmes, legendas e desenhos por cima da cena em 1920x1080
-- Com a cena menor, o jogo desenhava os filmes das cutscenes (1920x1080) e as legendas deles dentro da imagem da cena (1280x720), e eles saíam moles. Agora, com o DLSS, o que o jogo desenha na imagem da cena depois do anti-serrilhado vai direto para a imagem do DLSS em 1920x1080, e nos quadros sem cena 3D (filme, menu) todos esses desenhos vão para lá. Conferido no recorte 1:1 da legenda do save 04: igual à do jogo no tamanho normal.
-- Conferido no túnel com combate: imagem certa, validação sem mensagens.
-
-### 21/11/2026 — DLSS nas cutscenes
-- Testado em cutscenes. Nas desenhadas pelo jogo (save 17, os desenhos do Fetch) o DLSS roda a cena inteira. Nas que são vídeo pré-gravado (save 04, o carro com o Reggie) o jogo só desenha o vídeo e não há passo de movimento: ali o DLSS não roda, e volta sozinho quando o jogo volta.
-- Com o DLSS, o carregador também faz o passo de movimento do jogo rodar em todo quadro (executável + `0x193d58`: `jne` vira `jmp`). Sem o SMAA T2x, o jogo só rodava esse passo com o desfoque de movimento ligado (fato do porte de kam0n4ik).
-- O DLSS não se desliga mais de vez numa falha: o quadro fica com o último passo do jogo e ele tenta de novo no seguinte (desiste só depois de 30 falhas seguidas). A ponte não tem mais limite de recriações: a mais antiga das trocadas é solta. O log conta quando o DLSS volta depois de quadros sem ele.
-- Achado: o jogo desenha os vídeos pré-gravados (1920x1080) dentro da imagem da cena; com a cena menor eles passam por 1280x720 e ficam mais moles que no tamanho normal (1920x1080, conferido com o rastreio). A corrigir.
-
-### 21/11/2026 — DLSS: correções da revisão na nuvem
-- Revisão dos commits do DLSS (US\$ 2,51). Corrigido: `dlss=dlaa` desligava o balanço do jogo sem rodar o DLSS (agora avisa e deixa tudo como sem DLSS); sem `ssn_dlss.dll` ou `nvngx_dlss.dll` a cena ficava menor (agora o porte confere os arquivos no começo e, sem eles, nada muda); faltava barreira se a cena ou os vetores vieram de um programa de computação; o DLSS podia rodar duas vezes no mesmo quadro; a troca de textura no último passo agora usa a visão de mesmo formato de cada uma; as barreiras de imagem incluem as escritas de shaders; desenhos indiretos reconhecidos pelo endereço dos argumentos; textos velhos.
-- Os tamanhos reais (múltiplos de 8): Equilíbrio 1112x624, Desempenho 952x536.
-- Anotado: o passo dos vetores testa a profundidade deslocada ("maior ou igual") sem ser deslocado, como no porte de kam0n4ik; primeiro suspeito se houver defeito em movimento.
-- Conferido no túnel com combate: validação sem mensagens; sem a DLL da NVIDIA o jogo fica no tamanho e no balanço dele.
-
-### 21/11/2026 — DLSS: histórico recomeça depois de uma pausa
-- O histórico do DLSS recomeça também quando passa mais de um quarto de segundo sem ele rodar (um menu, uma carga), como no porte de kam0n4ik; antes, só quando um quadro ficava sem DLSS. Conferido no túnel com combate.
-
-### 21/11/2026 — DLSS: texturas mais nítidas nos desenhos da cena
-- Os desenhos que o DLSS desloca leem as texturas log2(desenho/saída) − 1 níveis de detalhe acima (o valor do guia da NVIDIA; −1,58 em Qualidade), para a cena menor não sair com texturas borradas. Cada sampler com esse viés é um sampler próprio (no túnel, de 36 para 57; o limite é 128); a resposta guardada do desenho anterior (`gpu_pixel_memo`) leva o viés em conta.
-- Conferido no túnel com combate: validação sem mensagens, foto certa.
-
-### 21/11/2026 — DLSS: o balanço da câmera próprio
-- Com `--dlss`, o carregador troca uma instrução da função do jogo que balança a câmera para o SMAA T2x (`CameraJitter`, executável + `0x472905`: `and al, dl` vira `xor al, al`; os bytes são conferidos antes). A câmera do jogo não balança mais e o passo do anti-serrilhado roda o FXAA (fato do porte de kam0n4ik).
-- O porte desloca o viewport dos desenhos da cena por uma fração de pixel diferente a cada quadro (Halton 2,3 menos meio; 8·(saída/desenho)² posições, pelo menos 8: 18 em Qualidade) e passa o mesmo valor ao DLSS. Só os desenhos na profundidade da cena, com teste de profundidade, antes do passo dos vetores do quadro, e que não são de tela cheia.
-- Conferido no túnel com combate: o passo dos vetores continua rodando; uns 4.170 desenhos deslocados por quadro; validação sem mensagens; foto certa; a placa sem mudança (7,93 ms).
-
-### 21/11/2026 — DLSS no jogo
-- Com `--dlss=quality` (ou `balanced`, `performance`, `ultra_performance`) a cena 3D é desenhada menor (720, 626, 540 ou 360 linhas, salvo `render_scene_height`) e o DLSS a completa para 1920x1080; a interface continua nítida, em 1080p.
-- Como: quando termina o passo dos vetores de movimento, o porte guarda uma cópia da profundidade da cena (o jogo a apaga antes do último passo). No último passo, o DLSS recebe a cena, essa profundidade e os vetores (escala −largura, −altura; profundidade invertida) e escreve uma imagem própria de 1920x1080, que o último passo do jogo lê no lugar da cena. A ponte cria o DLSS de novo quando o tamanho, o modo ou as opções mudam.
-- Conferido no túnel com combate: validação do Vulkan sem mensagens, imagem certa. Na placa, 6,49 ms por quadro com o aumento do próprio jogo a 720 linhas contra 7,98 ms com o DLSS (uns 1,5 ms do DLSS em Qualidade).
-- Desde a manhã de 21/11 o ritmo fica preso em 100 quadros por segundo no monitor 2 (10,00 ms em todos os testes; de manhã a cidade a 720 linhas dava 8,77 ms): alguma trava de fora do porte. Por ora as comparações usam o tempo da placa.
-- Pesquisa na nuvem sobre o porte de kam0n4ik (US\$ 2,36): como ele desliga o jitter do SMAA T2x do jogo, o jitter próprio, o viés das texturas e quando zera o histórico (`docs/dlss.md`). Ainda falta tudo isso aqui.
-
-### 21/11/2026 — DLSS, primeiro passo: a ponte e o teste da memória
-- Decisão do dono: o código da NVIDIA entra por uma DLL ponte à parte. `dlss-bridge\ssn_dlss.dll` (licença MIT) é a única parte que fala com a NGX da NVIDIA; o porte (GPL-3) a carrega na hora com `--dlss=<modo>` e roda como antes sem ela. O kit da NVIDIA (cabeçalhos, biblioteca de importação e licença, 4,5 MB) fica em `third_party\DLSS`, baixado por `tools\fetch-deps.ps1 -Dlss`; `nvngx_dlss.dll` (310.9.16, a mesma do build antigo) fica em `local\dlss\` (`dlss_dir`).
-- O teste da memória: com a memória do jogo já reservada, o dispositivo foi criado com as extensões da NVIDIA (que ligam o CUDA) e a NGX iniciou nele; o jogo rodou normal (2.023 quadros em 40 s). A armadilha de memória do outro porte não aparece aqui. Tamanhos para 1920x1080, lidos do DLSS: DLAA 1920x1080, Qualidade 1280x720, Equilíbrio 1114x626, Desempenho 960x540, Ultra desempenho 640x360.
-- Pesquisa na nuvem sobre o guia da NVIDIA (US\$ 3,72): os fatos (jitter, vetores, profundidade, cor, viés das texturas, ordem de criar e desligar) em `docs/dlss.md`.
-- A imagem ainda não muda.
-
-### 21/11/2026 — Revisão final na nuvem da noite
-- Revisão dos commits de `ea6907a` a `b81060d` (US\$ 2,47). Nada de corrida nem de trava na thread que entrega os lotes; as tabelas de espalhamento estão certas. Corrigido:
-  - se uma entrega à placa falhar (caso raro), os lotes que já estavam na placa eram soltos sem esperar, e eles ainda podiam estar lendo dados que o porte reaproveita. Agora a fila da placa é esperada antes;
-  - o reconhecimento do último passo não achava a cena de 960 linhas (1712x960 não é 16:9 exato: o tamanho é arredondado para múltiplo de 8). Agora usa a mesma conta do tamanho, e só procura com `--render_scene_height`;
-  - o tamanho só da cena confere também os bytes das instruções antes dos valores; mensagens mais claras; um comentário errado; um diagnóstico de travamento que olhava cercas que a ajudante podia estar usando.
-- Conferido no túnel com combate: a cena a 720 e a 960 linhas (8,20 e 10,34 ms por quadro), o último passo achado nos dois tamanhos.
-
-### 21/11/2026 — O porte reconhece o último passo do jogo (o lugar do DLSS)
-- Com a cena menor (`--render_scene_height`), o porte acha sozinho o último passo do jogo: um triângulo sobre uma imagem de 1920x1080 que lê uma só imagem menor, de proporção 16:9, a cena. Por enquanto só anota no log, uma vez por tamanho; nada muda na imagem. É o gancho onde o DLSS vai entrar. Achado igual na cidade, no telhado, no mercado e no túnel.
-- De quebra, a cena a 720p nos outros lugares: cidade parada 8,77 ms (uns 114 quadros por segundo, contra 88), telhado 10,93 ms (91, contra 80), mercado 12,21 ms (82, contra 77).
-- A placa roda na velocidade cheia durante o jogo (túnel: 2.685 MHz, estado P0, 93 a 94% ocupada): para os 144 quadros por segundo o trabalho dela tem que cair um terço.
-
-### 21/11/2026 — O teste da cena menor em outros tamanhos; o programa de iluminação
-- `--render_scene_height` em outros tamanhos (quadros por segundo, túnel com combate / mercado): 1080 (normal) 86 / 77; 960 linhas 97 / 82; 864 linhas 107 / 82; 720 linhas 122 / 81. No mercado, abaixo de 960 não ganha mais: ali o leitor segura o quadro. Anotado em `docs/dlss.md` e para o dono.
-- O programa de iluminação (CE1675E0) desmontado: dos uns 418 comandos de vetor, só uns 136 (um terço) rodam com todas as pistas ligadas; o resto fica dentro de trechos com pistas desligadas, onde estão os laços. Uma análise por trecho no tradutor ganharia pouco nesse programa; fica de lado.
-
-### 21/11/2026 — Os quatro lugares de teste com tudo da noite: a placa já segura o quadro
-- Medido sem a trava de 60, com tudo da noite ligado (uma rodada cada): cidade parada (save 10) 11,41 ms por quadro (uns 88 por segundo; era 13,3 em 20/11); telhado ao pôr do sol (save 32) 12,43 ms (80); túnel com combate (save 06) 11,65 ms (86); mercado à noite (save 34) 13,06 ms (77).
-- Nos quatro, a placa (9,2 a 10,2 ms) já trabalha mais que o leitor dos comandos (6,6 a 9,5 ms), e boa parte do trabalho do jogo no caminho é ele esperando a placa. Daqui em diante, o que mais rende é a placa: o DLSS ou desenhar com menos pixels (`--render_scene_height`), e depois os programas da placa (`docs/dlss.md`, README "Próximo passo").
-
-### 21/11/2026 — As tabelas de programas como tabelas de espalhamento (−0,2 ms)
-- As tabelas que acham os programas de vértice, de pixel e de computação pelo endereço, e as variantes de cada um, eram árvores de busca (`std::map`): cada desenho fazia de 2 a 4 buscas de umas 10 etapas. Agora são tabelas de espalhamento (`std::unordered_map`) com uma conta curta de espalhamento (uma multiplicação). Os elementos não mudam de lugar na memória, então os ponteiros que o porte guarda para programas e variantes continuam valendo.
-- Medido no mercado (o build anterior contra o novo, duas vezes cada): 13,26 e 13,17 ms contra 13,05 e 12,99 ms por quadro; o leitor de 9,77 para 9,37 ms. O trabalho do jogo subiu um pouco (3,47 para 3,64 ms): com o leitor mais rápido, o jogo espera mais a placa, que está perto de segurar o quadro no mercado também. Validação sem mensagens no túnel com combate.
-- Também conferido depois da segunda revisão: túnel com combate e `--gpu_sync_gap=2` até o fim (11,58 ms, nenhum quadro acima de 25 ms) e o mercado sem mudança de velocidade (13,28 ms).
-
-### 21/11/2026 — Segunda revisão na nuvem da manhã; 10 minutos andando pela cidade
-- **Revisão na nuvem** dos commits de `130d14e` a `f88aea4` (US\$ 2,83). Dois defeitos reais na thread que entrega os lotes ("batch sender"), conferidos e corrigidos:
-  - `FinishAll` e `ReleasePrevious` esperavam a cerca (fence) de um lote que a ajudante podia estar entregando naquele instante, e o Vulkan não deixa duas threads usarem a mesma cerca ao mesmo tempo. Agora as duas esperam antes a ajudante entregar tudo (elas já esperam a placa de qualquer jeito);
-  - se uma entrega falhasse na ajudante, algumas esperas ficariam paradas para sempre (por cercas e marcas que nunca chegam) e o jogo travaria em vez de só parar a imagem. Agora essas esperas percebem a falha e desistem, e a imagem da janela não é mais pedida depois de uma entrega que falhou.
-- Ajustes menores da mesma revisão: a análise do que os programas leem esquece também o par escrito por `v_mad_u64_u32` e `v_mad_i64_i32` e o registrador VCC escrito pelas formas curtas de soma com vai-um e pelas comparações (a análise faz parte do tradutor: as traduções guardadas são refeitas na primeira rodada); a resposta lembrada da escolha do programa de pixel passa a conferir se alguma imagem mudou (e não só quantas existem); o teste do tamanho de desenho confere também os bytes das instruções antes dos valores, arredonda a altura para múltiplo de 8 e trata 1080 como desligado; o tempo da ajudante de entrega aparece separado na linha de ritmo; comentários e o README.
-- **10 minutos andando pela cidade** (save 10, `--pad_walk=40`, sem a trava de 60) com as três threads ajudantes: até o fim; memória da placa parada em 6,77 GB do minuto 1,5 ao 10 (sem crescer); nenhum quadro acima de 50 ms durante a caminhada (os 4 que houve foram na carga da cena, entre 13 e 17 s, traduzindo os programas); no fim, 10,2 ms por quadro (uns 98 por segundo) andando pela cidade. Fotos certas.
-
-### 21/11/2026 — Só a cena com menos pixels, a interface em 1080p (teste, o caminho do DLSS)
-- Nova opção de teste `--render_scene_height=N` (desligada por padrão): só a cena 3D desenha com N linhas (720: 1280x720). A imagem final e a interface continuam em 1920x1080, e o último passo do próprio jogo aumenta a cena, como o PS4 Pro faz (ele desenha 3200x1800 para uma saída 3840x2160). É nesse passo que o DLSS vai entrar.
-- Como: além do tamanho de desenho na função que monta os tamanhos, a função de troca de modo do jogo copia, no modo do PS4 comum, o mesmo par 1920/1080 para o tamanho de desenho e para o de saída. Essas duas cópias viram instruções que não fazem nada, e o tamanho de desenho do modo Pro, que elas substituiriam, passa a ser o da cena. Os bytes dos seis lugares são conferidos antes de qualquer troca (atualização 1.07; outro executável fica como está). Fatos da desmontagem do executável, em `local\`.
-- Medido: túnel com combate, 8,23 ms por quadro (uns 122 por segundo, contra uns 86), o mesmo ganho de desenhar tudo a 720p, mas com as legendas, o mapa e a interface nítidos; mercado, de 13,35 para 12,42 ms (de uns 75 para 81 por segundo), a placa de 10,24 para 6,66 ms. Validação sem mensagens no túnel com combate; fotos certas, a cena só um pouco mais macia.
-- Fica desligada: menos pixels é uma troca de qualidade por velocidade, decisão do dono; com o DLSS no último passo a nitidez volta.
-- **Tentado e sem ganho:** pedaços maiores de lote (`--gpu_piece_draws` 512 e 1024) no túnel com combate, onde a placa segura o quadro: 11,65 a 11,87 ms contra 11,62 e 11,69 com 256.
-- **Medida que não serviu:** traduzir o programa de iluminação (CE1675E0) sem a escolha que mantém o valor antigo nas pistas desligadas, para medir quanto ela custa. Ele ficou 5 vezes mais lento (13 contra 2,5 ms): os laços dele dependem das pistas que desligam para terminar. Medir esse custo pede uma análise por trecho do código; fica anotado.
-
-### 21/11/2026 — No túnel, a placa já segura o quadro: a 720p, 122 quadros por segundo
-- Rodada de 5 minutos no túnel com combate com as três threads ajudantes ligadas: até o fim, 11,64 ms por quadro, nenhum quadro acima de 25 ms.
-- Nela, o leitor leva só 6,9 ms, e o jogo 4,7 ms: a maior parte é o jogo esperando a placa (10,0 ms por quadro) terminar a computação.
-- O mesmo túnel a 720p (`--render_height=720`): o quadro cai de 11,62 para **8,22 ms (de 86 para 122 quadros por segundo)**. A placa vai de 10,15 para 6,73 ms, o trabalho do jogo de 4,74 para 2,51 ms e o leitor de 6,89 para 5,71 ms. Nos lugares mais leves que o mercado, a placa já é quem segura o quadro, e desenhar menos pixels (o DLSS) dá muito já agora. Anotado em `docs/dlss.md`.
-
-### 21/11/2026 — Os lotes entregues à placa por uma thread ajudante (−0,5 ms)
-- Nova opção `gpu_submit_thread` (ligada por padrão). Entregar cada lote ao driver da placa (`vkQueueSubmit`) custava ao leitor uns 0,5 ms por quadro, em uns 53 lotes. Agora uma terceira thread ajudante, a "batch sender", entrega os lotes na ordem em que o leitor os deixa, e o leitor segue lendo os comandos. Os bytes das páginas do jogo continuam sendo tirados pelo próprio leitor antes de o jogo poder ver que a placa passou daquele ponto.
-- Toda outra entrega para a fila da placa (um lote que é esperado, as texturas, a imagem da janela) espera antes a ajudante entregar tudo o que já tinha recebido. Assim a fila mantém a ordem do leitor e só uma thread a usa por vez.
-- Medido no mercado (desligada e ligada duas vezes): 13,42 e 14,02 ms contra 13,17 e 13,25 ms por quadro; a parte do leitor de 10,1 a 10,8 para 9,7 a 9,9 ms. Validação sem mensagens no túnel com combate (a camada de validação também acusa duas threads usando a fila ao mesmo tempo); foto certa; túnel com combate e `--gpu_sync_gap=2` até o fim, sem quadro acima de 25 ms.
-
-### 21/11/2026 — Escolha do programa de pixel: as mesmas texturas do desenho anterior (−0,15 ms)
-- Nova opção `gpu_pixel_memo_textures` (ligada por padrão), uma segunda chance da resposta guardada do desenho anterior (`gpu_pixel_memo`). Quando os dados do desenho mudam (muitas vezes só o endereço das constantes de cada objeto), o porte lê as texturas e os samplers como antes. Se eles forem os mesmos do desenho anterior, com os mesmos registradores, imagens e passada, o resto da escolha (achar as imagens lidas, os lugares das texturas, a variante) é o mesmo e é pulado. No mercado, uns 1.200 desenhos por quadro (28% dos que não repetiam o anterior).
-- Medido no mercado (desligada e ligada duas vezes): 13,75 e 13,60 ms contra 13,53 e 13,52 ms por quadro; o leitor de 10,55 para 10,34 ms. Validação sem mensagens no túnel com combate; fotos do mercado e do túnel certas.
-
-### 21/11/2026 — Medidas da manhã: 720p, o leitor numa thread própria de novo
-- **O jogo a 720p** (`--render_height=720`), mercado, duas vezes cada: a placa cai de 10,16 para 6,72 ms por quadro; o trabalho do jogo no caminho, de 3,13 para 2,79 ms; o quadro, de 13,81 e 13,65 para 13,21 e 13,34 ms (o leitor ainda segura o quadro). Anotado em `docs/dlss.md` (passo 2).
-- **O leitor numa thread própria, medido de novo** depois das melhorias da noite: ainda perde (14,49 e 14,24 contra 13,49 e 13,93 ms). A causa ficou clara: sem o trabalho do jogo entre um quadro e outro, o primeiro lote do quadro seguinte espera a olhada na memória inteira (1,6 a 1,7 ms contra 0,1 a 0,2). Continua desligada.
-- **Tentado e desfeito:** guardar as respostas de 16 desenhos para a escolha do programa de pixel, em vez de só a do anterior. Só 9 desenhos por quadro acharam uma resposta de alguns desenhos atrás: os que não repetem o anterior têm dados novos de verdade.
-- O programa Stream Deck estava usando uns 1,4 núcleos do processador o tempo todo. Numa rodada o jogo teve quadros de 40 a 118 ms que os contadores do porte não explicam (a thread perdeu o processador). Fica anotado para o dono.
-
-### 21/11/2026 — Revisão na nuvem da manhã e o jogo desenhando com menos pixels (teste)
-- **Revisão na nuvem** dos commits de `058efd4` a `a7541fd` (US\$ 2,74). Nada achado nos contadores das ajudantes nem nas imagens lembradas do desenho anterior. Conferido e corrigido:
-  - com `--gpu_reader_thread=1` (desligada por padrão), o jogo podia ligar ou desligar uma fila de computação enquanto o leitor ainda tinha bilhetes dela (o anel e o ponteiro de leitura). Agora as duas funções esperam o leitor terminar os bilhetes deixados (`Gpu::DrainReader`);
-  - a olhada adiante, pulada desde hoje quando os arquivos do jogo dão todos os programas, confiava numa marca que não percebia um registro que não pôde ser gravado. Agora uma falha de gravação deixa a marca como "parcial". E se aparecer um programa de computação sem textura que os arquivos não deram, o porte avisa no log uma vez e a olhada adiante volta a rodar até o fim da partida (cobre programas que estejam fora dos arquivos de shaders);
-  - a análise do que os programas leem passa a esquecer também o par de registradores escalares escrito pelas formas longas de `v_add_i32` e parecidas e de `v_div_scale` (risco baixo). Como a análise faz parte do tradutor, as traduções guardadas são refeitas na primeira rodada;
-  - comentários e documentos desatualizados (`renderer.h`, `gnm_gpu.h`, `docs/jogo-e-porte-juntos.md`, `README.md`), e um comentário sobre uma ajudante que às vezes dorme com um bilhete na fila (nada trava: quem espera por ela a acorda).
-- **Teste `--render_height=N`:** o jogo inteiro, interface incluída, desenha com N linhas em vez de 1080 (720: 1280x720), trocando na carga os oito valores 1920 e 1080 do código do jogo que dão os tamanhos (fatos do build antigo, conferidos na desmontagem; os oito são conferidos antes de qualquer troca, e outro executável fica como está). Primeira rodada no mercado a 720p: a placa caiu de 10,15 para 6,63 ms por quadro, a espera do "gpu deliverer" de 4,4 para 2,1 ms (com 2 lotes por rodar em vez de 7) e o quadro de uns 13,7 para 13,17 ms (o leitor ainda segura o quadro). A imagem sai certa, só menor. É o passo 2 de `docs/dlss.md`: o teto do que o DLSS pode dar na placa.
-
-### 21/11/2026 — Medida: o jogo espera a placa 0,86 ms por quadro
-- Um perfil do processador no mercado mostrou 0,86 ms por quadro numa só instrução do jogo: um laço que espera um contador na memória, de 50 em 50 microssegundos. É o jogo esperando o resultado da computação que acabou de mandar (`sceGnmDingDong`), antes de mandar os desenhos. Quem escreve o contador é o ajudante "gpu deliverer", depois que a placa roda o lote.
-- Nova linha de ritmo, "the gpu deliverer's waits": o ajudante espera a placa uns 4,4 ms por quadro, em 2 a 3 esperas, com uns 7 lotes ainda por rodar quando cada uma começa. No começo de cada quadro a placa ainda está terminando o quadro anterior, e a computação do jogo fica na fila atrás. Uma placa mais rápida no fim do quadro (DLSS, menos pixels) diminui essa espera. Detalhes em `docs/jogo-e-porte-juntos.md`.
-- Também medido e deixado como estava: perguntas mais estreitas ao Windows sobre a memória escrita (`--gpu_sync_gap` 4 ou 2 em vez de 16). As perguntas passam por 25% menos páginas, mas o ganho ficou dentro do ruído (13,33 e 13,50 ms com 4, 13,61 e 13,71 com 2, contra 13,81 e 13,56 com 16).
-
-### 21/11/2026 — A olhada adiante nos comandos só quando falta algum programa (−0,3 ms)
-- A cada envio do jogo, o porte percorria a lista de comandos inteira antes de ler, procurando programas de computação novos para preparar mais cedo ("olhada adiante", de 16/11). Desde 18/11 o porte prepara, a partir dos arquivos do jogo, todos os programas de computação que essa olhada poderia achar (os que leem texturas ela já pulava). Nas 709 rodadas guardadas em `out\` desde então, ela não achou nenhum programa novo, e custava 0,29 ms por quadro no mercado.
-- Agora ela só roda quando os arquivos do jogo não puderam ser lidos. Nova opção `gpu_foresee_always=1` para rodar sempre, como antes.
-- Medido no mercado (pulando e rodando, duas vezes cada): 13,92 e 13,63 ms contra 13,99 e 14,37 ms por quadro. Túnel com combate: 11,70 ms, sem quadro acima de 25 ms (nenhum efeito trava na primeira vez).
-
-### 21/11/2026 — As imagens de cada desenho, lembradas do desenho anterior (−0,2 ms); plano do DLSS
-- Nova opção `gpu_target_memo` (ligada por padrão). Cada desenho procurava de novo as imagens em que desenha (até 8 de cor e a de profundidade) numa tabela por endereço. Agora, quando os registradores que dão essas imagens são os mesmos do desenho anterior e nenhuma imagem foi criada, mudou de endereço ou cresceu desde então, o desenho usa as mesmas imagens sem procurar. No mercado, 98,7% dos desenhos (uns 9.800 de 9.900 por quadro) acertam.
-- Medido no mercado, desligada e ligada duas vezes: 14,04 e 14,07 ms contra 13,87 e 13,84 ms. A parte "imagens" do leitor caiu de 0,5 para 0,3 ms por quadro. Validação sem mensagens e foto certa no túnel com combate; túnel com combate e `--gpu_sync_gap=2` até o fim, sem quadro acima de 25 ms.
-- **Tentado e desfeito:** a mesma ideia para os programas de vértice (`gpu_vertex_memo`). Nenhum desenho acertou (0 de 9.900): os dados de cada desenho mudam sempre (a posição do objeto, por exemplo). A conferência custava uns 0,1 ms. Removida.
-- **Plano do DLSS** em `docs/dlss.md`, com os fatos do build antigo e a pesquisa na nuvem de 21/11 (US\$ 4,05): o fork do shadPS4 de eFMann para o Bloodborne (o mais completo), o bbport e um outro porte do próprio Second Son. O achado mais útil: o jogo tem um tamanho de desenho separado do tamanho da tela, os seus próprios vetores de movimento e um desenho final que escala a cena, e é nesse desenho que o DLSS entra. Hoje o DLSS não daria quadros a mais: quem segura o quadro é o leitor, não a placa. Falta uma decisão do dono sobre como entra o código da NVIDIA.
-
-### 21/11/2026 — O leitor e as duas threads ajudantes param de disputar a mesma memória (−0,6 ms)
-- O perfil do leitor mostrava uns 0,45 ms por quadro só em passar bilhetes para as duas threads ajudantes ("memory asker" e "draw recorder"). Os contadores de bilhetes do leitor e da ajudante ficavam no mesmo pedaço de 64 bytes da memória (a "linha" que o processador move inteira de um núcleo para o outro). Cada bilhete fazia essa linha ir e voltar entre os dois núcleos, e o leitor esperava por ela. Isso acontece umas 20 mil vezes por quadro no "memory asker" e umas 10 mil no "draw recorder" (cada desenho fecha o seu bilhete).
-- Agora cada contador e cada bilhete fica numa linha só sua. O leitor guarda a sua própria cópia de até onde a ajudante chegou e só relê o contador dela quando a fila parece cheia.
-- Medido no mercado, o build anterior contra o novo, duas vezes cada: 14,98 e 14,94 ms contra 14,50 e 14,24 ms por quadro. A parte do leitor caiu de 12,0 para 11,2 a 11,4 ms. Validação sem mensagens e foto certa no túnel com combate.
-- `tools\speed.ps1` ganhou `-Exes`: alterna entre dois programas compilados (para medir uma mudança que não tem opção para ligar e desligar).
-- **Tentados e desfeitos:**
-  - perguntar ao Windows por uma parte quieta da memória só uma vez por chamada do jogo, e não a cada lote: 14,79 contra 14,75 ms, e as mesmas ~505 perguntas por quadro. Não economizava nada. As páginas perdidas não subiram (40 contra 43 por lote). Removido;
-  - a olhada adiante nos programas de computação copiando só os registradores de que precisa: nada mudou (0,28 ms por quadro dos dois jeitos). Desfeito.
-
-### 21/11/2026 — A leitura numa thread própria tem teto baixo (cerca de 1 ms)
-- Medido no mercado, `gpu_reader_thread` sozinha contra o padrão, duas vezes cada: 14,7 e 14,8 ms (desligada) contra 15,5 e 15,5 ms (ligada). A espera pela olhada na memória inteira sobe de 0,2 a 0,4 para 1,6 ms, como previsto.
-- O achado principal: com a thread própria, o trabalho do jogo no caminho cai só de 3,0 para 1,8 ms. Depois de esperar a placa terminar a computação, o jogo faz mais um trecho do seu trabalho que depende desse resultado, e esse trecho não pode correr junto com o leitor. O ganho máximo deste passo é de uns 1,2 ms, menos o que a thread própria custa, e não os 3 ms estimados.
-- Decisão: a opção fica desligada e o passo 1 do plano dos 144 sai da frente. O próximo foco é o que ainda pesa na leitura dos comandos (11,7 ms no mercado: os desenhos 6,2, a procura de páginas escritas 1,8, a computação 0,7 e a leitura dos pacotes) e o trabalho da placa (10,2 ms).
-
-### 21/11/2026 — A leitura dos comandos numa thread própria (pronta, desligada)
-- Nova opção `gpu_reader_thread` (desligada por padrão). As chamadas do jogo só deixam bilhetes numa fila, e uma thread própria ("command reader") roda os comandos na mesma ordem. O ponteiro de leitura do anel de computação é escrito pelo leitor depois do trecho (`Gpu::ReadPointerAfter`).
-- Medido no mercado, ligada junto com `gpu_look_read_only`, contra o padrão, duas vezes cada: 15,2 e 14,8 ms (desligada) contra 16,1 e 15,4 ms (ligada). O trabalho do próprio jogo no caminho caiu de 3,0 para 1,8 ms (ele passa a correr ao mesmo tempo), mas o leitor ficou uns 2 ms mais lento:
-  - as partes quentes passaram de 0,4 para 2,0 ms por quadro: com a olhada inteira só lendo as marcas, mais partes ficam quentes e são olhadas a cada chamada;
-  - os desenhos, de 6,3 para 7,7 ms: o jogo e o leitor disputam o processador ao mesmo tempo.
-- Fica desligada. Próximos: medir a thread própria sem `gpu_look_read_only`; deixar as partes quentes mais baratas; pôr o leitor e a thread do jogo em núcleos diferentes.
-
-### 21/11/2026 — Revisão na nuvem dos commits da noite e README novo
-- A pedido do dono, cada revisão em lote na nuvem passa a pedir também versões novas dos documentos. Eu confiro de leve (só os defeitos apontados e o que mudou nos documentos), guardo as versões antigas em `local\docs-antigos\<data>\` e troco. Desta vez (US\$ 8,20, o teto de US\$ 8) a sessão gastou o orçamento lendo o código e escrevendo o README: o relatório dos commits e os outros documentos não chegaram a sair.
-- **README novo:** as opções úteis organizadas em grupos e o "Próximo passo" reescrito na ordem combinada com o dono (o jogo e o porte ao mesmo tempo, mais threads ajudantes, DLSS, medir; depois programas da placa, esperas e o desenho no nível do motor), com o que está em aberto fora da ordem de velocidade e o que já foi feito. Versão anterior em `local\docs-antigos\2026-11-21\`.
-- **Dois defeitos que a revisão achou, conferidos e corrigidos:**
-  - num quadro sem nenhum lote, a olhada na memória inteira do quadro seguinte começava por cima da anterior ainda não usada: as páginas que a anterior achou se perdiam e a thread principal esperava ela terminar. Agora, enquanto houver uma olhada não usada, outra não começa;
-  - a análise dos programas não esquecia o registrador escalar escrito por `v_readlane_b32` (nem pelas formas longas de `v_readlane_b32` e `v_readfirstlane_b32`), e podia seguir uma leitura até o lugar errado. Nenhum defeito visto por causa disso.
-
-### 21/11/2026 — A olhada na memória inteira só lendo as marcas (pronta, desligada)
-- Nova opção `gpu_look_read_only` (desligada por padrão). A olhada na memória inteira, uma vez por quadro, passa a só ler as marcas de página escrita, sem apagar nenhuma, e nada espera por ela. As marcas de "quente" e "quieta" são atualizadas quando ela chega. Quem leva as páginas para a placa são só as olhadas de cada lote (as partes que os programas pedem e as partes quentes). Nova função `AddrSpace::PeekWrittenPages` (pergunta ao Windows sem apagar as marcas).
-- Conferido ligada: validação sem mensagens (túnel com combate), foto do mercado certa, túnel com combate e `--gpu_sync_gap=2` até o fim, sem quadro acima de 25 ms.
-- Medido no mercado (desligada e ligada duas vezes): 15,8 e 15,5 ms contra 16,7 e 15,8 ms. Com uma thread só ela custa uns 0,3 a 0,6 ms: as páginas que a olhada inteira deixava de pegar passam a ser pegas pela olhada das partes quentes, na thread principal (0,4 a 0,5 para 0,6 a 0,7 ms). Ela só vale com a leitura dos comandos numa thread própria, quando tira do caminho a espera de 2,15 ms da olhada inteira. Fica desligada até lá (passo 3 de `docs/jogo-e-porte-juntos.md`).
-
-### 21/11/2026 — Auditoria: a olhada na memória inteira não acha nada que os lotes não achem
-- Nova opção de teste `--gpu_look_audit=1`. As páginas que a olhada na memória inteira acha em cada quadro (2,15 ms por quadro no mercado) são separadas pelo que leu as suas partes no quadro seguinte: partes que os programas pediram (o lote as acha sozinho), partes só de texturas, ou nada.
-- Resultado no mercado, no túnel com combate e na cidade, parada e virando a câmera: de 9 a 24 páginas por quadro, todas em partes que os programas pediram no quadro seguinte (no túnel, 0 a 1 em parte que nada leu). Nenhuma página só de textura nesses lugares.
-- Conclusão em `docs/jogo-e-porte-juntos.md`: a olhada inteira pode sair do caminho do quadro. Antes, cada textura usada vai pedir as suas partes uma vez por quadro, para cobrir texturas que o jogo reescreve no mesmo lugar, como vídeos.
-
-### 21/11/2026 — Plano do jogo e do porte ao mesmo tempo; a olhada na memória inteira medida
-- A linha de ritmo agora mostra quanto a olhada na memória inteira (uma vez por quadro, num ajudante) leva sozinha: 2,15 ms por quadro no mercado à noite. Hoje ela fica escondida atrás do trabalho próprio do jogo (3,2 ms).
-- Plano em `docs/jogo-e-porte-juntos.md`. Só pôr a leitura dos comandos numa thread própria ganharia uns 1 ms (a olhada passaria a ser esperada); com a olhada fora do caminho, até uns 3 ms. A ideia nova para isso é as texturas pedirem as suas partes a cada lote, como os buffers, para que a olhada inteira deixe de ser obrigatória antes de cada quadro. Antes, uma auditoria vai contar o que só a olhada inteira acha.
-
-### 21/11/2026 — Um desenho igual ao anterior recebe a mesma resposta do programa de pixel
-- **O que era:** para cada desenho, o porte relia na memória do jogo as tabelas de texturas e samplers do programa de pixel, montava o estado de que a tradução depende, procurava as imagens desenhadas que ele lê e o lugar de cada textura e sampler. No mercado isso custava 3,1 ms por quadro da thread principal. Mais da metade dos desenhos repete exatamente o que o desenho anterior pediu (o mesmo material em vários objetos).
-- **Agora** (`gpu_pixel_memo`, ligado por padrão): o porte guarda a resposta do desenho anterior e tudo de que ela saiu (o programa, as 16 palavras de dados, os 38 registros que a escolha lê, as imagens em que o desenho pinta e as saídas do programa de vértice). Se o desenho seguinte pede o mesmo, no mesmo quadro, na mesma chamada do jogo e na mesma etapa, sem imagem nova criada no meio, recebe a mesma resposta: o mesmo programa traduzido, os mesmos lugares de texturas e samplers e as mesmas imagens lidas. Não se guarda nada quando alguma textura do desenho ainda estava sendo preparada.
-- **Medido no mercado** (desligado e ligado duas vezes, na mesma sessão): 16,1 e 16,0 ms por quadro contra 15,6 e 15,6 ms. 57% dos desenhos reaproveitaram (5.698 de 9.965 por quadro), e a escolha dos programas de pixel caiu de 3,1 para 2,5 ms. No túnel com combate, 73% reaproveitam.
-- **Conferido com o reaproveitamento ligado:** camada de validação sem mensagens no túnel com combate e no mercado. Teste do pisca-pisca: numa primeira série, 1 de 3 rodadas teve um salto pequeno (−4 níveis num quadro só, aos 37,7 s); a série seguinte de 6 rodadas passou inteira. O dono achou que não volta e pediu para seguir. `--gpu_pixel_memo=0` desliga.
-
-### 21/11/2026 — Meta de 144 quadros por segundo no plano
-- O dono quer o jogo fluido a pelo menos 144 quadros por segundo. Entrou no "Próximo passo" do README, com a ordem combinada: o jogo e o porte trabalhando ao mesmo tempo, mais threads ajudantes, DLSS e, depois de medir o que sobra, traduzir melhor os programas da placa e estudar trocar o jeito de desenhar no nível do motor do jogo. Recompilar o código do jogo não entra: ele já roda direto no processador do PC.
-
-### 21/11/2026 — A gravação dos comandos de cada desenho vai para uma thread ajudante
-- **O que era:** no mercado à noite, a thread que lê os comandos do jogo é quem segura o quadro (uns 14,5 ms dos 17,4; a placa faz os seus 10 ms ao mesmo tempo, sem esperar). Dessa thread, 2,5 a 3 ms por quadro iam para gravar no Vulkan os comandos de cada desenho, quase 9.900 por quadro, e boa parte desse tempo era do driver da placa.
-- **Agora** (`gpu_record_thread`, ligado por padrão): a gravação de cada desenho vira bilhetes num anel de vagas de 1 KB, com o estado (profundidade, stencil, cull, bias, constantes de mistura), viewport e tesoura, as constantes, o pipeline, o buffer de índices, o desenho e a consulta de oclusão. Uma thread ajudante ("draw recorder") grava os bilhetes no lote, na mesma ordem. Tudo o mais que vai para o lote (troca de etapa, barreiras, cópias, programas de computação, o começo e o fim do lote) passa por `Direct()`, que antes espera a ajudante gravar todos os bilhetes deixados. Cada vaga diz para qual lista de comandos é. Com a ajudante desligada, a própria thread principal grava os bilhetes logo que o desenho termina (os mesmos bilhetes, o mesmo código de gravação).
-- **Pool próprio:** o Vulkan só aceita uma thread por vez num pool de comandos, e a thread principal continua gravando em outras listas enquanto a ajudante trabalha (cópias de texturas, cópias da memória). Por isso as listas dos lotes passaram para um pool só delas.
-- **Medido no mercado** (desligado e ligado duas vezes, na mesma sessão): 17,9 e 17,5 ms por quadro contra 16,4 e 16,1 ms. A gravação na thread principal caiu de 3,0 para 1,3 ms (só os bilhetes). Desligada, a ajudante custa uns 0,4 ms a mais que o código antigo, que gravava direto. No túnel com combate, a thread principal caiu de 9,3 para 8,2 ms por quadro, e o quadro de 13,2 para 12,1 ms.
-- **Conferido com a ajudante ligada:** a camada de validação do Vulkan, que também acusa duas threads na mesma lista ou no mesmo pool, ficou sem nenhuma mensagem no túnel com combate e no mercado; fotos certas nos dois; teste do pisca-pisca 3 de 3; túnel com combate e `--gpu_sync_gap=2` até o fim, com 1 quadro de 25 ms. `--gpu_record_thread=0` faz a thread principal gravar os bilhetes.
-- **No mercado, nesta noite:** de uns 19 ms por quadro para uns 16,2 ms (cerca de 62 quadros por segundo sem a trava de 60).
-
-### 21/11/2026 — A conferência da memória de cada desenho vai para uma thread ajudante
-- **O que era:** a conferência nova (o que cada desenho lê, pela análise dos programas) custava 1,9 ms por quadro da thread que lê os comandos, e no mercado essa thread é quem segura o quadro (15,7 ms dos 18,7; a placa faz os seus 10 ms ao mesmo tempo).
-- **Agora** (`gpu_touch_thread`, ligado por padrão): a thread que lê os comandos só deixa um bilhete com o programa e os seus 16 dados, ou com o trecho de memória dos índices, e segue. Uma thread ajudante ("memory asker") faz a mesma conta de antes, na mesma ordem, e marca as partes a perguntar ao Windows. Antes de cada olhada na memória (`SyncMemory`) e antes da linha de ritmo que lê os contadores, a thread principal espera a ajudante terminar os bilhetes. Se a ajudante estiver dormindo nessa hora, é acordada, então ninguém espera para sempre. Entre um quadro e outro a ajudante dorme.
-- **Medido no mercado** (desligado e ligado duas vezes, na mesma sessão): 18,8 e 18,6 ms por quadro contra 17,5 e 17,3 ms. A parte "perguntar pela memória" da thread principal caiu de 1,9 para 0,6 ms (só o bilhete), e os quadros acima de 25 ms de 15 e 4 para 2 e 2.
-- **Conferido com a ajudante ligada:** camada de validação sem mensagens (túnel com combate); teste do pisca-pisca 3 de 3; túnel com combate e `--gpu_sync_gap=2` (o teste que travava em 19/11) até o fim, com 1 quadro acima de 25 ms (26 ms). `--gpu_touch_thread=0` volta ao jeito anterior.
-
-### 21/11/2026 — Notas revistas com as respostas do dono
-- **Carro do túnel:** o dono disse que não sai diferente do PS5; tirado da lista.
-- **Cor geral:** deixada para depois. O dono prefere que eu foque em defeitos de imagem concretos.
-- **Chuva, fumaça e faíscas de longe, objetos atrasados:** "provavelmente" resolvidos. No save da cidade, reflexos, pingos e névoa estão "quase perfeitos".
-- **Pisca-pisca de vez em quando (20/11):** o dono não o viu mais, e o teste do cais passou nas 6 rodadas seguidas de 21/11. Fica encerrado; o teste continua rodando a cada mudança de risco.
-- O README ("Próximo passo") e a lista da área de trabalho do dono (agora em inglês) foram limpos dos itens resolvidos e dos pedidos que ele já respondeu.
-- **Busca de textura lembrando a última:** testada e desfeita. No mercado, 18,0 e 18,4 ms por quadro, contra 17,9 e 18,0 antes; os programas de pixel ficaram em 3,3 a 3,4 ms. A segunda busca já era barata.
-- **Copiar só as palavras de tabela usadas** (a ideia: as cargas de dados que não levam a descritor guardariam só o endereço): testada e desfeita. "Perguntar pela memória" ficou em 1,9 a 2,0 ms por quadro no mercado, igual a antes.
-- **Ligar a memória do jogo uma vez por lote como buffer de índices** (cada desenho diria onde começam os seus índices, em vez de uma ligação por desenho, umas 9.900 por quadro no mercado): testada e desfeita. A camada de validação ficou sem mensagens e o teste do pisca-pisca passou, mas, alternando desligado e ligado no mercado, a gravação dos comandos caiu só de 2,5 a 2,6 para 2,4 ms, e o quadro piorou: 18,9, 18,1 e 17,9 ms desligado contra 18,5, 19,3 e 18,6 ms ligado, com mais quadros acima de 25 ms. O mais provável é que o driver da placa tenha trabalho extra com um buffer de índices do tamanho da memória inteira.
-
-### 21/11/2026 — DLSS entra no plano; fumaça do túnel deixada de lado
-- **DLSS** (pedido do dono): ainda falta no porte e entrou no "Próximo passo" do README, antes do contador de FPS. Ajuda na velocidade, e a do build antigo não ficou boa. A referência será o trabalho da comunidade com Bloodborne emulado (só fatos e o jeito de fazer, nunca código). Fato anotado do build antigo: ele também passa pelo DLSS os quadros de 720p das cenas de vídeo do motor (`SHADPS4_DLSS_CUTSCENES`), misturando quadros.
-- **Fumaça com o Delsin deitado no túnel** (save 06, cena logo depois da abertura): o dono achou forte demais e pediu todos os quadros dos dois builds. O porte gravou os 1.400 quadros da cena (`--gpu_frame_at=33 --gpu_save=1 --gpu_save_burst=1400`). As fotos gravadas pelo porte têm as mesmas cores da janela (média medida igual). O build antigo só aguenta cerca de 1 s de fotos por quadro por rodada: depois disso a memória da placa acaba e ele fecha. Com o DLSS ligado, a foto "só do jogo" dele sai preta; a que funciona é a da tela. O dono olhou e disse que a diferença é pequena: o trabalho foi interrompido e as fotos apagadas.
-- **Referência de PS5** (foto 4K do dono, início da luta no túnel): o build antigo fica bem perto dela. Achei a lateral do carro mais escura no porte; o dono olhou e disse que não é.
-
-### 21/11/2026 — Cada desenho pede ao Windows só a memória que os programas dele leem
-- **Antes:** antes de cada lote ir para a placa, o porte pergunta ao Windows quais partes da memória o jogo escreveu, para levar à cópia da placa o que os programas do lote vão ler. Para saber o que eles leem, o porte olhava as 16 palavras de dados de cada programa e tratava como lugar lido tudo o que parecia um endereço, mais 64 palavras de cada tabela apontada. Isso dava muitas partes que nenhum programa lê.
-- **Agora** (`gpu_touch_analysed`, a ideia 1 da pesquisa na nuvem de custo por desenho; o shadPS4 faz assim): a análise de cada programa já sabia quais tabelas ele carrega e por quais descritores lê buffers. Ela passou a registrar também as cargas de constantes (`s_buffer_load`), as cargas de dados que não levam a descritor e se o programa lê algum lugar que não dá para seguir (um ponteiro calculado, um deslocamento num registrador). Para cada desenho, o porte pede só as palavras dessas cargas e os buffers lidos ou escritos. Um programa com leitura que não dá para seguir continua com o jeito antigo (no mercado, 28 de 20.500 por quadro).
-- **Conferência antes de ligar** (`--gpu_touch_audit=1`, os dois jeitos em cada desenho, um só contado): no mercado à noite, o jeito antigo pedia umas 3.430 partes de 256 KB por quadro, e o novo pede 1.170. O novo também acha umas 8 partes por quadro que o antigo não via (tabelas alcançadas por dois ponteiros seguidos).
-- **Medido no mercado** (`tools\speed.ps1 -Scene market`, desligado e ligado duas vezes): quadro de 19,2 e 18,7 ms para 17,9 e 18,0 ms (cerca de 1 ms a menos); quadros acima de 25 ms de 27 e 16 para 7 e 7. As perguntas ao Windows caíram de umas 455 mil para 311 mil páginas por quadro.
-- **Conferido:** fotos iguais nos dois jeitos (mercado e túnel); teste do pisca-pisca com o jeito novo, 3 de 3 rodadas sem salto; túnel com combate e `--gpu_sync_gap=2` (o teste que travava em 19/11) até o fim, sem quadro acima de 25 ms. A contagem das páginas que as olhadas normais perderiam (`--gpu_sync_whole_always=1`) ficou parecida: no mercado, 40,0 contra 39,6 por lote; no túnel, 8,3 contra 9,7, valor que varia muito de uma janela para outra durante a luta. Essa contagem inclui páginas que nenhum programa lê, então sobe naturalmente quando se pergunta menos.
-- **Tradutor:** como a análise faz parte dele, as traduções guardadas são refeitas na primeira rodada.
-- **Tradutor conferido** (save 06, túnel com combate, ``--translator_check --compute_check --vk_validation``): 698 de 698 programas de vértice batem com o interpretador; programas de computação só com diferenças de arredondamento; validação sem nenhuma mensagem; ``spirv-val`` 1.727 de 1.727. A primeira rodada deu 5 programas de vértice diferentes: a conferência roda o programa na placa na mesma hora, antes de o jeito novo pedir a memória do desenho. Agora essa conferência pede a memória do programa de vértice antes de rodar. No jogo normal o desenho só entra no lote depois do pedido.
-- **Ligado por padrão;** ``--gpu_touch_analysed=0`` volta ao jeito antigo.
-
-### 21/11/2026 — Correções da revisão na nuvem dos commits de 20/11
-- O dono pediu que uma sessão na nuvem revise os commits de cada sessão de trabalho, em lote, no fim. A primeira revisão (US$ 2,83) leu os 9 commits de 20/11 e não achou defeito sério no código arriscado: os bytes escritos à mão para a câmera do mouse batem com os comentários, as constantes do desenho batem com o tradutor (o plano de corte em 232 bytes), o atalho do pipeline não fica com ponteiro solto e o sampler se comporta como antes.
-- **Corrigido:**
-  - **título da janela:** só mudava quando chegava quadro novo, então um jogo travado continuava mostrando o último número de quadros por segundo. Agora muda a cada meio segundo e mostra 0 quando o jogo trava;
-  - **câmera do mouse:** conferido na desmontagem do jogo o que a revisão não pôde ver. Depois do desvio, o jogo não lê as marcas de comparação do processador antes da próxima chamada, e o ponteiro usado para o limite de inclinação é lido pelo próprio jogo logo adiante, nos dois caminhos. A rotina agora também é recusada, com aviso, se um dia o salto curto não alcançar, e o desvio só é instalado quando há janela (não com `--load_only`);
-  - **plano de corte:** numa placa sem o recurso de distância de corte, o tradutor não o pede mais (antes a placa recusaria os programas); fica um aviso no log;
-  - **sampler:** a procura de um sampler já conhecido faz uma conta só (antes eram duas: uma para saber se existia e outra para pegar o lugar);
-  - `mouse_sensitivity` no `ssn.cfg` aceita de 1 a 256, como as teclas `-` e `=`.
-- **Sobras tiradas:** a faixa "MILESTONE 1" do log (agora uma linha simples, "first GPU submit"); o resumo do fim do log dizia "desenhos pulados" mesmo quando o porte desenha (agora diz "vistos"); comentários de antes do teclado novo, da câmera do mouse e da janela; três comentários que tinham ficado separados do código que descrevem.
-- **README:** a lista de teclas (estava a antiga), o estado atual (falava da "placa de mentira", de "marco 3 de 6" e de 45 quadros por segundo), a opção `--window=1` (falava da "cor que gira") e as opções do mouse, do plano de corte e da inclinação de teste.
-- **Não mudado:** a revisão disse que o commit do W A S D trocou o fim de linha de `gamepad.cpp`; o arquivo já estava assim antes. O repositório mistura os dois tipos de fim de linha em 17 arquivos; normalizar mexeria em todos de uma vez e fica para quando o dono quiser.
-
-### 20/11/2026 — Duas cenas de teste mais adiante no jogo
-- O dono pôs saves de pontos mais avançados (11 a 34). Todos abriram no porte e as fotos não mostraram defeito novo.
-- `tools\speed.ps1` ganhou `-Scene market` (o mercado à noite, save 34, 59% do jogo) e `-Scene roof` (um telhado ao pôr do sol com a cidade lá embaixo, save 32, 44%). As duas são medidas a partir do segundo 27, em rodadas de 75 s.
-- Primeiras medidas: mercado 20,1 ms por quadro (placa 9,8, leitura dos comandos 16,9, quase 9.800 desenhos); telhado 19,8 ms (placa 9,6, leitura 16,8). A cidade dá 13,3 ms. No mercado, perguntar pela memória de cada desenho custa 2,1 ms por quadro, os programas de pixel 3,4 e a gravação dos comandos 2,6.
-- Os saves 11 (um vídeo) e 17 (um carregamento) não servem para medir velocidade.
-
-### 20/11/2026 — Mouse direto na câmera e W A S D em oito direções (pedido do dono)
-- **Mouse na câmera:** imitando o analógico, o mouse tinha a mesma velocidade máxima dele: mesmo com a sensibilidade em 256, a câmera não girava mais rápido. Agora, como no build antigo, o mouse mexe direto no ângulo da câmera do jogo. A última instrução da atualização da câmera (a gravação de pan e inclinação em `câmera + 0x330`, no `eboot.bin` em 0x14ebce, atualização 1.07) vira um desvio para uma rotina curta do porte, numa página reservada logo depois do executável. A rotina soma o movimento do mouse desde a última atualização, mantém a inclinação dentro dos limites do próprio jogo e faz a gravação original. O analógico continua com o comportamento do jogo.
-- O porte confere os bytes do jogo nesse ponto antes de mudar qualquer coisa; se não baterem, o mouse volta a mexer o analógico. Também avisa o jogo de que o jogador está guiando a câmera (sem isso a câmera volta sozinha para trás do personagem) e respeita as opções "Vertical" e "Horizontal" do jogo. Nos menus e nas cenas, o mouse continua no analógico.
-- Opções: `mouse_camera=0` desliga; `mouse_camera_speed` (5,12 graus por 100 pontos do mouse, o padrão do build antigo); `-` e `=` ajustam durante o jogo; `mouse_camera_flip_x` / `_flip_y` invertem; `mouse_camera_bound=0` tira o limite de inclinação. Os endereços e o jeito de fazer vêm do estudo da câmera feito para o build antigo; o código é deste projeto.
-- **W A S D:** duas teclas juntas empurravam o analógico até o canto do quadrado (um empurrão mais comprido e em outro ângulo: "W+D fica bugando"). Agora cada tecla vai a toda velocidade na sua direção e duas juntas dão os 45 graus entre elas, na borda do círculo.
-- Testado pelo dono no cais (save 03): "ta perfeito". O sentido vertical saiu invertido no primeiro teste e foi corrigido.
-
-### 20/11/2026 — Faixas escuras no mar corrigidas (plano de corte do reflexo); teclado igual ao do build antigo
-- **O defeito (relato e vídeo do dono, comparado com o build antigo no mesmo cais):** em cima da caixa d'água, o mar mostrava faixas escuras compridas que saíam das estacas e mudavam com qualquer movimento da câmera, "como se a fonte de luz fosse eu".
-- **A causa:** para refletir o cais no mar, o jogo desenha uma cena pequena e espelhada (480×270) e liga um plano de corte da placa, a linha da água (`PA_CL_CLIP_CNTL` bit 0, plano em `PA_CL_UCP_0`), para que o que está abaixo da água não entre no reflexo. O porte ignorava esse plano, então as estacas inteiras, até o fundo do mar, entravam no reflexo como barras pretas enormes.
-- **A correção:** todo programa de vértice traduzido calcula a distância do ponto ao plano (na posição que o jogo exporta) e a entrega à placa como distância de corte. O plano vai em quatro palavras novas no fim das constantes do desenho (de 232 para 248 bytes); com o plano desligado ficam zeradas e nada é cortado. Os planos 1 a 5 não são levados (anotado no log se aparecerem). `--gpu_clip_plane=0` volta ao defeito.
-- **Conferido:** fotos do mar no mesmo ângulo, com e sem a correção (o céu rosa e as árvores refletidos, sem as barras); o dono testou em cima da caixa d'água: "funcionando bonitinho". Camada de validação do Vulkan: 0 mensagens. Teste do pisca-pisca: 1 de 3 rodadas com saltos pequenos (±3 níveis), o mesmo defeito de vez em quando já anotado antes desta mudança.
-- **Como chegar ao ângulo nos testes:** `--pad_turn=22 --pad_turn_ms=2700 --pad_tilt=25 --pad_tilt_ms=700` no save 03. O rastreio de desenhos (`--gpu_trace_pass`) mostra agora o controle de saída do vértice e os dois primeiros planos de corte.
-- **Teclado:** o mesmo arranjo do build antigo (o `default.ini` do dono): W A S D andar, I J K L câmera, Espaço X, Shift esquerdo bola, C quadrado, F triângulo, Q / E L1 / R1, U / O L3 / R3, Enter (ou Esc) options, setas direcional, numérico 8 / 6 / 2 / 4 botões. O touchpad agora manda um dedo encostado, além do clique: R na metade esquerda, G na direita, Tab no meio (e o Back do controle Xbox). Sem o dedo, o jogo não aceitava o "voltar para a margem" na água.
-- **Mouse:** sensibilidade padrão de 16 para 32; `-` e `=` deixam mais lento ou mais rápido durante o jogo (um quarto por toque, como no build antigo), e o valor aparece no log para fixar em `mouse_sensitivity`. O mouse ainda inclina o analógico direito; no build antigo ele mexia direto no ângulo da câmera do jogo.
-
-### 20/11/2026 — Reflexo do mar (relato do dono): primeiras medidas
-- Relato: faixas escuras no mar, em cima da caixa d'água do cais, que mudam com qualquer movimento da câmera. Um milímetro de câmera faz o reflexo do céu aparecer ou sumir quase inteiro.
-- Nova ajuda de teste `--pad_tilt=N --pad_tilt_ms=M` (e `--pad_tilt_down=0` para cima): inclina a câmera no segundo N. Com `--pad_turn=22 --pad_turn_ms=2700 --pad_tilt=25 --pad_tilt_ms=700`, o save 03 mostra o mar com as faixas.
-- O que o quadro faz: o jogo desenha uma segunda cena pequena e espelhada (480×270, em `0x1107980000`), vista de baixo da água. As estacas e as traves do cais aparecem nela como barras pretas, que viram as faixas no mar. Antes disso, um programa de computação monta uma imagem de 512×512 com 10 níveis (`0x10f9522000`): o porte lê e grava os níveis certos (conferido na desmontagem, `image_load_mip` na leitura e `image_store` com o nível do descritor na gravação).
-- Com a câmera parada olhando o mar, o brilho da água não pisca (1.224 quadros, nenhum salto). O reflexo só muda quando a câmera se mexe. Falta saber se o jogo de verdade mostra o reflexo assim: a comparação é com o build antigo no mesmo lugar.
-
-### 20/11/2026 — Desenhos um pouco mais baratos, pelas ideias da pesquisa na nuvem
-- Pesquisa na nuvem (US$ 2,64): como o shadPS4 e o RPCS3 deixam cada desenho barato. O shadPS4 não é mais barato por desenho que o porte (o jeito de ligar as texturas do porte é melhor que o dele). As sobras apontadas estão no próprio porte: cada textura procurada duas vezes, o sampler fazendo a mesma conta três vezes, o pipeline procurado numa árvore mesmo quando é igual ao do desenho anterior (cerca de 3 em cada 4 desenhos), uma árvore por desenho só para contar desenhos por etapa, uma lista nova criada a cada desenho e leituras repetidas das opções dentro de laços.
-- Feito agora (as de risco baixo):
-  - o pipeline igual ao do desenho anterior é usado sem procurar (`--gpu_pipeline_memo=0` desliga);
-  - a contagem por etapa virou uma lista pelo número da etapa;
-  - a lista de texturas do desenho é reaproveitada;
-  - o sampler faz a conta uma vez só;
-  - a memória curta das texturas cresceu de 1.024 para 8.192 lugares (a cidade usa umas 1.650 texturas por quadro) e a dos samplers de 256 para 1.024;
-  - as opções são lidas uma vez fora dos laços.
-- Medido com amostras da thread do porte (cidade, 40 s, antes e depois): procurar o pipeline caiu de 0,20 para 0,07 ms por quadro, a contagem por etapa de 0,09 para zero, os samplers de 0,12 para 0,07 e a busca de texturas de 0,29 para 0,23. São uns 0,3 ms por quadro somados. O quadro inteiro não mostrou diferença (13,65 e 13,76 ms): o PC estava em uso ao mesmo tempo e a variação entre rodadas é maior que isso.
-- Conferido: teste do pisca-pisca no cais. Passou em 6 rodadas com as mudanças. Em duas séries anteriores, o mesmo build teve de 1 a 2 rodadas com saltos de clarão (+2 a +21 níveis, aos 30-31 s e aos 55 s), que não se repetiram com a mesma configuração. Fica anotado como defeito de vez em quando, a investigar.
-
-### 20/11/2026 — FPS no título da janela; espera parcial pela placa conferida e descartada
-- **FPS no título:** o título da janela agora mostra os quadros por segundo do jogo logo depois do nome ("Second Son Native — 78 FPS — ..."), contados pelas trocas de imagem do jogo e atualizados a cada meio segundo. Pedido do dono, que quer ver o FPS jogando. Um contador desenhado num canto da imagem, no estilo do da Steam, fica para o fim do projeto.
-- **Amostragem da thread do porte na cidade** (`--cpu_samples=1000`, 40 s): as maiores partes próprias foram o código do jogo (2,5 ms por quadro), o driver da placa (1,5 ms), as perguntas ao Windows sobre memória escrita (1,1 ms), a procura das partes da memória que cada desenho usa (`TouchFrom`, 1,0 ms) e a escolha dos programas de pixel (0,6 ms). Por pilha: 0,4 ms por quadro esperando a placa terminar tudo, quando uma página que o jogo escreveu cai num buffer que um lote a caminho também escreve (de 7 a 13 vezes a cada 50 quadros), e 0,3 ms esperando a olhada na memória inteira que corre no ajudante.
-- **Pular a procura de memória de um desenho com os mesmos 16 registros de outro do mesmo lote:** testado (cidade, 2 rodadas de cada, com o dono usando o PC ao mesmo tempo). Pula 29% das procuras (2.850 de 9.900 por quadro), mas são justamente as mais baratas: cada pedaço já era pulado por uma memória que existia. O tempo de "perguntar pela memória" ficou em 1,1 ms com e sem a mudança, e o quadro variou de 13,6 a 15,7 ms entre rodadas iguais. Desfeito.
-- `tools\speed.ps1` abre a janela no monitor 2 por padrão (`-Display`), a pedido do dono.
-- **Esperar só o lote que escreve aquela página, não todos:** testado (cidade, 2 rodadas de cada). Em todas as esperas o lote que escreve a página era o último enviado (por exemplo, 205 de 205 lotes), então não sobra nada para pular: quadro de 13,62 e 13,70 ms com a mudança, contra 13,64 e 13,76 sem. Desfeito.
-
-### 20/11/2026 — Alarme nas gavetas da memória: engavetado; engasgo ao virar a câmera conferido
-- A contagem ganhou uma segunda medida (com `--gpu_track_census=1`): das perguntas ao Windows sobre as partes que os programas de cada lote apontam, quantas são só sobre gavetas paradas há 300 quadros ou mais (o alarme não as faria) e quanto custam.
-- Medido: cidade virando a câmera, 0,56 ms por quadro nessas perguntas, das quais 0,22 ms só sobre gavetas paradas e 0,34 ms em perguntas mistas (83% das gavetas perguntadas estavam paradas); túnel com combate, 0,38 ms, 0,15 e 0,23. O alarme tiraria de 0,3 a 0,45 ms por quadro na cidade (uns 3%) e nada que encurte o quadro no túnel, onde o limite é a placa (9,9 ms contra 9,3 do leitor).
-- Decisão: a contagem passou, mas o ganho medido é pequeno demais para a mudança mais arriscada do plano. Fica engavetado (`docs/rastreio-por-protecao.md`, seção do resultado); as medidas continuam no porte.
-- Engasgo ao virar a câmera: 5 rodadas da cena de virada, de 0 a 2 quadros acima de 25 ms por rodada (o pior de 28 ms, fora um de 54 ms sem nada novo, já descrito). Quadro médio de 12,2 a 12,7 ms.
-
-### 20/11/2026 — Testes de velocidade mais curtos (`tools\speed.ps1`)
-- Para onde iam os ~40 s antes de cada teste medir (caches prontos): 3 s abrindo, 10 s do vídeo de abertura do jogo (308 imagens, sempre inteiro: apertar botões não o pula), 4 s no menu e na carga do save, e a cena estável perto do segundo 20 (na cidade, 13,3 ms por quadro já no segundo 20). O resto era espera à toa.
-- Nova ferramenta `tools\speed.ps1`, que junta os scripts de teste de velocidade que viviam fora do projeto. Tem três cenas prontas (cidade parada, cidade virando a câmera, túnel com combate), alterna uma opção (A/B) e resume cada rodada. A cidade passa a ser medida a partir do segundo 23 a 25, e uma rodada leva de 70 a 85 s em vez de 90 a 120.
-- Achado no caminho: andar (`--pad_walk`) já vira a câmera devagar o tempo todo, e isso esconde o engasgo da primeira olhada, que se espalha por muitos quadros. A cena de virada fica parada e só gira.
-- Primeiras rodadas da cena de virada (duas): quadro médio de 12,3 a 12,7 ms. Uma rodada não teve nenhum quadro acima de 25 ms e a outra teve um de 54 ms. Esse quadro não tinha nada novo (nem programa, nem textura): tudo nele ficou umas 4 vezes mais lento por igual, o que parece a thread do porte perdendo o processador por um instante, não o trabalho da primeira olhada.
-
-### 20/11/2026 — Contagem para o alarme nas gavetas da memória: passou
-- Nova opção de medida `--gpu_track_census=1`: a cada relatório do ritmo, conta por quadro quantas gavetas de 256 KB da memória do jogo chegam a 300 (e 60) quadros sem ser escritas, e quantas dessas voltam a ser escritas. É o primeiro passo (M2) do plano em `docs/rastreio-por-protecao.md`: trocar as perguntas ao Windows sobre memória escrita por um alarme nas gavetas paradas só vale se elas acordarem pouco.
-- Medido (240 Hz, depois do segundo 40): cidade andando e virando a câmera, 0,42 gavetas por quadro chegam aos 300 quadros e 0,35 acordam (soma 0,77; pico 4,6); túnel com combate, 0,05 e 0,02. A regra do plano era seguir com umas 5 ou menos e parar com 25 ou mais: segue. Com 60 quadros a conta quase não muda.
-- Ainda falta, antes de construir: medir quanto do tempo das perguntas de cada lote cai em gavetas paradas (o ganho real) e conferir as pilhas que o próprio jogo monta.
-
-### 20/11/2026 — Engasgo ao virar a câmera: as traduções guardadas lidas antes, na abertura
-- O que pesava: cada programa de vértice ou de pixel que a câmera vê pela primeira vez tinha a tradução lida do disco na hora do desenho, um arquivo por programa, numa pasta com as traduções de todas as versões do tradutor (152.548 arquivos, 9,6 GB). Medido com os arquivos fora da memória do Windows (a primeira partida depois de ligar o PC): 30 a 96 leituras num quadro, uns 0,3 ms cada, até 29 ms de um quadro de 53 ms.
-- Agora cada versão do tradutor tem uma lista das traduções que usou (`translations\used_<versão>.txt`, escrita por um ajudante no fim de cada quadro, nunca no meio). Na abertura, um ajudante lê para a memória as traduções da lista enquanto o jogo carrega (2.450 traduções, 158 MB, em 170 ms com os arquivos já na memória do Windows). O desenho que precisa de uma a tira da memória; a que ainda não foi lida vem do disco como antes. Cada uma é entregue uma vez e sai da memória (o programa fica com ela). `--gpu_translation_preload=0` volta ao jeito antigo.
-- Medido virando a câmera (cidade, save 10, rodadas alternadas, arquivos já na memória do Windows por causa das rodadas anteriores): leitura de traduções nos quadros lentos, somada, 33 e 35 ms com a leitura antecipada contra 99 a 126 ms sem; nos quadros lentos das viradas, 1,4 a 3,4 ms por quadro contra 5,2 a 6,9 ms. Os engasgos das viradas estão agora em 25 a 33 ms (eram 60 a 88 ms no começo da noite, antes dos blocos de memória das texturas). Fotos com e sem a mudança diferem tanto quanto duas rodadas iguais.
-- O que sobra nesses quadros é o trabalho dos desenhos novos em si: escolher os programas de pixel (7 a 9 ms, com variantes e lugares de textura) e de vértice (2 a 5 ms).
-
-### 20/11/2026 — Menos engasgo ao virar a câmera: memória das texturas novas tirada de blocos grandes
-- O que pesava: na primeira vez que a câmera olha para um lado, chegam de 24 a 64 texturas novas num quadro. Para cada uma o porte pedia ao driver um pedaço próprio de memória da placa (uma chamada que vai ao kernel do Windows), a uns 0,1 ms cada: até 5,6 ms num quadro de 34 ms.
-- Agora as imagens das texturas tiram a memória de blocos de 256 MB guardados para elas. Cada bloco é cortado no alinhamento que a imagem pede, e um pedaço devolvido (quando a textura sai por não ser usada) se junta ao espaço livre vizinho. Uma imagem acima de 64 MB, ou uma que não ache lugar, ganha memória própria como antes (no máximo 16 blocos, 4 GB). Só imagens de arrumação ótima ficam nos blocos. `--gpu_texture_blocks=0` volta ao jeito antigo.
-- Novas medidas por quadro nas linhas dos engasgos (com `--gpu_times=1`): as partes do porte e o tempo próprio do jogo, e as texturas por caminho (novas na placa e quanto custou fazer as imagens, novas no processador, enviadas de novo, terminadas pelos ajudantes, e as limpezas de texturas paradas, que antes não eram contadas).
-- Medido virando a câmera (cidade, save 10, 0,6 s a cada 4 s, 120 s, rodadas alternadas): fazer as imagens das texturas custou 286 e 271 ms na rodada inteira sem os blocos, 9,8 e 8,6 ms com eles (cerca de 30 vezes menos); quadros acima de 25 ms depois do segundo 39: 10 e 12 sem, 10 e 3 com. Os engasgos que sobram, de uns 29 ms, vêm quase todos dos programas de vértice e das variantes de pixel tirados das traduções guardadas: é o próximo passo.
-- Conferido: camada de validação do Vulkan com a câmera virando, 0 mensagens (3 blocos feitos, 768 MB); fotos do segundo 60 com e sem os blocos diferem tanto quanto duas rodadas iguais (a câmera está em movimento), sem textura errada à vista; teste do pisca-pisca no cais: PASS nas 3 rodadas (0 quedas de brilho).
-
-### 20/11/2026 — Teste com a câmera virando: os engasgos aparecem na primeira vez que a câmera vê um lado novo
-- Relato do dono: ao virar a câmera, mesmo um pouco, o jogo engasga e depois volta.
-- Duas ajudas de teste novas: `--pad_turn_every=N` repete a virada de `--pad_turn` a cada N segundos (por `--pad_turn_ms`), e `--gpu_hitch_ms=N` escolhe a partir de quantos ms um quadro entra no log com o que gastou o tempo (antes fixo em 50). A linha agora diz também o tempo achando páginas escritas, os lotes e os desenhos.
-- Medido na cidade (save 10, 240 Hz, virando 0,6 s a cada 4 s desde o segundo 40, caches quentes): o tempo do quadro varia de 11,7 a 15 ms conforme o lado para onde a câmera olha, e nenhum quadro passa de 25 ms depois que cada lado já foi visto uma vez. Os engasgos são da primeira vez: 3 quadros de 38, 60 e 43 ms no segundo 48,5. No de 60 ms: 16 ms mandando texturas novas e 130 programas tirados do cache guardado; nos 50 quadros em volta, a escolha dos programas de pixel subiu de 1,4 para 4,3 ms (lugares de textura de 0,5 para 2,2 ms) e o processo teve 214 faltas de página por quadro, contra 5.
-
-### 20/11/2026 — Duas ideias para o lado do processador, conferidas e descartadas
-- **Pipelines compartilhados por mistura de cores dinâmica:** na cidade são umas 1.120 trocas de pipeline por quadro. O log do porte já diz o motivo de cada uma: 962 porque os dois programas mudaram (outro material), 115 só o de pixel, 13 só o de vértice, 4 os formatos, 25 outros, e **nenhuma** só por mistura de cores ou máscara de escrita. Tornar a mistura dinâmica não tiraria troca nenhuma; não foi feito.
-- **A olhada na memória inteira em pedaços, em vários núcleos:** é ela que fez a tentativa da thread própria de 19/11 perder (a leitura dos comandos passava a esperá-la). Dividida em 8 pedaços pedidos ao mesmo tempo, levou 2,3 ms no ajudante, contra 2,1 ms num pedaço só (cidade, duas rodadas de cada; o tempo foi medido no próprio ajudante). O Windows responde essas perguntas uma de cada vez, mesmo vindas de vários núcleos. Desfeita. A thread própria continua sem caminho por aqui.
-- **Programas de computação do próprio porte entre os desenhos:** o rastreio contou umas 1.300 rodadas de computação e 213 trocas entre desenho e computação por quadro na cidade, contra umas 600 rodadas pedidas pelo jogo. Uma contagem temporária no porte mostrou que as dele são poucas: 24 expansões de quadriláteros e 19 a 22 devoluções de memória por quadro (nenhuma preparação de textura com a cidade carregada), e 60 trocas entre desenho e computação no que o porte grava. O resto vem de dentro do driver. Nada a cortar aqui; a contagem foi retirada.
-
-### 20/11/2026 — O que o driver faz com cada programa de computação (opção de medida nova)
-- Opção nova `--gpu_pipeline_stats=1` (desligada por padrão): o porte pede ao driver, pela extensão `VK_KHR_pipeline_executable_properties`, o que a versão compilada de cada programa de computação usa, e escreve no log (linha "compute program ..., compiled part 0: Register Count ...; Shared Memory Size ..."). É o número que decide quantos grupos de threads a placa roda ao mesmo tempo. Com a opção desligada nada muda.
-- Tempo de cada programa no túnel com combate (save 06, `--gpu_program_times=1`, cada um medido sozinho): a iluminação (CE1675E0) leva 2,76 ms dos 4,17 ms de computação por quadro. As "640 rodadas pequenas" do começo do quadro são quase todas um programa só (5B1E2375): 493 por quadro, 0,4 microssegundo cada, uns 0,22 ms no total; não são o problema.
-- O que o driver diz da iluminação: 80 registradores por thread e 20 a 22 KB de memória compartilhada, em grupos de 256 threads. Na RTX 4060 isso cabe 3 grupos por vez em cada unidade (metade do máximo de threads). Para caber um quarto grupo precisaria de até 64 registradores, e o Vulkan não tem como pedir isso ao driver da NVIDIA. A tradução em si não tem o padrão lento comum (registradores em listas que vão para a memória lenta): são variáveis simples, 8 laços e 3 barreiras.
-- No resto dos programas de computação, a maioria usa de 40 a 72 registradores; 27 compilações chegam a 255.
-
-### 20/11/2026 — Perfilador da placa (Nsight GPU Trace) na cidade, e uma tentativa sem ganho
-- Primeiro rastreio da placa com o Nsight Graphics 2026.4 pela linha de comando (save 10, começa aos 150 s, meio segundo, 28 quadros; o relógio da placa fica preso no básico durante o rastreio, por isso o quadro dá 17,5 ms ali, contra 9,0 ms de placa no uso normal). Cuidados que valeram: não passar `--platform` (o Qt do Nsight entende como opção dele e abre uma janela de erro), e esperar uns 5 minutos de tela preta na primeira preparação dos efeitos, porque o Nsight desliga o cache do driver.
-- O que a placa faz num quadro da cidade, em média: desenhos 6,4 ms, programas de computação 5,4 ms, cópias 0,7 ms (relógio básico). As unidades de shader ficam 33% ocupadas e a memória 13%: a placa não está no limite de força. O que aparece é espera: 29% do quadro com a placa parada em ordens de "esperar tudo terminar", umas 377 dessas paradas por quadro e 213 trocas entre o modo de desenho e o de computação.
-- O log do porte conta 175 trocas de formato de imagem por quadro (de "desenhada" para "lida" e de volta), cada uma com a sua barreira completa. Tentei mandar as trocas seguidas numa barreira só (no começo de cada conjunto de imagens desenhadas, nas texturas de um desenho e nas de um programa de computação): as barreiras caíram de 175 para 150 por quadro, e o tempo ficou igual (13,28 e 13,23 ms sem, 13,32 e 13,27 ms com; placa 9,0 ms nos dois). A mudança foi desfeita. A maioria das trocas não vem em sequência.
-- A conta que explica: na cidade a placa trabalha 9,0 ms por quadro e a leitura dos comandos do jogo leva 10,3 ms. Quem segura a cidade é o lado do processador; menos paradas na placa só ajudam onde a placa é o limite, que é o túnel com combate (save 06: placa 10,0 ms, leitura 8,7 ms).
-- Rastreio do túnel com combate (save 06, ataques a cada 3 s, começo aos 150 s): ali a placa fica ocupada 88% do tempo, as unidades de shader 44%, e 32% do quadro com a placa parada em barreiras (umas 334 paradas e 177 trocas entre desenho e computação por quadro). Desenhos 7,1 ms, umas 680 rodadas de computação 6,3 ms, cópias 0,7 ms (relógio básico).
-- A mesma junção das trocas de formato, refeita e medida no túnel em rodadas alternadas: barreiras de 173 para 146 por quadro; quadro 12,39 e 12,37 ms sem, 12,31 e 12,34 ms com (placa 10,39 e 10,35 contra 10,31 e 10,32 ms; a primeira rodada sem a mudança saiu 13,30 ms, aquecimento, e ficou de fora). Diferença de 0,05 ms, dentro da variação entre rodadas iguais. Desfeita de novo: tirar 27 de 334 paradas não encurta o trabalho da placa.
-- O tempo por programa do perfilador (`--architecture Ada --real-time-shader-profiler`) não veio nas tabelas que o servidor local lê, em duas tentativas. Para isso continua valendo a medida do próprio porte (`--gpu_program_times=1`).
-- As tabelas exportadas do rastreio (`out\nsight\city\BASE\*.xls`) só trazem o resumo; as linhas por passo saem do servidor local que vem com o Nsight (`ngfx-mcp.exe`, só escuta no próprio PC), que abre o arquivo `.ngfx-gputrace` e responde perguntas sobre ele. O tempo por programa de shader precisa do modo de amostragem do perfilador (`--real-time-shader-profiler`), que este rastreio não usou.
-
-### 20/11/2026 — Rodada longa com as mudanças da madrugada: estável
-- Com as texturas preparadas pela placa e as minúsculas na hora (agora padrão) e a chave nova das traduções, 10 minutos andando pela cidade (save 10, `--pad_walk=40`), uma foto por minuto e a memória da placa lida pelo `nvidia-smi` a cada 30 s:
-  - 2.996 a 2.998 quadros por minuto do minuto 1 ao 9 (60 por segundo o tempo todo), nenhum quadro lento;
-  - memória da placa (total, com o resto do sistema): 0,8 GB antes de abrir, 6,0 a 6,8 GB enquanto partes novas da cidade carregavam, parada em 6,8 a 6,86 GB do minuto 2 ao 10, e 0,8 GB de novo ao fechar (as rodadas longas de 19/11 pararam em 6,7 GB);
-  - 4.810 lugares de textura em uso de 8.191 no fim; nenhum aviso novo (só os conhecidos da abertura e de 4 texturas que o porte lê como zero);
-  - as fotos mostram a cidade certa.
-- O mesmo no túnel com combate (save 06, ataques a cada 3 s, 10 minutos): 2.997 a 2.998 quadros por minuto do minuto 1 ao 9, nenhum quadro lento, memória da placa parada em 6,76 GB do minuto 2 ao fim (em 19/11 eram 6,44 a 6,49 GB; a diferença deve vir das texturas que a placa prepara agora, e não cresce com o tempo). Validação do Vulkan no túnel com combate (90 s): 0 mensagens. As fotos mostram o combate certo.
-
-### 20/11/2026 — Medidas de velocidade: túnel com combate e o programa de iluminação otimizado por fora
-- Túnel com combate (save 06, ataques a cada 3 s, sem a trava de 60): 12,2 ms por quadro (82 por segundo); aqui a placa é o limite (10,0 ms, contra 8,7 ms da leitura dos comandos). O que mais pesa na placa é o programa de iluminação (2,45 ms num disparo só), depois os cerca de 640 disparos pequenos do começo do quadro (1,7 ms) e os materiais (1,5 ms). Na cidade é o contrário: 13,3 ms, a leitura dos comandos (10,3) acima da placa (9,0).
-- Teste: o programa de iluminação da cidade passado pelo otimizador oficial do SPIR-V (`spirv-opt -O`, o código cai de 282 para 191 KB e passa no `spirv-val`), usado no lugar da tradução com a opção nova de teste `--gpu_spirv_override=1`. Tempo na placa: 1,97 ms com e sem (duas rodadas de cada). O compilador do driver já faz essas otimizações; limpar o código traduzido de forma genérica não é caminho. Para ir além, falta ver no perfilador da placa (Nsight) o que segura esse programa.
-
-### 20/11/2026 — Texturas minúsculas preparadas na hora (as últimas esperas por textura ao andar)
-- Depois que a placa passou a preparar as texturas novas, ainda sobravam umas 90 a 110 esperas por textura num passeio de 150 s pela cidade. Um registro temporário mostrou quais eram: 78 de 85 eram texturas de 1x1 pixel (enchimentos do jogo, quase todas do tipo unidimensional, que o caminho da placa não aceita), mandadas para a fila dos ajudantes; o desenho esperava um quadro por elas.
-- Agora uma textura nova de até 64x64 elementos é posta em ordem na hora, pelo mesmo caminho que já servia às primeiras 32 texturas novas de cada quadro.
-- Medido no mesmo passeio (save 10, `--pad_walk=40`, 150 s): esperas por textura 111 sem a mudança e 1 com ela; somando programas, texturas e pipelines, 14 desenhos esperaram no passeio inteiro. Os quadros lentos são os mesmos nas duas rodadas (4, na carga da cena); a imagem sai igual.
-- `--gpu_tiny_textures_here=0` volta ao que era.
-- Tentado e desfeito na mesma madrugada, sem ganho medido: pular a varredura dos 16 registradores de um desenho quando o mesmo bloco já passou no lote (29% dos desenhos, mas o tempo do quadro não mudou).
-- Também tentado e desfeito (manhã de 20/11): mandar à placa só o trecho das constantes de cada desenho que mudou desde o anterior. Os bytes mandados caíram de 1,16 MB para 0,35 MB por quadro, e o tempo do quadro ficou igual (13,56 e 13,50 ms contra 13,58 e 13,51 ms). O custo do driver ao gravar os desenhos não está no tamanho das constantes.
-
-### 20/11/2026 — Build novo não joga mais fora as traduções guardadas (menos objetos sumindo depois de atualizar)
-- O que acontecia: as traduções dos programas de vértice e de pixel guardadas entre partidas tinham no nome o tamanho e a data do `ssn.exe`. Qualquer build novo, mesmo sem mexer no tradutor, refazia todas. Na primeira partida depois de cada atualização, os desenhos esperavam pelos programas e os objetos sumiam e apareciam ao andar.
-- Medido andando pela cidade (save 10, `--pad_walk=40`, 150 s), logo depois de um build sem mudança no tradutor: 9.229 desenhos esperaram por programa (5.782 de vértice, 3.447 de pixel); na segunda partida do mesmo build, 5.
-- A mudança: a compilação calcula um resumo (SHA-256) dos arquivos do tradutor (`gcn_spirv.cpp`, `gcn_spirv.h`, `gcn_opcodes.h`, `spirv.cpp`, `spirv.h`; `tools\translator_stamp.cmake`), e é esse resumo que entra no nome das traduções guardadas, junto com a chave do fluxo estruturado. O log diz qual é, na linha "translations kept between runs belong to the translator's source ...".
-- Provado: (1) com um comentário a mais no tradutor o resumo mudou, e voltou ao mesmo valor quando o comentário saiu; (2) depois de um build com uma mudança fora do tradutor, o mesmo passeio teve 11 desenhos esperando por programa (9 de vértice, 2 de pixel), contra 9.229 antes desta mudança. Os pipelines já eram guardados pelo conteúdo e continuam igual (2 esperas na primeira partida).
-- Mudou o tradutor, as traduções são refeitas uma vez, como devem. `--gpu_cache_by_build=1` volta ao jeito antigo.
-- Também medido nesta noite e anotado para não repetir: um atalho que reaproveita a escolha do programa de pixel quando o desenho repete o estado do anterior (52% dos desenhos) não mudou o tempo do quadro (13,66 contra 13,63 ms) e foi desfeito; a leitura dos comandos numa thread própria já tinha sido tentada em 19/11 sem ganho.
-
-### 20/11/2026 — Esquina com chuva comparada com a foto do PS4: o tom bate
-- A foto 2 que o dono mandou em 18/11 (`local\refs\feedback-2026-11-18\2.webp`) é de um vídeo do PS4 na mesma esquina, com a câmera um pouco mais à frente na rua. É uma régua melhor que as fotos do build antigo, que não é o PS4 e cujas fotos dessa esquina são de outra câmera.
-- Média de cor por região (vermelho/verde/azul), PS4 / porte de hoje (save 10, aos 235 s, com as correções da semana):
-  - parede bege do prédio da esquina: 88/85/72, 86/81/72 (a exposição é a mesma);
-  - céu acima dos prédios: 178/181/180, 195/196/201 (uns 10% mais claro no porte);
-  - asfalto perto da câmera: 48/51/52, 40/40/42 (uns 20% mais escuro e menos azulado no porte);
-  - asfalto mais longe: 54/55/57, 70/68/70.
-- A olho, as duas têm o mesmo aspecto: névoa cinza, prédios lavados ao fundo, asfalto escuro com brilho de molhado. As diferenças que sobram são pequenas e podem vir da câmera, do momento da chuva e da compressão do vídeo. Nada mudado no porte.
-
-### 20/11/2026 — Texturas novas desembaralhadas pela placa, agora ligado por padrão (menos objetos atrasados)
-- O que é: ao andar para uma área nova, alguns objetos apareciam 1 a 3 quadros depois, porque o desenho esperava o processador pôr em ordem de linhas as texturas que o jogo acabou de carregar. A opção de 19/11 que faz isso na própria placa, no mesmo lote do desenho, sem espera, passa a vir ligada.
-- Medido andando pela cidade (save 10, `--pad_walk=40`, 150 s, com o cache já pronto, as duas rodadas uma depois da outra): desenhos que esperaram por textura, 1.581 sem a opção e 89 com ela (94% a menos); as esperas por programa e por pipeline também ficaram perto de zero (2, 1 e 21, contra 50, 7 e 140). Uma rodada anterior com o cache ainda frio foi descartada da comparação.
-- Conferido com a opção ligada: validação do Vulkan com 0 mensagens (cidade, andando, 90 s); teste do pisca-pisca `PASS` nas 3 rodadas (0 quedas de brilho); nas fotos do passeio as texturas saem certas; na enfermaria parada, com e sem a opção no mesmo segundo, só o personagem difere (a pose muda de rodada para rodada, como entre duas rodadas sem a opção).
-- `--gpu_card_textures=0` volta ao caminho antigo.
-
-### 20/11/2026 — Censo dos programas do jogo inteiro: o que o tradutor ainda recusa
-- Rodado `--scan_packs=1 --scan_translate=1` (os 1.621 pacotes de shaders do jogo, 30 s): de 8.049 programas de computação, 1.986 de pixel e 339 de vértice, só 5 são recusados.
-- Os 4 de computação (`AA2BB7C0`, `3CB121FC`, `5C5DF01A`, `0F8A8FED`) usam uma forma de instrução das placas AMD mais novas (operando `0xF9`, a palavra de controle vem logo depois e o tradutor a lê como instrução inexistente). O PS4 comum não tem essa forma; o mais provável é que sejam versões para o PS4 Pro, que o porte não roda. Nada a fazer.
-- O de pixel (`A55DAC75`) é de verdade: mede a luminância de cada pixel, e os muito claros vão para uma lista (contador na memória global da placa, `ds_append`, e duas gravações num buffer), o jeito clássico de fazer os brilhos redondos do desfoque das cenas de cinema. Para aceitá-lo, o porte precisa tratar um desenho que grava na memória do jogo (hoje só programas de computação gravam). Nenhuma rodada registrou esse programa em uso até agora (só os censos), então a mudança fica parada até haver uma cena de teste onde ele apareça; testado e desfeito: liberar só o contador não basta, a tradução para na gravação do buffer.
-- Na esquina com chuva (save 10): 912 programas de vértice e 957 de pixel traduzidos, nenhum recusado, nenhum desenho nem disparo deixado de fora.
-
-### 20/11/2026 — Enfermaria: as caixas claras demais eram o defeito das partículas, já corrigido
-- Em 19/11 as caixas de papelão à direita da enfermaria saíam quase brancas no porte e laranja no build antigo (2,5 a 9 vezes mais luz por canal), sem causa achada.
-- Conferido hoje no save 01, aos 95 s, contra a foto sem DLSS que o teste do build antigo tirou no mesmo momento (`WIP\scripts\bench-shots\20261118-170202-01-enfermaria-akomish-semdlss-r1-jogo.png` na pasta do build antigo), média de cor por região (vermelho/verde/azul), build antigo / porte:
-  - caixas do meio: 172/96/45, 185/106/49;
-  - caixas de baixo: 137/88/50, 153/99/56;
-  - lençol: 83/63/71, 84/64/72; painel de raio X: 225/226/228, 225/226/228; chão: 32/17/8, 33/17/8;
-  - imagem inteira: 53/39/32, 53/39/31.
-- Num quadriculado de diferenças, só 4,6% dos pixels diferem mais que 24 (de 255), quase todos no personagem, que está em outra pose. Na borda direita o porte sai de 8% a 17% mais claro.
-- A prova de quem corrigiu: com `--gpu_flat_parameters=0` (a correção das partículas de 19/11 desligada) as caixas voltam a sair quase brancas (caixas do meio 218/173/126) e 11,3% dos pixels diferem. Era uma partícula lendo o registro e a figura de outra (o mesmo defeito dos discos brancos da chuva), desenhada sobre as caixas.
-- Também olhado hoje: o céu e o asfalto da esquina com chuva não têm foto do build antigo da mesma câmera (a foto guardada com o save 10 é de outro lugar, porque o jogo volta ao último ponto de salvamento). Medido no programa de iluminação: a lisura do chão molhado sai certa (poças e paredes escorridas bem lisas) e a razão de luz que ajusta o reflexo de cada caixa de reflexo fica em 0,71 no asfalto; o formato dos mapas de reflexo é o mesmo do build antigo. A comparação do céu e do asfalto fica para quando houver uma foto do build antigo do mesmo ponto.
-
-### 20/11/2026 — Os pontinhos brancos na roupa, na chuva, vinham da ferramenta de fotos, não do jogo
-- Nas fotos de teste da esquina com chuva (save 10) apareciam dezenas de pontinhos brancos sobre o capuz, os ombros e os braços do Delsin, sempre nos mesmos lugares. Não estão no build antigo.
-- Caçada: tirar etapas do quadro uma a uma apontou a penúltima etapa (o programa de pixel `0x10edadfe00`, que aplica uma distorção à imagem final), mas nenhuma imagem que o porte grava por dentro tinha os pontos: nem a imagem final, nem a cópia reduzida que vai para a janela (opção nova `--gpu_save_window=1`), nem o canal de transparência (opção nova `--gpu_save_alpha=1`, tudo 255). Com 120 quadros seguidos gravados por dentro e uma foto da janela no meio deles, o quadro igual à foto (diferença média 0,01) tem cor 13/11/12 exatamente onde a foto tem os pontos.
-- Causa: `tools\shots.ps1` pedia a foto à janela numa imagem do GDI+ (`Graphics.GetHdc`), que usa uma cor como marca de "ninguém desenhou aqui"; todo pixel da janela que saísse exatamente com essa cor (um cinza quase preto, comum na roupa escura) voltava como preto transparente, e o visualizador mostra transparência como branco. Tirar a etapa da distorção mudava as cores um pouco e por isso os pontos sumiam.
-- Correção: a ferramenta agora pede a foto numa imagem simples do Windows (DIB de 32 bits) e grava o PNG sem transparência. Prova: na mesma esquina, aos 50 e 60 s, 0 pixels transparentes e 0 pixels pretos em volta do personagem (antes: 30 a 66 transparentes por foto).
-- Consequência: as fotos de teste antigas da chuva e do túnel têm esses pontos falsos; o que o dono vê jogando nunca teve. A queixa dele dos pingos de chuva claros demais continua aberta e precisa do olho dele.
-
-### 20/11/2026 — Cais conferido contra o build antigo depois das correções dos níveis: o piso na sombra bate
-- O piso do cais na sombra estava anotado desde 18/11 a 67% do brilho do build antigo, sem causa. Era o mesmo defeito corrigido em 19/11: a madeira é áspera, lê o mapa de reflexo num nível borrado, e esse nível vinha preto.
-- Medido no save 03, aos 95 s, contra a foto sem DLSS do build antigo (`local\captures\legacy-semdlss-03.png`), média de cor por região (vermelho/verde/azul, 0 a 255), build antigo / porte antes / porte depois:
-  - piso à esquerda: 29/26/22, 18/19/15, 29/27/23;
-  - piso à direita: 33/30/27, 24/23/21, 34/30/27;
-  - tanque grande: 75/36/30, 74/35/29, 75/36/30;
-  - guindaste: 96/60/27, 94/58/24, 97/61/28;
-  - imagem inteira: 88/74/63, 84/71/61, 88/74/64.
-- O que ainda difere um pouco é o céu (198/171/157 no build antigo, 191/169/155 no porte), com as nuvens em outra posição nas duas fotos.
-
-### 20/11/2026 — Auditoria dos níveis de todas as texturas da esquina com chuva (nenhum outro erro de disposição)
-- Para não depender de achar caso a caso, a auditoria `--gpu_dump_textures=N` passou a ler de volta também os cubos e as pilhas de camadas (a última camada, a que mais se desloca quando o número de camadas guardadas está errado), e a linha do log passou a dizer o tipo da textura.
-- Resultado no save 10, com as duas correções de 19/11 ligadas: 1.292 texturas lidas de volta. Nos formatos BC1 (305), BC4 (540), BC5 (249), BC6H (46 comuns e 2 cubos) e RGBA de 8 bits (2), nenhuma tem nível longe do anterior reduzido. Só aparecem distâncias altas em texturas BC3 (19 de 143 comuns e 2 de 3 pilhas), o formato com transparência: nelas o desenho costuma estar na transparência, que a ferramenta não compara (a cor do nível maior é lisa e a dos menores já vem recortada), então não é sinal de bytes fora do lugar.
-- Pistas descartadas no mesmo dia, para não repetir: os desenhos que o porte conta como "não desenham nada" são só a preparação da profundidade para leitura (controle 0x60), sem limpeza nem cópia escondida; na chuva o sol está desligado (as máscaras de sombra do sol não são desenhadas, e a profundidade de 1024x1024 daquele quadro é outro mapa); o cubo pequeno de luz ambiente lê as três cores separadas (na enfermaria vem quase cinza por dado do jogo); as fotos da enfermaria e do cais não mudam de forma visível com as correções dos níveis (as caixas claras da enfermaria continuam abertas).
-
-### 19/11/2026 — O mesmo acerto nas pilhas de camadas (texturas de partículas)
-- O que é: a correção dos mapas cúbicos (entrada abaixo) vale para toda textura "arredondada" com camadas. As pilhas de camadas com níveis menores e número de camadas que não é potência de dois também guardam, em todos os níveis, o número arredondado para cima (16 para uma pilha de 10), e o porte contava o número simples: todos os níveis depois do primeiro eram lidos do lugar errado.
-- Quais: no save 10 são quatro pilhas no formato das partículas (BC3), de 128x128 (duas), 256x256 e 512x512. O porte agora avisa no log quando encontra uma textura desse tipo (linha "padded texture with levels...", só nas rodadas de teste em que as texturas passam pela CPU).
-- A prova, com a leitura de volta dos níveis da pilha de 512x512 (10 camadas, 7 níveis): antes, o segundo nível saía com lixo (distância de 37 a 255 para o primeiro reduzido) e todos os seguintes pretos; depois, nas camadas com desenho na cor, distância de 2 a 10 em todos os níveis (nas outras a forma está na transparência, que a ferramenta não compara).
-- Nas fotos de teste (esquina com chuva e túnel, mesmo segundo, com e sem a correção) não há diferença acima do ruído entre duas rodadas iguais: essas texturas aparecem em efeitos vistos de longe, que não estavam em cena. O ganho visível fica por conferir jogando (fumaça, faíscas e chuva à distância).
-- `--gpu_stack_pad=0` volta ao que era.
-- Conferências: save 06, 685 de 685 programas de vértice batem com o interpretador; 162 de computação comparados, 32 diferem só em valores que dependem de arredondamento e 1 sem conclusão; save 10, 904 de 904 e 101 comparados com 21 só de arredondamento; nenhum número absurdo; validação do Vulkan com 0 mensagens; 3.009 módulos aprovados no `spirv-val`; teste do pisca-pisca `PASS` nas 3 rodadas (rodado ao lado da área de trabalho remota).
-
-### 19/11/2026 — Níveis menores dos mapas cúbicos lidos do lugar errado (céu estourado, névoa lavada, véu cinza na roupa)
-- O que o dono apontou: céu branco sem as nuvens do build antigo, névoa e prédios lavados, pingos da chuva claros demais. Durante os testes ele mesmo notou, no túnel, a calça e os braços do personagem cinza-claros antes e certos depois ("bem melhor no teste de agora").
-- O caminho até a causa (tudo medido no save 10, a esquina com chuva):
-  - o programa do céu está certo: o céu bruto tem nuvens com contraste (de 0,15 a 1,0);
-  - a cor dos materiais está certa (o buffer guarda sRGB e o programa de iluminação desfaz a curva uma vez só);
-  - a luz ambiente está certa: vem de sondas de luz lidas pelos programas de vértice, e a conta do interpretador na CPU bate com o que a placa grava;
-  - o que estava errado era o reflexo das superfícies ásperas: o asfalto molhado refletia cerca de 0,4% da luz do céu. Com o chão (quase metade da tela) escuro demais, a exposição automática do jogo subia e estourava o céu, a névoa e os pingos.
-- A causa: o jogo lê os mapas cúbicos de reflexo num nível mais borrado quanto mais áspera a superfície (nível = 5 x (1 - brilho)). Nas texturas cúbicas "arredondadas", o PS4 guarda um número de faces arredondado para cima até uma potência de dois em TODOS os níveis, o primeiro também (8 faces para um cubo, 2.048 para o conjunto de 256 cubos de reflexo da cidade). O porte só contava essa sobra a partir do segundo nível: todos os níveis depois do primeiro eram lidos do lugar errado (o segundo saía preto, os outros com lixo). Reflexo nítido (poça, nível 0) saía certo; reflexo borrado (asfalto, tecido, pele) saía preto ou cinza. O fato veio do código do build antigo (como ele calcula o número de camadas e o tamanho de cada nível).
-- A prova, com a ferramenta nova que lê os níveis de volta da placa e mede a distância de cada um para o anterior reduzido (0 a 255, brilho x8): no cubo que o chão usa (o 228 do conjunto), distâncias de 30 a 229 antes e de 1 a 20 depois; num cubo sozinho (o reflexo geral), de 3 a 255 antes e de 0,2 a 20 depois. Nas imagens, cada nível passa a ser a cópia reduzida do anterior.
-- Resultado nas fotos (média de cor, 0 a 255), esquina com chuva: céu de 227 para 217, parede bege de 120 para 101, prédio do fundo de 115 para 100, asfalto de 25 para 40. No build antigo (outra câmera): céu de 172 a 243, o mesmo prédio 85, asfalto 74. Foi na direção certa e não chegou lá: o céu ainda sai mais claro. No túnel: a calça de 75/56/47 para 65/39/27 (o véu cinza sumiu).
-- `--gpu_cube_pad_first=0` volta à disposição antiga.
-- Ferramenta: `--gpu_dump_texture=0x<endereço>` passa a ler de volta os níveis da textura escolhida, de qualquer tipo, a cada envio (uma textura que o jogo preenche aos poucos é enviada várias vezes), para seis camadas a partir de `--gpu_dump_layer`, com `--gpu_dump_gain` para clarear imagens escuras de faixa alta.
-- Conferências: save 06, 662 de 662 programas de vértice batem com o interpretador; 152 de computação comparados, 28 diferem só em valores que dependem de arredondamento e 1 sem conclusão; save 10, 895 de 895 e 106 comparados com 19 só de arredondamento; validação do Vulkan com 0 mensagens; 2.951 módulos aprovados no `spirv-val`; teste do pisca-pisca `PASS` nas 3 rodadas (rodado ao lado da área de trabalho remota).
-- Ainda aberto na mesma esquina: o céu mais claro que no build antigo e o asfalto menos brilhante; os pingos da chuva esperam o olho do dono.
-
-### 19/11/2026 — Janelas distantes pretas: os programas de vértice agora leem texturas (a névoa de vidros e efeitos)
-- O que o dono apontou: "janelas, e névoa". Na esquina com chuva, as janelas dos prédios mais distantes apareciam como placas pretas no meio da névoa.
-- Como o jogo faz: a névoa das superfícies opacas é uma etapa de tela cheia (lida inteira hoje: mistura de 8% perto a 90% longe da cor de um mapa de céu; nada de errado nela). O que é desenhado depois (vidros, letreiros, efeitos, partículas: 263 desenhos nesse quadro) calcula a própria névoa no programa de vértice, lendo duas texturas: o mapa de céu da névoa e uma imagem pequena de máscara.
-- A causa: o porte entregava zero em toda leitura de textura feita por programa de vértice (23 dos programas de vértice guardados leem texturas; 241 dos 264 desenhos dessa etapa usam um deles). A cor da névoa desses desenhos saía preta: quanto mais longe o vidro, mais preto.
-- A correção: o tradutor passa a traduzir as leituras de textura dos programas de vértice (até 4 texturas e 8 amostradores por programa; o tipo de cada textura entra na tradução, como nos programas de pixel), e o desenho passa a achar essas texturas, dar a elas um lugar na placa e esperar quando ainda não chegaram.
-- Resultado nas fotos do mesmo ponto (save 10): com a correção, as janelas do prédio da esquerda e do prédio do fundo somem na névoa como as paredes em volta; com `--gpu_vertex_textures=0` voltam as placas pretas.
-- Velocidade: sem diferença medida (3.343 quadros do jogo em 60 s com a correção, 3.362 sem). A primeira partida depois desta mudança refaz uma vez a preparação dos programas de computação (cerca de 2 minutos e meio), porque a descrição das texturas para a placa mudou.
-- Conferências: save 06, 492 de 492 programas de vértice batem com o interpretador (a conferência compara as posições, que não dependem dessas leituras); 124 de computação comparados, 28 diferem só em valores que dependem de arredondamento; save 10, 896 de 896 e 84 comparados com 17 só de arredondamento; nenhum número absurdo; validação do Vulkan com 0 mensagens; 2.604 módulos aprovados no `spirv-val`; teste do pisca-pisca `PASS` nas 3 rodadas.
-- Ainda aberto na mesma esquina: o céu sem o contraste de nuvens que o build antigo mostra.
-
-### 19/11/2026 — Asfalto molhado sem reflexo: a textura dos mapas de reflexo tem vários cubos e o porte só via o primeiro
-- O que o dono mostrou: na esquina com chuva o chão saía quase preto e fosco; na foto do mesmo ponto num PS4 (vídeo, mandada por ele hoje) as poças refletem o céu claro.
-- A causa: o jogo guarda os mapas de reflexo da cidade (cubos de 256×256) numa textura só, com vários cubos um depois do outro, e o programa de iluminação escolhe o cubo de cada caixa de reflexo pelo número. O porte tratava toda textura de cubo como um cubo só (seis faces): qualquer caixa que não usasse o primeiro cubo lia sempre a mesma face do primeiro. Medido num ponto do asfalto: a cor lida do mapa era 0,002, contra 0,06 do céu.
-- A correção, em duas partes: (1) a descrição da textura passa a contar os cubos (o campo de profundidade do descritor é o número de cubos menos um; seis camadas para cada); (2) o programa do jogo conta oito camadas por cubo (camada = 8 × cubo + face) e a imagem tem seis, então o tradutor converte. Os dois fatos foram conferidos no código do shadPS4 do build antigo.
-- Resultado medido no chão da esquina (save 10, mesmos quadros nas duas rodadas): a claridade média subiu de 9,3 para 15,9 (quadros 3100 a 3400) e de 12,3 para 23,4 (quadros 2200 a 2500). Nas fotos, o asfalto mostra o céu nas poças e o brilho de molhado; no túnel (save 06) o carro vermelho ganhou o reflexo da lataria.
-- A conclusão da entrada abaixo ("os trechos que leem os mapas de reflexo nunca rodam") estava errada. O laço das caixas sempre rodou (2 caixas por pedaço de chão). Os zeros vinham da ferramenta de medição: o programa de iluminação grava em três pontos (a luz difusa em `0x10fdde0000`, o resultado completo em `0x10fcdf0000`, zeros num atalho), a captura só aparece nas gravações que vêm depois dela, e eu lia a primeira imagem; uma das leituras ainda veio de um arquivo de uma rodada anterior.
-- Teste de regressão: a conversão da camada é uma função pequena (`Gcn::CubeArrayLayer`) conferida na própria compilação; `--gpu_cube_arrays=0` mostra o defeito de novo.
-- Conferências: save 06, 674 de 674 programas de vértice batem com o interpretador; 154 de computação comparados, 27 diferem só em valores que dependem de arredondamento, 1 inconclusivo; save 10, 887 de 887 e 87 comparados com 12 só de arredondamento; nenhum número absurdo; validação do Vulkan com 0 mensagens nas duas rodadas; 2.942 módulos aprovados no `spirv-val`; teste do pisca-pisca `PASS` nas 3 rodadas.
-- Ferramentas: `tools\shots.ps1` e `tools\flicker_test.ps1` ganharam a chave `-Shared`, para as rodadas que o dono autoriza com a placa em uso por outra coisa (área de trabalho remota, navegador); um jogo aberto continua impedindo a rodada.
-- Ainda abertos na mesma esquina: céu e névoa brancos demais, o prédio da esquerda lavado, janelas.
-
-### 19/11/2026 — Chão molhado sem reflexo: o programa de iluminação nunca chega aos mapas de reflexo
-- Desligando uma etapa do quadro por vez (36 rodadas): a etapa 30 é a que molha as superfícies (sem ela o chão fica seco e fosco); nenhuma etapa separada põe o reflexo. Quem tem de pôr o reflexo do céu e dos prédios no asfalto molhado é o programa de computação que ilumina a cena, a partir dos mapas de reflexo do jogo.
-- Medido dentro desse programa: os trechos que leem os três mapas de reflexo nunca rodam no porte, em nenhum ponto da tela. O laço que percorre as caixas de reflexo é pulado inteiro. A proteção geral do programa passa; falta achar por que a contagem de caixas (ou o valor da memória compartilhada do grupo que o laço consulta) chega como zero. Nada corrigido ainda.
-- Ferramenta: `--gpu_debug_int=1` (com `--gpu_debug_cs`) grava os registradores capturados como números inteiros.
-
-### 19/11/2026 — Respingos da chuva ainda claros: o que está errado é o chão escuro
-- O dono conferiu a chuva no build antigo, no mesmo save: ela aparece bem de leve. No porte, depois da correção das partículas, os riscos conferem, mas ainda aparecem pontos brancos pequenos no chão (os respingos), uns dez a cada 12 quadros.
-- Medido no programa da chuva: os respingos leem a figura certa (figuras 123 a 126 de um álbum de 200, com desenho, não brancas) e valem de 0,005 a 0,035 na imagem da cena. O chão em volta vale 0,0027 e o céu 0,06. Ou seja: o respingo não é forte; é o asfalto que está escuro demais. No build antigo o asfalto molhado reflete o céu e as poças ficam claras, e o respingo some no meio delas.
-- Conclusão: o próximo defeito a atacar é o reflexo do céu no chão molhado (o "asfalto preto"), que também é o que mais difere das fotos do build antigo, junto com o céu e a névoa brancos demais.
-- Anotado para essa busca: no quadro rastreado nenhuma etapa desenha os mapas de sombra do sol (pilha de 2048×2048) nem as máscaras de sombra em tela cheia, e os programas de computação só escrevem duas imagens (a da cena e uma de 512×512).
-- Ferramenta: `--gpu_debug_end=N` (com `--gpu_debug_ps` e `--gpu_debug_at`) grava, como terceiro valor, o registrador N no fim do programa.
-
-### 19/11/2026 — Chuva em discos brancos e fumaça em faixas: toda partícula lia o registro 0 e a figura 0
-- O que o dono mostrou: na cidade, quando a chuva começa, pingos como discos brancos no chão e riscos claros demais; no túnel, faixas claras sobre o corpo do Delsin.
-- A causa: o programa de vértice das partículas entrega ao programa de pixel, para cada partícula, dois números inteiros: qual registro ela usa (transparência, recorte, qual álbum de figuras) e qual figura do álbum. Esse dado vem marcado como "plano" (o mesmo valor no quadrilátero todo, sem interpolar). O registrador do PS4 que descreve esse dado (`SPI_PS_INPUT_CNTL`, valor `0x427`) tem um bit que o porte lia como "use um valor fixo no lugar"; esse bit só vale isso quando o dado não é plano. Resultado: todas as partículas do jogo que usam esse caminho liam o registro 0 e a figura 0, em vez dos seus.
-- A conclusão de hoje cedo ("os discos são o que o jogo pede") estava errada: ela descrevia certo o que o porte desenhava, mas o porte desenhava com os dados da partícula errada.
-- Como foi achado: medindo, dentro do programa de pixel da chuva, onde cada ponto confere a profundidade; a tradução do programa mostrou que o número da partícula era sempre zero; o rastreio do desenho mostrou o valor `0x427` do registrador. O fato (com o bit de "plano", o parâmetro é lido mesmo assim) foi conferido no código do shadPS4 do build antigo.
-- Resultado medido na cidade (save 10, mesmo quadro): os pontos de partícula com opacidade acima de 5% caíram de 12.146 para 577; as figuras lidas passaram de "sempre 0" para as próprias (78 a 80 e 122 a 126 no quadro medido). Nas fotos, os discos brancos e os riscos claros sumiram. No túnel (save 06), as faixas laranja largas sobre o rosto e o corpo do Delsin na cutscene sumiram (ficam brasas finas na jaqueta), e o redemoinho largo e cinza do tiro carregado virou faíscas pequenas na mão.
-- A chuva fina agora quase não aparece numa foto parada (como no build antigo). Falta o dono conferir jogando se é assim mesmo que ela deve ser.
-- Teste de regressão: a regra virou uma função pequena (`Gcn::PixelInputControl`) conferida na própria compilação (`0x427` tem que dar "parâmetro 7, plano"); com a regra antiga a compilação falha. `--gpu_flat_parameters=0` mostra o defeito de novo.
-- Conferências: 567 de 567 programas de vértice batem com o interpretador; 239 de computação comparados, 47 diferem só em valores que dependem de arredondamento; nenhum número absurdo; validação do Vulkan com 0 mensagens; 1.424 módulos aprovados no `spirv-val`; teste do pisca-pisca `PASS` nas 3 rodadas.
-- Ferramentas: o rastreio de desenho (`--gpu_trace_target`) mostra a linha "pixel inputs" (o que alimenta cada atributo do programa de pixel); `--gpu_debug_at` passa a valer também com `--gpu_debug_ps`. Aviso: enquanto `--gpu_debug_ps` está ligado, as partículas aparecem como formas pretas opacas na janela (as "esferas" que o dono fotografou durante os testes); é a medição, não um defeito.
-
-### 19/11/2026 — Texturas novas desembaralhadas pela placa (opção, desligada) e a ordem nova do trabalho
-- Nova opção `--gpu_card_textures=1`: uma textura nova, em vez de ser posta em ordem de linhas pelo processador (ou por um ajudante, com o desenho esperando), é desembaralhada pela própria placa, a partir da cópia da memória do jogo que ela guarda, no mesmo lote do desenho que a pede. Nada espera. As páginas da textura são conferidas antes do lote ir para a placa, para a cópia ter o que o jogo escreveu.
-- Vale para texturas planas (também em camadas) de 4, 8 ou 16 bytes por elemento, em linhas ou em blocos 8×8; as outras seguem o caminho de antes.
-- Conferido na cidade (save 10): 1.685 a 1.712 das cerca de 1.900 texturas passaram pela placa; validação do Vulkan com 0 mensagens; as fotos com e sem a opção no mesmo segundo mostram as mesmas texturas; as texturas reenviadas porque o jogo as mudou ficam no mesmo número (21.645 sem a opção, 21.846 com, em 105 s).
-- Fica desligada por padrão. Faltam medir se tira o atraso dos objetos ao andar e rodar o teste do pisca-pisca com ela ligada.
-- Pedido do dono em 19/11, com prints da chuva antes e depois de começar: primeiro deixar a imagem toda certa, depois otimizar. A ordem do trabalho passa a ser: a chuva (os pingos no chão e o brilho dos riscos), a névoa e o céu brancos demais na cidade, as janelas, e os outros defeitos de imagem abertos.
-
-### 19/11/2026 — Objetos que aparecem atrasados ao andar: agora são as texturas novas
-- Andando pela cidade (save 10, `--pad_walk=40`), objetos novos às vezes aparecem 1 a 3 quadros depois. Medido duas vezes, com o mesmo build:
-  - na primeira rodada depois do build, centenas de desenhos esperam pelo pipeline (os mapas de sombra dos objetos novos), porque cada build novo refaz o cache;
-  - na segunda rodada, o mesmo passeio: só 5 desenhos esperaram por pipeline em 2 minutos. O resto esperou por texturas novas que o jogo acabou de carregar e que um ajudante do porte ainda estava desembaralhando (o PS4 guarda as texturas em blocos): 85, 20, 11, 6 e 5 desenhos em momentos diferentes.
-- O próximo passo para tirar esse atraso é desembaralhar as texturas mais depressa (por exemplo, na própria placa). O README foi atualizado com isso.
-
-### 19/11/2026 — Rodadas longas com o build do dia: estável
-- Depois das mudanças do dia (estado por desenho, a tabela das imagens, o recorte de janela, as janelas de save, o controle preso durante elas), duas rodadas de 10 minutos, com uma foto por minuto e a memória da placa anotada a cada 30 s:
-  - cidade (save 10), o Delsin andando e olhando em volta o tempo todo: 60 quadros por segundo do começo ao fim (3.575 a 3.605 quadros por minuto), a memória da placa subindo de 6,0 para 6,7 GB enquanto partes novas da cidade carregavam e parada em 6.743 MB do minuto 7 ao 10;
-  - túnel com combate (save 06, os ataques apertados a cada 3 s): 60 quadros por segundo, a memória da placa entre 6.438 e 6.493 MB o tempo todo.
-- Nenhum erro, nenhuma travada, nenhum aviso além dos conhecidos da abertura (troféus, SSL). As fotos mostram as cenas certas.
-
-### 19/11/2026 — Por que o pipeline muda: quase sempre é outro material
-- Na cidade a placa troca de pipeline umas 1.100 vezes por quadro, e cada troca custa ao driver. A ideia era juntar pipelines que só diferem na mistura de cores ou na máscara de escrita, deixando essas partes para cada desenho (o recurso "extended dynamic state 3" das placas novas).
-- Medido antes de mexer: a linha `pace, recording:` do log agora diz o que mudou em cada troca. Na cidade, de 1.107 trocas por quadro: 950 mudam os dois programas (outro material), 115 só o programa de pixel, 13 só o de vértice, 4 só os formatos, 0 só a mistura ou a máscara, 25 outras (o começo de cada lote). No túnel com combate: 572 trocas, 543 por programa, 1 só pela mistura.
-- Conclusão: deixar a mistura por conta de cada desenho não tiraria nenhuma troca; a ideia foi descartada sem escrever o código. As trocas vêm da ordem dos desenhos do próprio jogo (um material depois do outro), que o porte não pode mudar.
-
-### 19/11/2026 — Varredura dos menus do jogo com botões simulados
-- Com `--pad_script` e fotos da janela (`tools\shots.ps1`), no save 10: o mapa (aberto com OPTIONS) e as abas trocadas com R2 (poderes, perfil do Delsin, mapa), os detalhes do mapa (mapa grande com a vista de satélite) e dos poderes (o vídeo de demonstração do poder tocando, a descrição, "LOCKED"), o menu de opções rolado até o fim, Save Game, Load Game e New Game.
-- Tudo desenhado certo depois das correções do dia (o recorte das listas). Nenhum defeito novo.
-- New Game pergunta "salvar antes de começar um novo jogo?". Com Não, o jogo começa o jogo novo, e os saves automáticos passam a ser dele: é o comportamento do próprio jogo, igual no PS4. A cópia de segurança do porte (`local\user\savedata-backup`) guarda os saves anteriores.
-
-### 19/11/2026 — Revisão do código do dia: uma tecla segurada não responde mais as janelas de save
-- O código novo do dia passou por uma revisão independente só de leitura: quatro revisores, um por área (janelas de save, controle, desenho e ferramentas), e cada achado conferido por outro que tentava derrubá-lo. O desenho (estado por desenho, a tabela das imagens, o recorte de janela) passou sem achado.
-- Achado sério, confirmado e corrigido: segurando Enter, a repetição automática do teclado respondia as janelas seguintes sem você ver. O jogo abre a próxima pergunta poucos milissegundos depois da anterior. Assim, um Enter segurado depois de "salvar antes de carregar?" escolhia o save em foco e confirmava "salvar por cima": dava para perder o conteúdo de um save. O controle já estava protegido (o botão precisa ser apertado com a janela aberta). Agora o teclado também: só conta uma tecla apertada com a janela aberta, e as setas continuam repetindo para andar na lista. Provado com a tecla mandada direto à janela: no código anterior, um Enter de tecla segurada respondeu "Sim" na hora; agora é ignorado, e um Enter novo responde.
-- No modo sem janela dos testes (`--save_dialog_window=0`), uma lista para apagar agora é cancelada (antes apagaria o save em foco) e, para salvar, o jogo vai para um save novo quando a lista oferece.
-- `tools\shots.ps1`: se a janela de pergunta fecha entre a busca e a foto, o script diz isso em vez de anunciar uma foto que não gravou.
-
-### 19/11/2026 — Menus: a lista não vaza mais do painel, e o controle não passa pela janela de save
-- A lista do menu de opções (Options and Saves), quando rola, aparecia por cima do título "OPTIONS" e abaixo da borda do painel. Rastreando o quadro do menu (agora o rastreio mostra todos os recortes de cada desenho), os desenhos da lista usam o recorte de janela do PS4 (window scissor: de y 225 a 987 na tela de 1920x1080, a área da lista). O porte só usava os recortes de tela, genérico e da primeira viewport. Agora usa também o de janela, com o deslocamento de janela como o PS4 aplica (fato conferido no código do build antigo). A lista fica dentro do painel. `--gpu_window_scissor=0` volta ao jeito antigo.
-- Enquanto a janela de save do porte estava aberta, os botões também chegavam ao jogo: o "para cima" que escolhia a linha na janela também subia o cursor do menu do jogo. Agora, como no PS4, o jogo vê o controle parado enquanto a janela está aberta, e só volta a recebê-lo depois que todos os botões forem soltos (o X que confirmou não chega ao jogo).
-- Testado: o menu rolado até o fim fica recortado no painel; salvar pelo menu (Save Game, novo save) mantém o cursor do jogo no lugar; cidade e túnel com a mesma imagem de antes; validação do Vulkan com zero mensagens no túnel com combate; teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas.
-
-### 19/11/2026 — Marco 5: o menu de carregar funciona, e as janelas de save perguntam a você
-- Antes: escolher Load Game no menu do jogo não carregava nada. O jogo pergunta pela janela de saves do sistema (no PS4, desenhada pelo console por cima do jogo), e o porte respondia OK na hora sem dizer qual save foi escolhido. O jogo ficava parado no menu.
-- Agora o porte abre uma janela própria por cima da do jogo:
-  - a lista de saves para carregar, para salvar por cima (com a linha "novo save") ou para apagar, com a data e o texto que o jogo guardou em cada um (onde está a história e a porcentagem), e o foco onde o jogo pede (o save mais novo, por exemplo);
-  - as perguntas do jogo e do sistema ("salvar antes de carregar?", "salvar por cima deste save?"), com Sim e Não. Antes era sempre Sim, sem você ver.
-- A janela responde ao controle (para cima e para baixo, X confirma, círculo volta), ao teclado (setas, Enter, Esc) e ao mouse. Enquanto ela está aberta o jogo espera, como no PS4. Ela só pega o teclado se a janela do jogo estava com ele, então os testes sem mãos não tiram o teclado do que você estiver usando.
-- Testado no save 10 com botões simulados: Load Game, "salvar antes?" Sim, escolher onde salvar, "por cima?" Sim, escolher o save a carregar: o jogo carrega o save escolhido e volta à cena. Também com Não (vai direto à lista) e Voltar (não carrega nada).
-- Para testes sem mãos: `--save_dialog_window=0` volta às respostas na hora (agora escolhendo o save em que o jogo põe o foco); `--pad_script=40:options,43:triangle,46:down,49:cross` aperta botões em segundos marcados (250 ms, ou o tempo dado em `segundo:botão:ms`); e `tools\shots.ps1` também fotografa a janela de pergunta do porte quando ela está aberta (`out\<nome>-<segundo>-question.png`).
-
-### 19/11/2026 — Tentativa: os comandos da placa numa thread própria (desfeita)
-- A ideia: o porte processa os comandos da placa dentro da chamada do jogo (uns 10 ms dos 13,3 ms do quadro na cidade). Numa thread própria, o jogo seguiria com o trabalho dele enquanto isso, como no build antigo.
-- O que o jogo faz a cada quadro (lido nas pilhas da amostragem): manda o trabalho de computação, espera a placa terminar tudo e só então manda o quadro de desenho e a troca de tela. O trabalho próprio dele nessa thread é pequeno (cerca de 1,5 ms por quadro), então é só isso que poderia correr junto.
-- Medido (cidade, save 10): 13,57 ms por quadro, contra 13,25 ms sem a thread própria. A olhada na memória inteira (uma vez por quadro, 2,1 a 2,8 ms, feita por um ajudante enquanto o jogo trabalha) passa a ser esperada pela thread nova, que já tem o próximo envio na fila: de 0,2 para 1,7 ms por quadro no caminho principal.
-- Desfeita (o código ficou guardado fora do repositório). Só volta a valer a pena se a olhada na memória inteira ficar mais barata ou mudar de lugar.
-
-### 19/11/2026 — Achar as imagens já desenhadas mais depressa
-- Para cada textura de cada desenho (umas 23 mil por quadro na cidade), o porte pergunta se aquele endereço é uma imagem que a própria placa desenhou. Essa lista ficava numa árvore ordenada, e a ordem nunca era usada. Agora fica numa tabela de acesso direto, com as imagens de cada endereço na mesma ordem de antes (o resultado da busca não muda).
-- Cidade parada (save 10, três rodadas): de 13,3 a 13,6 ms por quadro (média 13,44) para 13,2 a 13,3 ms (média 13,25; 75 quadros por segundo). A parte "imagens" do tempo dos desenhos caiu de 0,4 para 0,2 ms por quadro, e o tempo do porte dentro do quadro, de 10,3 para 10,0 ms.
-- Conferido: validação do Vulkan com zero mensagens no túnel com combate (85 s) e o teste da caixa com PASS nas três rodadas.
-
-### 19/11/2026 — Menos comandos de estado por desenho
-- Na cidade, a cada quadro o porte grava uns 4.700 desenhos. Quando um desenho muda qualquer coisa do estado (teste de profundidade, máscara, referência e operações do stencil, faces escondidas, desvio de profundidade, cores de mistura), o porte mandava de novo os 20 comandos desse estado ao driver, mesmo que só um tivesse mudado. Isso acontecia umas 560 vezes por quadro: cerca de 11.300 comandos.
-- Agora ele guarda o que já mandou e só manda o que mudou: cerca de 1.600 comandos por quadro.
-- Cidade parada (save 10, três rodadas de cada): de 13,7 a 13,9 ms por quadro para 13,3 a 13,6 ms (média de 13,8 para 13,4 ms; de 72 para 74 quadros por segundo). O tempo de gravar os comandos caiu de 1,4 para 1,2 ms por quadro. O túnel com combate não muda (12,44 ms), porque ali o limite é a placa.
-- A linha de ritmo do log ganhou uma linha nova (`pace, recording:`) com os desenhos gravados por quadro, quantas vezes o estado mudou, quantos comandos isso custou e quantas trocas de pipeline houve (1.100 por quadro na cidade).
-- Conferido: validação do Vulkan com zero mensagens na cidade, o teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas e a imagem do túnel normal.
-
-### 19/11/2026 — Os pingos de chuva como discos brancos: é o que o jogo pede (e rastreio novo)
-- Na cidade (save 10), os pontinhos brancos redondos no chão molhado e os riscos da chuva que cai saem do mesmo programa de partículas. Seguindo o que ele lê:
-  - enquanto roda, o jogo monta um álbum de 180 figuras de 64×64 (com os tamanhos menores de cada uma), copiando cada figura de uma imagem de efeito, e refaz umas 120 figuras por segundo;
-  - a chuva inteira (riscos e respingos) usa a figura 1 desse álbum, copiada de uma imagem que tem um único ponto, branco;
-  - o próprio programa da partícula recorta cada uma num círculo suave. Um ponto branco recortado em círculo é exatamente o que o jogo pede para os respingos; esticado, vira o risco da chuva.
-- Como foi provado: lendo como zero só essa imagem de um ponto (`--gpu_zero_texture=10dfd25f00`), somem os discos e os riscos; lendo como zero as outras três texturas que o programa usa, nada muda. Os discos mudam de lugar de um segundo para o outro (a simulação das gotas está rodando).
-- O build antigo, na mesma esquina, não mostra nem os discos nem os riscos: ali a chuva não aparece. O mais provável é um defeito do build antigo (a imagem de um ponto é de um tipo raro, de uma dimensão e comprimida), mas sem uma imagem do PS4 com chuva nesse lugar não dá para provar. O porte fica como está.
-- Tentativas que não mudaram nada e foram desfeitas: deixar o álbum ser lido também pelos tamanhos menores que o jogo desenha (funcionou, mas a imagem ficou igual) e aceitar mais de 64 camadas por imagem.
-- Ferramentas:
-  - `--gpu_trace_target=<endereço>` sem `--gpu_trace` registra os desenhos nessa imagem em todos os quadros (antes, só num quadro escolhido, e a montagem do álbum cai num quadro diferente a cada rodada);
-  - `--gpu_trace_target_to=<endereço>` estende o registro até esse endereço (as outras camadas e tamanhos da imagem);
-  - cada desenho registrado mostra a imagem de destino (endereço, formato, camada, formato de saída do programa);
-  - `tools\gcndis.py` mostra a constante das instruções `v_madak_f32`/`v_madmk_f32` e o destino das comparações.
-
-### 19/11/2026 — Correção: as medidas da cidade variam meio milissegundo de uma rodada para outra
-- A mesma versão do porte, rodada três vezes na cidade (save 10, parado), deu 13,41, 13,85 e 13,91 ms por quadro. O trânsito, as pessoas e a chuva nunca se repetem igual, então o trabalho de cada rodada muda um pouco.
-- Por isso o ganho anotado para as cópias pequenas pela placa na cidade (de 13,87 para 13,41 ms) não está provado: pode ser em boa parte essa variação. O que se repetiu em todas as rodadas foi o fim das esperas completas por cópias e a placa trabalhando um pouco menos (de 9,22 para 8,96–9,12 ms por quadro). No túnel com combate a variação é menor (12,40 e 12,38 ms em duas rodadas).
-- Também testado e desfeito: esperar só o lote que escreve o buffer, em vez de tudo o que está a caminho, quando o jogo escreve uma página dele. A cidade deu 13,81 ms, dentro da mesma faixa, e o túnel teve um quadro de 42 ms. Sem ganho provado, e por mexer numa parte delicada, a mudança não entrou.
-- Daqui em diante, cada comparação na cidade usa pelo menos três rodadas de cada versão.
-
-### 19/11/2026 — As esperas pela placa dentro da olhada na memória, contadas
-- A cada 50 quadros, o log agora conta as esperas completas pela placa que acontecem dentro da olhada na memória. Elas são de dois tipos: uma página que o jogo escreveu cai dentro de um buffer que um lote a caminho escreve; ou falta lugar para preparar as páginas.
-- Na cidade (save 10) foram de 6 a 12 esperas a cada 50 quadros, todas do primeiro tipo, e nenhuma por falta de lugar. Cada uma espera tudo o que a placa ainda tem, uns 2 ms, e na média dá uns 0,46 ms por quadro.
-- Essa espera existe porque, se o porte pegasse a página na hora, os bytes velhos dela passariam por cima, na cópia da placa, do que o próprio lote escreveu. O próximo passo é esperar só o lote que escreve aquele buffer, e não todos.
-
-### 19/11/2026 — Cópias pequenas pela placa, com as barreiras agrupadas
-- Na cidade, o jogo pede umas 150 cópias de 4 bytes por quadro: as contagens de cada sistema de partículas, copiadas para uma tabela. O porte fazia essas cópias no processador, e às vezes tinha antes de esperar a placa terminar tudo.
-- Primeira tentativa: passar as cópias pequenas (até 4 KiB) entre partes da memória do jogo para a própria placa, como já acontecia com os zeramentos pequenos. As esperas sumiram, mas o quadro não mudou (cidade 13,87 para 13,82 ms), porque cada cópia feita pela placa vinha cercada de duas barreiras completas, que fazem a placa parar tudo. Essa tentativa foi desfeita.
-- Agora as cópias seguidas dividem as barreiras: uma no começo da sequência e outra antes do próximo desenho, do próximo programa de computação, da expansão das partículas ou do fim do lote. No meio da sequência só entra uma barreira quando uma cópia lê ou escreve bytes que outra anterior escreveu.
-- Com as duas coisas juntas (`--gpu_card_fills=0` volta tudo ao jeito antigo):
-  - cidade (save 10, parado): o quadro passou de 13,87 para 13,41 ms (de 72 para 75 quadros por segundo). A placa também ficou mais rápida (9,22 para 8,96 ms), porque deixou de parar a cada cópia, e o quadro mais lento caiu de 20 para 18 ms;
-  - túnel com combate: o quadro passou de 12,60 para 12,40 ms (81 quadros por segundo).
-- Conferido:
-  - teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas;
-  - validação do Vulkan com zero mensagens no túnel com combate (85 s) e na cidade (60 s);
-  - nenhum congelamento.
-
-### 19/11/2026 — A causa do congelamento achada e corrigida: memória "quente" escrita no meio de uma chamada
-- **O defeito:** as partes "quentes" da memória (escritas nos últimos quadros) eram olhadas uma vez só, no começo de cada chamada do jogo, e nunca entravam na lista do que cada lote pede. Se outra thread do jogo escrevia numa delas entre dois lotes da mesma chamada, a placa lia a versão velha até a chamada seguinte. Foi o que aconteceu com os dados de partículas de um efeito de ataque: com perguntas mais estreitas (`--gpu_sync_gap=2`), os programas novos do efeito leram dados velhos e a placa travou. Com o padrão (16), as perguntas largas passavam por cima dessas partes por acaso.
-- **A correção:** as partes quentes que os programas de um lote apontam agora também entram na lista do lote. `--gpu_ask_hot=0` volta ao jeito antigo.
-- **Teste de regressão:** túnel com combate (save 06, `--pad_attack_every=3`) com `--gpu_sync_gap=2`. Antes da correção, o jogo congelou nas 4 rodadas, por volta do segundo 37. Depois dela, as rodadas foram até o fim.
-- **O que foi descartado no caminho:** ler mais de cada tabela e perguntar a cada lote só sobre as partes frias. Com isso sozinho o jogo ainda congelava.
-- **Custo:** nenhum no túnel (12,60 ms por quadro, contra 12,58). Na cidade, 0,17 ms por quadro (13,87 contra 13,70).
-- Com a correção, perguntas estreitas ou largas dão o mesmo resultado. O padrão continua 16.
-- **Conferido:**
-  - teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas;
-  - validação do Vulkan com zero mensagens em 85 s de túnel com combate, sem a placa ser reiniciada.
-
-### 19/11/2026 — Relatório de travamento, e o congelamento com perguntas estreitas investigado
-- Quando a imagem para por 10 s, o log já dizia onde estava cada thread do jogo. Agora diz também:
-  - se a placa terminou tudo o que recebeu;
-  - quantos lotes estão a caminho e quantas escritas de "a placa chegou aqui" esperam por ela;
-  - o que tem no primeiro lote que a placa não terminou: os programas de computação, com os grupos ou com as contagens lidas da memória, e os primeiros desenhos.
-- Esse relatório explicou o congelamento achado antes com `--gpu_sync_gap=2` (túnel com combate, por volta do segundo 37). A placa ficou presa: depois de 10 s ainda não tinha terminado os 15 lotes que recebeu. Numa das rodadas, o Windows reiniciou a placa (`VK_ERROR_DEVICE_LOST` no segundo 38,9). O travamento começa junto com 16 programas de partículas novos, de um efeito de ataque.
-- Uma auditoria nova, `--gpu_sync_gap_audit=1`, usada junto com um `--gpu_sync_gap` menor que 16, registra as páginas escritas nos intervalos que só uma pergunta de 16 cobriria (sem tirar a marca delas). Logo antes do travamento ela achou 2 páginas em `0x1070040000..0x1070140000` e, antes, em `0x106e2c0000..0x106e440000`. Os programas desse efeito recebem descritores de buffers exatamente ali (`0x106e2f9300`, `0x10700b4b00`), em tabelas que o porte já lê.
-- Duas hipóteses testadas e descartadas (nas duas, o jogo congelou igual):
-  - ler mais de cada tabela (`--gpu_touch_table_words=256`, contra 64);
-  - perguntar sobre as partes de memória a cada lote, e não uma vez por chamada do jogo (`--gpu_ask_every_batch=1`).
-- A causa exata segue em aberto. Com os valores padrão (16) o jogo não congela; uma rodada de conferência no túnel com combate foi até o fim a 12,1 ms por quadro.
-
-### 19/11/2026 — As perguntas sobre a memória escrita, medidas (e um aviso)
-- A linha do log sobre achar as páginas escritas agora diz quantas perguntas ao Windows a thread do porte fez por quadro e quantas páginas elas cobriram. Na cidade (save 10): 441 perguntas por quadro, cobrindo umas 375 mil páginas (1,5 GB de endereços).
-- Duas opções novas de teste, com os valores de sempre como padrão:
-  - `--gpu_sync_heat=N` (padrão 60): por quantos quadros um pedaço de memória escrito continua "quente" e é olhado a cada chamada do jogo;
-  - `--gpu_sync_gap=N` (padrão 16): quantos pedaços de 256 KiB sem nada pedido uma pergunta pode atravessar para juntar duas partes pedidas.
-- Medido na cidade: com `--gpu_sync_heat=4` ou `12`, nada mudou no quadro. Com `--gpu_sync_gap=2` foram 585 perguntas sobre 273 mil páginas, e o quadro ficou 0,14 ms mais curto.
-- **Aviso:** no túnel com combate, com `--gpu_sync_gap=2`, o jogo congelou duas vezes no mesmo ponto (quadro ~2.849, segundo ~37), parado no laço em que ele espera a placa terminar. Com 16 a mesma rodada vai até o fim. Então há dados que o jogo escreve e a placa lê no mesmo quadro, alcançados por um endereço dentro de outro dado, que hoje só chegam a tempo porque as perguntas largas também passam por cima deles. O padrão continua 16. Achar que dados são esses ficou para depois: a auditoria (`--gpu_sync_whole_always=1`) deixa o jogo lento demais para chegar a esse ponto em 50 s.
-- Também medido: pedaços maiores de lote (`--gpu_piece_draws=512` ou `1024`) não ajudaram na cidade (13,81 e 14,21 ms, contra 13,70 com 256): a placa começa mais tarde e o jogo espera mais no fim do quadro.
-
-### 19/11/2026 — O tempo de cada programa de computação na placa
-- Opção nova de teste: `--gpu_program_times=1`, junto com `--gpu_times=1`. O porte lê o relógio da placa logo antes e logo depois de cada programa de computação, e a cada 10 s o log lista os 20 programas que mais custaram: tempo por quadro, quantas vezes rodaram e quanto custa cada vez. Como a leitura do relógio faz cada programa esperar os anteriores, o tempo é o de cada programa sozinho.
-- Medido no túnel com combate (4,0 ms de computação por quadro, 675 programas rodados por quadro):
-  - a iluminação (`CE1675E0`): 2,56 ms numa única vez;
-  - `C73C37C1`: 0,52 ms (2,7 vezes de 195 µs);
-  - `64AD2129`: 0,32 ms numa vez (um filtro de tela inteira);
-  - os 509 programas pequenos (`5B1E2375`) somam só 0,23 ms (0,5 µs cada).
-  - O custo do começo do quadro, então, não vem das centenas de programas pequenos, e sim de três programas pesados.
-- O código traduzido da iluminação foi olhado: 1.423 instruções do PS4 viram uns 70 mil números de SPIR-V. Cada instrução vira a conta mais uma escolha que mantém o valor antigo nas pistas desligadas. Não há variáveis indexadas nem nada fora do comum. Achar onde a placa perde tempo ali exige o medidor de shaders da NVIDIA (Nsight Graphics, que está instalado). Ele foi tentado pela linha de comando e ficou parado sem nenhuma mensagem, até com um programa trivial: deve estar esperando alguma confirmação na tela (licença, firewall do Windows).
-
-### 19/11/2026 — Texturas: só conferir se mudaram as que estão em memória escrita
-- Para saber se o jogo mudou uma textura, o porte lia 64 pontos dos bytes dela uma vez por quadro, para cada textura usada. Na cidade eram umas 1.650 leituras por quadro (0,7 ms), e só umas 8 achavam mudança.
-- Agora o porte anota, para cada pedaço de 256 KiB da memória do jogo, o quadro da última escrita conhecida ali. Entram as páginas que as olhadas na memória acham escritas e o que a placa escreve de volta na memória do jogo; essas últimas contam como escritas dois quadros adiante, porque os bytes chegam até o fim do quadro seguinte. Uma textura cuja memória ninguém escreveu desde a última conferência não é lida de novo.
-- A diferença: uma primeira escrita numa parte quieta, feita no meio de um quadro, só é vista pela olhada na memória do fim desse quadro. Nesse caso a textura é mandada de novo um quadro depois. Texturas que o jogo muda sempre (vídeos, umas texturas pequenas animadas) continuam conferidas a cada quadro.
-- `--gpu_quiet_textures=0` volta ao jeito antigo.
-- O log diz a cada 600 quadros quantas conferências foram feitas, quantas acharam mudança e quantas foram poupadas. Na cidade:
-  - conferências: de 1.650 para 16 por quadro;
-  - mudanças achadas: as mesmas (de 4.604 a 4.620 a cada 600 quadros, contra 4.616 a 4.640 antes).
-- Medido:
-  - cidade parada (save 10, 4.600 a 4.800 desenhos): o quadro passou de 14,4 para 13,7 ms (de 70 para 73 quadros por segundo), e o tempo do porte de 11,3 para 10,4 ms;
-  - túnel com combate: o quadro passou de 12,85 para 12,55 ms (80 quadros por segundo). Ali o limite agora é a placa (10,2 ms por quadro).
-- Também medido e descartado: guardar os blocos de 16 registradores já percorridos em busca de endereços, e pular a memória dos buffers pequenos nessa busca (a busca custa 1,2 ms por quadro na cidade). Nenhum dos dois ganhou nada.
-- Conferido: teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas.
-
-### 19/11/2026 — Os zeramentos pequenos que o jogo pede à placa: feitos pela placa, sem cortar lotes
-- Depois da mudança anterior, o que mais cortava lotes no combate eram 36 pedidos por quadro para a placa zerar 256 bytes da memória do jogo, um antes de cada sistema de partículas. O porte fazia esses zeramentos no processador, e antes de cada um mandava o lote, para que os desenhos anteriores ainda vissem os bytes antigos.
-- Agora um zeramento pequeno (até 4 KiB) vai para a placa, na ordem dos comandos, como já era feito com as cópias de contadores das partículas. A placa escreve os zeros na cópia dela e nas páginas do jogo quando chega naquele ponto, como no PS4.
-- Isso trouxe uma espera nova: quando o jogo escreve outra coisa na mesma página, o porte esperava a placa terminar o zeramento antes de pegar a página (1,3 ms por quadro). Agora ele pega a página sem os bytes que a placa ainda vai escrever. O resultado final é o mesmo de antes com a espera, sem a espera.
-- `--gpu_card_fills=0` volta ao jeito antigo nas duas partes.
-- Medido no túnel com combate:
-  - lotes por quadro: de 67 para 31;
-  - quadro: de 13,6 para 12,85 ms (de 73 para 78 quadros por segundo);
-  - tempo do porte: de 10,9 para 10,0 ms por quadro;
-  - trabalho da placa: 10,0–10,1 ms por quadro (sem mudança).
-  - O porte e a placa agora levam quase o mesmo tempo por quadro: daqui em diante os ganhos precisam vir dos dois lados.
-- Somando os passos de hoje, no mesmo trecho do combate o quadro passou de 14,2–15,7 ms para 12,85 ms.
-- Conferido:
-  - teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas;
-  - validação do Vulkan com zero mensagens em 85 s de túnel com combate;
-  - imagens do tiro carregado (faíscas e fogo) e da fumaça sem defeito à vista.
-
-### 19/11/2026 — Menos lotes por quadro: as marcas de "fim de etapa" esperam o próximo lote
-- O jogo põe nos comandos marcas que dizem "a placa chegou até aqui": um valor gravado na memória quando a placa termina uma etapa (fim do desenho, fim dos programas), e às vezes um aviso para o sistema. Até aqui, cada marca dessas cortava o lote na hora: o porte mandava para a placa o que tinha gravado, junto com a memória que aqueles desenhos leem, e só então escrevia a marca. No combate do túnel isso dava 27 lotes a mais por quadro, muitos com um desenho só.
-- Agora a marca espera o próximo lote que for para a placa por qualquer motivo, o fim da submissão do jogo ou a troca de quadro. Só depois que esse lote leva a memória que os desenhos leem é que o jogo vê a marca, então ele continua sem poder reaproveitar um buffer antes da hora. No PS4 a própria placa só consegue ler de volta uma marca dessas depois de uma espera; por isso os desenhos que vêm depois dela não veem diferença.
-- Continuam cortando o lote, como antes:
-  - as escritas pequenas de dados (WRITE_DATA), que um desenho seguinte pode ler;
-  - as cópias;
-  - as marcas que gravam o relógio da placa, porque o valor delas é o momento da escrita.
-- `--gpu_hold_marks=0` volta ao jeito antigo.
-- Medido no túnel com combate, no mesmo build, ligando e desligando a opção:
-  - lotes por quadro: de 89 para 67;
-  - quadro: de 14,2 para 13,6 ms (de 70 para 73 quadros por segundo);
-  - tempo do porte: de 11,5 para 10,9 ms por quadro.
-  - O que ainda corta lotes: 36 cópias de memória (DMA_DATA) por quadro.
-- A lista de lotes do log (`--gpu_times=1`) agora diz qual comando cortou cada lote ("by DMA_DATA" e assim por diante).
-- Correção da mudança anterior (a olhada na memória inteira rodando ao lado do jogo): a validação do Vulkan, numa rodada com combate, achou cópias para a placa com a mesma página duas vezes no mesmo comando. Era uma página achada pela olhada inteira e de novo pela olhada do lote, porque o jogo a escreveu outra vez no meio, e isso dava 10 mensagens. Agora a lista de cópias é sempre ordenada e juntada. A rodada seguinte deu zero mensagens.
-- Conferido:
-  - teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas;
-  - validação do Vulkan com zero mensagens em 85 s de túnel com combate;
-  - imagens do combate sem defeito à vista.
-
-### 19/11/2026 — A conferência de memória legível de cada recurso ficou quase de graça
-- Antes de ler um recurso (textura, buffer, tabela), o porte confere se aquele endereço pertence a um trecho da memória do jogo que existe de verdade. Isso acontece umas 12 mil vezes por quadro, e cada vez trancava a lista de trechos da memória do jogo e procurava nela.
-- Agora cada thread lembra os últimos trechos que achou. Eles continuam valendo até o jogo mapear, cortar ou soltar algum trecho; então tudo é procurado de novo.
-- Medido no túnel com combate (`--cpu_samples`): a leitura dos recursos caiu de 0,60 para 0,29 ms por quadro, e o tempo do porte tratando os comandos de 11,7 para 11,3 ms. O quadro quase não mudou (14,27 para 14,20 ms), porque o jogo espera a placa terminar tudo a cada quadro.
-- O que a mesma medida mostrou para o próximo passo: o quadro sai em 87 lotes para a placa, muitos com um desenho só. A cada marca que o jogo põe nos comandos ("a placa chegou até aqui"), o porte manda o que gravou, com a memória que aqueles desenhos leram. Mandar os lotes e olhar a memória custam juntos uns 3,4 ms por quadro.
-- Conferido:
-  - rodada com a conferência do tradutor e a validação do Vulkan no save 06: os 692 programas de vértice batem com o interpretador;
-  - dos 205 programas de computação, 38 diferem só em arredondamento, e não houve nenhum aviso de número absurdo;
-  - zero mensagens de validação;
-  - `spirv-val` sem erro nos 1.650 programas gerados.
-
-### 19/11/2026 — Ferramenta que mostra onde o porte gasta o tempo, e a olhada na memória fora do caminho do quadro
-- Primeiro, uma comparação com o build de antes de hoje (`61df2bb`), na mesma rodada do túnel com combate: no mesmo ponto do jogo (umas 3.600 imagens desenhadas por quadro), a thread do porte usou 9,6–10,1 ms de processador por quadro no build antigo e 9,4–9,6 ms no atual. As mudanças de hoje não deixaram o porte mais lento. Os 10,7 ms vistos antes eram de um trecho mais pesado (4.800 desenhos por quadro), a que o build atual chega antes porque começa mais rápido. O custo cresce com o número de desenhos: uns 2 microssegundos de processador por desenho (640 desenhos: 3,3 ms; 3.600: 9,5 ms; 4.800: 10,7 ms).
-- Ferramenta nova de teste: `--cpu_samples=1000 --cpu_samples_at=50`. A partir do segundo 50, ela olha mil vezes por segundo onde está a thread que lê os comandos do jogo. No fim da rodada, escreve no log as funções onde a thread mais estava (o tempo dela mesma e o tempo contando tudo o que ela chamou, em ms por quadro) e os lugares do código do jogo onde ela mais estava, com quem os chamou. As pilhas inteiras vão para `local\captures\cpu-samples.txt`. O medidor do próprio Windows precisa de administrador; esta ferramenta não precisa.
-- O que a ferramenta achou: a "olhada na memória inteira" (perguntar ao Windows quais páginas, dos 3,6 GB de memória do jogo, foram escritas desde o quadro anterior; leva de 2,1 a 2,8 ms) devia correr numa thread auxiliar enquanto o jogo prepara o quadro seguinte. Mas desde 18/11, quando o fim do quadro deixou de esperar a placa, ela começava logo antes do último lote do quadro, e esse lote esperava por ela na hora: 1,9 ms parado em todo quadro. Um teste à parte mostrou que dividir essa pergunta entre várias threads não adianta, porque o Windows responde uma de cada vez (com 1, 2, 4 ou 8 threads, sempre de 2,1 a 2,8 ms).
-- Agora ela começa depois do último lote e corre enquanto a imagem vai para a janela e o jogo prepara o quadro seguinte. Medido no túnel com combate (save 06, `--vblank_hz=240`): a espera por ela caiu de 1,8–2,0 para 0,4–0,6 ms por quadro, o tempo do porte por quadro caiu de 1,2 a 1,4 ms, e o quadro ficou de 0,3 a 1,0 ms mais curto (no trecho mais pesado, de 14,9–15,7 para 14,0–14,5 ms). Na cidade (save 10, parado, uns 4.700 desenhos por quadro), contra o build antigo: o quadro passou de 15,3–16,1 para 14,8–15,1 ms.
-- Por que o quadro não caiu tudo o que o porte economizou: depois de entregar o quadro, o jogo espera a placa terminar tudo o que foi mandado. É um laço que relê um contador escrito pela placa, com pausas de 50 microssegundos; a ferramenta achou esse laço no código do jogo. Como o porte agora devolve o controle mais cedo, uma parte do ganho virou espera pela placa. Daqui em diante, cada milissegundo a menos no porte vira quase um milissegundo a menos no quadro, enquanto a placa acompanhar.
-- Para onde vai o tempo hoje no combate (14,3 ms por quadro):
-  - 11,7 ms com o porte tratando os comandos do jogo:
-    - desenhos: 6,2 ms, dos quais 3,0 escolhendo os programas de pixel;
-    - olhar a memória: 2,4 ms, metade disso dentro do próprio Windows;
-    - programas de computação: 1,9 ms;
-    - driver da placa: uns 3 ms.
-  - 1,3 ms com o jogo esperando a placa.
-  - 1 ms com o jogo trabalhando.
-- Conferido: teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas.
-
-### 19/11/2026 — Traduções dos programas de vértice guardadas também: a cena aparece inteira de uma vez
-- Faltavam as traduções dos programas de vértice, que ainda faziam uns 4.300 desenhos esperarem na carga da cidade. Agora elas também são guardadas em `local\cache\<nome>\translations`, com um nome que junta o código do programa, o código da rotina que ele chama para ler os vértices (até o retorno dela), os formatos dos dados que ele lê e a marca do executável do porte.
-- Medido na cidade (save 10), duas rodadas seguidas: na segunda, na janela da carga, esperou 1 desenho por programa de vértice (eram 4.347), nenhum por programa de pixel (eram 3.090), nenhum por textura e nenhum por pipeline; 893 traduções de vértice, 948 de pixel e 976 pipelines vieram do que a rodada anterior guardou. Da segunda vez em diante, a cena aparece inteira de uma vez.
-- Com `--translator_check=1` ou `--shader_dump=1` os programas de vértice são sempre traduzidos de novo (a conferência precisa da tradução feita na hora).
-- Conferido: rodada no save 06 com a camada de validação do Vulkan usando as traduções guardadas (zero mensagens); teste da caixa (`tools\flicker_test.ps1`) com PASS.
-
-### 19/11/2026 — Traduções dos programas de pixel guardadas entre execuções
-- Mesmo com os pipelines guardados, na primeira vez de cada execução os desenhos ainda esperavam a tradução dos seus programas (na carga da cidade, uns 3 mil desenhos esperando programas de pixel). Agora cada programa de pixel traduzido é guardado em `local\cache\<nome>\translations`, com um nome que junta o código do programa, todo o estado de que a tradução depende e uma marca do próprio executável do porte (tamanho e data): qualquer versão nova do porte traduz tudo de novo uma vez, e nunca usa uma tradução de outra versão.
-- Medido na cidade (save 10), duas rodadas seguidas: na segunda, 952 das 953 traduções de pixel vieram do que foi guardado e nenhum desenho esperou por programa de pixel (eram 3.061); os pipelines também saíram quase todos prontos (974 guardados usados, 3 feitos na hora). Ainda esperam, na primeira vez de cada execução, as traduções dos programas de vértice e as texturas: os de vértice são o próximo passo.
-- O registro final de cada rodada (linha `GPU view:`) agora diz também quantas traduções de pixel e quantos pipelines vieram do que as rodadas anteriores guardaram.
-- Conferido: rodada no save 06 com a camada de validação do Vulkan (zero mensagens) e os programas de vértice batendo com o interpretador, já usando as traduções guardadas; teste da caixa (`tools\flicker_test.ps1`) com PASS.
-
-### 19/11/2026 — Pipelines gráficos guardados de uma execução para a outra
-- Até aqui, cada pipeline gráfico (a combinação dos dois programas de um desenho com o seu estado) era montado pelo driver na primeira vez que aparecia em cada execução; enquanto isso, o desenho ficava de fora por um ou mais quadros. Numa rodada de 50 s na cidade, 3.294 desenhos esperaram por um pipeline (mais de 3 mil deles numa imagem que o jogo não desenha de novo no quadro seguinte, ou seja, algo que aparece atrasado), e a carga ficou parada 0,7 s montando pipelines.
-- Agora cada pipeline montado é guardado em `local\cache\<nome>\graphics`: um registro pequeno com o estado e os nomes dos dois programas já traduzidos, e cada programa uma vez só (vários pipelines usam o mesmo). Na partida seguinte, os ajudantes montam todos esses pipelines enquanto o jogo carrega, sem passar na frente de nenhum trabalho mais urgente, e o desenho que pede um deles o encontra pronto. Os nomes vêm do próprio conteúdo: se o tradutor mudar, o conteúdo muda e o registro antigo simplesmente deixa de ser usado.
-- Medido na cidade (save 10), duas rodadas seguidas: na segunda, 975 dos 977 pipelines guardados saíram prontos na partida, os desenhos que esperaram por um pipeline caíram de 3.294 para 11, e a carga não ficou mais parada esperando pipelines. O que ainda faz desenhos esperarem na primeira vez de cada execução é a tradução dos programas (uns 4.400 de vértice e 3.700 de pixel na carga) e as texturas: guardar também as traduções é o próximo passo.
-- Conferido: rodada com a camada de validação do Vulkan no save 06 (zero mensagens) com os programas de vértice batendo com o interpretador; teste da caixa (`tools\flicker_test.ps1`) com PASS.
-
-### 19/11/2026 — Instruções novas no tradutor, e o que sobra recusado
-- Memória compartilhada do grupo: `ds_write2_b64` e `ds_read2_b64` (dois valores de 64 bits de uma vez, cada um no endereço mais o seu deslocamento, contado em 8 bytes) e as formas `st64` (deslocamento 64 vezes maior), também para valores de 32 bits.
-- Divisão exata do processador gráfico, em três passos: `v_div_scale_f32` (prepara a escala), `v_div_fmas_f32` (multiplicação e soma que desfaria a escala) e `v_div_fixup_f32` (confere os casos especiais e entrega o quociente). Para números na faixa normal a escala não é usada, então o porte passa o valor direto, faz a multiplicação e soma comum e entrega a divisão do numerador pelo denominador, que já trata zero, infinito e "não é número".
-- O que sobra recusado no censo do jogo inteiro (5 programas, nenhum nas cenas testadas): quatro programas de computação foram escritos na codificação da geração seguinte de placas (um operando que leva uma palavra a mais, e essa palavra aparecia como instrução desconhecida); o porte emula o PS4 comum, que não roda esses programas. E um programa de pixel monta uma lista com um contador global e grava os dados num buffer, o que o tradutor ainda não faz em programas de pixel; liberar só o contador deixaria quem lê a lista lendo dados que não existem, então ele fica de fora de propósito.
-- Conferido: dois testes novos no teste de unidade do interpretador (falham sem a mudança e passam com ela; 0 falhas no total); censo com 4 programas de computação recusados em vez de 6, todos pela codificação da geração seguinte; rodada padrão no save 06 com os programas de vértice batendo com o interpretador, zero mensagens da camada de validação e os módulos novos aprovados no `spirv-val`; teste da caixa (`tools\flicker_test.ps1`) com PASS.
-
-### 19/11/2026 — Enfermaria: de onde vem a luz das caixas, e ferramentas novas de teste
-- Seguindo a medida do tom (as caixas de papelão à direita da enfermaria saem mais claras e mais brancas que no build antigo): toda a luz que chega nelas vem de um cubo pequeno de luz ambiente (8x8 pontos por face, em números de 16 bits) que o próprio jogo calcula e grava na memória uma vez depois de carregar. Lido como zero, a luz da caixa cai a quase nada; as outras texturas de luz não mudam nada ali.
-- O que foi conferido e está certo no porte: o cubo chega inteiro à placa (os 3.072 bytes, reenviados quando o jogo o grava); as seis faces que o jogo grava são todas de um cinza neutro (médias de 0,03 a 0,21); no ponto da caixa, o programa de luz usa a direção da face lateral da caixa, escolhe a face certa do cubo e lê ali 0,079 (cinza). A leitura do cubo (face e posição) segue a convenção do PS4, e o shadPS4 do build antigo lê do mesmo jeito.
-- Ou seja: a diferença para o build antigo não vem do cubo, e a causa continua aberta. Como o build antigo não é o PS4, falta uma referência confiável: a foto da enfermaria que o dono mandou concorda com o build antigo, mas não se sabe se ela veio de um vídeo do PS4 ou do próprio build antigo. Até lá, nada foi mudado na luz.
-- Ferramentas novas de teste (desligadas por padrão, no README): `--gpu_zero_texture`, `--gpu_dump_texture` e `--gpu_debug_cs` com `--gpu_debug_at` e `--gpu_debug_reg` (o mesmo jeito de ver valores internos que `--gpu_debug_ps`, agora também para programas de computação).
-- Conferido (são mudanças no tradutor, mesmo que só ajam com as opções ligadas): rodada padrão no save 06 com os programas de vértice batendo com o interpretador, zero mensagens da camada de validação e os módulos novos aprovados no `spirv-val`; teste da caixa (`tools\flicker_test.ps1`) com PASS.
-
-### 19/11/2026 — Medidas: clarão amarelo da carga e tom da imagem contra o build antigo
-- Clarão amarelo no fim da carga (relato de 19/11): não se repetiu no build de hoje. A cor média de cada quadro mostrado, gravada do começo ao fim da carga (`--gpu_watch` na tela inteira): na cidade (save 10) os primeiros quadros da cena são cinza neutros, só com o brilho se ajustando; o mais provável é que o clarão fosse o mesmo defeito das partículas corrigido hoje (uma partícula com brilho absurdo vira um clarão de um instante). No túnel (save 06) aparece outra coisa: quando a cena surge, uma luz vermelha forte no pilar da esquerda se apaga sozinha em cerca de 20 quadros (um terço de segundo). Ainda não se sabe se é do jogo ou do porte; fica para comparar com o build antigo.
-- Tom da imagem: fotos do porte na enfermaria (save 01) e no cais (save 03) 95 s depois de abrir, comparadas com as fotos sem DLSS que o próprio teste do build antigo tirou no mesmo momento. O tom geral é o mesmo: o painel de raio X, o lençol e o chão da enfermaria saem com quase a mesma cor no porte, no build antigo e na foto de referência do dono (o lençol, por exemplo, 69/51/56 no porte e 70/51/56 no antigo). A diferença é localizada: as caixas de papelão à direita, iluminadas pela luminária, saem quase brancas no porte (241/211/165) e laranja no build antigo (196/123/64) e na foto do dono (192/110/51); a caixa de cima sai 2,5 a 9 vezes mais clara por canal, e a luz que sobra é mais branca. No cais, o porte sai um pouco mais escuro nas partes mais escuras e igual no resto. Próximo passo: achar, no cálculo de luz do jogo, que luz chega às caixas.
-
-### 19/11/2026 — Tela preta, e não vermelha, enquanto o jogo abre
-- O que o dono viu (relato de 19/11, com captura): toda vez que o porte abria, a janela ficava inteira vermelha por 1 a 2 s, com o título "tela de teste", e só depois a abertura seguia. Parecia um erro.
-- A causa: antes de o jogo entregar o primeiro quadro, a janela mostrava uma cor de teste que girava com o contador de quadros do jogo (uma sobra dos primeiros marcos, para ver se o jogo estava vivo); no quadro 0 essa cor é exatamente o vermelho da captura.
-- Agora a janela fica preta até o primeiro quadro do jogo, e o título diz "carregando" (o contador de quadros continua no título, que basta para ver se o jogo está vivo).
-- Conferido com `tools\shots.ps1 -From 1 -Every 1` no save 06: as imagens dos segundos 1 a 3 são pretas (média 0, 0, 0) e o título do segundo 1 é "carregando"; depois vêm as telas do próprio jogo.
-
-### 19/11/2026 — O clarão do tiro carregado e as faixas laranja da fumaça: uma instrução lida errado
-- O que o dono viu (relatos de 18/11 e 19/11): o tiro carregado de fumaça (R2) virava um clarão branco que tomava o meio da tela, com manchas pretas dentro; e na cutscene do túnel a fumaça que o Delsin solta saía como faixas laranja largas e claras, onde a referência mostra fumaça escura e sutil.
-- A causa: no processador gráfico do PS4, a instrução que lê constantes (`s_load` e `s_buffer_load`, família SMRD) pode trazer, logo depois dela, um número de 32 bits que diz de onde ler. O tradutor de shaders, o interpretador que confere o tradutor e a ferramenta `tools\gcndis.py` não conheciam essa forma: tomavam o número como se fosse um registrador, liam a constante no lugar errado e ainda executavam o próprio número como se fosse uma instrução. Os programas de partículas do jogo usam essa forma para ler as curvas de intensidade; com a curva errada, a conta de brilho (2 elevado a um valor da curva) dava até 10^17. Algumas partículas da fumaça saíam com essa cor, o desfoque do jogo espalhava os pontos e o brilho (bloom) virava o clarão. No jogo inteiro, uns 850 pontos de programas de computação usam essa forma.
-- Por que a conferência não pegou: o interpretador errava do mesmo jeito que o tradutor, então os dois concordavam. Agora a conferência dos programas de computação também avisa quando um programa escreve um número absurdo, mesmo que os dois concordem.
-- Como foi achado, passo a passo: tirar desenhos até o clarão sumir (era um único desenho, o das partículas de fumaça); medir, com uma ferramenta nova, os valores que o programa de pixel da fumaça recebe (a cor de emissão chegava a 5 x 10^17); seguir esse valor até o programa da simulação que o grava; ler esse programa. O código do shadPS4 (build antigo) confirmou o fato: nessa forma o número é o deslocamento, contado em palavras de 4 bytes.
-- Resultado no túnel (save 06) com o R2 segurado: a imagem da cena, que tinha mais de 13 mil pontos acima de 1.000, agora não tem nenhum acima de 100; no lugar do clarão aparece o efeito de fogo e fumaça em volta do Delsin. Na cutscene, as faixas largas sumiram: a jaqueta e o rosto aparecem, com uma labareda e faíscas.
-- Ferramentas novas de teste (desligadas por padrão, no README): `--gpu_trace_target`, `--gpu_skip_ps`, `--gpu_debug_ps` com `--gpu_debug_attr` ou `--gpu_debug_reg`, e a tabela de endereços dos programas de computação em `--gpu_trace_buffers`.
-- Conferido: teste novo no teste de unidade do interpretador (falha sem a correção, passa com ela; 0 falhas no total); censo do jogo inteiro sem recusa nova (os mesmos 6); rodada padrão no save 06 com 685 de 685 programas de vértice batendo com o interpretador, 210 de computação comparados (162 batem, 48 diferem só em valores que dependem de arredondamento), nenhum número absurdo, zero mensagens da camada de validação e 1.641 módulos aprovados no `spirv-val`; teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas.
-
-### 19/11/2026 — Leitura do pixel vizinho no tradutor, e o tiro carregado nos testes
-- O tradutor de shaders passou a entender `ds_swizzle_b32` nos programas de pixel. Na placa do PS4, os pixels são pintados em grupos de 2x2, e essa instrução deixa um pixel ler um valor do vizinho do grupo (é assim que efeitos suaves, como fumaça e desfoque, medem quanto um valor muda de um pixel para o outro). No Vulkan não há leitura direta do vizinho dentro de um programa de pixel; o valor do vizinho é montado com as derivadas da placa (a diferença entre os pixels do grupo), o que dá o mesmo número até o último ou penúltimo bit. Com isso, 10 dos 11 programas de pixel que o censo mostrava como recusados passam a ser traduzidos; no jogo inteiro sobram 6 recusados (1 de pixel, 5 de computação).
-- Opções novas de teste, para o relato do dono sobre o tiro carregado: `--pad_r2_every=10` segura o R2 sozinho a cada 10 s, por `--pad_r2_ms=4000` milissegundos (padrão 3000). No túnel (save 06) o defeito aparece em toda rodada: durante cada R2 seguro o meio da imagem fica todo branco (média 255 de 255 na área observada, contra uns 88 fora disso).
-- O que já se sabe do clarão (causa ainda não provada): no fim do quadro, a imagem da cena (antes do brilho e do tom final) tem uns 9.200 pixels acima de 1.000, muitos no maior valor que o formato guarda (65.504); o brilho do jogo (bloom) espalha esses pixels pela tela. Eles ficam no canto de cima à esquerda, dentro de um quadrado de 1024x1024, e todo quadro tem etapas quadradas desse tamanho (mapas de sombra, que só deveriam gravar profundidade) que o porte registra com a imagem da cena como destino de cor. A suspeita é que o porte esteja pintando cor de etapas que no PS4 não gravam cor. É o próximo passo.
-- Na cutscene do túnel (uns 38-40 s do save 06), um único desenho de partículas de fumaça clareia a cena mais de dez vezes no ponto medido. O programa de vértice dele lê duas texturas, e o tradutor hoje dá zero para leituras de textura em programas de vértice; fica para depois do clarão.
-- Conferido: o programa novo passa no `spirv-val`; rodada padrão no save 06 com 700 de 700 programas de vértice batendo com o interpretador, 223 de computação comparados (186 batem, 37 diferem só em valores que dependem de arredondamento), zero mensagens da camada de validação e 1.689 módulos aprovados no `spirv-val`; teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas.
-
-### 19/11/2026 — Capturas nas rodadas de teste, e a esquina da cidade conferida
-- Ferramenta nova, `tools\shots.ps1`: roda um save de teste e guarda imagens do que a janela do porte mostra, em segundos escolhidos (`-At 30,50,66`) ou de tantos em tantos segundos (`-From 20 -Every 5`), em `out\<nome>-<segundo>.png`. Motivo (observação do dono): as rodadas de combate mediam só travadas e não guardavam imagem, então um defeito de imagem passava sem ser visto. A imagem é pedida à própria janela do porte; nada mais que esteja na tela entra nela.
-- Relato do dono (18/11): na cidade, janelas "sem fundo" (pretas) e carros brancos. Conferido no save de teste 10, que carrega na mesma esquina (loja "Poem Tree"): no build de hoje as janelas do prédio de pedra aparecem acesas e os carros com cor, tanto com tudo guardado (aos 30, 50 e 66 s) quanto numa primeira partida de todas (cache novo: a primeira imagem da cena, depois do aviso "preparando os desenhos da cena", já vem inteira). A imagem do relato era de antes da correção de 18/11 que só mostra a cena quando ela está inteira, ou de uma versão anterior.
-- Ainda aberto nessa esquina, à espera de comparação com o build antigo no mesmo ponto: vidros escuros no prédio branco da esquerda e nos prédios do fundo, céu e névoa muito brancos, pingos de chuva como discos brancos opacos, asfalto muito preto.
-
-### 19/11/2026 — Três instruções novas no tradutor
-- O tradutor de shaders passou a entender `v_bfrev_b32` (inverte a ordem dos bits de um número) e as somas e subtrações "com vai-um" `s_addc_u32` e `s_subb_u32` (a metade de cima de uma conta de 64 bits). Com isso, dois dos programas que o censo de 18/11 mostrou como recusados passam a ser traduzidos: um de pixel e um de computação. No jogo inteiro sobram 16 recusados (11 de pixel, 5 de computação), contra 18.
-- Opções novas para o censo: `--scan_dump_a=N` e `--scan_dump_b=N` (o nome do programa, em decimal) gravam a tradução desses programas em `local\captures\spirv-packs`, para passar no `spirv-val`.
-- Conferido: os dois programas novos passam no `spirv-val`; rodada padrão no save 06 com 693 de 693 programas de vértice batendo com o interpretador, 205 de computação comparados (165 batem, 40 diferem só em valores que dependem de arredondamento), zero mensagens da camada de validação e 1.657 módulos aprovados no `spirv-val`; teste da caixa (`tools\flicker_test.ps1`) com PASS nas três rodadas.
-
-### 18/11/2026 — Censo do tradutor sobre o jogo inteiro
-- Até aqui só se sabia o que o tradutor de shaders recusa nas cenas que já foram rodadas. Agora `--scan_packs=1 --scan_translate=1` passa pelo tradutor todos os programas dos 1.621 pacotes do jogo, sem placa de vídeo e sem iniciar o jogo (32 s nesta máquina), e lista o que é recusado, programa por programa e somado por motivo. O código dos recusados fica em `local\captures\refused-packs` para estudo com `tools\gcndis.py`.
-- Resultado na versão 1.07 (10.374 programas, o mesmo total contado em 16/11): de 8.049 programas de computação, 6 recusados; de 1.986 de pixel, 12 recusados; dos 339 de vértice, 30 traduzem inteiros e 309 param na chamada da rotina que busca os vértices (ela vem da memória do jogo, não é recusa; só o trecho antes da chamada é conferido).
-- O que falta, no jogo inteiro: nos programas de pixel, `ds_swizzle_b32` (10 programas: leitura do valor do pixel vizinho, usada para derivadas), `ds_append` (1) e `v_bfrev_b32` (1); nos de computação, `v_div_scale_f32` (2), `ds_write2_b64` (1), `s_addc_u32` (1) e um operando de número 249 que leva uma segunda palavra e que nenhuma tabela lida até agora nomeia (2). São os próximos itens do tradutor (README).
-- Tamanho das traduções: 229,6 milhões de palavras de SPIR-V para os programas de computação (28,5 mil por programa, em média), o que explica boa parte dos 118 s de preparo da primeira partida.
-
-### 18/11/2026 — O porte não espera mais a placa no fim de cada quadro
-- Até aqui, no fim de cada quadro o porte parava até a placa de vídeo terminar tudo, e só então começava o quadro seguinte. No túnel a placa trabalha uns 11 ms por quadro e o porte 3 ms: os dois se revezavam em vez de trabalhar juntos, e o quadro levava 14,5 ms.
-- Agora a cópia da imagem para a janela é gravada junto com os últimos comandos do quadro e vai para a placa sem espera; a janela mostra a imagem quando a placa chega lá. O porte segue direto para o quadro seguinte e só espera o quadro anterior a este, ou seja, a placa nunca fica mais de um quadro atrás.
-- O que precisou mudar para isso: os buffers de trabalho (páginas a caminho da placa, índices e argumentos dos quadriláteros) viraram duas metades, uma por quadro em andamento; as listas do que cada lote escreve na memória do jogo são liberadas por quadro; as escritas que avisam o jogo de que "a placa chegou até aqui" passam a ser feitas quando os lotes anteriores a elas terminaram (antes, só quando tudo terminava); a janela ganhou um rodízio de semáforos (a validação do Vulkan acusou o reuso do mesmo semáforo antes de a placa usá-lo).
-- Medidas com `--vblank_hz=240`, mesmo trecho da cena nos dois modos. Túnel: de 14,1–14,9 para 12,6–13,4 ms por quadro (de 69 para 77 quadros por segundo); o limite agora é só o trabalho da placa (11,5 ms). Cidade andando: de 65–68 para 74–76 quadros por segundo.
-- Quando alguma coisa precisa ler o quadro pronto (salvar imagem, sondas, rastreios, comparações com o interpretador), o fim de quadro antigo continua valendo sozinho. O teste do pisca-pisca passou a funcionar no modo novo: a parte observada da imagem é lida junto com o quadro e conferida um quadro depois.
-- Conferências: teste do pisca-pisca `PASS` nos dois modos (no novo, 4.348 de 4.348 quadros pelo caminho novo); validação do Vulkan com 0 mensagens no túnel com combate; combate e cidade sem nenhum quadro acima de 50 ms; a imagem da janela confere com a do modo antigo. `--gpu_frame_ahead=0` volta ao fim de quadro antigo.
-- O padrão do ritmo continua 60 por segundo (o do PS4): para passar disso, `--vblank_hz=240` (ou `vblank_hz=240` no arquivo `local\ssn.cfg`).
-
-### 18/11/2026 — Velocidade acima de 60: opção de ritmo e o fim de quatro esperas por quadro
-- O porte marcava o ritmo dos quadros em 59,94 por segundo fixos (o do PS4). Opção nova `--vblank_hz=N` (padrão 60, que continua sendo o do PS4): com 240, como o dono usa no build antigo, o jogo desenha quantos quadros conseguir. O jogo tira o tempo entre quadros do próprio relógio, então não acelera.
-- Medido com 240 no túnel: a tela de carregamento vai a 144 quadros por segundo, mas a cena ficava entre 59 e 65. O limite é o tempo do próprio porte: de 14,6 a 16,4 ms por quadro, dos quais 1 ms é do jogo, uns 11 ms são trabalho da placa e 7,8 ms eram o porte parado esperando a placa quatro vezes por quadro.
-- Essas quatro esperas vinham de cópias que o jogo pede à placa no meio dos comandos, todas de contadores das partículas: zerar o contador do "armazém global" da placa, copiá-lo para a memória (4 bytes) e copiar a contagem de cada sistema de partículas do buffer dele para uma tabela (umas 40 cópias de 4 bytes). O porte fazia essas cópias no processador, e para isso esperava a placa terminar tudo o que tinha sido enviado.
-- Agora a própria placa faz essas cópias, na ordem em que aparecem nos comandos, sem ninguém esperar. O destino na memória do jogo é escrito nos dois lugares (na cópia da placa e nas páginas do jogo), e uma página do jogo que encoste num destino desses não é levada para a placa antes de a cópia ter rodado. `--gpu_card_copies=0` volta ao comportamento antigo.
-- A regra de quem faz cada cópia (acertada no mesmo dia, depois de um primeiro corte por tamanho): a placa faz as que mexem no armazém global e as que saem de um trecho de memória que ela mesma ainda vai escrever (os bytes ainda não existem nas páginas do jogo). As outras o processador faz na hora, sem esperar a placa, desde que nada pendente toque nos bytes lidos ou escritos (nem escrita da placa, nem escrita dos comandos ainda retida); basta mandar antes para a placa o que já estava gravado. É o caso de 4 cópias de 320 a 1.408 bytes por quadro (dados que o jogo preenche e os programas das partículas leem) e das cópias que montam texturas na carga. Só quando há algo pendente nos bytes vale a espera antiga.
-- Resultado no túnel: as esperas no meio do quadro sumiram (zero esperas por cópia) e o quadro passou a 14,0 ms (71 por segundo). O ganho ainda é pequeno porque o tempo foi parar na espera do fim do quadro: a placa leva uns 11 ms por quadro e o porte só começa o quadro seguinte quando ela termina. Tirar essa espera é o próximo passo (README). Um experimento sem essa espera (e sem mostrar a imagem) deu 12 ms por quadro no mesmo trecho da cena (83 por segundo), com o mesmo gasto de processador (3,1 ms por quadro dentro do porte).
-- Cuidado ao medir: comparar "o último trecho" de duas rodadas engana, porque a rodada mais rápida chega antes às partes pesadas da cena. O log de tempos agora diz também quanto de processador a thread do porte usou por quadro e o tamanho das listas internas.
-- Conferências: validação do Vulkan com 0 mensagens (túnel com combate, 90 s); teste do pisca-pisca `PASS`; imagens do cais no mesmo segundo com e sem a mudança diferem em média 0,4 nível de 255 (a mesma rodada, 20 s depois, difere 2,8: a névoa e a água se mexem).
-- Ferramenta: `--gpu_copy_trace=35` lista, a partir do segundo 35, as próximas 60 cópias dos comandos (de onde, para onde, quantos bytes, quem fez).
-
-### 18/11/2026 — A cena só aparece quando está inteira (objetos surgindo um a um na carga)
-- Relato do dono: quando um save carrega, a cena aparece ainda sendo montada, com os objetos surgindo um a um ("não carrega como um jogo deveria").
-- Causa, medida antes de mexer: um desenho cujo programa ou pipeline ainda está sendo feito pelas threads auxiliares é deixado de fora (o jogo não espera, para não travar). Na carga de uma cena são milhares de uma vez. Túnel, com tudo já guardado pelo driver: os 4 primeiros quadros da cena saíam com 4.963, 3.046, 1.478 e 249 dos cerca de 5.350 desenhos de fora. Na primeira vez de todas (driver compilando tudo), a cena levava uns 6,5 s para se completar, com o jogo já rodando.
-- Mudança: um quadro com muitos desenhos de fora (um oitavo ou mais, e pelo menos 48, esperando programa ou pipeline) não é mostrado; o jogo fica parado no fim desse quadro enquanto todos os núcleos terminam o que falta, e isso segue até um quadro vir praticamente inteiro (menos de 16 de fora). A tela fica com a imagem anterior (a de carregamento) e o título da janela diz "preparando os desenhos da cena: N de M" quando demora.
-- Medidas, túnel: com tudo guardado, os 4 quadros incompletos deixam de ser mostrados e não há espera perceptível; na primeira vez de todas, a espera soma 6,0 s e a cena aparece inteira, e depois disso foram 100 s de combate sem nenhum quadro acima de 50 ms. Cidade andando, com tudo guardado: 5 quadros escondidos na carga e 50 s sem nenhum quadro acima de 50 ms.
-- O que não muda: poucos desenhos de fora no meio do jogo (um objeto novo ao longe, um efeito visto pela primeira vez) continuam aparecendo com atraso, sem parar o jogo: 3 quadros com tudo guardado; uma fração de segundo na primeira vez de todas. Para acabar com isso falta guardar entre as partidas o que cada pipeline de desenho precisa e preparar tudo na partida (próximo passo no README).
-- Conferido que nada se perde de vez: as imagens que ficam mais de um quadro sem os desenhos são duas de sombra que o jogo desenha em quadros alternados e uma cadeia de imagens pequenas desenhada a cada 8 quadros; não apareceu nenhuma imagem desenhada uma única vez.
-- O log agora diz, a cada 10 s e no fim, quantos desenhos ficaram de fora e por quê (programa de vértice, programa de pixel, pixels de textura, pipeline), e lista os quadros com 16 ou mais de fora. `--gpu_draw_hold=0` volta ao comportamento antigo.
-- Conferências: validação do Vulkan com 0 mensagens (cidade); teste do pisca-pisca `PASS`.
-
-### 18/11/2026 — Travada na primeira vez de cada efeito: tudo pronto antes do jogo começar (segunda parte)
-- Pedido do dono: "se um jogo roda, ele deve rodar sem travar; a ideia é esses programas já estarem feitos previamente". A primeira parte (entrada abaixo) achava os programas na memória do jogo quando a fase carregava. Agora o porte lê os programas direto dos arquivos do jogo, antes de o jogo começar.
-- O que os arquivos trazem: os 1.621 pacotes de shaders (`*.xpps`, 21,7 GB) guardam o código de cada programa de computação e, numa tabela à parte, os registradores de cada disparo dele (tamanho do grupo de threads e afins). Nada na tabela diz onde está o código, mas as duas listas estão na mesma ordem e os tamanhos batem par a par; isso foi conferido em todos os pares dos 326 pacotes que têm programas de computação (nenhum pacote recusado). São 37.069 programas, 8.049 diferentes.
-- Na primeira partida o porte lê os pacotes (21 s) e prepara os 8.049 programas (118 s nesta máquina), com o título da janela dizendo o andamento ("lendo os arquivos do jogo", depois "preparando os efeitos: N de M"). Isso acontece uma vez só; nas partidas seguintes o preparo leva 1 segundo.
-- Conferência de que os programas preparados são os que o jogo pede: os registros de cache feitos a partir dos arquivos têm exatamente o mesmo nome dos que o jogo gerou ao rodar (túnel e cais, quatro rodadas): dos programas sem textura, nenhum ficou de fora.
-- Programas que leem textura (97 dos 8.049): o tipo da textura só é conhecido na hora do disparo. O porte prepara com o palpite "todas de duas dimensões", que acerta 13 dos 15 que as cenas testadas usam. Os dois que sobram (o de iluminação, que tem variantes, e um que lê uma tabela de uma dimensão) são feitos no primeiro uso, nos primeiros segundos da primeira cena, e ficam guardados dali em diante.
-- Medida a frio (nada guardado, driver obrigado a compilar tudo), túnel, combate com todos os ataques apertados sozinhos: depois que a cena abre, 240 s seguidos sem nenhum quadro acima de 50 ms. Nos primeiros 4 s da cena, 2 quadros esperaram o programa de iluminação (0,4 s cada), só nessa primeira vez. Antes de qualquer mudança eram 59 quadros e 26,5 s de espera em 150 s.
-- Segunda partida (tudo guardado): preparo de 1,0 s e nenhum quadro acima de 50 ms em 80 s de combate.
-- A busca na memória do jogo (primeira parte) agora só liga se os arquivos do jogo não puderem ser lidos: a varredura que ela fazia a cada 10 s deixava um quadro de 55 a 60 ms a cada 10 s exatos (medido: com ela, 13 quadros lentos em 130 s; sem ela, zero).
-- Conferências: validação do Vulkan com 0 mensagens; teste do pisca-pisca `PASS`. Atenção ao teste do pisca-pisca: na primeira vez com um cache novo ele cai em cima do preparo único e acusa falta de quadros; é só rodar de novo.
-- Ferramentas: `--scan_packs=1` lê os pacotes e grava os registros sem abrir janela nem iniciar o jogo (diz quantos programas achou); `--gpu_pack_programs=0` desliga a leitura dos arquivos.
-- Falta: os pipelines de desenho (objetos aparecendo um a um na carga) e encurtar os 118 s da primeira vez.
-
-### 18/11/2026 — Travada na primeira vez de cada efeito: programas prontos antes do uso (primeira parte)
-- Relato do dono: no túnel, quase toda vez que um efeito novo de fumaça aparecia, o jogo travava forte; com uma ult nova, a mesma coisa; depois da primeira vez não travava mais. Conferido antes de mexer: ele jogava o build antigo, e o cache desse build ganhou 636 programas novos durante a sessão de 17/11, em rajadas (181 num único minuto). É trabalho feito no primeiro uso e guardado depois.
-- O porte tinha o mesmo defeito. Medida a frio (nada guardado: pasta de cache vazia e driver obrigado a compilar tudo), túnel, 150 s, com os botões de ataque apertados sozinhos: 59 quadros acima de 50 ms, 28,6 s parado, dos quais 26,5 s esperando pipelines de computação, espalhados pela rodada inteira (pior quadro: 2 s).
-- O que o jogo sabe e o porte não usava: ao carregar uma fase, o jogo preenche na memória dele um registro para cada programa de computação, com os sete registradores de um disparo (endereço do código, tamanho do grupo de threads e afins). É tudo de que a tradução depende quando o programa não lê textura.
-- Mudança: uma thread em segundo plano acha esses registros (procura código de computação novo nas páginas que o jogo escreveu e, logo depois, varre a memória própria do jogo, cerca de 0,2 s por varredura) e manda cada programa novo para as threads auxiliares. No fim do quadro o jogo espera até todos ficarem prontos, com o título da janela dizendo "preparando os efeitos: N de M"; enquanto espera, mais núcleos ajudam.
-- Medidas com a mudança, mesma rodada a frio estendida a 300 s: uma espera de 75 s na carga (4.546 programas; a cena tem 4.681 sem textura e o jogo usou 355), três esperas de cerca de 1 s, e depois 2,4 s de espera por pipeline em 5 quadros nos 200 s seguintes; dos 130 s em diante, nenhuma. Com o cache do driver já cheio, a espera da carga é de 1,1 s.
-- O que sobra (as 5 travadas): programas que leem uma textura e programas de pacotes que o jogo carrega e usa no mesmo instante. E a espera de 75 s da primeira vez é longa. As duas coisas têm caminho: os arquivos do jogo trazem código e configuração de todos os programas de computação, então dá para preparar tudo antes de qualquer fase carregar (próximo passo no README).
-- Sem a espera (só segundo plano) o resultado piora enquanto a fila está cheia (42 s de espera), porque o que o jogo precisa na hora disputa com a fila; por isso a espera fica ligada.
-- Ferramentas: `tools\hitches.py` (soma as travadas de um log por causa; sai com erro se algum quadro esperou mais de 30 ms por pipeline de computação), `--pad_attack_every`, `--gpu_cache_name`, `--gpu_scan_programs`, `--gpu_scan_hold`. Os scripts de teste agora se recusam a rodar quando outro programa está usando a placa de vídeo (um jogo aberto estraga as medidas e seria atrapalhado por elas).
-- A rodada de validação do Vulkan e o teste do pisca-pisca, que ficaram pendentes aqui (a placa estava ocupada), foram feitos junto com a segunda parte (entrada acima): 0 mensagens e `PASS`.
-
-### 18/11/2026 — A luz calculada pela placa ia para uma imagem de 8 bits
-- O jogo usa o mesmo bloco de memória para várias imagens ao longo do quadro. No endereço `0x10fdde0000` ficam, com o mesmo tamanho, a imagem de luz em ponto flutuante de 16 bits (escrita pelo programa de computação que ilumina a cena) e, mais tarde, a imagem final de 8 bits. O porte escolhia a imagem só pelo endereço e pelo tamanho, ficando com a desenhada por último: o programa de iluminação gravava a luz na imagem de 8 bits. Todo valor pequeno (sombra, interior) virava zero ou um degrau de 1/255.
-- Agora, entre as imagens do mesmo endereço e tamanho, a textura fica com a que tem o formato dela; e um programa de computação que escreve numa textura de outro formato ganha uma imagem própria. Sem imagem do mesmo formato, vale a regra antiga (é assim que a profundidade é lida como número).
-- Como foi achado: uma sonda nova mostra o que um programa de computação deixou num ponto logo depois de rodar; ela mostrou a luz saindo numa imagem de formato de 8 bits.
-- Medido: no cais, o tanque grande na sombra passou de 83% para 95% do brilho do build antigo, e o guindaste subiu nos tons escuros; na enfermaria aparecem detalhes que antes eram pretos (vigas do teto, moletom, cortinas). Conferência do tradutor no save 06 sem nenhuma mensagem de validação (685 programas de vértice batem, 1.648 módulos aprovados); teste do pisca-pisca `PASS`.
-- Ainda em aberto: o piso do cais na sombra (67% do build antigo) e, na enfermaria, caixas e mesa mais claras e lavadas que no build antigo. Descartado por medida: a espera entre programas de computação e os dois atalhos de tradução de computação não mudam o resultado. A tabela de cores 3D de 32×32×32 que a enfermaria usa está na memória do jogo e é suave (não explica a diferença).
-- Os saves de cena também abrem no porte: a cena do caderno (save 11) aparece com legenda e os vídeos desenhados da Fetch (saves 17 e 31) tocam.
-
-### 18/11/2026 — Céu e sombras: o que foi medido
-- "Céu em manchas" (anotado em 16/11 a partir de capturas): não é defeito do porte. Medido na imagem final: trechos iguais têm em média 2,8 pixels e mais de 80% dos degraus mudam de sentido, ou seja, o ruído fino que o jogo aplica está lá; ampliado duas vezes, o céu é liso. As manchas apareciam só no visualizador usado para olhar as capturas, que reduz as cores da imagem. O mesmo vale para as fotos do F7 do build antigo.
-- Comparação por regiões da mesma vista do cais (build antigo × porte, mediana do brilho de 0 a 255): tanque pequeno ao sol 130 × 128, árvores 109 × 110, céu 201 × 207; piso na sombra 27 × 18, tanque grande 43 × 36, guindaste 52 × 45. As áreas claras batem; as sombras saem mais escuras no porte. Causa ainda não achada (item no README).
-- Ferramentas: o rastreio das etapas mostra a camada quando ela não é a primeira (`/layer N`); `--gpu_dma_census=1` lista as cópias de memória de 1 MiB ou mais pedidas à placa (no cais não há nenhuma; as cópias menores montam os atlas de partículas a partir dos arquivos).
-
-### 18/11/2026 — O relógio da placa que o jogo lê
-- O jogo carimba o começo e o fim da etapa das partículas e do quadro inteiro com o "contador de desempenho" da placa e, quando a etapa parece demorada, passa a desenhar as partículas numa imagem com metade ou um quarto do tamanho. Ele faz a conta com 800 MHz, o relógio do núcleo da placa do PS4, número que está fixo no código dele. O porte entregava o contador do processador do PC (4,7 GHz nesta máquina), e todo intervalo parecia 5,9 vezes maior.
-- Agora o "contador de desempenho" anda a 800 MHz e o "relógio da placa" conta nanossegundos (os fatos vêm do código do build antigo e da análise do executável; a conversão é escrita aqui).
-- Medida, com a opção nova `--gpu_watch_word` no endereço do nível de resolução das partículas (cidade parada, save 10, 60 s): com o relógio antigo o nível saiu de zero em 2 de 3.600 quadros; com o novo, em nenhum. O nível geral de qualidade do jogo ficou em zero nos dois casos. O efeito deve ser maior em cenas com muitas partículas; falta medir numa luta.
-
-### 18/11/2026 — Faixas sobre a cena e Delsin "transparente": corrigidos
-- Sintoma: em algumas vistas do cais aparecia uma placa clara e semitransparente por cima do Delsin e da caixa azul, com riscos horizontais que atravessavam a tela; o Delsin parecia meio transparente.
-- Como foi achado: a sonda por etapa mostrou que a faixa nasce no desenho das partículas (a névoa sobre a água), não na água nem no reflexo. Três defeitos se somavam:
-  1. **Atlas de partículas lido só pela primeira camada.** No carregamento o jogo desenha as 189 figuras de 64×64 das partículas (e os níveis menores), cada camada como uma imagem própria, no endereço da camada; depois lê tudo como uma textura só, em camadas. O porte guardava 189 imagens soltas e a leitura enxergava só a primeira: toda partícula saía com a figura errada. Agora imagens do mesmo tamanho e tipo, desenhadas uma depois da outra na memória, são camadas de uma única imagem (que cresce guardando o que já foi desenhado), e a leitura de uma camada pelo endereço dela também funciona.
-  2. **Interpolação "em linha reta na tela".** O programa de pixel das partículas pede dois tipos de peso de interpolação: o comum (reto em 3D) e o linear na tela, que ele usa para a posição na tela e a profundidade já divididas no programa de vértice. O tradutor tratava os dois como o comum. Em quadriláteros pequenos não muda nada; numa folha de névoa grande e inclinada, o teste de profundidade da própria névoa lia o ponto errado da tela, e ela aparecia na frente do que devia escondê-la. Agora o tradutor reconhece os pesos lineares (bits 4 a 6 do `SPI_PS_INPUT_ENA`) e declara o atributo sem correção de perspectiva.
-  3. **Mistura de duas cores.** O cais usa a mistura em que o programa de pixel entrega uma segunda cor (fatores 15 a 18 do `CB_BLEND0_CONTROL`: o que está atrás é multiplicado por essa cor). O porte contava a segunda cor como zero, e esses desenhos cobriam o fundo em vez de escurecê-lo. Agora a segunda cor sai do programa (o que ele exporta para o alvo 1) e a placa de vídeo faz a mistura.
-- Prova: a mesma vista gravada com cada correção desligada e ligada (`--gpu_linear_attributes=0`, `--gpu_layers_by_address=0`, `--gpu_dual_source=0`): a placa some, o Delsin fica opaco e a névoa fica só sobre a água. Conferência do tradutor no save 06: 692 programas de vértice batem com o interpretador, as diferenças de computação são todas da classe de arredondamento, zero mensagens da camada de validação e 1.644 módulos aprovados pelo `spirv-val`. Teste do pisca-pisca: 3 rodadas, `PASS`.
-- Os três saves novos da cidade (32, 33 e 34 do F7) abrem no porte e mostram a cena (telhado no entardecer, telhado vermelho, mercado noturno).
-- O rastreio de desenhos (`--gpu_trace_pass`) agora mostra também o registro de mistura do alvo 0.
-
-### 18/11/2026 — Pisca-pisca da caixa do cais: corrigido
-- Sintoma (relato do dono em 16/11): com a câmera parada, a caixa de papelão da carroça do cais escurecia por dois quadros e voltava, em rajadas.
-- Como foi achado, por medida e não por palpite: uma sonda registrou, por 400 quadros seguidos, o valor que cada etapa do quadro deixa num ponto da caixa. Nos quadros ruins a primeira etapa diferente é a que desenha os objetos da cena, e só na imagem da luz ambiente. A caixa recebe essa luz de uma tabela com uma linha por objeto; os dados da caixa e da tabela estavam certos, iguais na memória do jogo e na cópia da placa, em todos os quadros. O que mudava nos quadros ruins era só o número da linha: o jogo renumera os objetos de vez em quando, e a caixa caía ao lado de um objeto com outra luz.
-- Causa: o número da linha vai do programa de vértice para o de pixel como um valor em ponto flutuante interpolado no triângulo. O PS4 interpola como P0 + (P1 − P0)·i + (P2 − P0)·j, então um valor igual nos três cantos chega exato. A placa do PC interpola de outro jeito e pode entregar 123,99999 no lugar de 124; cortado para inteiro, vira 123, a linha do objeto vizinho. Quando o vizinho tem luz parecida ninguém vê; quando não tem, a caixa pisca.
-- Correção no tradutor de shaders: num programa de pixel, quando um atributo interpolado é convertido direto para inteiro, o valor que está a menos de 1/4096 de um número inteiro vira esse inteiro antes da conversão. Vale só para esse caso (o atributo como chegou, convertido para inteiro).
-- Prova: o teste novo `tools\flicker_test.ps1` (câmera parada diante da caixa, 75 s por rodada) deu zero quedas de brilho em três rodadas seguidas; com `--gpu_whole_attributes=0` o defeito volta (208 quedas em 2.720 quadros). Conferência do tradutor no save 06: 669 programas de vértice batem com o interpretador, 201 programas de computação comparados (38 diferem, todos só em valores que dependem de arredondamento), zero mensagens da camada de validação e 1.602 módulos aprovados pelo `spirv-val`.
-- Hipóteses descartadas no caminho, cada uma por medida: texturas reenviadas, oclusão, números de ajuste que chegariam atrasados à placa (iguais no jogo e na placa em 600 quadros) e os pontos de espera da fila de comandos.
-- Ferramentas novas de diagnóstico: `--gpu_probe_frames`, `--gpu_probe_ps`, `--gpu_probe_card`, `--gpu_probe_table`, `--gpu_probe_index`; `--shader_dump=1` agora guarda também o código de máquina dos programas de vértice e de pixel em `local\captures\gcn\` (para o `tools\gcndis.py`).
-- Também lido nesta data: a pesquisa do histórico do build antigo e das imagens do PS4 (feita em 16/11). Três causas concretas para os outros defeitos de imagem ficaram anotadas no README (mistura de duas cores, relógio da placa, faixas do reflexo). No PS4 o Delsin é sempre opaco, o céu não tem faixas e não há pisca-pisca no cais.
-
-### 18/11/2026 — Pisca-pisca: teste que decide e ferramentas de medida
-- Teste novo, que roda por comando: `--gpu_watch_x/y/w/h` registra a cada quadro a cor média de um pedaço da imagem final, e `tools\watch_dips.py` conta os quadros em que o brilho sai mais de 2 níveis e volta (o pisca-pisca que o dono viu na caixa de papelão do cais). Provado nos dois sentidos: no estado atual acusa 256 quedas em 2.686 quadros (9,5%), quase sempre de 2 quadros seguidos, de 3 a 10 níveis; numa rodada com toda a memória do jogo olhada antes de cada lote (`--gpu_sync_whole_always=1`) dá zero. Mudanças lentas da cena (nuvem, exposição) não contam.
-- Outras ferramentas publicadas, todas desligadas por padrão: `--gpu_watch_textures=1` (texturas reenviadas), a auditoria de `--gpu_sync_whole_always=1` (páginas que as olhadas normais perderiam), a contagem das esperas que o jogo põe na fila de comandos (`WAIT_REG_MEM`: cerca de 15 por quadro no cais, quase todas ainda não atendidas quando o leitor chega nelas) e `--gpu_honor_waits=1` (teste: esperar nelas trava o quadro, porque a marca esperada é escrita pela própria fila, mais tarde).
-- Já descartados como causa do pisca-pisca da caixa: texturas (só 4 de ruído são reenviadas) e oclusão (nenhuma consulta no cais).
-
-### 17/11/2026 — F7: som que dá para ouvir
-- O F7 continuava guardando os saves (pastas 11 a 23 de hoje), mas o aviso era o bipe antigo do Windows (`Beep`), que não tocava no PC do dono. Sem ouvir nada, ele apertava de novo, e cada aperto virava um save a mais.
-- Agora o aviso de sucesso é o som escolhido pelo dono, `local\tools\sounds\f7-salvo.mp3` (tirado da pasta Downloads), tocado pelo caminho normal de som do Windows. Sem o arquivo, toca o som de aviso do Windows; em caso de falha, o som de erro do Windows.
-- Conferido: o arquivo toca por esse caminho (1,2 s, sem erro). A cópia usada pelo atalho, em `local\tools\save-capture.exe`, foi atualizada.
-
-### 16/11/2026 — O jogo às vezes não abria: corrigido
-- Sintoma: em algumas partidas a janela ficava na tela de espera e o jogo não começava; uma vez levou 34 s, outra ficou parado até ser fechado à mão. O relatório de tela congelada de uma dessas partidas mostrou a thread principal do jogo parada dentro de `sceGnmDingDong`, a função que recebe o primeiro trabalho de cálculo.
-- Causa: nesse momento a placa é preparada e a janela passa da tela de espera para a imagem do jogo (`Host::Presenter::TakeOver`). A troca pegava primeiro a trava da fila da placa e só depois avisava a tela de espera. Só que a tela de espera desenhava num laço sem pausa (no modo de apresentação que não espera a tela), soltava a trava e pegava de novo em nanossegundos. As travas do Windows não são justas, então a thread do jogo esperava de milissegundos a dezenas de segundos, ou para sempre.
-- Correção: o aviso vem antes da trava (a tela de espera confere o aviso a cada volta e para depois de no máximo mais um desenho); a tela de espera desenha cerca de uma vez por atualização da tela, dormindo fora da trava; a espera pelo último desenho dela tem limite de 5 s e aviso no log.
-- Uma linha nova no log mede a troca em toda partida. Em 8 partidas seguidas: 0,0 ms de espera (antes, a mediana era 188 ms), a imagem do jogo em cerca de 0,65 s, nenhuma travada.
-- A causa foi achada lendo o código, a partir do relatório da partida travada (o ponto exato da espera no Windows indicava trava, não espera pela placa), sem rodar o jogo de novo.
-
-### 16/11/2026 — Imagem do cais comparada com o build antigo; ferramentas de diagnóstico
-- O dono relatou pisca-pisca de texturas e luz (uma caixa de papelão numa carroça no fundo do cais) e uma luz estranha em geral. Comparação feita com o build antigo, primeiro pelo código dele, depois por medida:
-  - Build antigo sem DLSS (rodado com o script de teste dele, que guarda e devolve os saves do dono; conferido arquivo por arquivo): continua mais suave e menos contrastado que o porte. Então o DLAA não explica tudo.
-  - Mas o build antigo desenha o jogo internamente em 1280×720 e amplia para 1080p, mesmo sem DLSS: a medição de luz do próprio jogo nele tem 10×10 blocos, e no porte 15×15, como no PS4 a 1080p. A referência dele é mais macia por natureza.
-  - Luz média da cena medida pelo jogo (a função de exposição `0x171610` soma a luminância de cada bloco; lida na memória dos dois programas enquanto rodam o save 03): 0,026 no build antigo e de 0,028 a 0,031 no porte. A cena chega com a mesma luz, e a exposição recebe o mesmo valor.
-  - Iguais ao build antigo, conferidos no código dele e no rastreio de um quadro do cais: os campos dos amostradores (filtros, níveis, viés, anisotropia), a conversão "forçar degama" (o porte já aplica), a polarização de profundidade, o valor de referência do estêncil (os 996 desenhos com estêncil do quadro usam o caso em que os dois fazem o mesmo), nenhuma imagem desenhada lida em outro formato (aviso novo no log, zero casos) e nenhuma imagem em sRGB.
-  - Os níveis menores das texturas chegam certos à placa: lidos de volta e comparados com o nível anterior reduzido (BC1, BC3, BC5 e BC6H; as distâncias altas eram de texturas com transparência, conferidas a olho).
-  - O pisca-pisca não apareceu em gravações de 12 a 30 quadros seguidos com a câmera parada, inclusive de frente para a carroça (a cor da caixa fica estável). Ainda falta vê-lo com a câmera em movimento.
-  - Vistos nas gravações e ainda sem causa: faixas semitransparentes e retângulos flutuando em algumas vistas, o Delsin meio transparente, e o céu em manchas.
-- Ferramentas novas:
-  - `--gpu_dump_textures=N`: lê de volta da placa as N primeiras texturas novas com três níveis ou mais; grava cada uma com todos os níveis lado a lado em `local\captures\textures\` e registra no log a distância de cada nível ao anterior reduzido.
-  - `--pad_turn=S --pad_turn_ms=M`: no segundo S, gira a câmera por M ms e para (para gravar uma vista fixa sem mãos).
-  - Aviso no log quando uma textura lê uma imagem desenhada num formato diferente do formato do desenho.
-
-### 16/11/2026 — Barreiras em volta das cópias da memória do jogo para a placa
-- A placa desenha a partir de uma cópia da memória do jogo guardada nela. Antes de cada lote, o porte copia para lá as páginas que o jogo escreveu. Essa cópia não tinha barreira nenhuma: nem antes (um lote anterior ainda lendo ou gravando aquelas páginas, ou a cópia de um lote anterior ainda gravando), nem depois (os desenhos e programas do lote, os índices e os argumentos de desenhos indiretos). Pelas regras do Vulkan, a placa podia desenhar com bytes de outro momento, e uma cópia antiga podia cair por cima de uma nova e deixar dados velhos até o jogo reescrever a página. É o tipo de defeito que dá pisca-pisca de posição, luz ou textura. Agora há uma barreira antes e outra depois de cada cópia.
-- A conferência de sincronização da camada de validação (save 10, 90 s) ia de 20 avisos para 1, e depois da correção desse último, para zero (cais, 75 s). Esse último também era real: na partida, a imagem cinza-escura de espera era limpa e logo depois limpa de novo, para preto.
-- Custo: nenhum medível (cidade parada, 17,1 a 18,0 ms por quadro; a placa nos mesmos 9,0 ms).
-- O pisca-pisca não apareceu nas gravações de quadros seguidos, nem com nem sem a correção (cais, 12 quadros). Numa das 3 rodadas sem as barreiras, o chão perto da câmera saiu coberto por uma faixa errada, escondendo as pernas do Delsin nos 12 quadros; nas 3 rodadas com elas, isso não apareceu. É um indício, não uma prova.
-- Nova opção `--gpu_save_burst=N`: com `--gpu_save`, grava N quadros seguidos. Um pisca-pisca aparece como diferença entre vizinhos.
-
-### 16/11/2026 — Textura trocada pelo jogo não faz mais a thread do jogo esperar a placa
-- Onde ia o tempo da cidade parada (save 10, começo, 18,4 ms por quadro). A opção `gpu_times` mostrou que só 2,6 ms são do próprio jogo; o resto é do porte. Uma medida do tempo de CPU de cada thread confirmou: a thread principal do jogo, que também manda o trabalho para a placa, usa 73% de um núcleo, e as outras ficam abaixo de 10%. O maior item eram as texturas: 4,0 ms por quadro, dos quais 2,5 ms parado esperando a placa.
-- A causa: quando o jogo muda os pixels de uma textura que a placa já tem (2 a 3 vezes por quadro nessa cena), o porte mandava os desenhos já gravados e esperava a placa terminá-los antes de enviar os pixels novos. A espera não era necessária: a cópia dos pixels novos vai na mesma fila, depois desses desenhos, com uma barreira que já faz a placa esperar todas as leituras anteriores. Agora o lote vai sem espera, como nos outros pontos onde isso já era seguro. Numa placa sem a lista de texturas por vaga, a espera continua para texturas novas.
-- Cidade parada: texturas de 4,0 para 1,3 ms por quadro, nenhuma espera por textura; o quadro médio de 18,4 para 17,6 ms. Parte do ganho virou espera no fim do quadro (de 1,4 para 3,2 ms): agora a CPU chega antes e espera a placa terminar o quadro. Esse é o próximo ganho grande: não esperar a placa no fim de cada quadro.
-- Conferido com a camada de validação e a conferência de sincronização dela ligada (save 10, 90 s): nenhum aviso sobre texturas. Ela acusa três avisos antigos (a versão anterior dá os mesmos): cópias da memória do jogo para a placa sem barreira entre lotes, desenhos indiretos lendo dados copiados sem a barreira certa, e uma limpeza de imagem no começo. Eles são o primeiro ponto da investigação do pisca-pisca.
-
-### 16/11/2026 — Revisão independente das mudanças do dia
-- Quatro revisores (só leitura), um por área: o trabalho levado às threads auxiliares, o interpretador, a conferência no renderer, e o tradutor com as opções. Os 5 achados mais graves passaram por um verificador encarregado de derrubá-los: 4 confirmados, 1 derrubado. Outros 23, menores e não verificados, ficaram na lista.
-- Corrigidos no interpretador:
-  - Gravação com formato num lugar dado pela ordem das threads: a palavra inteira guarda o arredondamento do próprio valor e entra na comparação como conjunto (antes ficava de fora). As partes de palavra continuam de fora, porque o par de metades depende da ordem.
-  - Um desvio por EXEC (`s_cbranch_execz`) não marca mais o resto da thread como "depende de arredondamento". Antes, um erro exato de tradução depois de um `if` sobre float passaria como arredondamento.
-- Save 06: 163 programas comparados, 134 batem, os 29 que diferem só em valores que dependem de arredondamento; os 688 de vértice batem. Teste de unidade: 62 de 62.
-- Corrigidos nas texturas pendentes:
-  - uma textura enviada depois de esperar muito podia ser despejada logo em seguida, com um desenho já gravado ainda usando a vaga dela; agora ela fica marcada como usada no quadro do envio;
-  - uma textura pendente que nunca mais é pedida ficava com a vaga e a cópia dos pixels para sempre; agora as duas são liberadas depois de 300 quadros;
-  - as primeiras 32 texturas novas de cada quadro voltam a ser enviadas na hora, e só o pico de uma carga de cena vai para as auxiliares. Uma textura com descritor novo a cada uso (gravada de novo a cada quadro) não seria desenhada nunca.
-  - Cais: a carga continua em dois quadros, de 143 e 131 ms, e depois dela nenhum desenho fica de fora.
-- Corrigidos na comparação:
-  - um valor infinito só bate com o mesmo infinito (a tolerância relativa deixava passar qualquer valor);
-  - uma conferência em que todas as palavras ficaram de fora conta como inconclusiva, não como "bate";
-  - um conjunto que mistura floats e inteiros é ordenado e comparado pelos bits, dos dois lados;
-  - `compute_check_program` lê o número como o log imprime (hexadecimal, com ou sem `0x`); o exemplo do README era recusado.
-  - Save 06: 162 comparados, 129 batem, os 33 que diferem só em valores que dependem de arredondamento, 1 inconclusivo (antes contado como "bate").
-- Corrigido no tradutor: toda multiplicação de float agora é proibida de se fundir com uma soma. No PS4, um `v_mul` seguido de um `v_add` arredonda duas vezes; o driver da NVIDIA fundia os dois numa conta só (antes só a multiplicação-e-soma de uma instrução estava protegida). Save 06: 132 batem (eram 129), os 28 que diferem só em arredondamento. Conferência do tradutor: 495 de vértice batem, `spirv-val` sem falha em 1.116 módulos, zero mensagens de validação. Tempo de quadro na cidade, alternando rodadas com e sem a mudança: 19,68 e 19,59 ms sem, 19,58 e 19,95 ms com, dentro do ruído.
-
-### 16/11/2026 — Carga de cena: texturas novas desembaralhadas pelas threads auxiliares
-- O envio de uma textura nova tinha duas partes na thread do jogo: pôr os pixels em ordem de linhas (desembaralhar o arranjo em blocos do PS4) e entregar à placa. Agora a primeira parte vai para as threads auxiliares. O desenho que usa a textura espera, como espera um pipeline, e a entrega à placa acontece quando os pixels ficam prontos.
-- Os programas de computação não pulam nada: quando um deles pede uma textura pendente, a thread do jogo termina o trabalho ali mesmo. O reenvio das texturas que o jogo mudou continua como antes.
-- Cais (save 03): a carga de cena virou dois quadros de 144 e 126 ms, contra um de 255 ms antes. Somando com a tradução nas auxiliares, o pior quadro da carga do cais foi de 849 para 144 ms. Túnel (save 06): nenhum quadro passou de 108 ms. As 1.582 texturas foram enviadas como antes, e depois da carga nenhum desenho fica de fora.
-- Com a camada de validação ligada, a entrega à placa fica bem mais lenta e a carga piora; a medida que vale é sem ela.
-- A opção `gpu_textures_ahead=0` volta ao jeito antigo, para comparar.
-- Rodada longa de estabilidade, 8 minutos andando sozinho pela cidade (save 10): 4.538 texturas vistas, sem nenhuma falha. A memória da placa chegou a 6.092 MiB e ficou estável até o fim, como nas rodadas longas anteriores; os quadros, de 16,7 a 17 ms depois da carga.
-
-### 16/11/2026 — Carga de cena: a tradução dos programas gráficos saiu da thread do jogo
-- Antes, cada programa de vértice e de pixel novo era traduzido na hora, na thread do jogo. Na carga do cais eram 1.780 programas num quadro só: 481 ms de tradução num quadro de 849 ms.
-- Agora as threads auxiliares traduzem, como já faziam os pipelines. Enquanto um programa não fica pronto, os desenhos dele ficam de fora (como enquanto o pipeline é feito), e o jogo não espera.
-- Cais (save 03): o pior quadro da carga caiu de **849 ms para 255 ms**; o que sobrou é quase todo envio de texturas (222 ms). A tradução somou 800 ms nas 8 auxiliares. Todos os 980 programas de vértice e 1.005 de pixel foram traduzidos, e depois da carga nenhum desenho fica de fora.
-- Túnel (save 06), com a camada de validação: zero mensagens.
-- Com `translator_check` ou `shader_dump` a tradução continua na hora (eles precisam do resultado no momento). A opção `gpu_translate_ahead=0` volta ao jeito antigo, para comparar.
-
-### 16/11/2026 — Interpretador: a memória do grupo; nenhum programa de computação fica de fora no save 06
-- O interpretador agora lê e grava na memória do grupo (`ds_write_b32`/`b64`, `ds_write2_b32`, `ds_read_b32`/`b64`, `ds_read2_b32`), como o tradutor. As threads de um grupo rodam uma depois da outra sobre a mesma memória, que começa de novo a cada grupo. Uma thread que lê ou sobrescreve o que outra gravou ali conta como conflito, porque as barreiras ainda não são seguidas.
-- Os 5 programas que faltavam usam essa memória sem barreira: cada pista guarda ali valores que não cabem nos registradores, no seu próprio lugar.
-- Save 06, 70 s: **nenhum programa que passa pelo filtro fica de fora por instrução que falta**. 161 programas comparados, 127 batem, os 34 que diferem só em valores que dependem de arredondamento, nenhum inconclusivo. Dois dos programas novos gravam 850 mil palavras cada e batem. Os 687 programas de vértice batem, e a validação não deu nenhuma mensagem. Teste de unidade: 60 de 60.
-- Ainda fora da comparação: os 7 programas que leem texturas, o de passo travado (A16FA93A), e, em outras cenas, os que usam barreiras e os atômicos da memória do grupo.
-- Conferido em mais duas cenas, 80 s cada, com o mesmo resultado (nenhum programa sem instrução, toda diferença da classe arredondamento, nenhum inconclusivo): cidade (save 10), 106 comparados, 96 batem; cais (save 03), 77 comparados, 66 batem.
-
-### 16/11/2026 — Interpretador: gravação pelo formato do buffer
-- O interpretador agora roda `buffer_store_format_x` a `_xyzw` como o tradutor: cada componente é convertido pelo formato do buffer (inteiro normalizado, com sinal, escalado, float de 16 bits) e as partes de 8 e 16 bits são mescladas na palavra, mantendo os outros bytes.
-- Duas threads gravando partes diferentes da mesma palavra (elementos de 16 bits lado a lado) não contam mais como conflito: o resultado não depende da ordem.
-- Save 06, 70 s: o programa que usa essa gravação (5B1E2375) bate com o interpretador; 163 programas comparados, 130 batem, os 33 que diferem só em valores que dependem de arredondamento, nenhum inconclusivo. Só faltam os 5 que usam a memória do grupo. Os 717 programas de vértice batem, e a validação não deu nenhuma mensagem. Teste de unidade: 58 de 58.
-
-### 16/11/2026 — Comparação de computação: gravações fora do lugar
-- Quando o interpretador roda todos os grupos de um despacho, a conferência agora copia inteiros os buffers que o programa grava (até 8 MiB). Assim aparece qualquer palavra que a placa mudou e o interpretador não gravou: uma gravação que a tradução manda para o lugar errado.
-- Quando quais threads gravam depende de arredondamento ou da ordem, a placa pode gravar outros lugares legitimamente; esses casos ficam na classe "arredondamento".
-- Save 06, 70 s: 78 programas conferidos com os buffers inteiros, sem nenhuma gravação fora do lugar; só um emissor de partículas da classe arredondamento mudou palavras a mais. 162 programas comparados, 130 batem, os 32 que diferem só em valores que dependem de arredondamento; zero mensagens de validação.
-- Teste de mutação: numa compilação temporária, `buffer_store_dword` gravava uma palavra adiante. A conferência acusou o programa que usa essa gravação em todas as 141 palavras, e vários outros com palavras mudadas fora do lugar. Revertido.
-
-### 16/11/2026 — Comparação de computação: `ds_append` e os contadores da memória global
-- O interpretador agora roda `ds_append` e `ds_consume` na memória global da placa (onde o jogo guarda os contadores dos buffers em que os programas acrescentam coisas), como o tradutor: o contador no endereço que o M0 indica conta a thread e devolve o valor anterior, que depende da ordem das threads.
-- A conferência copia a memória global para o interpretador depois da primeira espera, e depois da segunda compara o valor final de cada contador usado, quando todos os grupos rodaram. Um contador que algumas threads contaram sob uma condição que depende de arredondamento fica na classe "arredondamento".
-- Save 06, 70 s: **181 programas comparados**, 134 batem; os 47 que diferem diferem só em valores que dependem de arredondamento (partículas com números aleatórios em float). Só 6 programas ainda param numa instrução que falta: `ds_write_b32` (5, memória do grupo) e `buffer_store_format_x` (1). Os 720 programas de vértice batem, e a camada de validação não deu nenhuma mensagem. Teste de unidade: 55 de 55.
-
-### 16/11/2026 — Interpretador: `v_cmp_class_f32`, `v_mad_u64_u32`, `v_readlane` e `v_writelane`
-- Mais quatro instruções no interpretador, do mesmo jeito que o tradutor:
-  - `v_cmp_class_f32`: testa o tipo de um float (infinito, zero, número muito pequeno, normal, "não é número") contra uma máscara;
-  - `v_mad_u64_u32`: multiplica dois números de 32 bits e soma um de 64, com o "vai um" num registrador escalar;
-  - `v_readlane_b32` e `v_writelane_b32`: registradores escalares guardados nas pistas de um registrador vetorial.
-- Teste de unidade: 54 de 54.
-- Save 06, 70 s: 124 programas comparados. 102 batem, e os 22 que diferem diferem só em valores que dependem de arredondamento. O que ainda falta é da memória do grupo: `ds_append` (28 programas) e `ds_write_b32` (5); e `buffer_store_format_x` (1). Os 707 programas de vértice batem, e a camada de validação não deu nenhuma mensagem.
-
-### 16/11/2026 — Comparação de computação: o que ainda difere é só arredondamento
-- Os programas que ainda diferiam eram todos de emissão de partículas. O grupo decide quem emite, e o que emite, com contas de float que passam por geradores de números aleatórios. A precisão de `v_rsq_f32` e de funções parecidas não é a mesma no PS4, na placa e no processador. Uma diferença de um bit, ampliada pelo gerador, muda qual thread emite ou o valor emitido, e isso não tem como bater bit a bit fora do próprio PS4.
-- A comparação agora marca a gravação cuja decisão (máscara de pistas ou desvio) depende de arredondamento. Essas diferenças, e as de valores float comparados como conjunto, contam como "de arredondamento".
-- Save 06, duas rodadas de 70 s: 112 programas comparados; de 88 a 98 batem, conforme o quadro. Todos os que diferem diferem só em valores que dependem de arredondamento; nenhuma diferença exata.
-- AGENTS: a regra para quem muda o tradutor fica assim: na linha `compute check:`, todo programa que difere tem que estar entre os "only in values that depend on rounding".
-
-### 16/11/2026 — Atômicos na comparação, e a multiplicação-e-soma como a do PS4
-- O interpretador agora roda os atômicos de buffer do mesmo jeito que o tradutor: `buffer_atomic_add`, `sub`, `umin`, `umax`, `smin`, `smax`, `and`, `or`, `xor` e `swap`. Na placa as threads chegam em qualquer ordem. O valor final do contador (ou da caixa que envolve as partículas) não depende disso, mas o lugar que cada thread recebe depende. Então:
-  - o valor final de uma palavra atômica é comparado exato, quando o interpretador rodou todos os grupos;
-  - as gravações num lugar que veio da ordem das threads são comparadas como conjunto (os mesmos valores, em qualquer ordem), por instrução e por componente;
-  - fica de fora o que não tem uma resposta só: a gravação que só algumas threads fazem conforme a ordem (lugares limitados, por um teste do lugar recebido ou porque o buffer encheu), e o valor calculado a partir do próprio lugar.
-- O interpretador também passou a seguir desvios. Depois de um desvio decidido por um valor que depende de arredondamento ou da ordem, tudo o que vem depois herda isso.
-- **Achado da comparação:** no PS4, `v_mad_f32` e `v_mac_f32` (e `v_madak`/`v_madmk`) arredondam o produto antes de somar. O tradutor deixava o driver da NVIDIA fundir as duas contas numa só (FMA, um arredondamento só), e o resultado mudava no último bit. Nos geradores de números aleatórios das partículas, que repetem `fract(c × (x + 3)²)`, essa diferença cresce a cada volta, e os valores aleatórios das partículas saíam diferentes dos do PS4.
-  - Agora o tradutor proíbe a fusão (`NoContraction`).
-  - `v_fma_f32`, que no PS4 é fundida, virou uma FMA de verdade.
-  - O interpretador faz as duas contas do mesmo jeito.
-- Save 06, 70 s: 112 programas comparados (eram 7), 92 batem. Antes da correção da multiplicação-e-soma eram 68. Os 20 que ainda diferem são todos gravações em lugares dados pela ordem; a análise continua. Nenhuma entrada diferente, nada perdido na cópia de volta.
-- Conferência do tradutor: 495 programas de vértice batem (na rodada com `shader_dump`), `spirv-val` sem falha nos 1.107 módulos novos, e a camada de validação não deu nenhuma mensagem. Teste de unidade: 51 de 51.
-
-### 16/11/2026 — Interpretador: `v_readfirstlane_b32` e `v_mbcnt`
-- Primeiro passo de crescimento da comparação de computação (`docs/compute-check.md`, seção 15). O interpretador agora roda duas instruções de onda, do mesmo jeito que o tradutor:
-  - `v_readfirstlane_b32`: o valor da própria pista vai para um registrador escalar;
-  - `v_mbcnt_lo/hi_u32_b32`: com máscara constante, conta as pistas abaixo da thread (o índice dela no grupo, módulo 64); com máscara num registrador, devolve o segundo valor.
-- Teste de unidade: 37 de 37.
-- Save 06: os 7 programas de antes continuam batendo, e 21 já rodam o grupo 0 no interpretador (eram 14). O bloqueio agora é quase todo de atômicos: `buffer_atomic_add` em 78 programas e `buffer_atomic_umin` em 66. Os 719 programas de vértice continuam batendo.
-
-### 16/11/2026 — Comparação dos programas de computação, passo 9: documentação
-- Último passo do plano de `docs/compute-check.md`.
-  - README: as opções `--compute_check`, `--compute_check_threads` e `--compute_check_program` na lista, a conferência no resumo do estado, e o "Próximo passo" com as instruções que mais faltam ao interpretador, pela ordem do censo.
-  - AGENTS: quem muda o tradutor agora roda também `--compute_check=1`, e quem muda o interpretador roda o teste de unidade.
-  - `docs/compute-check.md`: o estado do plano e o que mudou no caminho.
-- Conferência final com a rodada completa do AGENTS (`--translator_check=1 --compute_check=1 --shader_dump=1 --vk_validation=1`, save 06, 70 s): 714 programas de vértice e os 7 de computação batem com o interpretador, e a camada de validação não deu nenhuma mensagem.
-
-### 16/11/2026 — Comparação dos programas de computação, passo 8: a comparação
-- Oitavo passo do plano de `docs/compute-check.md`. Depois do despacho, a placa copia o que gravou nas palavras que o interpretador gravou (o "depois"). Cada palavra é comparada pelas regras do desenho:
-  - palavra exata tem que bater bit a bit;
-  - float pode diferir até 0,1% do valor;
-  - inteiro vindo de float, se difere, conta como diferença marcada "de arredondamento".
-- A conferência também vê se o que a placa gravou chegou à memória do jogo depois da cópia de volta, e avisa se o programa grava fora do que volta para o jogo.
-- Quando há diferença: um aviso com as 9 primeiras palavras (buffer, elemento e palavra; valor do interpretador e da placa; thread e grupo; o lugar da instrução de gravação no programa) e um arquivo com todas em `local\captures\compute-check\`, junto do código do programa para o `tools\gcndis.py`.
-- Save 06, 70 s: **os 7 candidatos batem com o interpretador**. São 200.102 palavras gravadas por 24.704 threads, nenhuma diferença, maior diferença de float 4,7e-07. Nada se perdeu na volta para a memória do jogo, e a camada de validação não deu nenhuma mensagem. A conferência levou 154 ms na rodada inteira.
-- Teste de mutação: numa compilação temporária, o tradutor trocou as duas primeiras palavras de `buffer_store_dwordx3`. A conferência acusou exatamente os 4 programas que usam essa instrução (os outros 3 continuaram batendo), mostrou as palavras trocadas e apontou o lugar certo da instrução nos 4, conferido no código desmontado. Mutação revertida; de volta, os 7 batem.
-
-### 16/11/2026 — Comparação dos programas de computação, passo 7: a placa leu o mesmo que o interpretador
-- Sétimo passo do plano de `docs/compute-check.md`. No lote do despacho, logo antes dele, a placa copia para a área da conferência o que a cópia dela da memória tem nas páginas que o interpretador leu e nas palavras que ele gravou (o "antes"). Depois do despacho vem uma segunda espera, e cada palavra lida pelo interpretador é comparada com a da placa.
-- Se alguma difere, a placa rodou sobre outros dados e a comparação não provaria nada. O aviso diz onde, e isso já é um achado sobre como a cópia da placa se mantém em dia. A conferência tenta de novo, até 4 vezes.
-- Save 06: nos 7 candidatos, a placa leu exatamente o que o interpretador leu (de 65 a 139.703 palavras). Zero mensagens da camada de validação do Vulkan. Sem o espelho da memória (`gpu_mirror=0`), o mesmo resultado.
-- Tempo total da conferência: 177 ms em 70 s.
-
-### 16/11/2026 — Comparação dos programas de computação, passo 6: preparar a comparação
-- Sexto passo do plano de `docs/compute-check.md`. Quando um programa passa pelo filtro e pela sonda, o despacho agora:
-  1. espera a placa terminar tudo o que veio antes, e o que ela gravou voltar para a memória do jogo;
-  2. roda no interpretador os grupos escolhidos;
-  3. monta as listas do que copiar da placa: as páginas lidas e as palavras gravadas.
-- Por enquanto só registra os tamanhos; as cópias e a comparação vêm nos passos 7 e 8.
-- Os grupos: todos, quando as threads cabem no teto (`compute_check_threads`, 16.384); senão o grupo 0, o último (onde as threads encontram o fim dos buffers) e os seguintes até o teto. No máximo 50 milhões de passos por conferência.
-- Save 06, 70 s: os 7 candidatos ficaram prontos para comparar. Os tamanhos, que o estudo não tinha conseguido confirmar: todos são despachos diretos de grupos de 64 threads; 4F62C46C, CFE61C5C e BDB8B51B com 1 grupo, D7FE6238 com 3, 046E8C53 com 14, 929B8015 e 2BCE4AEE com 183. O maior gravou 105.075 palavras (410 KiB) e levou 83 ms de interpretador, uma vez só por programa. Nenhuma palavra gravada fica fora do que volta para o jogo.
-- Com a memória já atualizada pela espera, 6 programas que a sonda tinha rodado seguiram outro caminho e chegaram numa instrução que falta (`buffer_atomic_umin`/`umax`, `v_readfirstlane_b32`, `v_cmp_class_f32`). Ficam marcados e não são tentados de novo.
-- Tempo total da conferência na rodada: 150 ms.
-
-### 16/11/2026 — Comparação dos programas de computação, passo 5: o filtro, a sonda e o censo
-- Quinto passo do plano de `docs/compute-check.md`. Com `compute_check=1`, cada programa de computação passa por um filtro na primeira vez que aparece: precisa gravar memória em buffers de lugar conhecido, não ler textura e não rodar em passo travado (o A16FA93A). Quem passa vai para a sonda: o grupo 0 roda no interpretador sobre as páginas do jogo como estão, só lendo, sem esperar a placa.
-- Save 06, 70 s, 181 programas vistos:
-  - 14 rodam inteiros no interpretador, entre eles os 7 candidatos do desenho (4F62C46C, 929B8015, D7FE6238, 046E8C53, CFE61C5C, BDB8B51B, 2BCE4AEE); os outros 7 não gravaram nada no grupo 0;
-  - 156 param numa instrução que o interpretador ainda não tem;
-  - 11 ficam fora pelo filtro: 8 leem textura, 2 não gravam memória, 1 roda em passo travado.
-- O censo do fim da rodada diz o que falta, pela primeira instrução desconhecida de cada programa: `v_readfirstlane_b32` em 69 programas, `buffer_atomic_add` em 65, `buffer_atomic_umin` e `v_mad_u64_u32` em 10 cada, `buffer_atomic_umax` e `buffer_store_format_x` em 1. O estudo esperava `buffer_atomic_add` no topo; ficou em segundo, quase empatado.
-- Custo: as sondas somaram 4 ms na rodada inteira. O número de quadros a cada 10 s ficou igual ao da rodada sem a conferência.
-
-### 16/11/2026 — Comparação dos programas de computação, passo 4: as opções
-- Quarto passo do plano de `docs/compute-check.md`. Três opções novas:
-  - `compute_check`: liga a comparação;
-  - `compute_check_threads`: quantas threads, no máximo, o interpretador roda por programa (16.384);
-  - `compute_check_program`: só o programa com esse número, como o log mostra (0 = todos).
-- Com a opção ligada, o renderer reserva 64 MiB de memória que a CPU lê, para as cópias das palavras da placa, e no fim da rodada escreve a linha de totais. Ainda não compara nada: isso vem nos passos 5 a 8.
-- A comparação precisa dos programas de computação na placa (`gpu_compute`); sem eles, só um aviso.
-- Conferido no save 06: desligada, o log não tem nenhuma linha nova e nada é reservado; ligada, aparece "compute check on" no começo e os totais (zerados) no fim.
-
-### 16/11/2026 — Comparação dos programas de computação, passo 3: gravações e arredondamento
-- Terceiro passo do plano de `docs/compute-check.md`. O interpretador agora grava em buffer (palavras inteiras, de 1 a 4 por instrução) com as regras do tradutor: o mesmo endereço de uma leitura, e nada gravado fora do tamanho do buffer nem por uma pista desligada. As gravações vão para uma área à parte da rodada, nunca para a memória do jogo.
-- Cada valor carrega como depende de arredondamento de float:
-  - **exato:** tem que bater bit a bit com a placa;
-  - **inteiro vindo de float:** uma diferença ainda conta, mas marcada como de arredondamento;
-  - **float:** pode diferir nos últimos bits, então é comparado com tolerância.
-- O desenho original tinha uma marca só ("derivado"). Com ela, um índice ou uma chave de ordenação calculados a partir de um float passariam sempre na comparação, mesmo errados.
-- A rodada percebe quando threads conversam pela memória: uma lê o que outra gravou, grava o que outra leu, ou grava outro valor por cima do de outra. Na placa elas rodam juntas, aqui uma depois da outra, então nesse caso a comparação não vale.
-- Duas correções pequenas no interpretador, que valem também para a conferência dos programas de vértice: uma pista desligada não lê mais a memória (a placa não lê), e uma leitura com formato lê só os bytes do elemento, não 16.
-- Teste de unidade: 34 de 34 certos. Três defeitos postos de propósito numa cópia do interpretador (ignorar o tamanho do buffer, não marcar float, não registrar o segundo leitor) foram pegos pelos testes certos.
-- Programas de vértice: no save 06, 719 comparados com o interpretador, todos iguais.
-
-### 16/11/2026 — Comparação dos programas de computação, passo 2: o interpretador roda uma thread de computação
-- Segundo passo do plano de `docs/compute-check.md` (seção 14). O interpretador ganhou `RunComputeThread`: roda uma thread de um programa de computação com os registros que a placa entrega (os dados do usuário, o número do grupo nos eixos pedidos, o lugar da thread no grupo).
-- A rodada lê de uma cópia própria da memória do jogo, feita página por página (4 KiB) na primeira leitura, e marca cada palavra lida e a thread que a leu primeiro. Nada do que ela faz chega ao jogo. Ler fora da faixa que a placa enxerga falha; passar de 16 MiB de páginas também (programa grande demais para conferir).
-- Uma thread sozinha não sabe esperar as outras (barreira), ler textura nem exportar: nesses casos a rodada para e diz que a instrução não está coberta.
-- Primeiro teste de unidade do interpretador, `src/tests/gcn_interp_test.cpp`, com programas montados à mão: 8 de 8 certos.
-- Nada muda para os programas de vértice: no save 06, 720 comparados com o interpretador, todos iguais.
-
-### 16/11/2026 — Comparação dos programas de computação, passo 1: um caminho só de leitura
-- Primeiro passo do plano de `docs/compute-check.md` (seção 14). Toda leitura de memória do interpretador (cargas escalares, leituras de palavras, de bytes e de elementos com formato) passa agora por uma função só, `ReadData`. É o ponto onde, no passo 2, uma rodada de computação vai ganhar uma memória própria, sem tocar na do jogo. A leitura de elementos com formato recebe os bytes já lidos, não mais um endereço.
-- Nenhuma mudança de comportamento: no save 06, 718 programas de vértice comparados com o interpretador, todos iguais.
-
-### 16/11/2026 — Seno e cosseno corrigidos (partículas)
-- Na GPU do PS4, `v_sin_f32` e `v_cos_f32` recebem o ângulo em voltas: calculam o seno e o cosseno de 2π vezes o valor. O tradutor e o interpretador calculavam o seno do próprio valor. Como os dois erravam igual, a comparação dos programas de vértice não via. O build antigo faz a conta certa.
-- Essas instruções aparecem em 501 programas de computação do censo, quase todos de partículas (direções, giros, espirais). Até agora a fumaça, as faíscas e os efeitos dos poderes se moviam e giravam diferente do jogo original.
-- Achado pelo estudo para a comparação automática dos programas de computação (próximo passo).
-- Conferência no túnel: 564 programas de vértice batem com o interpretador, `spirv-val` sem falha em 1.330 módulos, zero mensagens da camada de validação.
-
-### 16/11/2026 — Revisão independente das mudanças do dia: três correções
-- Quatro revisores (só leitura) examinaram as mudanças desde o relatório de engasgos, cada um numa área: cache e threads auxiliares, registros e varredura antecipada, envio de texturas, tradutor e saves. Cada problema apontado passou por um segundo revisor encarregado de derrubá-lo. Resultado: 3 confirmados, todos de gravidade baixa; 1 descartado.
-- Corrigidos:
-  - **Textura nova numa placa sem "descriptor indexing".** Pular o envio do lote para textura nova só é válido quando o conjunto de texturas pode mudar enquanto está em uso, o que a RTX 4060 permite. Numa placa sem esse recurso, o lote volta a ir antes de qualquer textura nova, como era.
-  - **Textura cujos bytes a placa acabou de escrever.** Sem o envio do lote, a cópia pode ler os bytes antigos, e a "impressão digital" tirada depois pode esconder a diferença para sempre. Agora a impressão é tirada antes da leitura: no pior caso, a textura fica um quadro velha e é reenviada sozinha.
-  - **Programa de computação que lê o próprio endereço, rodando em dois endereços.** O cache guardava um registro só por programa e ele trocava de endereço a cada rodada, o que podia dobrar a espera. Agora esse tipo de programa tem um registro por endereço. Era latente: nenhum dos 841 programas capturados lê o próprio endereço.
-- Conferência no túnel com a validação ligada: os 428 registros antigos continuam valendo e zero mensagens da camada de validação.
-
-### 16/11/2026 — Rodada longa na cidade; fotos de teste sem travar o jogo
-- Rodada de 10 minutos no save 10 (cidade, andando sozinho) com todas as mudanças do dia: memória de vídeo com pico de 6,08 GB e estável até o fim (igual à de antes), quadros quase sempre entre 16,7 e 18 ms.
-- As travadas reais foram a carga inicial (764 ms) e três de 120 a 190 ms perto dos 100 s, de programas de computação que nunca tinham aparecido (na próxima vez já vêm do cache).
-- A rodada mostrou uma travada de ~615 ms a cada 60 s. Era a própria ferramenta de teste: a foto de cada minuto (`--gpu_save_every`) era lida de uma memória sem cache do processador, pixel por pixel, o que leva meio segundo para uma imagem cheia.
-  - Agora os buffers que o processador lê de volta (fotos, sondas, cópia de profundidade, checagem do tradutor, marcas de escrita) pedem memória com cache.
-  - O PNG é gravado numa thread à parte.
-  - As fotos não travam mais nenhum quadro. Zero mensagens da camada de validação.
-
-### 16/11/2026 — Um buffer temporário só para as texturas
-- Medindo as partes do envio de texturas no túnel (60 s): de 1.518 ms, 478 iam só em criar o buffer temporário de cada textura (pedir memória ao sistema e mapeá-la), mais que desembaralhar (312 ms) e copiar os pixels (87 ms).
-- Agora há um buffer temporário único de 256 MB, mapeado uma vez, usado em anel: cada cópia pega o próximo pedaço, e só espera se o anel der a volta num pedaço que a placa ainda está lendo. Texturas acima de 64 MB (nenhuma até agora) ainda criam o seu.
-- Resultado, mesmo save e duração, sem validação:
-  - envio de texturas: 1.518 → 731 ms (criar buffers: 478 → 1 ms; e criar as imagens também ficou mais rápido);
-  - o quadro da carga da cena do túnel: 882 → 577 ms (era 1.870 ms no começo do dia).
-- O relatório do fim da execução agora divide o tempo das texturas: desembaralhar, criar imagens e buffers, copiar.
-- Zero mensagens da camada de validação; uma cena de perto (Delsin) aparece com todas as texturas certas.
-
-### 16/11/2026 — Texturas desembaralhadas duas vezes mais rápido
-- A maior parte das texturas do jogo fica na memória em blocos de 8×8 elementos, numa ordem embaralhada; o porte as põe em ordem de linhas antes de enviar. Isso era feito elemento por elemento, com uma cópia pequena e o cálculo da posição a cada vez.
-- Agora cada bloco é percorrido na ordem em que está na memória, com uma tabela das 64 posições e cópias de tamanho fixo (1, 2, 4, 8 ou 16 bytes), que o compilador faz numa instrução só. Um teste comparou as duas versões em 150 casos (todos os tamanhos de elemento e medidas que não são múltiplos de 8): resultado idêntico.
-- Medição no save 06 (túnel), 2 minutos, com o cache quente:
-  - o quadro da carga da cena caiu de 1.578 para 882 ms (texturas: 1.028 → 468 ms);
-  - quadros acima de 50 ms: de 17 para 6, somando 3,3 s → 2,1 s.
-- As texturas aparecem certas na foto do túnel.
-
-### 16/11/2026 — Texturas enviadas sem esperar a placa
-- Cada textura nova fazia o porte mandar à placa o lote de desenhos em gravação, enviar a cópia da textura e esperar a placa terminar tudo antes de seguir. Numa carga de cena com mil texturas, eram mil esperas completas.
-- Agora a cópia vai na fila da placa e ninguém espera: a ordem da fila e as barreiras da cópia já a põem entre os desenhos de antes e os de depois. O buffer temporário de cada cópia é liberado quando a placa avisa que acabou (até 32 cópias e 256 MB em voo).
-- Textura nova ganha imagem própria, então não precisa mais mandar o lote antes. Isso continua só para textura já enviada que o jogo alterou (os desenhos de antes têm de ver os pixels antigos).
-- Medição no save 06 (túnel), 2 minutos, com o cache quente:
-  - quadros acima de 50 ms somando 4,4 s → 3,3 s;
-  - espera pela placa nesses quadros: 144 → 57 ms;
-  - pior quadro (a carga da cena): 1,87 → 1,58 s.
-  - O que sobra é trabalho do processador: desembaralhar cerca de mil texturas (cerca de 1 s nesse quadro).
-- Zero mensagens da camada de validação.
-- Efeito da mudança das texturas UBNORM: o jogo reescreve 6 delas a cada quadro, e agora elas são reenviadas (cerca de 50 por segundo). São pequenas (16 KB).
-
-### 16/11/2026 — Cópia de segurança dos saves
-- Antes de o jogo alterar um save (quando o monta para escrever, ou quando o apaga), o porte copia o save como ele está para `local\user\savedata-backup\CUSA00004\<save>\<data e hora>`.
-  - No máximo uma cópia a cada 5 minutos por save; ficam as 10 mais novas de cada um (`--save_backups=N` muda a quantidade; 0 desliga).
-  - O jogo nunca vê essas cópias. Se o porte estragar um save, dá para pôr a cópia de volta à mão.
-- Conferido numa rodada no cais: o jogo montou os dois saves automáticos para escrita, cada um foi copiado antes, e a cópia é idêntica ao save original (mesmos arquivos, mesmo conteúdo).
-
-### 16/11/2026 — Programas de computação novos: vistos antes, feitos em paralelo
-- Quando o jogo entrega um lote de comandos, o porte agora o percorre uma vez antes de executá-lo. Ali acha os disparos de programas de computação que ninguém fez ainda e manda todos para as threads auxiliares de uma vez. Antes eles eram feitos um depois do outro, na thread do jogo, quando a execução chegava a cada um. Agora a espera passa a ser mais ou menos a do programa mais lento, não a soma de todos.
-  - Vale para os programas sem texturas (os de partículas, a maioria), cuja tradução só depende dos registradores. Os outros continuam sendo feitos na hora.
-  - As auxiliares pegam esses programas antes de tudo, porque a thread do jogo vai parar por eles; os pipelines de desenho vêm depois (um desenho só fica de fora alguns quadros).
-- Medição no save 06 (túnel), 2 minutos, com o cache vazio e o driver obrigado a compilar tudo do zero (o pior caso, como numa instalação nova):
-  - antes: 37,5 s de espera por pipelines de computação; piores quadros de 5,9, 5,5, 4,5 e 4,3 s;
-  - agora: 17,3 s; piores quadros de 2,8, 2,0, 1,2 e 1,1 s.
-  - Com o cache já cheio, a espera continua perto de zero.
-- Custo: percorrer os lotes antes leva 0,2 ms por quadro no cais. Zero mensagens da camada de validação.
-- O fim da execução diz quantos programas foram vistos antes e quanto tempo isso levou.
-
-### 16/11/2026 — Texturas "UBNORM" e a lista das texturas lidas como zero
-- O log agora diz, uma vez por textura, qual não pode ser lida (lida como zero) e qual programa de pixel a lê. No cais eram 10:
-  - 6 texturas de ruído de 64×64 com dois canais de 16 bits no formato "UBNORM", lidas por dois programas de material. O jogo as reescreve a cada quadro;
-  - 4 no arranjo de memória "2D em blocos" (ou no arranjo 0), que o porte ainda não lê: duas pilhas de imagens (uma de 2048×2048 com float de 32 bits, outra de 1920×1080 com 8 bits) e duas imagens desenhadas pelo jogo lidas antes de existirem (no primeiro quadro).
-- UBNORM é um número sem sinal lido como -1 a 1 (o dobro da leitura de 0 a 1, menos um; o build antigo converte do mesmo jeito). A placa do PC não tem esse formato. Agora o porte converte os valores ao enviar a textura e a guarda no formato com sinal (SNORM) equivalente, para 8 e 16 bits por canal. As 6 texturas de ruído passaram a ser lidas, e sobram 4 não utilizáveis. Zero mensagens da camada de validação; o cais aparece igual.
-- Ferramenta: com `--gpu_save_all=1`, as imagens de float de 16 bits também são gravadas cruas (`.bin`, 8 bytes por pixel), porque o PNG corta tudo acima de 1. Foi assim que se viu que a imagem de luz chega lisa ao ajuste final de tons: no céu, 80 valores diferentes em 90 linhas.
-
-### 16/11/2026 — Programas de computação 26% mais rápidos de compilar (leitura alinhada)
-- Cada programa agora registra no log quanto tempo o driver levou para criar o pipeline. Numa rodada com tudo novo para o driver, o tempo cresce mais rápido que o tamanho do programa: 10 mil palavras de SPIR-V levam uns 50 a 80 ms; 30 mil, 330 ms; 60 mil, 880 ms; 84 mil, 1,3 s.
-- O que mais pesava: toda leitura de palavra inteira pelos buffers (`buffer_load_dword`) usava uma rotina que aceita endereço desalinhado (duas leituras, deslocamentos e uma escolha), e o driver copia essa rotina em cada lugar que a chama, até umas 460 vezes num programa grande.
-- Segundo os manuais da AMD para essa geração de GPU, numa leitura de palavra inteira os dois bits mais baixos do endereço são ignorados: a leitura é sempre alinhada. O build antigo lê assim, e o nosso interpretador já fazia isso nas leituras escalares. Agora as leituras de palavras pelos buffers são uma leitura só, alinhada, no tradutor e no interpretador. Bytes e meias-palavras continuam lidos em qualquer endereço.
-- Resultado (as mesmas 254 tarefas preparadas do zero pelo driver, save 06): média de 247 para 183 ms por programa, e de 1.332 para 829 ms no maior. Tempo total das auxiliares: 76,6 s para 53,5 s.
-- Conferência:
-  - 502 programas de vértice batem com o interpretador;
-  - `spirv-val` sem falha em 1.048 módulos novos;
-  - zero mensagens da camada de validação;
-  - o cais aparece igual a antes.
-- Achado nas fotos, que já existia antes desta mudança: comparada com a foto do build antigo, a imagem do porte tem faixas de cor fortes (céu e superfícies "posterizados").
-  - Numa coluna do céu do cais, o porte tem 10 tons de vermelho (218 a 227), e o build antigo, 32 (196 a 227): o degradê do porte é 3 vezes mais achatado.
-  - A imagem de luz (16 bits) chega lisa à etapa do ajuste final de tons (a 113 no cais), e as faixas nascem nela.
-  - Conferido e certo nessa etapa: a tabela de cor 3D de 4×4×4 (lida com interpolação), o ruído de 64×64 que disfarça faixas (±0,5/255) e a escrita da cor em meia precisão.
-  - Suspeita principal, ainda não confirmada: exposição alta demais (9,85 no cais), vinda da medição automática de brilho. Isso jogaria o céu na parte achatada da curva de tons. Quem mede é o programa de computação `0x10edad7200`, que pesa o centro da tela com contas de 64 bits e soma o grupo pela memória compartilhada; a leitura do código não mostrou erro de tradução.
-
-### 16/11/2026 — Cache dos programas de computação (shaders antes de jogar)
-- O porte guarda cada programa de computação que o jogo usa em `local\cache\compute\` (fora do git, porque é código do jogo). Cada arquivo tem uma cópia do código e do estado de que a tradução depende, e o nome vem de um resumo (hash) disso tudo.
-- Na abertura seguinte, assim que a placa recebe a memória do jogo, as threads auxiliares traduzem essas cópias e criam os pipelines enquanto o jogo carrega. São as mesmas threads dos pipelines de desenho, e os de desenho continuam tendo a vez primeiro.
-- Quando o jogo pede um desses programas, o pipeline já está pronto. Se nenhuma auxiliar começou ainda, a thread do jogo faz na hora; se uma está fazendo, espera por ela. Nunca demora mais que antes.
-- Um disparo de computação nunca é pulado enquanto o pipeline não fica pronto, ao contrário dos desenhos. O que ele grava pode ser necessário para sempre (por exemplo, uma lista de partículas montada uma vez só). O build antigo e os outros emuladores também esperam.
-- O nome de cada programa traduzido levava o endereço onde o jogo o carregou. Só que o jogo carrega o mesmo programa em vários lugares (um programa de partícula apareceu em 6 endereços numa rodada), e cada cópia virava um programa novo para o driver, compilado do zero.
-  - Agora o nome é o identificador do próprio programa (por exemplo "cs_5B1E2375").
-  - Uma cópia em outro lugar usa o mesmo pipeline já feito, sem chamar o driver: 49 cópias numa rodada de 2 minutos.
-  - Só os programas que leem o próprio endereço (`s_getpc`) continuam valendo só para aquele lugar.
-- Medição no save 06 (túnel), 2 minutos cada. Nas duas primeiras rodadas o driver foi obrigado a compilar tudo do zero (opção de teste `gpu_spirv_salt`), como depois de uma mudança no tradutor:
-  - sem o cache: 37,5 s do jogo parado esperando pipelines de computação, e a carga da cena travou de 2 a 5 s várias vezes;
-  - com o cache: 12,8 s, todos de 41 programas que nunca tinham aparecido. A carga da cena ficou sem espera de pipeline nenhuma (246 programas prontos do cache, nenhuma espera por uma auxiliar);
-  - com o cache e o driver já conhecendo tudo (o uso normal): 0,6 s, de 7 programas novos.
-- Conferência:
-  - 457 programas de vértice batem com o interpretador;
-  - `spirv-val` sem falha em 957 módulos novos;
-  - zero mensagens da camada de validação, também na rodada com o cache.
-- Opções:
-  - `--gpu_shader_cache=0` desliga o cache;
-  - `--gpu_spirv_salt=N` (testes) faz o driver compilar tudo de novo;
-  - com `--shader_dump=1` o cache não prepara nada, para que todo programa seja traduzido (e gravado) onde o jogo pede.
-- Ainda falta:
-  - os programas que aparecem pela primeira vez ainda travam, de 150 ms a 1 s cada;
-  - os pipelines de desenho, que já são feitos fora da thread do jogo, não entram no cache. Na primeira vez, os desenhos ficam de fora alguns quadros.
-
-### 16/11/2026 — Relatório de engasgos: a causa é a criação de pipelines de computação
-- Todo quadro acima de 50 ms agora aparece no log com o que o tomou: tradução de programas novos, criação de pipelines de computação (feita na hora, na thread do jogo), envio de texturas e espera pela placa.
-- Rodada de 4,5 minutos no save 06 (túnel, andando sozinho): quase todo o tempo dos engasgos é a criação de pipelines de computação. Exemplos: 5.097 ms de 5.136 ms (14 programas novos), 4.916 de 4.955, 3.381 de 3.412, e dezenas de 150 a 1.100 ms. Tradução (1 a 36 ms), texturas e espera pela placa somam pouco.
-- O driver da NVIDIA guarda em disco o que já compilou (depois disso, ~1 ms por pipeline), mas a mudança do tamanho do arranjo de texturas deixou tudo novo para ele. Numa instalação nova, é isso que acontece na primeira vez de cada efeito. Próximo passo: criar os pipelines de computação fora da thread do jogo, e criar antes de jogar os que já foram vistos (a decisão "shaders antes de jogar" do `docs/PROJETO.md`).
-
-### 16/11/2026 — Conferência do som (sem mudança no código)
-- Nas rodadas longas (10 saves, 10 minutos cada), o som tocou o tempo todo, sem nenhum quadro de áudio perdido. O volume mais alto a cada 10 s acompanha a cena:
-  - picos de 0,78 e 0,93 na cena do carro com o Reggie (sirene e falas);
-  - até 0,73 no túnel;
-  - de 0,05 a 0,3 nas cenas calmas.
-- A biblioteca de decodificação de áudio do PS4 (Ajm), que no porte ainda não decodifica nada, não faz falta nessas cenas: em todas as rodadas o jogo só a inicia e registra o módulo, sem nunca pedir uma decodificação. Ele decodifica o próprio áudio.
-- Não verificado: a qualidade (só ouvindo) e se alguma cena mais adiante pede decodificação ao Ajm. Se pedir, o log mostra a chamada.
-
-### 16/11/2026 — Textos dos saves guardados (param.sfo)
-- O jogo grava, a cada save, os textos que a lista de saves mostra: título ("inFAMOUS™ Second Son"), subtítulo (por exemplo "(Autosave) Aftermath (Protector) - 4%"), detalhe e um número seu. O porte aceitava e jogava fora.
-- Agora eles vão para o `sce_sys\param.sfo` de cada save, no formato do PS4 (PSF), o mesmo arquivo que o build antigo grava. Os outros campos que já existem no arquivo (conta, tamanho, título do jogo) são mantidos. E a busca de saves do jogo (`sceSaveDataDirNameSearch`) devolve esses textos, que é de onde o menu "Carregar" lê. Os saves do F7, que vêm do build antigo, já trazem os seus.
-- Conferido: os saves automáticos de uma rodada ganharam `param.sfo` com título, subtítulo, detalhe e pasta; o save manual antigo ficou com o arquivo do build antigo, intacto.
-- Janela de saves do sistema (`sceSaveDataDialog*`): o jogo importa cinco funções (Initialize, Open, UpdateStatus, GetResult, Terminate), e o porte não tinha nenhuma (o carregamento do build antigo parava no "salvar antes?"). Agora existem. Como ainda não há janela na tela, abrir termina na hora com a resposta mais comum (OK, ou SIM para uma pergunta), e o log registra o texto que o jogo perguntou. Assim, quando ela aparecer no menu de carregar, dá para ver o que foi perguntado. Ainda não exercitada: as rodadas de teste não passam por esse menu.
-- Ainda falta: o tamanho dos saves na busca e a cópia de segurança.
-
-### 16/11/2026 — Relatório de tela congelada
-- Um vigia confere a cada segundo quantos quadros o jogo já mandou para a tela. Se o número fica 10 s parado, inclusive antes do primeiro quadro, o log ganha "no picture to the screen for 10 s" e onde cada thread do jogo está naquele momento (o mesmo retrato do fim por tempo-limite), uma vez por parada. Quando os quadros voltam, o log diz depois de quanto tempo.
-- Serve para achar a demora de 34 s que às vezes acontece antes do primeiro quadro: na próxima vez, o log mostra onde o jogo estava esperando.
-- Conferido: numa rodada normal ele fica quieto; com o limite baixado para 1 s (só no teste), disparou aos 1,37 s com as 18 threads e avisou a volta 1 s depois.
-
-### 16/11/2026 — Desenhos indiretos de "quads" (quadrados de partícula)
-- Os ~24 desenhos indiretos por quadro que ainda ficavam de fora na cidade eram todos de "quads" (4 vértices por quadrado, o formato típico de partícula), com e sem lista de índices. A placa do PC não tem "quads", e só a placa sabe quantos são.
-- Agora, logo antes de um desenho desses, um programinha de computação do próprio porte roda na placa e reescreve os argumentos como um desenho de triângulos (6 índices por quadrado):
-  - sem lista de índices, o desenho usa uma lista fixa (0,1,2, 0,2,3, 4,5,6...);
-  - com lista, o programinha também expande os índices do jogo em triângulos, num buffer de rascunho de 32 MB.
-- Resultado: na cidade, 150 desenhos e disparos indiretos por quadro e nenhum de fora; no save 05, 284. Zero mensagens da camada de validação (cidade, 120 s).
-
-### 16/11/2026 — Programas de pixel que guardam valores na memória do grupo
-- Os dois programas de pixel recusados nas rodadas longas (saves 04, 05, 06) fazem o mesmo que os programas de partículas da cidade. Guardam valores que não cabem nos registradores na memória do grupo, cada thread na sua vaga, escolhida pelo número da thread (`v_mbcnt` com máscara -1, endereços 0, 0x100, 0x200 e 0x300 a mais), e leem de volta depois.
-- Num programa de vértice ou de pixel, o porte modela uma thread por invocação. Então essa vaga vira memória privada da própria invocação (1.024 palavras). A memória do grupo dos programas de computação continua sendo a do grupo. Operações atômicas e o armazenamento global (GDS) fora dos programas de computação continuam recusados: ainda não apareceram.
-- Conferência no save 06: o programa é traduzido, o módulo passa no `spirv-val` (1.224 no total), zero mensagens da camada de validação, 507 programas de vértice batem com o interpretador.
-
-### 16/11/2026 — Desenhos e disparos indiretos; lugares de textura; rodadas longas
-- **Rodadas longas (passo 5 do plano).** Os saves 01 a 10 rodaram 10 minutos cada, com o personagem andando sozinho a partir dos 40 s (`pad_walk`), uma foto por minuto e a memória de vídeo medida a cada 10 s (`out\long_run.ps1`, resultados em `out\long\`). Em todos:
-  - 16,7 ms por quadro na maior parte do tempo (o teto de 60 do jogo), com picos quando aparece algo novo (até 151 ms no túnel e 274 ms na cidade, compilação de programas);
-  - memória de vídeo de 5,6 a 6,0 GB no total (o porte usa uns 4,8 a 5,2), sem crescer depois do começo;
-  - pipelines até uns 2.200 na cidade, sem a explosão de variantes que o iss_pc teve.
-- **O que as rodadas acharam:**
-  - Os lugares de textura (2.047) acabavam: aos 52 s no cais andando, aos 55 s e 41 s na cidade. No fim, até 3.764 texturas apareciam brancas ou pretas (caixas de jornal com quadrados pretos, por exemplo).
-  - O jogo faz **de 120 a 310 desenhos e disparos indiretos por quadro** (save 05 e cidade), e o porte não fazia nenhum. Ele só desenhava DRAW_INDEX_2 e DRAW_INDEX_AUTO. Os desenhos indiretos (a quantidade vem da memória, escrita por um programa de computação), o DRAW_INDEX_OFFSET_2 e os disparos indiretos eram contados e jogados fora. É o jeito típico de desenhar partículas e efeitos gerados na placa. Achado pela revisão independente do código.
-  - Dois programas de pixel são recusados porque usam a memória do grupo (`ds_write`, saves 04, 05, 06).
-  - A enfermaria e quase todas as cenas usam as perguntas de oclusão (82 mil em 10 minutos na enfermaria). Corrige o registro anterior, que dizia que só o save 05 usava: as rodadas curtas de antes não chegavam lá.
-- **Desenhos e disparos indiretos**, do jeito do shadPS4: a placa lê os números direto da cópia da memória do jogo que ela já mantém, sem esperar nada, e desenha com `vkCmdDrawIndirect`/`vkCmdDrawIndexedIndirect` e dispara com `vkCmdDispatchIndirect`. A tabela de argumentos vem do pacote SET_BASE; o buffer de índices vem de INDEX_BASE, INDEX_BUFFER_SIZE ou do último DRAW_INDEX_2. Valem as formas simples e as "multi" (várias numa chamada), o DRAW_INDEX_OFFSET_2 e o disparo indireto das duas filas (gráfica, por deslocamento; de computação, por endereço). Ainda ficam de fora, contados no log ("not drawn"): o desenho indireto com a própria quantidade de desenhos na memória (DRAW_INDEX_INDIRECT_COUNT_MULTI) e os indiretos de "quads"; são uns 24 por quadro na cidade.
-- **Lugares de textura:**
-  - o arranjo de texturas dos programas passou de 2.048 para 8.192 lugares. Na cidade ficam uns 4.500 em uso e só 11 texturas recusadas (ilegíveis), contra 3.764 antes;
-  - o porte agora guarda a memória e a vista de cada imagem. Quando os lugares acabam, ou quando as texturas passam de 2 GB na placa, ele devolve primeiro as que nenhum desenho pediu nos últimos 5 s: apaga a imagem e dá o lugar para outra. As recusadas são tentadas de novo a cada 5 s;
-  - com 2.048 lugares a cidade ficava trocando sem parar (640 trocas em 3 minutos). Com 8.192 não houve troca nenhuma;
-  - como o tamanho do arranjo entra nos programas traduzidos, o driver recompila tudo uma vez (primeiros ~100 s pesados na primeira rodada).
-- **Correções confirmadas pela revisão independente** (23 agentes, só leitura, cada achado conferido por dois céticos):
-  - oclusão: as contagens agora chegam ao jogo na ordem em que foram feitas. Antes, uma contagem velha podia passar por cima de uma nova, por causa da ordem em que os lotes de comandos voltam a ser usados. Os resultados são lidos assim que o lote termina, e cada pergunta guarda o número da rodada que deu a sua contagem;
-  - oclusão: uma pergunta cujas vagas já tinham sido lidas antes do despejo de fechamento perdia a contagem;
-  - os índices dos "quads" eram dados como livres numa janela em que o lote que ainda os lia não tinha sido enviado.
-- Aviso único no log quando um programa de computação escreve num buffer "por thread" (bits ADD_TID/SWIZZLE do descritor, o jeito do PS4 de guardar memória de rascunho), que o porte não posiciona assim. Não apareceu nas rodadas.
-- Linha periódica do log: lugares devolvidos, desenhos e disparos indiretos por quadro, e os que ficaram de fora.
-- Conferência: zero mensagens da camada de validação (save 05, 110 s; save 10, 120 s), 574 programas de vértice batem com o interpretador, 1.335 módulos passam no `spirv-val`.
-
-### 16/11/2026 — Ordenação das partículas sem atropelo entre as metades do grupo
-- O programa A16FA93A (roda em todos os saves testados, a partir dos ~13 s) ordena as partículas de cada grupo de 64. É um "merge sort": cada passada lê os itens que todas as 64 threads gravaram na passada anterior, alternando entre dois buffers, sem nenhuma barreira. No PS4 as 64 threads de um grupo andam num passo só, e isso funciona. Numa placa NVIDIA o grupo anda em duas metades de 32, e uma metade pode ler antes de a outra gravar: a ordem sai errada e as partículas piscam. É o mesmo programa do PR #5310 do shadPS4 ("partículas piscando em placas que não são AMD").
-- Correção, só para esse programa (reconhecido pelo nome, com grupo de 64):
-  - uma barreira depois de cada escrita em buffer;
-  - para todas as threads chegarem juntas a essas barreiras, cada desvio do programa passa a ser decidido pelo grupo inteiro, como a "onda" de 64 do PS4 decide, e não por metade. Cada thread põe sua resposta numa palavra da memória do grupo, todas esperam e todas leem; são três palavras em rodízio, uma barreira por decisão.
-- Conferência: o módulo passa no `spirv-val` (17 decisões do grupo, 3 barreiras de escrita, 1 de início), a camada de validação não dá nenhuma mensagem, 971 programas de vértice batem com o interpretador, e o jogo segue sem travar. Velocidade no cais: 17,1 ms por quadro com e sem a correção.
-
-### 16/11/2026 — Conferência: o que a CPU do jogo lê de volta da placa
-- Exposição (função 0x171610 do executável): a cada quadro ela soma a luminância medida pela placa, bloco a bloco da tela (625 blocos, num buffer descrito por um descritor da placa), do quadro anterior e sem esperar, e calcula a exposição. Medido no porte, no cais: o buffer chega com 225 valores diferentes de zero, que mudam de um quadro para o outro. A escrita dos programas de computação volta certa para a memória do jogo.
-- Blocos de controle das partículas (0x3f3ed0) e "encaixe" de malhas das colisões (0x3fed00): leem a área de partículas, escrita pelos programas de computação, pelo mesmo caminho.
-- Par produtor → consumidor sem pacote de espera (achado do Castlesea): o porte só punha barreira entre dois programas de computação quando o jogo pedia.
-  - Medida com o PC livre, no cais, em rodadas alternadas: barreira depois de todo programa que escreve memória custa uns 5 ms por quadro (17–20 → 22,6–24,5 ms; 600 barreiras por quadro).
-  - Tentei uma regra mais fina: barreira só quando o programa seguinte lê ou escreve uma faixa que os anteriores escreveram. Não adiantou (536 barreiras). Os programas de partículas escrevem todos o mesmo buffer grande, cada um na sua parte, e pela faixa do descritor não dá para separar. Foi por isso que o Castlesea precisou de uma lista conferida à mão.
-  - Decisão: a barreira entra antes do consumidor conhecido, o programa 03E4B72E (que lê o que o E902349D escreveu), com custo praticamente zero. Os programas agora são reconhecidos pelo nome que têm nos arquivos de shader do jogo (o primeiro hash da descrição "OrbShdr" depois do código), o mesmo nome que os outros portes usam, e esse nome aparece no log de cada programa de computação.
-- Resumo periódico do porte (a cada 10 s): uma linha nova com os lugares de textura em uso (planas e de volume), texturas vistas, MiB enviados, texturas sem lugar, pipelines feitos, imagens de desenho e programas de computação. Serve para as rodadas longas do passo seguinte.
-
-### 16/11/2026 — Oclusão: o brilho das luzes conforme o que está à vista
-- Como o jogo pergunta (fatos do build antigo, conferidos no porte): ele zera um bloco de memória e manda o pacote EVENT_WRITE "despejar contadores" (tipo 57, índice ZPASS_DONE) no começo do bloco. Depois desenha uma forma pequena no lugar de uma luz, sem escrever cor nem profundidade, e manda outro despejo 8 bytes adiante. A placa do PS4 escreve 8 contadores de 64 bits, 16 bytes um do outro, com o bit 63 marcando "escrito". Mais tarde a CPU lê `fim − início`.
-- No save 05 (barreira da D.U.P. à noite) são 8 blocos por quadro, em pares. O bloco par mede a parte da forma que a profundidade deixa ver (0 a 8 amostras); o ímpar, com o teste de profundidade desligado, mede a forma inteira. O brilho de cada luz sai da conta visível ÷ total. Nas outras cenas testadas (enfermaria, cais, cidade de dia, ponte, carro do Reggie), o jogo não pergunta nada.
-- Antes, o porte ignorava o pacote: os blocos nunca ficavam "escritos". Além disso, ele descartava os desenhos de teste, porque eles não escrevem nada.
-- Agora:
-  - cada despejo é respondido com os contadores marcados como escritos;
-  - os desenhos entre os dois despejos são desenhados de verdade, cada um dentro de uma pergunta de oclusão do Vulkan (contando amostras, `occlusionQueryPrecise`);
-  - o resultado não é esperado: no despejo de fechamento vai o último valor que a placa já deu para a mesma pergunta (um quadro antes), como no build antigo;
-  - uma pergunta é identificada pelo bloco e pelo primeiro desenho dela, porque o build antigo achou que misturar perguntas do mesmo bloco faz os faróis piscarem.
-- As vagas de pergunta são 32 por lote de comandos, zeradas no começo do lote e lidas quando o lote volta a ser usado (já terminou na placa).
-- Resultado no save 05: as lâmpadas à vista ganham halo, e a luz vermelha da torre também. Ao fim da rodada o log mostra quantas perguntas, desenhos contados e resultados visíveis houve. Com a validação ligada: 5.998 perguntas e zero mensagens.
-
-### 16/11/2026 — Número da thread nos programas de computação (partículas da cidade)
-- Levantamento dos 763 programas de computação que o jogo usou nos saves 01, 01b, 03 e 05 a 10 (45 s cada). Com `--shader_dump=1`, o código de cada programa traduzido agora fica em `local\captures\gcn\`, com o tamanho do grupo e da memória do grupo no nome.
-- No PS4, 64 threads andam juntas, num passo só. Numa placa NVIDIA elas andam em dois grupos de 32. A preocupação era o jogo trocar dados entre threads contando com esse passo único (o pisca-pisca de partículas do shadPS4, PR #5310). O que os programas fazem de fato:
-  - os 625 `readlane` leem valores guardados antes com `writelane` numa vaga fixa, e o porte já acertava esse caso;
-  - dos 8 programas que usam a memória do grupo, 2 têm as barreiras do próprio jogo. Os outros 6 (partículas da cidade, ruído simplex) guardam ali valores que não cabem nos registradores, cada thread na sua vaga, escolhida pelo número da thread (`v_mbcnt` com máscara -1).
-- O porte respondia 0 como número de toda thread. As 64 threads de um grupo gravavam na mesma vaga e apagavam os valores umas das outras. Agora, quando a máscara é uma constante, o `v_mbcnt` dá o número real da thread (0 a 63, pela posição dela no grupo), como no PS4 e no shadPS4. Com a máscara de um registrador (o caso do contador de partículas, DS_APPEND), continua igual.
-- Esses programas aparecem nos saves 06 a 10 (cidade). Conferência no save 10: 608 programas de vértice batem com o interpretador, 1.286 módulos passam no `spirv-val`, zero mensagens da camada de validação.
-- Ainda não verificado: escritas em buffer que outra thread do mesmo grupo lê logo depois (o caso do PR #5310). Um filtro simples marca 137 programas, a maioria por engano (o mesmo registrador guarda descritores diferentes ao longo do programa). Fica para a comparação com o build antigo (passo 4), se aparecer partícula piscando.
-
-### 16/11/2026 — Escritas pelo formato do buffer; programas recusados guardados
-- A lista de "programas sem tradução" da conferência de 16/11 estava velha. DS_APPEND, V_WRITELANE e a operação 374 já eram traduzidos desde 15/11 01:36. As instruções "estranhas" (0xff800000, 0xdc833c89 e outras) só apareceram nas rodadas com a memória corrompida, que já foi corrigida. Nos testes de agora sobrava uma só: `buffer_store_format_xyz` (0xe0182000).
-- Ela fica num programa de computação da enfermaria (o save manual de outubro): lê a cor de cada item de uma lista, multiplica pela cor de uma textura e grava de volta em três floats. Agora é traduzida.
-- A escrita pelo formato do buffer (`buffer_store_format_x/xy/xyz/xyzw`) agora converte para o formato que o buffer declara: 32 bits copiados direto; 8 e 16 bits convertidos (normalizado, escalado, inteiro, float de 16 bits) e gravados só na parte da palavra que é deles. Antes, a forma `_x` gravava sempre uma palavra de 32 bits. Dois programas da enfermaria gravam números de 16 bits assim: metade dos itens caía no lugar errado e apagava o vizinho. Conferido: agora cada palavra sai com os dois números (`023e023e`).
-- Escritas de 8 e 16 bits (`buffer_store_byte/short` e as convertidas) agora usam duas operações atômicas: duas threads que escrevem partes da mesma palavra ao mesmo tempo não se apagam mais.
-- Os formatos compactados (10-11-11, 10-10-10-2...) não são convertidos: se um programa escrever num buffer assim, o log avisa.
-- Com `--shader_dump=1`, o código de todo programa que o tradutor recusar (ou que escreva num formato não convertido) fica em `local\captures\refused\`, pronto pro `tools\gcndis.py`.
-- `gpu_trace_dispatch` também mostra as palavras escritas em hexadecimal.
-- Save de teste novo: `01b-enfermaria-outubro` (só o save manual de outubro, onde esse programa aparece).
-- Conferência: 187 programas de vértice batem com o interpretador, 419 módulos passam no `spirv-val`, zero mensagens da camada de validação.
-
-### 16/11/2026 — Correção: "Continuar" abria um save velho
-- O jogo pede a lista de saves do mais novo para o mais velho e continua do primeiro. O porte datava cada save pela pasta, mas o Windows só muda a data da pasta quando um arquivo é criado ou apagado, não quando o jogo regrava o save; e uma pasta copiada fica com a hora da cópia. Assim o porte podia mandar o jogo continuar de um save antigo.
-- Agora a data de um save é a do arquivo mais recente dentro dele (o save em si muda a cada gravação; uma cópia mantém as datas dos arquivos).
-- Achado com o save de teste novo `04-carro-com-reggie` (o save do dono no build antigo, antes da cena do carro com o Reggie): o porte abria o save manual de outubro, na enfermaria; com a correção, abre o save automático mais recente, como o build antigo.
-- A cópia do jogo e o build antigo mudaram para `D:\Games\inFAMOUS-Dev-legado` (feito por outra sessão); o `local\ssn.cfg` já aponta pra lá.
-
-### 15/11/2026 — Tecla F7 no build antigo: foto + save para os testes do porte
-- Novo programinha `save-capture` (`tools\save-capture\`): abre o build antigo pelo atalho de sempre e, com o jogo na frente, a tecla **F7** grava uma foto da tela e uma cópia das três vagas de save em `local\test-saves\NN-f7-<data>_<hora>\`, com um `LEIA.txt`. Dois bipes agudos = deu certo; um grave = falhou (motivo em `local\test-saves\save-capture.log`).
-- A foto vem da duplicação de tela do Windows (o que o monitor mostra), recortada na área do jogo; se não der, da cópia de tela comum. Se o jogo estiver gravando um save na hora, a cópia é refeita até sair igual.
-- F7 foi escolhida porque está livre nos dois builds (o build antigo usa F1–F5 e F8–F12).
-- Atalho novo na área de trabalho: "inFAMOUS Dev (F7 guarda save)". O build antigo não foi alterado.
-- Teste: com uma janela falsa no lugar do jogo, a foto, a cópia do save e o LEIA saíram certos. O caminho da tecla em si (F7 com o jogo na frente) ainda não foi testado com o jogo de verdade.
-
-### 15/11/2026 — Correção de corrupção de memória; olhada na memória numa thread auxiliar (cais 17–19 ms, enfermaria no limite de 60)
-- **Corrupção de memória (importante).** Numa caminhada de teste a imagem ficou toda estragada, a placa passou a levar 400 ms por quadro e o jogo começou a desenhar com programas "lixo": a memória do jogo tinha sido estragada. Causa provável: quando um programa de computação escreve na memória, a placa devolvia ao jogo o pedaço inteiro de 16 KB em volta, inclusive bytes que ela não escreveu, apagando o que o jogo tinha escrito ali nesse meio tempo. Com a mudança anterior (o fim da chamada não espera mais a placa) isso ficou bem mais provável. **A versão publicada antes (`11b7278`) tem esse risco.**
-- **Correção:** cada escrita de um programa de computação marca também a linha de 64 bytes que tocou (um byte por linha, numa área própria), e a placa devolve só as linhas marcadas. Duas tentativas no caminho, descartadas: marcar com bits e operação atômica deixou o compute do começo do quadro 6 vezes mais lento; a primeira versão com bytes deixou a tela preta (a área nova faltava na descrição das ligações, e a validação do Vulkan acusou). Na versão final a cópia é feita em trechos contínuos, e o custo voltou ao de antes.
-- **Olhada na memória toda numa thread auxiliar.** A procura pelas páginas que o jogo escreveu na memória inteira (2,2 ms) agora é pedida assim que o quadro vai pra janela, enquanto o jogo prepara o próximo; o primeiro lote do quadro seguinte espera ela acabar (assim nenhum lote perde uma página que ela achou). Opção `--gpu_early_whole_look` (ligada).
-- **O último lote do quadro não espera mais a placa:** os índices dos quadriláteros da interface só são reaproveitados quando nada mais em voo os lê.
-- **Conferência:** tradutor 959/959 programas iguais ao interpretador; validação do Vulkan 0 mensagens; spirv-val em 2017 programas, todos válidos; seis caminhadas de 95 s sem corrupção.
-- **Medidas:** cais (save 03) 17–19 ms por quadro conforme o compute do momento; enfermaria (save 01) 16,7 ms, o limite de 60 do próprio jogo.
-- **Travadas achadas nos testes (o dono não usou o PC):** (1) ~1,6 s no primeiro quadro depois de carregar; (2) ~0,4–0,5 s quando um efeito novo aparece: o porte monta o programa de computação na hora, na thread do jogo; (3) as fotos PNG das ferramentas de teste (0,6 s, só nos testes). A (2) é a próxima a resolver.
-- **Testes separados das partidas do dono:** os testes agora usam a pasta `local\user-test` e gravam registro em `local\logs\tests`, e não rodam se o porte ou o build antigo estiverem abertos.
-
-### 15/11/2026 — Velocidade: o fim de cada chamada do jogo não espera mais a placa (cais 22,8 → 19 ms)
-- **Onde ia o tempo.** O jogo espera a placa terminar tudo antes de mostrar cada quadro. Os primeiros ~8 ms do quadro eram as chamadas de computação do jogo, e no fim de cada uma o porte parava até a placa acabar. A parte gráfica só começava aos 8,3 ms e, dali em diante, a placa é quem limita. Por isso cortar trabalho do porte na parte gráfica não mudava o quadro.
-- **O que mudou.** No fim de uma chamada, o porte devolve o controle ao jogo na hora. Uma linha auxiliar espera a placa e só então faz as escritas que dizem ao jogo "a placa chegou aqui", na ordem, como a placa do PS4 faz sozinha. Só quem precisa do resultado espera. Opção `--gpu_deliver_late` (ligada por padrão). Um teste sem nenhuma entrega fez o jogo travar no carregamento: o jogo espera mesmo esses resultados.
-- **Barreiras de memória do compute.** O que um programa de computação escreve só vale pro comando seguinte depois de uma barreira. Antes, a espera no fim de cada chamada escondia a falta dela. Agora o porte põe a barreira onde o PS4 põe: entre programas de computação quando o jogo pede (pacotes de espera e de limpeza de cache) e sempre antes de um desenho. São 12 ou 13 por quadro.
-- **Procura de páginas escritas mais barata.** O Windows prepara a lista de resposta inteira a cada pergunta; o porte agora oferece só o tamanho que a faixa perguntada pode ter (5,1 → 3,9 ms por quadro).
-- **Medidas:** cais (save 03) 22,8 → 18–19,5 ms em quatro rodadas, uns 53 quadros por segundo; enfermaria (save 01) 18,2 → 17,8 ms. Imagens iguais; validação do Vulkan com 0 mensagens.
-- **Achado:** numa rodada o jogo levou 34 s até o primeiro quadro, sem nada no registro (pode ser o "às vezes não abre"). Causa ainda não achada.
-
-### 15/11/2026 — Conferência andando pelo cais
-- Nova opção de teste `--pad_walk=N`: a partir do segundo N o porte empurra o analógico esquerdo pra frente e gira a câmera devagar, pra ver o mundo de vários ângulos sem mãos.
-- Andando 100 s pelo cais (save 03): galpões, redes, barris, o guindaste, a água com os postes e o farol aparecem sem defeito óbvio, com "Press ✗ to jump" e "GO TO LONGHOUSE" na tela. Faltam fotos de referência desses ângulos pra uma comparação ponto a ponto.
-
-### 15/11/2026 — Conferência: a cena de introdução em vídeo toca inteira
-- Jogo novo sem save, apertando X sozinho a cada 10 s (`--pad_cross_every=10`): a introdução em vídeo (1920x1080) toca do começo ao fim, com 1.690 imagens decodificadas e nenhuma preta: floresta, "A Sucker Punch Production", paisagens, o caminhão do exército. Depois o jogo começa no cartaz com o Delsin.
-- **Achado:** logo em seguida o jogo pede "Hold Wireless Controller Sideways", o tutorial do grafite, que usa o sensor de movimento do controle. O porte manda o controle sempre parado, então um jogo novo para ali. Fica anotado com o controle (parado por enquanto).
-- **Falso alarme, corrigido depois:** os quadros de 0,6 s a cada 15 s eram da própria ferramenta de teste (`--gpu_save_every=15` grava uma foto PNG da tela, o que leva 0,6 s). Sem ela não há esses engasgos.
-
-### 15/11/2026 — Marco 5: vibração no DualSense
-- Quando o jogo pede vibração, o porte liga os dois motores do DualSense (o forte, à esquerda, e o leve, à direita), por cabo ou Bluetooth, no formato público do controle (por Bluetooth com a soma de conferência que o controle exige).
-- O comando dos motores usa uma ligação própria com o controle, pra não esperar a leitura dos botões.
-- **Ainda não testado com o controle ligado.**
-
-### 15/11/2026 — Correções do primeiro teste à mão (Alt fechava o jogo, mouse lento)
-- **Teste do Gabriel:** analógicos e mouse funcionam. O Alt fechava o jogo (três vezes), o mouse estava pouco sensível e às vezes o jogo não abria pelo comando.
-- **Alt.** A rotina que atende a janela, ao tratar o Alt (e o clique e a perda de foco), terminava sem devolver resposta ao Windows e caía num ponto de parada: o porte fechava. Agora toda mensagem não tratada vai pro tratamento padrão do Windows, e o Alt sozinho não abre o menu da janela.
-- **Mouse.** Quase 3 vezes mais sensível, e ajustável: `--mouse_sensitivity=N` (padrão 16).
-- **"Não abre às vezes".** Causa ainda não achada; o registro de cada execução era apagado pela seguinte. Agora o porte guarda os registros das 5 últimas (`local\logs\ssn.log`, `ssn.1.log` ... `ssn.5.log`), pra achar a causa na próxima vez.
-
-### 15/11/2026 — Marco 5: DualSense lido direto
-- O porte procura um DualSense (ou DualSense Edge) ligado por cabo ou Bluetooth e lê os botões, analógicos e gatilhos direto do controle (como dispositivo HID do Windows, sem programa intermediário). Ele é procurado a cada poucos segundos, então pode ser ligado com o jogo aberto. Os botões de um controle de Xbox, do teclado e do mouse continuam valendo junto.
-- O formato dos dados do DualSense é público (o mesmo que o Linux usa); por Bluetooth, o porte pede uma vez o relatório de calibração, que faz o controle mandar os dados completos.
-- **Ainda não testado com o controle ligado** (nas rodadas de hoje o DualSense estava desligado). Vibração, luz, giroscópio e touchpad (só o clique) ainda não.
-
-### 15/11/2026 — Marco 5: mouse pra olhar ao redor
-- Um clique dentro da janela do jogo prende o mouse (ele some e fica dentro da janela); o Alt, ou trocar de janela, solta. Com o mouse preso, mexer o mouse inclina o analógico direito (a câmera gira), o botão esquerdo é R2 (atirar) e o direito é L2 (mirar). O movimento é lido direto do mouse (entrada "raw" do Windows), sem a aceleração do cursor.
-- **Ainda não testado com as mãos** (as rodadas de teste não mexem no mouse); a sensibilidade é um valor fixo por enquanto.
-
-### 15/11/2026 — Marco 5: o som do jogo sai nas caixas do PC
-- **Antes.** O porte mantinha o ritmo do som do jogo (o que faz o jogo andar na velocidade certa), mas jogava fora as amostras.
-- **Mudança.** O jogo mistura tudo num canal principal de 8 canais a 48 kHz. O porte junta os 8 canais em estéreo (frente, centro e os surround somados com peso; o grave separado fica de fora), aplica o volume que o jogo pediu e manda pro dispositivo de som padrão do Windows (WASAPI, que já vem no Windows; o Windows converte pro formato do dispositivo). O ritmo continua sendo o do relógio do porte; o que não couber no buffer do dispositivo é descartado em vez de segurar o jogo. O alto-falante do controle (um segundo canal, mono) ainda não toca.
-- **Resultado.** A música da abertura toca: 481.280 amostras em 10 s (48 kHz), nenhuma descartada.
-- `--sound=0` deixa o porte mudo (pra rodadas de teste); o log diz a cada 10 s quanto tocou e o volume mais alto.
-
-### 15/11/2026 — Marco 5 começa: controle (Xbox e teclado); o jogo novo funciona
-- **O "jogo novo" não estava quebrado.** Sem save, o jogo mostra a tela de título com "✗ Continue" e espera alguém apertar X. O porte entregava um controle parado (nenhum botão, nunca), então ele esperava pra sempre.
-- **Mudança.** O controle do PS4 que o jogo enxerga agora recebe o que o jogador faz com um controle de Xbox (o padrão do Windows, XInput, que já vem no Windows) e com o teclado, enquanto a janela do jogo está em primeiro plano. Os dois valem ao mesmo tempo. Teclado: W A S D = analógico esquerdo, setas = analógico direito, Enter ou Espaço = X, Backspace = bolinha, R = quadrado, F = triângulo, Q / E = L1 / R1, Z / C = L2 / R2, Shift = L3, Ctrl = R3, I J K L = direcional, Esc = Options, Tab = touchpad. Movimento e toque continuam parados.
-- **Resultado.** Sem save, apertando X: tela de título, texto de abertura ("Seven years ago..."), e a introdução começa (o caminhão na floresta).
-- Pra testes sem mãos: `--pad_cross_every=N` aperta X por um quarto de segundo a cada N segundos.
-- **Ainda não:** controle de PlayStation (DualShock 4 / DualSense) direto, vibração, luz, movimento e toque.
-
-### 15/11/2026 — Marco 4: os vídeos do jogo aparecem (decodificação H.264 de verdade)
-- **Antes, pra entender.** Uma leitura em três partes: o tocador de vídeo do jogo (na desmontagem), o build antigo e o decodificador de H.264 que o Windows já tem. Os vídeos do jogo são H.264 puro (`movies/<pasta>/<nome>.bsf`). O jogo entrega um pedaço por vez e lê de volta só três campos: se veio imagem, a largura e a altura. Ele monta duas texturas com cada imagem (brilho e cor), espera as imagens na ordem de exibição, sem faltar nenhuma, e no fim pede as que ficaram presas no decodificador. Ele mesmo marca o tempo (29,97 imagens por segundo). Tipos de vídeo: abertura e cenas em 1920x1080, TVs do mundo em 256x144 e 640x360, interface em 544x304.
-- **Mudança.** O porte passa cada pedaço ao decodificador de H.264 do Windows (Media Foundation, em software, sem baixar nada) e copia a imagem pronta pro formato que o jogo espera. Se o Windows não tiver o decodificador (edições "N" sem os recursos de mídia), o porte volta às imagens pretas de antes, com o vídeo mantendo a duração, e avisa uma vez no log.
-- **Um detalhe que custou um teste:** o decodificador do Windows recusa uma amostra de saída que já usou uma vez; cada imagem ganha uma nova.
-- **Resultado.** O vídeo de abertura aparece (as 308 imagens decodificadas, nenhuma preta): "Sony Computer Entertainment presents", o logo da Sucker Punch. A TV da enfermaria mostra o noticiário. O tempo do quadro não muda (o vídeo é decodificado na thread de vídeo do próprio jogo).
-- Teste fora do jogo: `src\tests\h264_selftest.cpp` lê um vídeo do jogo e conta as imagens (a abertura: 309 imagens).
-
-### 15/11/2026 — Marco 4: a cena da enfermaria (e outras internas) não sai mais branca
-- **Sintoma.** Nas cenas de teste 01 e 02 (a enfermaria de Akomish, à noite) a imagem saía toda branca, só com o logo e as legendas. Antes isso parecia um vídeo de noticiário; não era.
-- **Como foi achado.** A cena 3D era desenhada por inteiro (o porte mostrava a imagem certa sem a etapa final). Quem deixava tudo branco era a etapa que ajusta o brilho e as cores no fim do quadro. Comparando as constantes dessa etapa no cais e na enfermaria, a diferença era uma segunda tabela de cor (uma textura 3D de 32x32x32) que o jogo só usa em cenas internas. O porte tinha só 16 lugares pra texturas 3D, o jogo usa 22, e a que sobrava era trocada pela textura reserva, que é branca. A tabela de cor branca deixava a imagem inteira branca.
-- **Mudança.** 256 lugares pra texturas 3D, e um aviso no log se algum tipo de lugar acabar.
-- **Resultado.** A enfermaria aparece como na foto de referência (iluminação de lâmpadas, cortinas, a cama). Na cena 01 o quadro leva uns 17 ms (58 quadros por segundo).
-- **Conferido:** 971 de 971 programas de vértice batem com o interpretador; 2.089 shaders traduzidos passam no verificador oficial; zero mensagens da camada de validação do Vulkan.
-- **Ferramentas novas:** `--gpu_trace_dispatch=0x<endereço>` lista as texturas que um programa de computação lê e o começo do que ele escreve; o rastreio de desenho mostra os primeiros bytes de cada textura e os números das tabelas de constantes.
-
-### 15/11/2026 — Marco 4: velocidade, 13ª rodada (programas com laços traduzidos como laços de verdade)
-- **Antes, pra entender.** Uma leitura em três partes: o nosso tradutor, um levantamento dos 568 programas do jogo já capturados e como o build antigo e outros tradutores organizam o fluxo. Dos 568, 91 têm laços (172 laços ao todo), e todos têm a forma simples: uma entrada, uma volta, no máximo dois níveis um dentro do outro, nenhum fluxo irregular. Até agora o porte traduzia qualquer programa com laço como uma escolha de bloco repetida (um "switch" dentro de um laço), em que qualquer bloco pode vir depois de qualquer outro. Assim a placa precisa manter vivos todos os valores do programa o tempo todo, e não sabe onde os grupos de pixels voltam a andar juntos.
-- **Mudança.** Cada laço do jogo vira um laço de verdade no programa da placa, e o que fica dentro e fora dele segue a ordem do próprio programa, cada trecho guardado por uma marca de "alcançado", do jeito que os programas sem laço já eram feitos. A ideia de usar marcas no lugar de saltos vem da técnica de eliminação de saltos de Erosa e Hendren, usada em tradutores parecidos. Cada pixel passa pelos mesmos trechos na mesma ordem que antes, então o resultado é o mesmo. O limite de segurança contra laço infinito passou a contar voltas de laço (65.536 no programa), não trechos (o antigo podia cortar a iluminação com muitas luzes). `--gpu_structured_flow=0` volta à forma antiga.
-- **Resultado.** A iluminação caiu de 3,6 pra 1,85 ms e o trabalho da placa por quadro de 15,4 pra 12,3 ms. O quadro no cais caiu de 25 pra 22 ms (45 quadros por segundo); na cena 01, de 19,8 pra 17,1 ms.
-- **Conferido:** 971 de 971 programas de vértice batem com o interpretador; 2.087 shaders traduzidos passam no verificador oficial; zero mensagens da camada de validação do Vulkan; nenhum programa caiu na forma antiga; imagem do cais igual à da forma antiga.
-
-### 15/11/2026 — Marco 4: velocidade, 12ª rodada (a placa devolve sozinha o que a computação escreve)
-- **Medido.** No começo de cada quadro o jogo faz 8 ou 9 chamadas seguidas de computação (as partículas), e cada uma espera a resposta antes da próxima: o jogo lê o resultado logo depois. Em cada chamada o porte ia duas vezes à placa: uma pro lote e outra pra copiar de volta pra memória do jogo os pedaços que os programas escreveram (1,1 ms por quadro só nessas segundas idas).
-- **Mudança.** Um programa pequeno do próprio porte, no fim do mesmo lote, copia de volta os pedaços marcados e limpa as marcas. Sobra uma ida à placa por chamada. `--gpu_copy_back_on_card=0` volta ao jeito anterior.
-- **Resultado.** O quadro no cais caiu de 27 pra 25,3 ms (39,5 quadros por segundo).
-- **Conferido:** imagem do cais igual; zero mensagens da camada de validação do Vulkan no cais e na cena 02. O aviso de "jogo e computação escreveram o mesmo pedaço" deixa de ser contado nesse modo (a cópia acontece na placa); o caso continua tratado como antes (o porte olha esses pedaços antes de cada lote).
-- **Testado e descartado:** perguntar ao Windows pelas páginas escritas em 4 partes ao mesmo tempo (o Windows responde uma de cada vez: nenhum ganho) e ler o primeiro pixel ativo do grupo na iluminação (nenhum ganho).
-
-### 15/11/2026 — Marco 4: velocidade, 11ª rodada (decalques leem o quadro sem cópia)
-- **Medido.** Por quadro, 44 cópias inteiras de imagens de 1920x1080 e 344 trocas de modo de imagem na placa. As etapas de decalques (17 etapas pequenas, de 1 a 11 desenhos cada) leem as imagens de material em que elas mesmas desenham (cor e normal); o porte copiava essas imagens no começo de cada etapa, o que custava uns 0,2 ms por etapa mesmo com um desenho só.
-- **Como o build antigo faz.** O shadPS4 usa o modo da placa feito pra isso (VK_EXT_attachment_feedback_loop_layout, com o estado dinâmico): a imagem fica no lugar e é lida e escrita ao mesmo tempo. A RTX 4060 tem os dois.
-- **Mudança.** O porte faz o mesmo quando a placa oferece: nada de cópia, a imagem entra nesse modo antes da etapa. `--gpu_feedback_loop=0` volta às cópias.
-- **Resultado.** Trabalho da placa por quadro de 17,6 pra 14,9 ms; trocas de modo de 344 pra 177; cópias de 44 pra 1. O quadro no cais caiu de 29,1 pra 26,6 ms (de 34 pra 37,5 quadros por segundo).
-- **Correção junto.** Com a pergunta por chamada da rodada anterior, apareceu uma vez, no carregamento, o aviso de que o jogo e um programa de computação escreveram o mesmo pedaço de memória entre duas perguntas. Agora, antes de cada lote, o porte olha também os pedaços que lotes adiantados ainda vão devolver e os buffers que o lote vai escrever; o aviso sumiu (custa 0,5 ms por quadro).
-- **Conferido:** imagem do cais igual (o chão, onde ficam os decalques, com diferença média de 0,24 em 255); zero mensagens da camada de validação do Vulkan no cais e na cena 01.
-
-### 15/11/2026 — Marco 4: velocidade, décima rodada (uma pergunta por chamada do jogo sobre as páginas escritas)
-- **Por quê.** O porte perguntava ao Windows pelas páginas que o jogo escreveu antes de cada lote mandado à placa, umas 30 vezes por quadro. Os dados que uma chamada do jogo entrega já estavam escritos antes da chamada; o que muda no meio dela são só as escritas do próprio fluxo de comandos (marcadores, dados e cópias), que o porte mesmo faz.
-- **Mudança.** O porte pergunta pelas partes que o jogo escreve todo quadro uma vez por chamada do jogo, e anota ele mesmo cada escrita do fluxo de comandos, que vai pra cópia da placa no lote seguinte.
-- **Resultado.** O tempo gasto descobrindo páginas escritas caiu de 7,7 pra 4,6 ms por quadro. O quadro no cais caiu de 29,9 pra 29 ms; o resto virou espera pela placa no fim do quadro.
-- **Conferido:** imagem do cais igual; zero mensagens da camada de validação do Vulkan na cena 02; nenhuma página escrita ao mesmo tempo pelo jogo e pela placa.
-
-### 15/11/2026 — Marco 4: velocidade, nona rodada (a iluminação caiu de 9 pra 3,4 ms)
-- **Antes, pra entender.** Uma leitura em quatro partes (o programa de iluminação do jogo, a nossa tradução dele e os projetos de referência, com uma revisão cruzada). O programa do jogo divide a tela em blocos de 16x16 pixels: cada bloco monta a lista das luzes que o tocam e depois cada pixel soma essas luzes. Ele não tem nada de errado, e um projeto de referência (kam0n4ik) roda esse mesmo programa em 1,6 a 1,8 ms numa placa mais fraca, sem mudar nada nele. A diferença estava na nossa tradução: no PS4, quem decide pular um trecho é o grupo de 64 pixels que roda junto; na nossa tradução cada pixel decidia sozinho. Dentro dos laços de luz, os pixels iluminados e os apagados seguiam caminhos diferentes, saíam de compasso, e a placa acabava rodando o laço várias vezes pro mesmo grupo. A correção do Dee0n não se aplica aqui (é sobre outro tipo de programa).
-- **Mudança.** Nos programas de computação, os desvios passam a ser decididos em grupo, pelos pixels que a placa roda juntos (32 na NVIDIA), como o PS4 decide pelo grupo de 64. Um pixel de fora continua passando pelo trecho sem gravar nada, então o resultado é o mesmo.
-- **Resultado.** A iluminação caiu de 9,1 pra 3,4 ms na placa, e as outras tarefas de computação do começo do quadro de 2,5 pra 1,9 ms. O quadro no cais caiu de 36,4 pra 29,9 ms (de 27 pra 33 quadros por segundo). `--gpu_wave_votes=0` volta ao jeito antigo.
-- **Conferido:** 971 de 971 programas de vértice batem com o interpretador; 2.089 shaders traduzidos passam no verificador oficial; zero mensagens da camada de validação do Vulkan; imagem do cais igual (as únicas diferenças são as folhas das árvores, que balançam com o vento, e a pose do Delsin).
-- **Achado na leitura, ainda não corrigido:** algumas leituras de textura do programa de iluminação não são reconhecidas pela tradução e voltam zero (uma delas é a máscara de sombra de cada luz). Fica anotado pra conferência.
-
-### 15/11/2026 — Marco 4: velocidade, oitava rodada (escolher o programa de pixel de cada desenho ficou mais barato)
-- **Medido.** Escolher o programa de pixel e as texturas de cada desenho custava 7 ms por quadro ao porte: 3,3 ms procurando as texturas na tabela das já enviadas (duas buscas por textura), 2 ms lendo os descritores (o porte reservava memória nova a cada desenho), 0,9 ms montando o resto e 0,5 ms nos amostradores.
-- **Mudança.** Uma pequena tabela de lembrança na frente da tabela de texturas e da de amostradores (os mesmos poucos centos aparecem desenho após desenho), uma busca só por textura, e a leitura dos descritores reaproveita a mesma memória de um desenho pro outro.
-- **Resultado.** De 7 ms pra 3,2 ms por quadro. O quadro no cais foi de 38,7 pra 37,2 ms: a placa recebe o trabalho mais cedo, e o resto do ganho virou espera pela iluminação, que continua sendo o gargalo.
-- Com `--gpu_times=1` o log mostra as partes dessa escolha.
-- **Conferido:** imagem do cais igual à anterior (diferenças só de animação); nenhum aviso novo.
-
-### 15/11/2026 — Marco 4: velocidade, sétima rodada (desenhos mandados pra placa em pedaços)
-- **Antes, pra entender.** Uma leitura em quatro partes (o código do porte, a desmontagem do jogo e o código do build antigo, com uma revisão cruzada) mostrou como o jogo fecha um quadro. Ele mantém um quadro na placa de cada vez: antes de entregar o quadro seguinte, espera um marcador que o fim do quadro anterior escreve. Ele não espera o sinal vertical da tela, e lê de volta no mesmo quadro só os dados das partículas (com espera) e a exposição da câmera (sem espera). Como o porte prepara os comandos dentro da própria entrega, a placa só pode adiantar trabalho dentro do mesmo quadro.
-- **O que a medição mostrou.** Com um cronômetro novo por motivo de espera: dos 16 ms de espera por quadro, 13 ms ficavam no último lote do quadro. A placa recebia a maior etapa (2.076 desenhos) só aos 21 ms do quadro, e a etapa da iluminação aos 25 ms: até lá ela ficava parada enquanto o porte gravava.
-- **Mudança, como o FixBuild faz (envio dos desenhos em pedaços).** Um lote que chega a 256 desenhos ou tarefas de computação vai pra placa na hora, sem esperar o próximo marcador. Dentro de uma mesma chamada do jogo, esses pedaços não perguntam de novo ao Windows pelas páginas que o jogo escreve todo quadro (os dados que a chamada usa foram escritos antes dela); qualquer escrita do próprio fluxo de comandos faz o próximo lote perguntar de novo.
-- **Resultado.** Cais: de 40,5 pra 38 ms por quadro. Cena 02: de 34,7 pra 33,2 ms. Cena 01: de 35,3 pra 34,1 ms. A espera no fim do quadro caiu de 13 pra 9 ms. Agora a placa recebe a iluminação aos 21,5 ms e ela sozinha leva 9,3 ms: é o próximo alvo.
-- `--gpu_piece_draws=N` muda o tamanho do pedaço (0 desliga; 128 e 1024 foram piores). Com `--gpu_times=1` o log mostra a espera por motivo e, em cada lote, o momento em que ele saiu.
-- **Conferido:** imagem do cais igual à anterior; zero mensagens da camada de validação do Vulkan; nenhum aviso novo. **Achado nas cenas 01 e 02:** aos 75 s as duas mostram um noticiário de TV com a imagem toda branca e só a legenda, com e sem a mudança; deve ser um vídeo que o porte ainda não decodifica (fica pro passo do vídeo).
-
-### 15/11/2026 — Marco 4: velocidade, sexta rodada (o porte não repete estado igual a cada desenho)
-- **O que foi medido.** Cronômetros por parte do trabalho de cada desenho. Dos 15 ms que o porte gastava nos desenhos de um quadro: 6,8 ms escolhendo o programa de pixel e as texturas, 5 ms gravando os comandos, 1,3 ms pedindo memória atualizada e o resto em partes pequenas.
-- **Mudança.** Cada desenho mandava pra placa umas 25 configurações (testes de profundidade e de estêncil, recorte, área de desenho, pipeline), mesmo quando eram iguais às do desenho anterior. Agora o porte guarda o que já mandou no lote e só manda o que mudou.
-- **Resultado.** A gravação caiu de 5 ms pra 2 ms por quadro. O quadro inteiro caiu pouco (de 40 ms pra 39 ms), porque agora quem segura o quadro é a placa: ela trabalha 22 ms, e a iluminação por computação (9 ms) só começa quando o porte chega nela. O tempo que o porte economiza antes vira espera depois.
-- **Também medido: descobrir as páginas escritas (8 ms por quadro).** Uma pergunta ao Windows sobre a memória inteira leva 2,2 ms. As perguntas feitas a cada lote somam mais: 2,9 ms sobre as partes que o jogo escreve todo quadro e 2,7 ms sobre as partes que os programas do lote apontam. Juntando numa pergunta só as partes separadas por até 4 MiB, o total caiu de 8,1 ms pra 7,0 ms. Ainda é caro: o próximo passo aqui é perguntar menos vezes (uma vez por entrega de comandos do jogo, não por lote).
-- Com `--gpu_times=1` o log mostra o tempo do porte por parte do desenho e por parte da busca de páginas escritas.
-- **Conferido:** imagem do cais igual à anterior; zero mensagens da camada de validação do Vulkan (ela acusaria um estado que faltasse); nenhum aviso novo no log.
-
-### 15/11/2026 — Marco 4: velocidade, quinta rodada (lotes que escrevem na memória do jogo também vão sem espera)
-- **O que foi medido primeiro.** Um cronômetro novo separa, dentro do quadro, o tempo do jogo do tempo do porte. No cais, de 48 ms por quadro, só 2 ms são do jogo. Os outros 46 ms são gastos dentro das entregas de comandos: 20 esperando a placa, 8 descobrindo páginas escritas e uns 18 preparando comandos.
-- **O que os projetos de referência fazem.** No shadPS4 (conferido no código do build antigo) a leitura dos comandos roda numa thread separada, atrás do jogo, e o jogo só recebe o aviso de "a placa chegou até aqui" quando ela chega. A thread separada não daria ganho aqui, pela medição acima: o jogo não tem o que fazer enquanto espera. A segunda metade da ideia é a que serve.
-- **Mudança.** Um lote com programas de computação que escrevem na memória do jogo ia pra placa e o porte esperava ali mesmo, pra devolver às páginas do jogo o que foi escrito. Eram 19 esperas por quadro. Agora esse lote também vai sem espera, e o que ele escreveu volta de uma vez na próxima espera. Enquanto não volta, os avisos que o jogo recebe (marcadores e interrupções) ficam numa fila, na ordem, e só são entregues depois que a memória voltou. Tudo é entregue antes de retornar a chamada do jogo que mandou os comandos.
-- **Proteções.** Um pacote que copia memória pelo próprio leitor de comandos, ou que escreve mais do que um marcador, continua esperando tudo antes. Se o jogo escrever numa página que fica dentro de um buffer que um lote adiantado também escreve, o porte espera e devolve antes de copiar a página (não aconteceu nas duas cenas testadas).
-- **Resultado.** No cais o quadro caiu de 48 ms pra 40 ms (de uns 21 pra 25 quadros por segundo) e as esperas, de 20 ms pra 12 ms. Na cena 02 (perto das cenas) o quadro leva 36,5 ms.
-- `--gpu_late_writes=0` volta ao comportamento anterior. Com `--gpu_times=1` a linha de ritmo mostra o tempo do jogo e o do porte, e o log conta os lotes adiantados e as esperas completas.
-- **Conferido:** imagem do cais igual à anterior; zero mensagens da camada de validação do Vulkan; nenhum aviso novo no log, nas duas cenas. O tradutor de shaders não mudou, então a conferência dele não foi repetida. Na cena 02 há um aviso que já existia: um programa de computação com uma instrução ainda sem tradução (0xe0182000).
-
-### 15/11/2026 — Marco 4: velocidade, quarta rodada (programas de vértice traduzidos pro formato dos seus dados)
-- **Mudança.** O tradutor agora descobre de onde vem o descritor de cada buffer que um programa de vértice lê. Na hora do desenho o porte lê o passo e o formato desses descritores e pede uma tradução com esses valores fixos; a placa então faz só a conversão que aquele formato precisa, em vez de testar todos os formatos a cada vértice. Uma tradução vale pra uma sub-rotina de busca e um conjunto de formatos; se outro desenho usar o mesmo programa com formatos diferentes, ganha a sua.
-- **Resultado.** A etapa de materiais caiu de 9,3 ms pra 3,3 ms na placa, e a dos personagens de 1,35 ms pra 0,4 ms. O trabalho da placa por quadro caiu de 29 ms pra cerca de 23 ms. O quadro inteiro caiu pouco (de 55 ms pra uns 54 ms), porque agora quem limita é o que acontece fora da placa: o jogo, a preparação dos comandos e as esperas obrigatórias. Sobra na placa a iluminação por computação (uns 10 ms numa tarefa só).
-- `--gpu_vertex_formats=0` volta à tradução genérica.
-- **Conferido:** 972 de 972 traduções de shaders de vértice batem com o interpretador, já com os formatos fixos (5 programas sem comparação); 2.095 shaders traduzidos passam no verificador oficial; zero mensagens da camada de validação do Vulkan; imagem do cais igual à da referência.
-
-### 15/11/2026 — Marco 4: velocidade, investigação da etapa de materiais (sem ganho ainda)
-- **O que foi medido.** A etapa de materiais gasta cerca de 9 ms na placa. Testes, um de cada vez: com um programa de pixel trivial ela cai pra 1 ms; lendo zeros no lugar das constantes, não muda; com texturas três níveis mais grossas, não muda; com os desenhos limitados a 1 pixel, não muda. Conclusão: o custo não é por pixel. É por desenho, uns 7 microssegundos, e só aparece com os programas de pixel de verdade.
-- **Causa confirmada.** Com o programa de pixel trivial, o driver descarta do programa de vértice tudo que não é posição; com o de verdade, o programa de vértice roda inteiro. Teste: um programa de pixel trivial que lê os dados que o vértice entrega fez a etapa voltar a custar 7,9 ms. O peso está nos programas de vértice (buscar e converter cada atributo de forma genérica, a cada vértice). A correção, traduzir cada programa de vértice já sabendo o formato dos seus atributos, fica pro próximo passo.
-- **Duas mudanças que ficam (corretas, sem efeito medido na velocidade).** Quando o jogo declara que o programa de pixel de um desenho não descarta pixels nem altera profundidade, o teste de profundidade passa a ser feito antes do programa, como no PS4. E as tabelas de texturas passam a ser ligadas como posições consultadas na hora em que o programa roda.
-- Com `--gpu_times=1` o log mostra também quantas vezes cada etapa recomeçou o desenho nos seus alvos.
-- **Conferido:** 958 de 958 shaders de vértice batem com o interpretador (5 sem comparação); 2.081 shaders traduzidos passam no verificador oficial; zero mensagens da camada de validação do Vulkan.
-
-### 15/11/2026 — Marco 4: velocidade, terceira rodada (a placa trabalha enquanto o jogo prepara o lote seguinte)
-- **Mudança.** Quando o jogo chega num ponto em que enxergaria o resultado (uma escrita de marcador), e o lote gravado não deixa nada pra o jogo nem pra o porte ler de volta, o lote vai pra placa sem espera, e o porte continua gravando o seguinte. Até 47 lotes podem ficar adiantados; qualquer leitura de volta espera todos.
-- **Por que é seguro.** Os shaders leem a cópia da memória que fica na placa. As páginas que o jogo escreveu são fotografadas na hora, num buffer intermediário, e a placa copia desse buffer na ordem dos lotes. O que o jogo escrever depois só chega à cópia depois do lote que já foi.
-- **O que continua esperando.** Lotes com simulações ou outros programas de computação que gravam na memória do jogo (o começo do quadro, a iluminação, a medição de exposição), lotes com os quadriláteros da interface, a troca de textura e o fim do quadro. No cais, 12 dos 32 lotes do quadro vão sem espera.
-- **Resultado.** O quadro no cais caiu de 61 ms pra cerca de 55 ms (de 16 pra 18 quadros por segundo). O ganho é pequeno porque os dois blocos mais pesados da placa (materiais e iluminação) ficam logo antes de lotes que precisam esperar.
-- **Arrumação.** O arquivo `src\gpu\renderer.cpp` tinha ido pro repositório com fins de linha do Windows no commit `917c4fe` (por isso o diff enorme daquele commit); voltou ao padrão do projeto.
-- `--gpu_async=0` volta a esperar cada lote. Com `--gpu_times=1` o log lista os lotes de um quadro e por que cada um esperou.
-- **Conferido:** 958 de 958 shaders de vértice batem com o interpretador (5 sem comparação); 2.077 shaders traduzidos passam no verificador oficial; zero mensagens da camada de validação do Vulkan; imagem do cais igual à da referência.
-
-### 15/11/2026 — Marco 4: velocidade, segunda rodada (escritas das simulações)
-- **Causa.** As simulações do começo do quadro são centenas de tarefas de computação pequenas (600 a 860 por quadro, quase todas de um grupo só). Cada palavra que elas gravavam ia também, uma a uma, pras páginas do jogo, pelo barramento. Num teste sem essas escritas o bloco caiu de 26 ms pra 1 ms.
-- **Mudança.** Os programas de computação agora gravam só na cópia da memória que fica na placa e marcam, numa tabela também na placa, cada pedaço de 16 KiB em que escreveram. No fim do lote o porte lê as marcas dos buffers que esses programas gravam (o tradutor descobre quais são seguindo de onde vêm os descritores) e copia de volta pras páginas do jogo só os pedaços marcados, de uma vez. Um programa que grava por um descritor que o tradutor não consegue seguir continua gravando palavra por palavra nos dois lugares (6 de 115 programas no cais).
-- **Limite conhecido.** Se o jogo e um programa de computação escreverem no mesmo pedaço de 16 KiB entre duas conferências, a cópia de volta apaga o que o jogo escreveu ali. O porte detecta e avisa no log; no cais não aconteceu nenhuma vez.
-- **Resultado.** O quadro no cais caiu de 84 ms pra cerca de 61 ms (de 12 pra 16 quadros por segundo). O trabalho da placa caiu de 53 ms pra 29 ms: simulações de 26 ms pra 2,3 ms; a cópia de volta ficou em uns 8 MB por quadro. Sobram a iluminação por computação (8,7 ms numa tarefa só) e os materiais (8,5 ms); fora da placa, 7,5 ms descobrindo páginas escritas e uns 20 ms do jogo e da preparação dos comandos.
-- **Conferido:** 958 de 958 shaders de vértice batem com o interpretador (5 sem comparação); 2.075 shaders traduzidos passam no verificador oficial; zero mensagens da camada de validação do Vulkan; a imagem do cais continua igual à da referência, com as gaivotas (que são simuladas) voando.
-
-### 15/11/2026 — Marco 4: velocidade, primeira rodada (a placa lê uma cópia da memória do jogo)
-- **Medição.** `--gpu_times=1` lê o relógio da placa de vídeo no começo e no fim de cada lote de comandos e a cada troca de etapa, e registra no log quanto a placa trabalhou em cada etapa, mais uma linha de ritmo a cada 50 quadros. Resultado no cais: dos 76 ms de espera, 63 ms eram trabalho real da placa.
-- **Causa principal.** A placa lia a memória do jogo direto das páginas do PC, pelo barramento. Cada vértice e cada constante lida por um shader fazia esse caminho. Num teste, com os mesmos dados dentro da memória da própria placa, as etapas que só desenham geometria ficaram de 5 a 12 vezes mais rápidas.
-- **Mudança.** Os shaders passam a ler uma cópia da memória do jogo guardada dentro da placa (3.647 MiB). O Windows anota quais páginas o jogo escreve (recurso "write watch" do próprio gerenciador de memória, sem exceção nas threads do jogo), e antes de cada lote o porte copia só essas páginas pra placa. O que os shaders de computação gravam vai pros dois lugares, pra o jogo continuar enxergando.
-- **Custo de descobrir as páginas.** Perguntar ao Windows sobre a memória inteira leva de 2 a 3 ms, e o jogo faz dezenas de lotes por quadro. Por isso a memória inteira é conferida uma vez por quadro; entre uma e outra, só as regiões escritas nos últimos quadros e as regiões apontadas pelos desenhos do lote (buffers de vértices, de índices, tabelas e constantes alcançáveis a partir dos registradores). Limite conhecido: um dado alcançado só por um endereço guardado dentro de outro buffer, escrito e usado no mesmo quadro, chega com um quadro de atraso.
-- **Menos lotes.** O porte mandava um lote pra placa ao fim de cada envio de comandos do jogo (uns 107 por quadro). Agora só manda quando o jogo vai enxergar o resultado (uma escrita de marcador ou uma cópia de memória) e no fim do quadro: uns 34 por quadro. `--gpu_flush_submits=1` volta ao comportamento antigo; `--gpu_mirror=0` volta a ler direto as páginas do jogo.
-- **Resultado.** O quadro no cais caiu de 95 ms pra cerca de 84 ms (de 10 pra 12 quadros por segundo). O trabalho da placa caiu de 63 ms pra 53 ms: a maior faixa de sombra foi de 5,9 ms pra 0,5 ms e a etapa de materiais de 17,8 ms pra 8,5 ms. O ganho total ainda é pequeno porque sobram três blocos: as simulações do começo do quadro (26 ms em 600 a 860 tarefas de computação pequenas), a iluminação por computação (9 ms numa tarefa só) e os materiais (8,5 ms).
-- **Conferido:** 958 de 958 shaders de vértice batem com o interpretador lendo a cópia (5 sem comparação); 2.077 shaders traduzidos passam no verificador oficial; zero mensagens da camada de validação do Vulkan. A imagem do cais continua igual à da referência.
-
-### 15/11/2026 — Marco 4: Delsin corrigido, texturas que mudam e texturas de uma dimensão em camadas
-- **Delsin manchado.** Os vetores de relevo dos personagens chegam compactados em 10+10+10+2 bits. O PS4 tem dois formatos assim, e o nome de cada um lista os campos dos bits altos pros baixos; o porte lia os dois com os campos invertidos. Conferido com um dado real do jogo: na ordem certa o vetor tem comprimento 1,0003; na ordem antiga, 0,87. Corrigido no tradutor e no interpretador. O colete, o gorro e a pele do Delsin agora batem com a imagem de referência.
-- **Texturas de uma dimensão em camadas.** O jogo usa esse tipo (faixas de 512x1 em 32 camadas) como rampas de cor dos tecidos. O porte não lia e punha um branco provisório no lugar; agora lê.
-- **Texturas que mudam.** O porte guarda uma impressão digital de cada textura (amostras dos bytes na memória do jogo) e compara uma vez por quadro, na primeira vez que a textura é pedida. Se mudou, manda os pixels de novo pra mesma imagem na placa. Na cena do cais uma textura foi reenviada. Ainda não foi testado com vídeo, porque o vídeo ainda é tela preta. Uma mudança que não toque nenhuma amostra passa despercebida.
-- **Ferramentas.** `--gpu_trace_buffers=1` (com `--gpu_trace_pass`) mostra os buffers entregues ao programa de vértice, o descritor de cada textura do programa de pixel e o que o programa de vértice entrega ao de pixel, calculado pelo interpretador (que antes só devolvia a posição).
-- **Correção de registro.** A entrada anterior citava degraus de cor no céu. Não existem: no tamanho real o céu sai liso, igual ao da referência; o efeito era da miniatura usada pra olhar a imagem.
-- **Conferido:** 958 de 958 shaders de vértice batem com o interpretador (5 ficaram sem comparação: usam uma instrução que o interpretador ainda não tem); 2.081 shaders traduzidos passam no verificador oficial; zero mensagens da camada de validação do Vulkan. A comparação continua olhando só a posição: os outros dados que o shader de vértice entrega ainda não são comparados, e foi neles que este defeito ficou escondido.
-
-### 15/11/2026 — Marco 4: cor da luz corrigida (as sombras do sol estavam certas)
-- **Correção de rumo.** A entrada anterior dizia que faltava a luz direta do sol perto da câmera por causa de uma malha simulada estragada. Estava errado. Comparando ponto a ponto com a imagem do build antigo, o cais fica mesmo na sombra (o sol é baixo). Os 96 triângulos desenhados antes dos objetos em cada faixa de sombra são 7 volumes fechados que o próprio jogo manda (caixas, algumas cortadas), e tapam a luz de propósito.
-- **O defeito real.** As superfícies pintadas (tanques, guindaste) saíam roxas em vez de laranja e amarelas. A imagem da cena iluminada é gravada por um programa de computação. No PS4 essa gravação respeita a ordem das cores do descritor da textura: o que se grava volta igual quando é lido pelo mesmo descritor. O porte gravava numa ordem e lia em outra, então o vermelho e o azul chegavam trocados em toda leitura dessa imagem (os reflexos e a composição final da cena).
-- **Correção.** A imagem criada por um programa de computação passa a guardar a ordem de cores do descritor por onde foi gravada. Se um programa gravar por uma ordem diferente da que a imagem já tem, o log avisa (esse caso ainda não é tratado).
-- **Ferramentas novas.** `--gpu_trace_pass=N` (junto com `--gpu_trace`) lista cada desenho da etapa N: os registradores que decidem o que ele faz, pra onde vão os vértices e, nos desenhos de tela cheia, os dados entregues ao programa de pixel. Com `--gpu_probe_x` e `--gpu_probe_y`, registra o ponto depois de cada desenho que o mudou e também nas imagens que o desenho lê. `--gpu_trace_pass_to=M` e `--gpu_skip_pass_to=M` estendem as duas opções pra uma faixa de etapas.
-- **Resultado.** As cores do cais batem com a imagem de referência. Diferenças que sobram: o céu sai com degraus de cor e o Delsin sai com o rosto e o gorro escuros.
-- **Conferido:** zero mensagens da camada de validação do Vulkan, com as ferramentas novas ligadas; nenhuma mudança no tradutor.
-
-### 15/11/2026 — Marco 4: primeira medição de velocidade no jogo
-- O log passou a dizer, a cada 10 segundos, quanto tempo o quadro levou, quantos lotes de comandos foram enviados à placa de vídeo e quanto tempo se gastou enviando e esperando por ela.
-- Medido no cais (6.200 desenhos por quadro): o quadro leva cerca de 95 ms (10 quadros por segundo). Desses, 76 ms são a placa trabalhando, em 110 lotes; os outros 19 ms são o jogo e a preparação dos comandos. Desligando os programas de computação o tempo da placa cai só 3 ms, então o peso está nos desenhos.
-- Nada foi otimizado ainda. O próximo passo de velocidade é medir o tempo de cada etapa dentro da placa pra achar onde ele vai.
-
-### 15/11/2026 — Marco 4: textos da interface
-- O jogo manda os textos e outros elementos da interface como listas de quadriláteros, um tipo de desenho que a placa de vídeo do PC não tem. O porte agora transforma cada quadrilátero em dois triângulos, com uma lista de índices própria (vale com ou sem lista de índices do jogo).
-- Resultado: o texto de orientação do jogo aparece na tela ("Move along the beach to the Longhouse") e não sobra nenhum desenho de fora do quadro.
-- Conferido: zero mensagens da camada de validação do Vulkan; nenhuma mudança no tradutor.
-
-### 15/11/2026 — Marco 4: ferramentas de sonda e a causa das sombras próximas
-- **Ferramentas novas.** `--gpu_probe_x=X --gpu_probe_y=Y` (junto com `--gpu_trace`) registra no log o valor que cada etapa deixou naquele ponto de cada imagem em que desenhou, inclusive a de profundidade. `--gpu_show_pass=N` numa etapa que só desenha profundidade grava a imagem de profundidade dela (`gpu-depth-N.png`, branco = maior valor). A lista de etapas mostra também o programa de vértice do último desenho de cada etapa.
-- **Sombras do sol perto da câmera.** Com as ferramentas deu pra seguir o problema até a origem. As contas do programa que aplica a sombra estão certas (trocando a leitura do mapa por valores fixos, o resultado sai certo). O que está errado é o conteúdo do mapa de sombras das duas faixas próximas: uma malha de 190 triângulos, que vem do mesmo pacote das simulações da fila de computação, sai com a geometria estragada e cobre quase o mapa inteiro com o valor "mais perto da luz possível". Tudo embaixo dela fica marcado como sombra. A faixa distante não é atingida.
-- **Ainda não corrigido.** Falta achar qual simulação alimenta essa malha e o que nela sai errado. As suspeitas são as instruções acrescentadas hoje no tradutor (os contadores globais da placa e a multiplicação de 64 bits), que não têm conferência automática, porque o interpretador só roda programas de vértice.
-- Conferido: as ferramentas rodam com zero mensagens da camada de validação do Vulkan; nenhuma mudança no tradutor nesta entrada.
-
-### 15/11/2026 — Marco 4: contornos brancos e imagem clara demais resolvidos
-- **Causa.** No PS4, o filtro de uma textura pode pedir que a placa converta a cor de sRGB pra luz linear na hora da leitura. O jogo usa isso em dois lugares do fim do quadro: o suavizador de bordas lê a imagem assim e converte de volta por conta própria, e a cópia final pra tela faz o mesmo. O porte ignorava o pedido, então a conversão de volta era aplicada sobre uma cor que nunca tinha sido convertida: nas bordas saíam contornos brancos, e na cópia final a imagem inteira clareava.
-- **Correção.** O tradutor agora atende esse pedido nos shaders de pixel (a conversão é feita sobre a cor já filtrada). As texturas de material que usam o mesmo pedido também passam a ser lidas do jeito certo.
-- **Sombras.** O tradutor passou a fazer a leitura de sombra que compara quatro pontos de uma vez (não era usada nesta cena, mas faltava).
-- **Ferramenta:** a lista de etapas (`--gpu_trace`) mostra a faixa do teste de limites de profundidade quando ele está ligado.
-- **Resultado.** A imagem do cais sai nítida, sem contornos e com contraste. Ainda sai escura demais: as duas faixas de sombra do sol mais próximas da câmera marcam quase tudo como sombra, então falta a luz direta do sol no chão e nos tanques. A faixa distante funciona.
-- **Conferido:** 952 de 952 shaders de vértice batem com o interpretador (5 programas usam uma instrução que o interpretador ainda não tem e ficaram sem comparação); 2.067 shaders traduzidos passam no verificador oficial; zero mensagens da camada de validação do Vulkan.
-
-### 15/11/2026 — Marco 4 começa: o porte chega ao jogo e mostra o cais
-- **Vídeo (primeira versão).** `src\libs\videodec.cpp` implementa o decodificador de vídeo do PS4 (`libSceVideodec`, 6 funções). Ainda não decodifica: cada pedaço do vídeo recebe um quadro preto. O jogo marca o tempo do vídeo por conta própria, então o vídeo de abertura dura os 10 s dele (tela preta) e o jogo segue. Antes o jogo ficava parado esperando o vídeo.
-- **Fila de computação.** No jogo, parte das tarefas de computação chega por uma fila separada da fila de desenho (simulações de partículas e de tecido, com programas de mais de mil instruções). A placa agora executa essas tarefas também. Com elas, um quadro do jogo tem cerca de 630 tarefas de computação.
-- **Contadores globais da placa.** O PS4 tem uma memória pequena da própria placa, onde o jogo guarda os contadores das listas em que os programas acrescentam itens. O porte agora tem essa memória; as instruções que acrescentam e retiram itens funcionam, e os pacotes do jogo que a zeram e copiam dela também.
-- **Instruções novas no tradutor:** contagem de vizinhos ativos, multiplicação com soma em 64 bits, e guardar/ler um valor numa posição fixa de um registrador (o compilador do jogo usa isso pra estacionar valores). Todos os programas de computação vistos no jogo agora são traduzidos (113).
-- **Leitura além do fim de uma lista.** No PS4 a placa confere cada leitura e escrita de um programa contra o tamanho da lista: fora dela, a leitura devolve zero e a escrita não acontece. O porte lia o que estivesse na memória depois da lista. Era a causa dos triângulos pretos enormes que saíam do Delsin: o esqueleto dele mistura ossos com peso zero que apontam pra fora da lista, e o lixo lido ali estragava a conta. A regra vale no tradutor e no interpretador.
-- **Ordem.** A placa agora termina os desenhos pendentes antes de qualquer pacote que muda a memória (marcas de "cheguei até aqui", cópias). O jogo usa essas marcas pra saber quando pode reaproveitar memória.
-- **Ferramenta nova:** `--gpu_frame_at=N` faz `--gpu_save` e `--gpu_trace` olharem o primeiro quadro inteiro depois do segundo N, em vez de um número de quadro.
-- **Resultado.** Com um save do começo do jogo em `local\user\savedata\CUSA00004`, o porte passa o vídeo de abertura, carrega o mundo e mostra o cais de Salmon Bay com o Delsin, sozinho, em uns 25 s. Roda a cerca de 8 quadros por segundo (6.200 desenhos por quadro), sem otimização.
-- **O que ainda está errado na imagem:** tudo sai claro demais e com contornos brancos nas bordas; os textos da interface não aparecem; enquanto o mundo carrega, pedaços aparecem aos poucos. Com jogo novo (sem save), o jogo prepara o vídeo da introdução e não chega a tocá-lo.
-- **Conferido:** 819 de 819 shaders de vértice batem com o interpretador; 2.061 shaders traduzidos (956 de vértice, 996 de pixel, 109 de computação) passam no verificador oficial; zero mensagens da camada de validação do Vulkan.
-
-### 15/11/2026 — Marco 3: a imagem desbotada era a tela de espera do jogo
-- **O que foi medido.** A etapa do ajuste final multiplica a imagem pela exposição, tira cor, aplica contraste, escurece as bordas, passa a curva de tons e mistura duas tabelas de cores (uma neutra de 4x4x4 e uma de 32x32x32). Os números que o jogo entrega a essa etapa foram impressos ao longo da execução. Antes de a cena carregar: tirar cor 0% e só a tabela neutra. Com a cena atrás do logo: tirar 65% da cor e usar só a tabela de 32x32x32, que clareia os pretos e puxa pro rosa. As duas tabelas chegam certas na placa (a neutra é uma rampa exata; a outra varia suave nos três eixos). O medidor de exposição devolve valores coerentes (luz média 0,011; exposição perto de 9,5).
-- **Conclusão.** A imagem desbotada não era erro de desenho. É o visual que o próprio jogo pede pra cena enquanto a tela do logo está na frente. O que estava errado era o porte nunca sair dessa tela.
-- **Por que não saía.** (1) O vídeo de abertura (`splash_europe.bsf`, H.264 puro, 308 quadros) nunca terminava: o decodificador de vídeo do PS4 ainda não existe no porte, e o jogo só começa a sequência inicial quando o vídeo acaba. (2) Os saves que o porte usava eram de um jogo novo, parado antes do vídeo da introdução (`v_vor_opening_no_text.bsf`), que o jogo prepara e não chega a tocar.
-- **Teste que confirmou** (código de teste, fora do repositório): com um decodificador que devolve quadros pretos e com o save de teste do começo do jogo (`local\test-saves\03-comeco-do-jogo`), o vídeo de abertura passa em 10 s, a sequência inicial do jogo percorre as 28 etapas e, aos 25 s, o porte mostra o jogo: o cais de Salmon Bay com cores vivas, o mesmo lugar da foto de referência do build antigo. Aos 60 s o céu e o tom das cores batem com a referência.
-- **Defeitos vistos no jogo**, pros próximos passos: o corpo do Delsin sai preto e depois vira triângulos pretos enormes que cobrem a tela; há contornos brancos nas bordas dos objetos; o céu demora a aparecer; os textos da interface não aparecem.
-- **Ferramenta nova:** `--gpu_save_every=N` grava uma imagem a cada N segundos (`gpu-t<segundo>.png`). O jogo anda pelo relógio, então execuções se comparam pelo segundo e não pelo número do quadro.
-
-### 14/11/2026 — Marco 3: leitura da arrumação 14 desfeita; pista pras cores
-- **Correção de um erro.** Uma entrada anterior desta data (commit `a751a1c`) dizia que o logo da abertura apareceu porque o código passou a ler a arrumação de memória 14. Não era verdade: o logo é uma textura comum (512x256, arrumação 13) e já aparecia antes. Foi conferido rodando o código antigo. O "retângulo branco" visto na etapa anterior não se repetiu, e a causa dele não foi encontrada (suspeita, não conferida: a textura foi enviada à placa antes de o jogo terminar de carregá-la; ainda não há detecção de mudança de textura).
-- **O passo foi desfeito.** `src\gpu\textures.cpp` voltou a ser idêntico ao do commit `6fdf72f`. Neste jogo, toda textura com arrumação 14 é uma imagem que o próprio jogo desenha. A memória do jogo não tem o conteúdo delas, porque a placa ainda não grava as imagens de volta. Ler dali dava zeros, e a cena atrás do logo ficava preta (conferido no quadro 450, na mesma hora em que o código antigo mostra a cena). O commit `a751a1c` saiu com esse defeito; este o corrige.
-- **Pista pro problema das cores.** Três imagens são lidas como textura antes de o jogo desenhar nelas pela primeira vez: `0x10fb600000`, `0x10fbe00000` e `0x11080a0000` (esta é o histórico de uma etapa em um quarto da resolução, que mistura o quadro atual com o anterior). Nessa hora o código entrega branco. Com zeros no lugar, a cena inteira ainda está preta 13 segundos depois. Ou seja: o que é lido nesse primeiro quadro parece ficar preso na cadeia que passa dados de um quadro pro outro (etapas 45 a 48 e a imagem iluminada do quadro anterior). É o primeiro lugar pra procurar a causa das cores desbotadas.
-- Também conferido: as contas "à moda antiga" da GPU que o tradutor trata como contas comuns (multiplicação, inverso e raiz com regras próprias pro zero) não aparecem em nenhum shader do jogo, então não são a causa.
-- **Onde a cor some.** Olhando as etapas uma a uma no mesmo instante: a cor do material sai certa e bem colorida (parede vermelha, janela azul) antes da etapa 14. A etapa 14 aplica a chuva nas superfícies e converte essa cor pra codificação sRGB, o que a deixa clara e pastel; isso é o esperado, e o shader de iluminação desfaz a conversão por conta própria. A imagem iluminada (depois da etapa 52) é escura mas tem cor: o céu sai alaranjado. A imagem final sai cinza-rosada. Então a cor se perde depois da iluminação. A imagem do brilho também foi olhada e está certa (preta, com o clarão quente da lâmpada). Sobra a etapa do ajuste final (a 115 nesse trecho): o valor da exposição, a curva de tons ou a leitura da tabela de cores.
-- Descartado: a tabela de cores (32x32x32) e as outras cinco texturas de volume não mudam na memória do jogo depois de enviadas à placa (conferido em 18 s), então não é tabela desatualizada.
-- Conferido depois de desfazer: o quadro 450 mostra o logo; com `--gpu_skip_pass=118` mostra a cena iluminada como antes; zero mensagens da camada de validação.
-- Cuidado pra próximas comparações: a abertura é uma cena com cortes de câmera que anda pelo relógio, não pelo número do quadro. O mesmo quadro 450 cai em segundos diferentes conforme a velocidade (15 s sem a camada de validação, 22 s com ela) e mostra coisas diferentes. Comparar imagens tiradas no mesmo segundo.
-
-### 14/11/2026 — Marco 3: a luz chega nas superfícies
-- **Causa da cena sem luz.** Os shaders usam o registrador de máscara das comparações (VCC) também como registrador comum: guardam nele a contagem de luzes de um bloco da tela, constantes, o que precisarem. O tradutor e o interpretador guardavam só um bit dele (o da pista modelada), e o shader de iluminação lia "zero ou uma luz". Agora o VCC é guardado inteiro; só as operações de máscara que escrevem nele ficam em uma pista. O registrador de pistas ativas (EXEC) continua com um bit.
-- `src\gpu\gcn_spirv.cpp`: a análise que descobre de onde vêm os descritores de textura passou a seguir os caminhos do programa, bloco por bloco, em vez da ordem dos endereços. Onde dois caminhos chegam com origens diferentes pra um registrador, a origem fica desconhecida dali em diante. O shader de iluminação reaproveita num caminho os registradores do ponteiro da tabela, e a análise antiga estragava a leitura do outro caminho.
-- Ferramenta: `gpu_skip_pass=N` deixa de fora os desenhos de uma etapa.
-- Conferido: 394 shaders de vértice batem com o interpretador (os dois mudaram juntos), 808 módulos passam no `spirv-val`, zero mensagens da camada de validação em 80 s.
-- Como está a imagem: a imagem final mostra a cena iluminada (o personagem no cais, as tábuas, o prédio, o desfoque do fundo, o brilho da lâmpada). Falta: as cores saem desbotadas, puxando pro cinza-rosado, e há pontos brancos em superfícies brilhantes; a etapa da interface cobre a cena de preto com um retângulo branco no meio durante a abertura (a textura dela usa uma arrumação de memória ainda não lida), então a captura foi feita sem essa etapa.
-
-### 14/11/2026 — Marco 3: shaders de computação e a primeira imagem final
-- `src\gpu\gcn_spirv.cpp`: o tradutor passou a cobrir os shaders de computação (`TranslateComputeProgram`). Cada execução é uma thread de um grupo: recebe o lugar dela no grupo e o número do grupo. Novidades: gravação na memória do jogo e operações atômicas nela, gravação em textura, a memória que as threads de um grupo dividem (leitura, escrita, soma, mínimo e máximo atômicos), a barreira que espera o grupo todo, contas em precisão dupla (um shader usa), teste de tipo de número, mínimo e máximo de três inteiros. Uma instrução que só vale pra lanes ligadas e tem efeito fora dos registradores (gravar) fica dentro de um desvio próprio.
-- `src\gpu\renderer.cpp`: os disparos de computação do fluxo de comandos são executados na ordem, entre os desenhos (38 por quadro na cena de abertura). A textura que um shader de computação grava vira uma imagem nossa com todos os níveis, que os desenhos seguintes leem como qualquer alvo. A placa passou a gravar na memória do jogo (a mesma que ela já lia sem cópia).
-- Texturas de volume (`src\gpu\textures.cpp` e o tradutor): o jogo usa uma pra ajustar as cores no fim do quadro; sem ela a imagem final saía preta.
-- Um ponteiro de descritor que não leva a lugar nenhum deixou de recusar o shader inteiro: aquela textura lê zero. Era isso que impedia o maior shader de computação (1.423 instruções, a iluminação) de rodar.
-- Conferido: 10 shaders de computação traduzidos, nenhum recusado; 808 módulos passam no `spirv-val`; zero mensagens da camada de validação em 70 s; 394 shaders de vértice batem com o interpretador; o jogo segue rodando com a placa gravando na memória dele.
-- Como está a imagem: a imagem final do jogo aparece pela primeira vez, com o céu, o brilho em volta dele e o ajuste de cores, mas as superfícies saem todas de um cinza arroxeado uniforme: a luz ainda não chega nelas. Os shaders de computação não têm conferência numérica (não há interpretador pra eles); a causa pode estar neles ou na leitura do que eles gravam.
-
-### 14/11/2026 — Marco 3: a placa desenha todas as etapas do quadro
-- `src\gpu\renderer.cpp`: o desenhista deixou de escolher só as etapas de material e passou a repetir todos os desenhos do quadro (1.963 por quadro na cena de abertura, mais 10 limpezas).
-  - **Alvos.** Cada alvo do jogo vira uma imagem nossa, reconhecida por endereço, tamanho e formato (o jogo usa o mesmo endereço pra alvos diferentes ao longo do quadro). Alvos de profundidade com estêncil, alvos em camadas (as fatias da sombra do sol), alvos de qualquer tamanho.
-  - **Alvo como textura.** Quando um shader lê uma textura cujo endereço é o de um alvo, ele recebe a imagem do alvo: cor, profundidade ou estêncil. Se o desenho lê o alvo em que está desenhando (decalques), lê uma cópia tirada no começo da etapa. Se lê a profundidade que está testando, ela fica só de leitura naquele desenho.
-  - **Estado de cada desenho**, tirado dos registradores: teste e escrita de profundidade, estêncil, mistura de cores por alvo, faces descartadas, recorte, deslocamento e limites de profundidade, tipo de primitiva. A limpeza de profundidade que o jogo pede por registrador vira uma limpeza de verdade; os desenhos que só preparam a profundidade pra leitura na GPU do PS4 são pulados.
-  - **O que vai pra janela** é a última imagem que o quadro desenhou (a que o jogo mostraria). `gpu_show_pass=N` mostra a imagem da etapa N como ela ficou; `gpu_trace=N` lista as etapas do quadro N e o que foi feito de cada desenho; `gpu_save_all=1` grava todas as imagens do quadro.
-- `src\gpu\gcn_spirv.cpp`: leituras de textura que faltavam: comparação com referência (sombras), os quatro vizinhos, deslocamento em pixels, tamanho da textura, texturas em camadas, mapas de cubo e texturas de inteiros (estêncil); profundidade escrita pelo shader de pixel. Toda textura passou a ser uma pilha de camadas na placa (um cubo são seis). Programas com laço ganharam um teto de voltas, pra dados errados não travarem a placa. Instruções que só falam com o agendador e o depurador da GPU são aceitas.
-- `src\gpu\textures.cpp`: mapas de cubo e texturas em camadas vão pra placa; amostradores de comparação.
-- Conferido: 394 shaders de vértice e 413 de pixel traduzidos, nenhum recusado; 392 de vértice comparados com o interpretador, todos batem (maior diferença 3,4e-06); 800 módulos passam no `spirv-val`; zero mensagens da camada de validação em 75 s.
-- Como está a imagem: a geometria, a profundidade, as sombras e o céu saem certos nas etapas intermediárias, mas a imagem final ainda é preta. A luz, a exposição e o mapa do céu dependem de dados que os shaders de computação gravam, e eles ainda não rodam. A velocidade caiu pra cerca de 20 quadros por segundo com o quadro inteiro; ainda não foi otimizado.
-
-### 14/11/2026 — Marco 3: mapa do quadro inteiro (quem alimenta quem)
-- `src\libs\gnm_census.cpp`: o censo de um quadro (`--frame_census=N`) agora diz, pra cada etapa, quais imagens ela lê e de onde cada uma vem: "cor 2 da etapa 14", "profundidade da etapa 5", "gravada por um shader de computação", "do quadro anterior". Também lista o estado de cada etapa (teste de profundidade, mistura de cores, faces descartadas, limpeza) e os disparos de shader de computação na ordem em que acontecem, com o que leem e gravam.
-- `src\gpu\gcn_spirv.cpp`: a análise que descobre de onde vêm as texturas de um shader passou a servir pra qualquer estágio (`AnalyzeProgram`, `ReadResources`) e diz o que o shader faz com cada textura: leitura filtrada, comparação (sombra), leitura direta, leitura dos quatro vizinhos, gravação. As instruções de memória compartilhada dos shaders de computação são reconhecidas (ainda não traduzidas).
-- Resultado, no quadro 1200 da cena de abertura (125 etapas, 1.996 desenhos, 38 disparos de computação): o caminho até a imagem final está descrito em `docs\PROJETO.md`, seção 12. Serve de roteiro pro desenhista da placa.
-
-### 14/11/2026 — Marco 3: primeira imagem com as texturas do jogo
-- `src\gpu\gcn_spirv.cpp`: o tradutor passou a cobrir os programas de pixel. Atributos interpolados (lidos dos parâmetros que o programa de vértice escreve), leitura de textura (com e sem escolha de nível, e leitura direta de pixel), cores de saída pra vários alvos (inclusive as empacotadas em 16 bits), descarte de pixel, contas de face de cubo, empacotamento em meia precisão e em inteiros normalizados.
-- **Pistas e vizinhos.** Na GPU do PS4 um desvio vale pra onda inteira. O que importa disso num programa de pixel são os quatro pixels de um quadradinho 2x2, porque a leitura de textura tira deles a inclinação. O tradutor pergunta "algum dos quatro tem este bit?" pelas derivadas de tela, e assim os quatro seguem o mesmo caminho, como na GPU. Pixel descartado continua calculando pros vizinhos e só não escreve.
-- **De onde vêm as texturas.** O tradutor acompanha os registradores e descobre, pra cada leitura de textura, de onde o programa carrega o descritor (dos registradores de dados do usuário ou de uma tabela apontada por eles). Antes de cada desenho o desenhista lê esses descritores na memória do jogo.
-- `src\gpu\textures.cpp`: texturas e amostradores do jogo na placa. Lê os pixels da memória do jogo, desfaz a arrumação do PS4 (blocos de 8x8 elementos em ordem entrelaçada), manda pra placa com todos os níveis de detalhe e guarda por descritor. Formatos: BC1 a BC7 e os sem compressão mais comuns. As texturas ficam numa lista de 2.048 posições que os programas indexam; cada desenho diz em qual posição está cada textura dele.
-- `src\gpu\renderer.cpp`: os desenhos da etapa principal usam o programa de pixel do próprio jogo e escrevem nos alvos de desenho do jogo (cinco por desenho, reconhecidos pelo endereço, cada um no seu formato). Um pipeline por par de programas. `gpu_target=N` escolhe qual alvo vai pra janela (0 = cor do material); `gpu_stand_in=1` volta ao programa de pixel de reserva.
-- Conferido: 120 programas de vértice e 124 de pixel traduzidos, nenhum recusado; os 244 módulos passam no `spirv-val`; zero mensagens da camada de validação em 110 s; os 120 de vértice continuam batendo com o interpretador; 471 de 481 texturas da cena na placa (131 MiB, 0,4 s no total); 241 desenhos por quadro a 60 quadros por segundo. A imagem mostra o cais com as texturas certas: parede vermelha, tábuas, janela, caixas, boias, rede, a roupa do personagem.
-- Limites conhecidos: é a cor do material, sem luz, sombra nem céu (isso vem das outras etapas do quadro); cabeça, mãos e gorro do personagem saem pretos neste alvo: os programas deles leem um mapa de cubo, que ainda não vai pra placa (lê zero), e não foi conferido se a cor deles passa por este alvo ou vai direto pra etapa de luz; também faltam texturas em camadas, de volume e as "2D em blocos grandes" (10 das 481); textura que o jogo altera depois do primeiro uso fica com o conteúdo antigo; os programas de pixel não têm conferência numérica como os de vértice (só visual, validação e `spirv-val`).
-
-### 14/11/2026 — Marco 3: shaders preparados em segundo plano
-- Medido antes de mexer: o tempo do driver pra preparar um programa traduzido cresce com o número de instruções do programa (uns 0,45 ms por instrução do jogo) e dobra na forma "laço + `switch`".
-- `src\gpu\gcn_spirv.cpp`: programa cujos desvios só vão pra frente (108 dos 120) sai como blocos em sequência, cada um dentro de um `if` numa marca "um desvio chegou aqui"; a forma geral ficou só pros 12 que têm laço. Tempo do driver nesses programas: de 0,59 s pra 0,28 s cada.
-- Dentro de um bloco, o valor atual de cada registrador é lembrado: carrega uma vez e guarda uma vez no fim. O código gerado ficou 37% menor. O tempo do driver não mudou com isso, o que mostra que o custo é do compilador do driver, não do tamanho do que mandamos.
-- `src\gpu\renderer.cpp`: os pipelines são feitos por 8 threads auxiliares. Enquanto um não fica pronto, os desenhos que dependem dele ficam de fora e o jogo não espera. Na primeira execução a cena completa aparece 5,2 s depois do primeiro desenho, com o jogo a 59,8 quadros por segundo nesse intervalo (antes: jogo parado por 50 s). Nas execuções seguintes o cache do driver resolve em 0,06 s.
-- As funções dos módulos SPIR-V levam o endereço do programa no nome (`vs_<endereço>`), pra ferramentas e depuradores.
-- Conferido: 120 de 120 programas batem com o interpretador em 25.740 vértices (maior diferença 0,0002%); os 120 módulos passam no `spirv-val`; zero mensagens da camada de validação em 100 s.
-- Limites conhecidos: com `translator_check=1` o primeiro quadro da cena espera, porque cada programa é preparado de novo com captura de vértices na hora; os 12 programas com laço levam de 0,5 a 0,8 s do driver cada.
-
-### 14/11/2026 — Marco 3: a placa de vídeo desenha a cena
-- `src\gpu\gcn_spirv.cpp`: tradutor dos programas de vértice do jogo pro SPIR-V (o formato do Vulkan). Descobre o código seguindo os desvios, embute a sub-rotina de busca de vértices que o programa chama, corta em blocos e gera uma função em que cada registrador é uma variável. Programa de um bloco vira código corrido; com desvios, os blocos ficam num `switch` dentro de um laço.
-- `src\gpu\spirv.cpp`: escritor de módulos SPIR-V (seções, tipos e constantes sem repetição, variáveis locais no lugar certo).
-- **A placa lê a memória do jogo direto.** A parte da memória que o jogo marcou como visível pra GPU (3.647 MiB) é entregue à placa como um buffer só, sem cópia (`VK_EXT_external_memory_host`). Os programas traduzidos leem vértices, índices e constantes pelos endereços que eles mesmos calculam, como no PS4, onde os dois processadores dividem a memória.
-- `src\gpu\renderer.cpp` e a opção `gpu_view=1`: acompanha os comandos do jogo e desenha na placa, a cada quadro, os desenhos da etapa principal da cena, em 1920x1080, com um programa de pixel de reserva (o quanto a superfície encara a câmera, com névoa de distância). `gpu_save=N` grava o quadro N em `local\captures\gpu-N.png`.
-- `translator_check=1`: pra cada programa traduzido, os primeiros vértices passam pela placa (captura de vértices) e pelo interpretador, e as posições são comparadas. `shader_dump=1` grava os módulos em `local\captures\spirv\`.
-- `vk_validation=1` liga a camada de validação do Vulkan (`vulkan_sdk_dir` diz onde está o kit). `src\host\presenter.cpp`: extensões e funções novas, um semáforo por imagem da janela (erro apontado pela validação), e o desenhista assume a janela quando `gpu_view` está ligado.
-- `tools\fetch-deps.ps1` também baixa os cabeçalhos oficiais do SPIR-V (Khronos). Kit do Vulkan da LunarG 1.4.363.1 instalado na máquina só por cópia de arquivos, fora do repositório.
-- O interpretador passou a guardar um bit só nas máscaras de pista (EXEC, VCC), a mesma regra do tradutor.
-- Conferido: 67 programas comparados com o interpretador em 14.658 vértices, 67 batem (maior diferença 0,0002% do tamanho da posição); os 68 módulos passam no `spirv-val`; a camada de validação não apontou nada numa execução de 30 s; 241 desenhos por quadro a 59,9 quadros por segundo; a imagem mostra a cena de abertura inteira, sem os triângulos cortados da imagem feita no processador.
-- Limites conhecidos: só a etapa principal da cena; sem texturas, sem os programas de pixel do jogo, sem os alvos de desenho do jogo; leitura de textura em programa de vértice devolve zero; na primeira execução o driver leva 50 s pra preparar os 120 programas (0,6 s cada um dos que têm desvios; a tradução em si leva 0,1 s no total) e o jogo espera; nas seguintes o driver usa o cache dele e leva 0,06 s (resolvido na entrada acima).
-
-### 14/11/2026 — Marco 3: primeira imagem da cena do jogo
-- `src\gpu\gcn_interp.cpp`: interpretador dos programas de shader do jogo (código de máquina da placa do PS4), um vértice por vez, no processador. Cobre as instruções que os shaders de vértice usam, as leituras de buffers com todos os formatos de vértice vistos e a chamada da sub-rotina de busca de vértices. Vai servir de gabarito do tradutor.
-- `src\gpu\geometry_view.cpp` e as opções `geometry_view=N` e `geometry_save=N`: a cada N quadros, acompanha os desenhos da etapa principal da cena, roda os shaders de vértice do próprio jogo pra cada vértice e preenche os triângulos com um desenhista simples no processador (sombreamento liso, sem texturas). A imagem vai pra janela e pra `local\captures\geometry-<quadro>.png`.
-- `src\host\presenter.cpp`: a janela mostra uma imagem montada no processador, copiada direto pra imagem da janela. `src\base\png.cpp`: gravação de PNG.
-- `tools\gen_gcn_opcodes.py` gera `src\gpu\gcn_opcodes.h` (números das instruções) a partir da tabela do desmontador.
-- Conferido olhando a imagem: a cena de abertura (o personagem no cais de madeira, o prédio com janela, caixotes, boias, corrimão) aparece inteira e na perspectiva certa. Números do quadro: 244 desenhos, 331.819 vértices calculados, 307.530 triângulos, 1,7 s por imagem.
-- Limites conhecidos: é imagem de conferência, não o desenho final (sem texturas, sem luz do jogo, feita no processador a 1,7 s por imagem); triângulos que cruzam o plano da câmera são descartados (66 mil no quadro); folhagem e detritos aparecem como cacos porque a forma deles vem da textura; 3 desenhos ficaram de fora por não serem lista de triângulos.
-
-### 14/11/2026 — Marco 3, passo 4 (início): desmontador e raio-x dos shaders
-- `tools\gcndis.py` e `tools\gcn_tables.py`: desmontam os programas de shader capturados (código de máquina da placa do PS4) e contam o que todos usam.
-- Resultado: 314 programas, 84.098 instruções de uns 170 tipos; os de vértice usam uns 90. Resumo em `docs\PROJETO.md`, seção 9.
-- Decisão: escrever primeiro um interpretador de shaders no processador (primeira imagem da geometria e gabarito do tradutor), depois o tradutor pro Vulkan.
-- Não conferido: algumas poucas palavras aparecem como instrução desconhecida (dados no meio do código ou instrução ainda sem nome na tabela).
-
-### 14/11/2026 — Marco 3, passo 2: primeira janela, com Vulkan
-- `src\host\window.cpp`: janela própria numa thread só dela, aberta sem roubar o foco do teclado, na tela escolhida pela opção `display` (0 = principal, n = n-ésima a partir da esquerda).
-- `src\host\vk.cpp`: as funções do Vulkan são achadas em tempo de execução no `vulkan-1.dll` do driver; não precisa de kit instalado pra rodar.
-- `src\host\presenter.cpp`: escolhe a placa de vídeo, cria a cadeia de imagens da janela e apresenta uma tela de teste: uma cor que gira com o contador de quadros do jogo. O título da janela mostra o número do quadro.
-- Opções novas: `window=1` abre a janela (padrão: sem janela, pra testes automáticos) e `display=N`.
-- Dependência de terceiros, fora do repositório: os cabeçalhos oficiais do Vulkan (Khronos, Apache-2.0/MIT), baixados por `tools\fetch-deps.ps1` pra `third_party\`.
-- Conferido rodando: janela de 1280x720 na segunda tela, RTX 4060 com Vulkan 1.4, título avançando com os quadros do jogo, três amostras da cor do centro da janela em 6 s, todas diferentes (a tela muda) e iguais ao canto (cor lisa).
-- Não conferido: redimensionar a janela e perda do dispositivo (a janela tem tamanho fixo por enquanto); sem as camadas de validação do Vulkan, que só vêm com o kit completo.
-
-### 14/11/2026 — Marco 3, passo 1: raio-x de um quadro
-- `src\libs\gnm_census.cpp` e a opção `frame_census=N`: acompanha os comandos com um modelo dos registradores da placa e, no quadro N, grava um relatório em `local\captures\frame-N.txt` (pacotes por tipo, etapas em ordem com alvos e formatos, registradores escritos) e salva cada programa de shader diferente em `local\captures\shaders\`.
-- Resultado no quadro 1.200: 1.996 desenhos em 125 etapas, 38 tarefas de computação, 19 tipos de pacote, 314 shaders diferentes (só de vértice, pixel e computação). Três quartos dos desenhos vão pra mapas de sombra de 2048x2048; a cena é montada em 1920x1080. Resumo em `docs\PROJETO.md`, seção 8.
-- Não conferido: outros quadros e outras cenas.
-
-### 14/11/2026 — Marco 2 concluído: laço principal estável a 60 quadros por segundo
-- `src\libs\savedata.cpp`: a montagem de saves passa pela camada de arquivos (`/savedata0` leva à pasta do save em `local\user\savedata`). O jogo cria os dois saves automáticos de um jogo novo, grava o ícone e desmonta.
-- `Runtime::AddShutdownReport`: cada parte pode registrar um relatório de fim de execução. A placa "de mentira" registra os contadores dela.
-- Conferido rodando 60 s: 3.586 trocas de tela (59,8 por segundo), 190.520 envios de comandos, 6.759.940 desenhos e 130.916 tarefas de computação contados, 14.850 interrupções, nenhum pacote desconhecido, nenhuma falha. Memória entregue ao jogo: 4.930 MiB.
-- Conferido rodando 5 minutos: 17.973 trocas de tela (59,9 por segundo), 35.476.392 desenhos contados, nenhum pacote desconhecido, nenhuma falha, memória parada em 4.930 MiB do começo ao fim.
-- Não conferido: o que o jogo está mostrando (não há imagem; pelo volume de desenhos é uma cena 3D completa); entrada do controle; o filme de abertura (a decodificação de vídeo ainda responde zero).
-
-### 14/11/2026 — Marco 1 concluído: primeiro quadro enviado à placa de vídeo
-- `src\libs\gnm.cpp`: as 85 funções do driver de vídeo que o jogo usa. As que escrevem comandos conferem o tamanho reservado pelo jogo e escrevem os pacotes palavra por palavra; envio de comandos, filas de computação e interrupções vão pra placa "de mentira".
-- `src\libs\gnm_gpu.cpp`: placa "de mentira". Lê os comandos enviados e executa na hora o que o jogo consegue observar sem imagem: escritas em memória, interrupções de fim de quadro e de computação, ponto de troca de tela. Desenhos são só contados.
-- `src\libs\videoout.cpp`: saída de vídeo sem janela. Guarda as telas registradas e os contadores de troca, com as trocas no ritmo de 59,94 Hz.
-- `src\libs\gnm_init_state.h`: valores padrão de registradores que o driver escreve, pacote por pacote.
-- Shaders embutidos do driver: em vez do binário da Sony, um bloco marcador por shader, pra o tradutor de shaders fornecer um equivalente próprio.
-- Conferido rodando: `MILESTONE 1: first GPU submit (sceGnmSubmitAndFlipCommandBuffers)` aos 0,297 s, com 4 pares de buffers. Sem parar ali, o laço principal gira a cerca de 60 voltas por segundo durante os 20 s do teste, sem falha.
-- Onde para agora: aos 7 s a thread de estado do jogo tenta montar o save `infamousssAuto1`; a montagem responde erro interno (ainda não ligada à camada de arquivos) e o jogo abre um diálogo de save que não existe.
-- Não conferido: conteúdo dos pacotes contra um console real (só os tamanhos batem com o que o jogo reserva); `sceGnmDrawOpaqueAuto` usa a codificação natural, sem comparação; dois tipos de desenho raros recusam a chamada.
-
-### 14/11/2026 — O jogo roda pela primeira vez (sem imagem)
-- Leitor dos arquivos de programa (`src\loader`): lê SELF/ELF do PS4 com as tabelas da Sony. Teste próprio contra os três arquivos reais e contra cópias danificadas: 1.257 conferências, nenhuma falha.
-- Núcleo (`src\core`): memória do jogo em três áreas fixas, ligador (relocações, importações por NID e biblioteca, proteção das páginas), ponteiro de thread reescrito pra um slot do Windows, threads com pilha toda comprometida, stubs que registram chamadas a funções que ainda não existem, relatório de falha e cão de guarda.
-- Sistema (`src\kernel`): threads, mutex, variáveis de condição, semáforos, sinalizadores e filas de eventos; memória direta e flexível; arquivos com a atualização sobre o jogo base; relógios (o contador do processador é medido na máquina); informações de módulo e parâmetros do processo.
-- Bibliotecas (`src\libs`): funções de C pra biblioteca de arquivos do jogo, usuário, sistema, controle (parado, conectado), saída de som (descarta o áudio, mantém o ritmo), PlayGo (tudo instalado), saves, diálogos, mapa do disco.
-- `tools\coverage.py`: lista as funções do censo que ainda não existem.
-- Conferido rodando: carga com os números do censo (95.231 relativas, 448 absolutas, 460 de PLT, 3.616 leituras do ponteiro de thread); o jogo inicia `libSceFios2.prx` e `libc.prx`, entra no ponto de entrada, aloca 4,8 GB, cria 18 threads e chega a montar comandos de desenho. Para esperando resposta da placa de vídeo (`sceGnmDingDong` / `sceGnmSubmitDone`), que ainda são stubs.
-- Não conferido: comportamento fino de mutex e filas sob disputa (os testes separados dessas partes não foram escritos); as dez bibliotecas de rede, PSN, troféus, AJM e decodificação de vídeo ainda não existem.
-
-### 14/11/2026 — Censo dos arquivos do jogo
-- `tools\selfdump.py`: lê os arquivos de programa do PS4 (SELF/ELF) e lista o que o carregador precisa: segmentos, tabelas dinâmicas, módulos e bibliotecas, símbolos, relocações, modelo de TLS e os padrões de bytes do ponteiro de thread. Os relatórios saem em `local\analysis\` e não vão pro repositório.
-- Resultado no jogo 1.07: o executável e as duas bibliotecas que ele traz (`libc.prx`, `libSceFios2.prx`) pedem **417 símbolos do sistema em 27 bibliotecas**; outros 153 são resolvidos entre os três arquivos. O executável não exporta nada, tem 95.231 relocações relativas e 3.616 leituras do ponteiro de thread, todas na mesma forma.
-- Fato que muda o carregador: o ponto de entrada do executável chama a própria rotina de inicialização; o carregador não pode chamá-la de novo.
-
-### 14/11/2026 — Projeto criado
-- Decisão do dono: reescrever o porte do zero, só com código escrito neste projeto. O build anterior (fork do shadPS4 do axylpup) foi separado e fica como versão jogável e modelo de comparação.
-- Estrutura do repositório, licença GPL-3.0, compilação com clang-cl + CMake + Ninja (`build.ps1`), conferência de arquivo isolado (`tools\check.ps1`). Conferido: uma chamada na convenção do PS4 (`PS4_ABI`) compila e roda.
-- Projeto técnico em `docs\PROJETO.md` (decisões, origem de cada uma, seis marcos) e contrato do marco 1 em `docs\m1-contract.md`.
-- Contratos de código do marco 1: tipos e log (`src\base`), registro de funções do PS4 (`src\hle\hle.h`), arquivo de programa lido (`src\loader\module_image.h`), memória do jogo, threads, ponteiro de thread, módulos e execução (`src\core\*.h`), números de erro do PS4 (`src\kernel\errors.h`).
+One step per entry, with the date.
+
+## Unreleased (branch `dev`)
+
+### 21/11/2026 — The F1 hint follows the OPTIONS page; review fixes; everything in English
+- In the pause menu's OPTIONS page, with the keyboard and mouse, a hint at the bottom left reads "F1   Keyboard controls". The port tells the page is on the screen by two of the pictures only that page draws with (found by comparing a frame of the pause map with one of the OPTIONS page: `button_icons_find_all` with F9 writes `local\capturesrame-sig-*.txt`). A first try by the page's drawing programs failed: those programs are shared with the rest of the game.
+- A real "Keyboard Controls" row inside the game's own OPTIONS > CONTROLS is noted for later.
+- Fixed after a code review: a pipeline list with a record cut short is cut back before more are appended; the notice box no longer holds the controller read up to 2 s, lets clicks through and shows only over the game; F9 no longer starts the slow texture dump (now F10).
+- Correction: 4781 of the 4856 shipped pipeline recipes need a fetch routine that is not in the game's packs, so on a fresh install most of them are only made from the second start.
+- Everything outside the owner's chat is now in English: the port's on-screen text (Controls window, notices, window title, save dialog) and the docs (README, AGENTS, docs/, this CHANGELOG). Three docs were renamed: `docs/PROJECT.md`, `docs/game-and-port-together.md`, `docs/tracing-by-protection.md`.
+
+### 21/11/2026 — On-screen notice for the sensor mode on the Xbox controller
+- When the motion sensor mode is turned on or off on an Xbox controller (L3 + R3 together), a notice appears over the game, in fullscreen too, saying whether it is on and which buttons do what (A sideways, X shake, right stick aims). It goes away by itself after a few seconds and does not take focus away from the game.
+
+### 21/11/2026 — Changing the keys inside the game (F1)
+- F1 opens the "Controles" (Controls) window over the game, in fullscreen too. The game keeps running behind it, as with the save windows. While it is open the mouse is free; when it closes, the mouse is captured again (if it was captured before). F1 or Esc close the window.
+- One row per PS4 button that the keyboard and mouse control: X (jump), circle (dodge/drop), square (melee), triangle (interact), L1, R1, L2 (aim), R2 (shoot), L3, R3, Options, the touchpad (middle, left half, right half) and the four directions of the d-pad, of the left stick (walk) and of the right stick (look). Each row shows the key as it is written on the keyboard ("Espaço", "Shift esq.", "Botão esq. do mouse": Space, Left Shift, Left mouse button) and the extra keys for the same button ("também Num 2": also Num 2).
+- To change one: pick the row and press Enter, or click it, then press the new key or mouse button. Esc cancels. With the controller: up and down, X picks, circle cancels or closes.
+- A key that already belonged to another button swaps places with that button's key, and the window says so ("Shift esq. era de Bolinha, que ficou com Espaço": Left Shift was Circle's, which now has Space). "Restaurar padrão" (Restore defaults) goes back to the old build's layout.
+- The window refuses, with a short notice, the keys the port uses: `-` and `=` (mouse speed), Z, X and T (sensor and finger on the touchpad), F9 (picture search), F1 (the window itself), Alt and Windows. The d-pad and the sticks only take keys, not mouse buttons.
+- Each change works right away: the button icons in the game change with it. The keys are kept in `<user_dir>\controls.ini` (by default `local\user\controls.ini`) and are read when the port starts. The player does not need to touch this file: it is just the port's memory. If it is missing or broken, the default keys apply.
+- The middle button and the two side buttons of the mouse now also reach the port (with the mouse captured), so they can be picked.
+- Only the build was checked (clang, with MinGW's Windows headers). Not yet checked with the game running.
+
+### 21/11/2026 — Effects ready before playing
+- Now everything the graphics card needs is prepared before the game's first frame, using all the processor's cores: the compute programs, the vertex and pixel programs, and the pipelines they make up. A small window over the game shows the progress (the window title disappears in fullscreen), and so does the log. Whoever downloads the port should no longer see missing ground and objects on the first visit to a place, nor stutters while an effect is built.
+- Each pipeline is kept as a "recipe": which programs (by the hash of their code), the state the translation depends on and the pipeline's fixed state, without the translation. So a change in the translator no longer throws the list away: the next start translates everything again before beginning, and only that start takes long.
+- Two lists: the player's, in `<user_dir>\gpu\pipelines.bin`, which gets each new pipeline right away (with a line in the log, so we know what was missing), and the one shipped with the port, `assets\pipelines.bin`, made from our test runs with `--pipeline_list_out` (the step-by-step is in the README). The shipped list has not been made yet.
+- The translations from the last preparation are kept in a single file per translator version, and the driver's pipeline cache is kept in `<user_dir>\gpu\driver_cache.bin` (rebuilt when it is from another card or driver): from the second start on, the preparation takes a few seconds.
+- If a pipeline that no list had still shows up, it is still built without stopping the game (its draws are left out for a few frames, as before) and it goes into the player's list.
+- `--gpu_prepare_at_start=0` goes back to the old way, for quick tests.
+- Not yet run with the game: the time of the first start still has to be measured and the Vulkan validation checked. The vertex-reading routines the game builds while it runs do not go into the repository; on a new computer, the recipes that depend on them are only ready from the second start on.
+
+### 21/11/2026 — Our own key icons, sharp (4x), following each button's key
+- The pictures borrowed from `local\button-icons` are no longer used, nor the `replacements.txt` list and the `--button_icons_dir` option. In their place come the icons drawn from scratch in the project, in `assets\button-icons` (or in `assets\button-icons` next to the program). Each icon is read once, when it first appears.
+- The icon for each PS4 button is the one for the key or mouse button bound to it today: Space on X, left Shift on circle, C on square, F on triangle, Q and E on L1 and R1, right and left mouse buttons on L2 and R2, U and O on L3 and R3, Enter on Options, the arrows on the d-pad, WASD on the left stick and the mouse on the right one. The keys now live in a table the rest of the port reads; it is still fixed, but the window to change keys inside the game will use this table, and the icons will change with it.
+- The button texture goes to the graphics card at 4 times the size (2048x2048 instead of 512x512): the game's own drawings are enlarged with smoothing and the icons come from the @4x versions, so everything is sharp at 1080p or higher. An icon wider than its space (Space and Shift, 58x50, in place of X and circle, 50x50) is shrunk without distortion and centered.
+- The game still sees the texture as 512x512: when a graphics card program asks for the size, reads a pixel by position or shifts the read by pixels, the port does the math at the game's size. Since this changes the translator, the saved translations are redone once.
+- The button texture's key is now fixed in the code. `--button_icons_find=1` still shows the candidates. Not yet checked with the game running.
+
+### 21/11/2026 — Keyboard and mouse icons in place of the PS4 buttons
+- As in the owner's old build: while the keyboard and mouse are the last controls used, the PS4 buttons the game draws (prompts, menus, tutorials) appear as pictures of keys and of the mouse. A controller button, or a stick or trigger pushed past halfway, brings back the game's drawings, and the switch works both ways at any time.
+- Any key the port uses counts as keyboard, or a click with the mouse captured in the window. Just moving the mouse switches nothing, so a resting mouse does not fight with the controller. The simulated buttons of the tests (`pad_*`) do not count. The port starts by showing the game's drawings.
+- All the PS4 buttons are in a single texture of the game (the interface symbols one, 512x512, the same in all languages). Only the rectangles in the list are replaced; the rest stays the game's. At each controller switch, this texture goes to the graphics card again, with the pictures or with the game's own bytes. The log gets a line when the list is read and one at each switch.
+- The pictures are PNGs in a folder, by default `local\button-icons` (`--button_icons_dir=` changes it; `--button_icons=0` turns it off), with the list `replacements.txt`. One picture per line: `<chave> <largura> <altura> <x> <y> <arquivo.png> [noflip]`, and `#` starts a comment. The key has 16 hexadecimal digits; width and height are the texture's; x and y are the top-left corner of the picture in the upright texture. The game keeps this texture upside down, and the port flips the picture by itself; `noflip` leaves the rows as they are. The file name cannot have spaces.
+- To find the key, run with `--button_icons_find=1`: each candidate texture (512x512, one level, one layer, 32 bits) goes to the log once, with the key, the address and the size, and is saved in `local\captures\button-icons\<chave>.png` with the rows in the order the game keeps them (the button texture appears upside down; transparency is not saved). The key is now the 64-bit FNV-1a of the texture's bytes, not the old build's XXH3: the old list has to be rewritten with the port's keys.
+- The PNGs are read by Windows (Windows Imaging Component), in `src\base\png_read.cpp`. Not yet checked with the game running.
+
+### 21/11/2026 — Alt in fullscreen no longer takes the player out of the game
+- In fullscreen, pressing Alt released the mouse and took the owner out of the game. Now, in fullscreen, Alt does nothing; Alt+Tab and the Windows key still leave. In the normal window, Alt still releases the mouse.
+
+### 21/11/2026 — Motion blur as in the old build
+- The owner saw the lights turn into long trails when turning the camera, much more than in the old build. The cause: the port set the screen rate at 60 per second, and the old build runs this game at 240. The game uses this rate in the blur math.
+- Compared in the market at night, with the camera turning: at 60, the lanterns and shop windows turn into long smears; at 240, they stay sharp, with a light blur.
+- The default of `vblank_hz` went from 60 to 240. This also removes the 60 frames per second cap for whoever opens the game without the option.
+- The automatic exposure was checked along the way and is right: the game measures the dark scene of the market and raises the exposure as it should.
+
+### 21/11/2026 — Mouse: the wheel zooms the map
+- At the owner's request, the mouse wheel zooms the map in the pause menu, as in PC games: forward zooms in, backward zooms out (each wheel click pushes the right stick up or down for 120 ms). It works with the window in front, with the mouse captured or not. During play the wheel does nothing.
+- In menus, moving the mouse up and down no longer moves the right stick (that was what zoomed by accident); sideways is as before. Not yet checked with the mouse in hand.
+
+### 21/11/2026 — Fixes from the owner's first test
+- White map in the pause menu with DLSS: the menu was treated as a frame without a 3D scene and the map's drawing went to the wrong image. Now only a film actually playing (a frame from the video decoder in the last 250 ms) counts as a frame without a 3D scene. Checked by the owner.
+- Xbox controller: the stick cuts the controller's own dead zone and starts right after the game's dead zone (the two added together made the camera slow); the vibration got a curve that strengthens light vibrations.
+- `--fullscreen=1`: the borderless window, covering the whole screen (the image is stretched to it).
+- Every 10 s the log records how many draws DLSS shifted (in the city, from 400 to 4,000 per frame).
+- Tested and undone: turning off the game's FXAA with DLSS (the "no anti-aliasing" path of the tone mapping pass) made the whole image yellow.
+- The frame drops when running through the city were the first visit to a new district (the Lantern District): the port prepares its draws once (2.4 s in one frame) and keeps them for the next times.
+
+### 21/11/2026 — Xbox controller: d-pad up drains
+- As in the old build, at the owner's request: on the Xbox controller, d-pad up also puts a finger on the left side of the touchpad and presses it (draining smoke, neon, data at any time), while still being d-pad up; Back does the same on the right side (before, the middle). The two together are two fingers, one on each side (the car scene with Reggie asks for both); on the keyboard, R and G together too.
+
+### 21/11/2026 — Controller: fixed keys for the spray can
+- At the owner's request, the keyboard no longer has the F6 sensor mode. Z held = controller sideways, X held = shake (both together: shake sideways), and the mouse aims the can while Z or X is held; letting go of both, it turns the camera again. Space and C are still X and square all the time.
+- M is also the Options button, like Enter and Esc. The Xbox controller's sensor mode (L3+R3) and T's finger on the touchpad did not change.
+
+### 21/11/2026 — Controller: separate buttons for sideways and shake; finger on the touchpad
+- At the owner's request, sideways and shake have their own buttons (in the tutorial both have to be done together). Xbox controller, in sensor mode (L3+R3): A held = sideways, X held = shake, right stick aims, and the left stick becomes a finger on the touchpad where it is pushed. Keyboard, in sensor mode (F6): Space = sideways, C = shake, the mouse aims. Z is gone.
+- Keyboard: T held puts a finger on the touchpad (without pressing), in the middle, and the mouse moves it while T is held (draining smoke, neon, data). R, G and Tab still press the touchpad on the left, on the right and in the middle; on the Xbox controller, Back presses in the middle.
+
+### 21/11/2026 — Controller: the light, and two sensor fixes
+- The color the game asks for the controller's light goes to the DualSense and the DualShock 4 (wired or Bluetooth). On the DualSense over Bluetooth, the controller's own light animation is ended first, as Linux does.
+- Fix: the PS4 hands the acceleration to the game in g, not in m/s² (shadPS4 does the same; the game's shake test is 2.5 g). In m/s², the controller turned sideways would count as shaking all the time.
+- Fix: the gyroscope's nominal scale is 16 units per degree per second (it was 16.4).
+- Cloud research on the DualSense and DualShock 4 formats (US\$ 2.82): addresses of the sensors, fingers, vibration and light checked against Linux and SDL.
+
+### 21/11/2026 — Controller: vibration on the Xbox controller
+- The game's vibration request goes to the controller in use: the Sony one (as before) and now also the Xbox controller, through XInput (left motor the strong one, right the light one). Not yet checked with the controller in hand.
+
+### 21/11/2026 — Sound: the controller's speaker
+- The game opens a sound port just for the controller's speaker (mono) and plays some sounds there, as on the PS4. Before, this sound was thrown away. Now it is mixed into the main sound, on both sides, as PC games do (at most two blocks wait, so it does not lag), and this port never takes the main one's place.
+- Checked: the main sound is still without loss (0 frames lost in 30 s).
+
+### 21/11/2026 — Controller: the real touchpad
+- On the DualSense and the DualShock 4, the game gets the fingers that are on the touchpad, up to two, where they are and with each touch's number: swiping, holding and two fingers arrive as on the PS4 (before, just one fixed finger in the middle, on the left or on the right). The DualSense touchpad, which is taller, is mapped to the DualShock 4 grid the game expects (1920x943). Keyboard and Xbox controller still have the fixed finger.
+- Not yet checked by the owner with the controller in hand.
+
+### 21/11/2026 — Controller: the motion sensor and the DualShock 4
+- The game reads from the controller where it points (a quaternion), the acceleration and the turning speed: that is how it aims the spray can and asks for the controller "sideways" (the graffiti tutorial). Before, the port always handed over a still controller, and a new game got stuck there.
+- DualSense and DualShock 4, wired or Bluetooth: the port reads the gyroscope and accelerometer from the controller's report and works out where it points (the gyroscope turns the estimate; gravity, measured by the accelerometer, slowly pulls it back to level; the gyroscope's drift is learned while the controller is still).
+- The DualShock 4 is now recognized (before, only the DualSense): buttons, sticks, triggers, sensor and vibration, over USB and Bluetooth.
+- Without a sensor, a pose made with keys (facts from the study of the game done in the old build): Z held on the keyboard puts the controller sideways (after a quarter of a second, a quarter turn in 0.4 s), a quick tap shakes, and the mouse aims while Z is held; on the Xbox controller, L3+R3 together turn on the sensor mode, in which A does the same and the right stick aims.
+- When still, the controller is now handed over lying flat (gravity on the y axis), like a real controller on a table; before, the acceleration was zero.
+- Not yet checked in the graffiti tutorial: it needs the owner with the controller in hand.
+
+### 21/11/2026 — DLSS: films, subtitles and draws over the scene at 1920x1080
+- With the smaller scene, the game drew the cut-scene films (1920x1080) and their subtitles inside the scene image (1280x720), and they came out soft. Now, with DLSS, what the game draws on the scene image after the anti-aliasing goes straight to the DLSS image at 1920x1080, and in frames without a 3D scene (film, menu) all these draws go there. Checked in the 1:1 crop of the subtitle in save 04: the same as the game's at the normal size.
+- Checked in the tunnel with combat: right image, validation without messages.
+
+### 21/11/2026 — DLSS in cut-scenes
+- Tested in cut-scenes. In the ones drawn by the game (save 17, Fetch's drawings) DLSS runs the whole scene. In the ones that are pre-recorded video (save 04, the car with Reggie) the game only draws the video and there is no motion pass: there DLSS does not run, and it comes back by itself when the game comes back.
+- With DLSS, the loader also makes the game's motion pass run every frame (executable + `0x193d58`: `jne` becomes `jmp`). Without SMAA T2x, the game only ran this pass with motion blur on (fact from kam0n4ik's port).
+- DLSS no longer turns off for good on a failure: the frame keeps the game's last pass and it tries again on the next one (it only gives up after 30 failures in a row). The bridge no longer has a limit on re-creations: the oldest of the replaced ones is released. The log counts when DLSS comes back after frames without it.
+- Found: the game draws the pre-recorded videos (1920x1080) inside the scene image; with the smaller scene they go through 1280x720 and are softer than at the normal size (1920x1080, checked with the trace). To be fixed.
+
+### 21/11/2026 — DLSS: fixes from the cloud review
+- Review of the DLSS commits (US\$ 2.51). Fixed: `dlss=dlaa` turned off the game's jitter without running DLSS (now it warns and leaves everything as without DLSS); without `ssn_dlss.dll` or `nvngx_dlss.dll` the scene got smaller (now the port checks the files at the start and, without them, nothing changes); a barrier was missing if the scene or the vectors came from a compute program; DLSS could run twice in the same frame; the texture swap in the last pass now uses the same-format view of each one; the image barriers include shader writes; indirect draws recognized by the address of the arguments; old texts.
+- The real sizes (multiples of 8): Balanced 1112x624, Performance 952x536.
+- Noted: the vectors pass tests the shifted depth ("greater or equal") without being shifted, as in kam0n4ik's port; first suspect if there is a defect in motion.
+- Checked in the tunnel with combat: validation without messages; without NVIDIA's DLL the game stays at its own size and jitter.
+
+### 21/11/2026 — DLSS: history starts again after a pause
+- The DLSS history also starts again when more than a quarter of a second passes without it running (a menu, a load), as in kam0n4ik's port; before, only when a frame went without DLSS. Checked in the tunnel with combat.
+
+### 21/11/2026 — DLSS: sharper textures in the scene draws
+- The draws DLSS shifts read the textures log2(draw/output) − 1 levels of detail up (the value from NVIDIA's guide; −1.58 in Quality), so the smaller scene does not come out with blurry textures. Each sampler with this bias is its own sampler (in the tunnel, from 36 to 57; the limit is 128); the saved answer of the previous draw (`gpu_pixel_memo`) takes the bias into account.
+- Checked in the tunnel with combat: validation without messages, right picture.
+
+### 21/11/2026 — DLSS: our own camera jitter
+- With `--dlss`, the loader changes one instruction in the game's function that jitters the camera for SMAA T2x (`CameraJitter`, executable + `0x472905`: `and al, dl` becomes `xor al, al`; the bytes are checked first). The game's camera no longer jitters and the anti-aliasing pass runs FXAA (fact from kam0n4ik's port).
+- The port shifts the viewport of the scene draws by a different fraction of a pixel each frame (Halton 2,3 minus a half; 8·(output/draw)² positions, at least 8: 18 in Quality) and passes the same value to DLSS. Only the draws on the scene's depth, with depth test, before the frame's vectors pass, and that are not fullscreen.
+- Checked in the tunnel with combat: the vectors pass still runs; about 4,170 draws shifted per frame; validation without messages; right picture; the card unchanged (7.93 ms).
+
+### 21/11/2026 — DLSS in the game
+- With `--dlss=quality` (or `balanced`, `performance`, `ultra_performance`) the 3D scene is drawn smaller (720, 626, 540 or 360 lines, unless `render_scene_height` is set) and DLSS completes it to 1920x1080; the interface stays sharp, at 1080p.
+- How: when the motion vectors pass ends, the port keeps a copy of the scene's depth (the game clears it before the last pass). In the last pass, DLSS gets the scene, this depth and the vectors (scale −width, −height; inverted depth) and writes its own 1920x1080 image, which the game's last pass reads in place of the scene. The bridge creates DLSS again when the size, the mode or the options change.
+- Checked in the tunnel with combat: Vulkan validation without messages, right image. On the card, 6.49 ms per frame with the game's own upscale at 720 lines against 7.98 ms with DLSS (about 1.5 ms of DLSS in Quality).
+- Since the morning of 21/11 the pace is stuck at 100 frames per second on monitor 2 (10.00 ms in every test; in the morning the city at 720 lines gave 8.77 ms): some cap from outside the port. For now the comparisons use the card's time.
+- Cloud research on kam0n4ik's port (US\$ 2.36): how it turns off the game's SMAA T2x jitter, its own jitter, the texture bias and when it resets the history (`docs/dlss.md`). All of this is still missing here.
+
+### 21/11/2026 — DLSS, first step: the bridge and the memory test
+- The owner's decision: NVIDIA's code comes in through a separate bridge DLL. `dlss-bridge\ssn_dlss.dll` (MIT license) is the only part that talks to NVIDIA's NGX; the port (GPL-3) loads it at runtime with `--dlss=<modo>` and runs as before without it. NVIDIA's kit (headers, import library and license, 4.5 MB) is in `third_party\DLSS`, downloaded by `tools\fetch-deps.ps1 -Dlss`; `nvngx_dlss.dll` (310.9.16, the same as the old build) goes in `local\dlss\` (`dlss_dir`).
+- The memory test: with the game's memory already reserved, the device was created with NVIDIA's extensions (which turn on CUDA) and NGX started on it; the game ran normally (2,023 frames in 40 s). The other port's memory trap does not show up here. Sizes for 1920x1080, read from DLSS: DLAA 1920x1080, Quality 1280x720, Balanced 1114x626, Performance 960x540, Ultra performance 640x360.
+- Cloud research on NVIDIA's guide (US\$ 3.72): the facts (jitter, vectors, depth, color, texture bias, order of creating and shutting down) in `docs/dlss.md`.
+- The image does not change yet.
+
+### 21/11/2026 — The night's final cloud review
+- Review of the commits from `ea6907a` to `b81060d` (US\$ 2.47). No race or deadlock in the thread that hands over the batches; the hash tables are right. Fixed:
+  - if a submission to the card failed (a rare case), the batches already on the card were released without waiting, and they could still be reading data the port reuses. Now the card's queue is waited on first;
+  - the recognition of the last pass did not find the 960-line scene (1712x960 is not exactly 16:9: the size is rounded to a multiple of 8). Now it uses the same size math, and only searches with `--render_scene_height`;
+  - the scene-only size also checks the instruction bytes before the values; clearer messages; a wrong comment; a hang diagnostic that looked at fences the helper could be using.
+- Checked in the tunnel with combat: the scene at 720 and at 960 lines (8.20 and 10.34 ms per frame), the last pass found at both sizes.
+
+### 21/11/2026 — The port recognizes the game's last pass (the place for DLSS)
+- With the smaller scene (`--render_scene_height`), the port finds the game's last pass by itself: one triangle over a 1920x1080 image that reads a single smaller image, with a 16:9 shape, the scene. For now it only notes it in the log, once per size; nothing changes in the image. It is the hook where DLSS will go in. Found the same in the city, on the rooftop, in the market and in the tunnel.
+- As a bonus, the scene at 720p in the other places: still city 8.77 ms (about 114 frames per second, against 88), rooftop 10.93 ms (91, against 80), market 12.21 ms (82, against 77).
+- The card runs at full speed during play (tunnel: 2,685 MHz, P0 state, 93 to 94% busy): for 144 frames per second its work has to drop by a third.
+
+### 21/11/2026 — The smaller-scene test at other sizes; the lighting program
+- `--render_scene_height` at other sizes (frames per second, tunnel with combat / market): 1080 (normal) 86 / 77; 960 lines 97 / 82; 864 lines 107 / 82; 720 lines 122 / 81. In the market, below 960 it gains nothing more: there the reader holds the frame. Noted in `docs/dlss.md` and for the owner.
+- The lighting program (CE1675E0) disassembled: of its roughly 418 vector instructions, only about 136 (a third) run with all lanes on; the rest are inside stretches with lanes off, where the loops are. A per-stretch analysis in the translator would gain little on this program; set aside.
+
+### 21/11/2026 — The four test places with all of the night's work: the card already holds the frame
+- Measured without the 60 cap, with all of the night's work on (one run each): still city (save 10) 11.41 ms per frame (about 88 per second; it was 13.3 on 20/11); rooftop at sunset (save 32) 12.43 ms (80); tunnel with combat (save 06) 11.65 ms (86); market at night (save 34) 13.06 ms (77).
+- In all four, the card (9.2 to 10.2 ms) already works more than the command reader (6.6 to 9.5 ms), and a good part of the game's work in the way is it waiting for the card. From here on, what pays off most is the card: DLSS or drawing with fewer pixels (`--render_scene_height`), and then the card's programs (`docs/dlss.md`, README "Próximo passo" (Next step)).
+
+### 21/11/2026 — The program tables as hash tables (−0.2 ms)
+- The tables that find the vertex, pixel and compute programs by address, and the variants of each, were search trees (`std::map`): each draw did 2 to 4 searches of about 10 steps. Now they are hash tables (`std::unordered_map`) with a short hash calculation (one multiplication). The elements do not move in memory, so the pointers the port keeps to programs and variants are still valid.
+- Measured in the market (the previous build against the new one, twice each): 13.26 and 13.17 ms against 13.05 and 12.99 ms per frame; the reader from 9.77 to 9.37 ms. The game's work went up a little (3.47 to 3.64 ms): with the faster reader, the game waits more for the card, which is close to holding the frame in the market too. Validation without messages in the tunnel with combat.
+- Also checked after the second review: tunnel with combat and `--gpu_sync_gap=2` to the end (11.58 ms, no frame above 25 ms) and the market with no change in speed (13.28 ms).
+
+### 21/11/2026 — Second cloud review of the morning; 10 minutes walking through the city
+- **Cloud review** of the commits from `130d14e` to `f88aea4` (US\$ 2.83). Two real defects in the thread that hands over the batches ("batch sender"), checked and fixed:
+  - `FinishAll` and `ReleasePrevious` waited on the fence of a batch the helper could be handing over at that very moment, and Vulkan does not let two threads use the same fence at the same time. Now both first wait for the helper to hand over everything (they already wait for the card anyway);
+  - if a submission failed in the helper, some waits would be stuck forever (on fences and marks that never arrive) and the game would hang instead of just stopping the image. Now these waits notice the failure and give up, and the window image is no longer requested after a submission that failed.
+- Smaller fixes from the same review: the analysis of what the programs read also forgets the pair written by `v_mad_u64_u32` and `v_mad_i64_i32` and the VCC register written by the short forms of add-with-carry and by the comparisons (the analysis is part of the translator: the saved translations are redone on the first run); the remembered answer of the pixel program choice now checks whether any image changed (and not just how many there are); the draw size test also checks the instruction bytes before the values, rounds the height to a multiple of 8 and treats 1080 as off; the submit helper's time shows up separately in the pace line; comments and the README.
+- **10 minutes walking through the city** (save 10, `--pad_walk=40`, without the 60 cap) with the three helper threads: to the end; card memory steady at 6.77 GB from minute 1.5 to 10 (not growing); no frame above 50 ms during the walk (the 4 there were happened during the scene load, between 13 and 17 s, translating the programs); at the end, 10.2 ms per frame (about 98 per second) walking through the city. Right pictures.
+
+### 21/11/2026 — Only the scene with fewer pixels, the interface at 1080p (test, the path to DLSS)
+- New test option `--render_scene_height=N` (off by default): only the 3D scene draws with N lines (720: 1280x720). The final image and the interface stay at 1920x1080, and the game's own last pass enlarges the scene, as the PS4 Pro does (it draws 3200x1800 for a 3840x2160 output). That pass is where DLSS will go in.
+- How: besides the draw size in the function that sets up the sizes, the game's mode switch function copies, in the regular PS4 mode, the same 1920/1080 pair into the draw size and the output size. These two copies become instructions that do nothing, and the Pro mode's draw size, which they would replace, becomes the scene's. The bytes of the six places are checked before any change (update 1.07; another executable stays as it is). Facts from the disassembly of the executable, in `local\`.
+- Measured: tunnel with combat, 8.23 ms per frame (about 122 per second, against about 86), the same gain as drawing everything at 720p, but with the subtitles, the map and the interface sharp; market, from 13.35 to 12.42 ms (from about 75 to 81 per second), the card from 10.24 to 6.66 ms. Validation without messages in the tunnel with combat; right pictures, the scene just a little softer.
+- It stays off: fewer pixels is a trade of quality for speed, the owner's decision; with DLSS in the last pass the sharpness comes back.
+- **Tried, no gain:** bigger batch pieces (`--gpu_piece_draws` 512 and 1024) in the tunnel with combat, where the card holds the frame: 11.65 to 11.87 ms against 11.62 and 11.69 with 256.
+- **Measurement that did not work:** translating the lighting program (CE1675E0) without the choice that keeps the old value in the lanes that are off, to measure how much it costs. It became 5 times slower (13 against 2.5 ms): its loops depend on the lanes turning off to end. Measuring this cost needs a per-stretch analysis of the code; noted.
+
+### 21/11/2026 — In the tunnel, the card already holds the frame: at 720p, 122 frames per second
+- 5-minute run in the tunnel with combat with the three helper threads on: to the end, 11.64 ms per frame, no frame above 25 ms.
+- In it, the reader takes only 6.9 ms, and the game 4.7 ms: most of it is the game waiting for the card (10.0 ms per frame) to finish the compute work.
+- The same tunnel at 720p (`--render_height=720`): the frame drops from 11.62 to **8.22 ms (from 86 to 122 frames per second)**. The card goes from 10.15 to 6.73 ms, the game's work from 4.74 to 2.51 ms and the reader from 6.89 to 5.71 ms. In places lighter than the market, the card is already what holds the frame, and drawing fewer pixels (DLSS) gives a lot right now. Noted in `docs/dlss.md`.
+
+### 21/11/2026 — The batches handed to the card by a helper thread (−0.5 ms)
+- New option `gpu_submit_thread` (on by default). Handing each batch to the card's driver (`vkQueueSubmit`) cost the reader about 0.5 ms per frame, over about 53 batches. Now a third helper thread, the "batch sender", hands over the batches in the order the reader leaves them, and the reader goes on reading the commands. The bytes of the game's pages are still taken by the reader itself before the game can see that the card has passed that point.
+- Every other submission to the card's queue (a batch that is waited on, the textures, the window image) first waits for the helper to hand over everything it had already received. That way the queue keeps the reader's order and only one thread uses it at a time.
+- Measured in the market (off and on, twice each): 13.42 and 14.02 ms against 13.17 and 13.25 ms per frame; the reader's part from 10.1 to 10.8 down to 9.7 to 9.9 ms. Validation without messages in the tunnel with combat (the validation layer also flags two threads using the queue at the same time); right picture; tunnel with combat and `--gpu_sync_gap=2` to the end, with no frame above 25 ms.
+
+### 21/11/2026 — Pixel program choice: the same textures as the previous draw (−0.15 ms)
+- New option `gpu_pixel_memo_textures` (on by default), a second chance for the saved answer of the previous draw (`gpu_pixel_memo`). When the draw's data changes (often just the address of each object's constants), the port reads the textures and samplers as before. If they are the same as the previous draw's, with the same registers, images and pass, the rest of the choice (finding the images read, the texture slots, the variant) is the same and is skipped. In the market, about 1,200 draws per frame (28% of the ones that did not repeat the previous one).
+- Measured in the market (off and on, twice each): 13.75 and 13.60 ms against 13.53 and 13.52 ms per frame; the reader from 10.55 to 10.34 ms. Validation without messages in the tunnel with combat; pictures of the market and the tunnel right.
+
+### 21/11/2026 — Morning measurements: 720p, the reader on its own thread again
+- **The game at 720p** (`--render_height=720`), market, twice each: the card drops from 10.16 to 6.72 ms per frame; the game's work in the way, from 3.13 to 2.79 ms; the frame, from 13.81 and 13.65 to 13.21 and 13.34 ms (the reader still holds the frame). Noted in `docs/dlss.md` (step 2).
+- **The reader on its own thread, measured again** after the night's improvements: it still loses (14.49 and 14.24 against 13.49 and 13.93 ms). The cause became clear: without the game's work between one frame and the next, the first batch of the next frame waits for the look at the whole memory (1.6 to 1.7 ms against 0.1 to 0.2). It stays off.
+- **Tried and undone:** keeping the answers of 16 draws for the pixel program choice, instead of just the previous one's. Only 9 draws per frame found an answer from a few draws back: the ones that do not repeat the previous one really have new data.
+- The Stream Deck program was using about 1.4 processor cores all the time. In one run the game had frames of 40 to 118 ms that the port's counters do not explain (the thread lost the processor). Noted for the owner.
+
+### 21/11/2026 — Morning cloud review and the game drawing with fewer pixels (test)
+- **Cloud review** of the commits from `058efd4` to `a7541fd` (US\$ 2.74). Nothing found in the helpers' counters nor in the images remembered from the previous draw. Checked and fixed:
+  - with `--gpu_reader_thread=1` (off by default), the game could turn a compute queue on or off while the reader still had tickets from it (the ring and the read pointer). Now both functions wait for the reader to finish the tickets left (`Gpu::DrainReader`);
+  - the look ahead, skipped since today when the game's files give all the programs, trusted a mark that did not notice a record that could not be written. Now a write failure leaves the mark as "partial". And if a compute program without textures shows up that the files did not give, the port warns in the log once and the look ahead runs again until the end of the session (it covers programs that are outside the shader files);
+  - the analysis of what the programs read now also forgets the pair of scalar registers written by the long forms of `v_add_i32` and similar ones and of `v_div_scale` (low risk). Since the analysis is part of the translator, the saved translations are redone on the first run;
+  - outdated comments and documents (`renderer.h`, `gnm_gpu.h`, `docs/game-and-port-together.md`, `README.md`), and a comment about a helper that sometimes sleeps with a ticket in the queue (nothing hangs: whoever waits for it wakes it up).
+- **Test `--render_height=N`:** the whole game, interface included, draws with N lines instead of 1080 (720: 1280x720), changing at load time the eight 1920 and 1080 values in the game's code that give the sizes (facts from the old build, checked in the disassembly; all eight are checked before any change, and another executable stays as it is). First run in the market at 720p: the card dropped from 10.15 to 6.63 ms per frame, the "gpu deliverer" wait from 4.4 to 2.1 ms (with 2 batches left to run instead of 7) and the frame from about 13.7 to 13.17 ms (the reader still holds the frame). The image comes out right, only smaller. It is step 2 of `docs/dlss.md`: the ceiling of what DLSS can give on the card.
+
+### 21/11/2026 — Measurement: the game waits for the card 0.86 ms per frame
+- A processor profile in the market showed 0.86 ms per frame on a single instruction of the game: a loop that waits on a counter in memory, every 50 microseconds. It is the game waiting for the result of the compute work it just sent (`sceGnmDingDong`), before sending the draws. The one that writes the counter is the "gpu deliverer" helper, after the card runs the batch.
+- New pace line, "the gpu deliverer's waits": the helper waits for the card about 4.4 ms per frame, in 2 to 3 waits, with about 7 batches still left to run when each one starts. At the start of each frame the card is still finishing the previous frame, and the game's compute work sits in the queue behind it. A faster card at the end of the frame (DLSS, fewer pixels) shortens this wait. Details in `docs/game-and-port-together.md`.
+- Also measured and left as it was: narrower questions to Windows about written memory (`--gpu_sync_gap` 4 or 2 instead of 16). The questions go over 25% fewer pages, but the gain stayed within the noise (13.33 and 13.50 ms with 4, 13.61 and 13.71 with 2, against 13.81 and 13.56 with 16).
+
+### 21/11/2026 — The look ahead at the commands only when some program is missing (−0.3 ms)
+- At each submission from the game, the port went through the whole command list before reading, looking for new compute programs to prepare earlier (the "look ahead", from 16/11). Since 18/11 the port prepares, from the game's files, all the compute programs this look could find (the ones that read textures it already skipped). In the 709 runs kept in `out\` since then, it did not find any new program, and it cost 0.29 ms per frame in the market.
+- Now it only runs when the game's files could not be read. New option `gpu_foresee_always=1` to always run it, as before.
+- Measured in the market (skipping and running, twice each): 13.92 and 13.63 ms against 13.99 and 14.37 ms per frame. Tunnel with combat: 11.70 ms, with no frame above 25 ms (no effect stutters the first time).
+
+### 21/11/2026 — Each draw's images, remembered from the previous draw (−0.2 ms); DLSS plan
+- New option `gpu_target_memo` (on by default). Each draw looked up again the images it draws into (up to 8 color ones and the depth one) in a table by address. Now, when the registers that give these images are the same as the previous draw's and no image was created, changed address or grew since then, the draw uses the same images without looking. In the market, 98.7% of the draws (about 9,800 of 9,900 per frame) hit.
+- Measured in the market, off and on twice: 14.04 and 14.07 ms against 13.87 and 13.84 ms. The reader's "images" part dropped from 0.5 to 0.3 ms per frame. Validation without messages and right picture in the tunnel with combat; tunnel with combat and `--gpu_sync_gap=2` to the end, with no frame above 25 ms.
+- **Tried and undone:** the same idea for the vertex programs (`gpu_vertex_memo`). No draw hit (0 of 9,900): each draw's data always changes (the object's position, for example). The check cost about 0.1 ms. Removed.
+- **DLSS plan** in `docs/dlss.md`, with the facts from the old build and the cloud research of 21/11 (US\$ 4.05): eFMann's shadPS4 fork for Bloodborne (the most complete), bbport and another port of Second Son itself. The most useful finding: the game has a draw size separate from the screen size, its own motion vectors and a final draw that scales the scene, and that draw is where DLSS goes in. Today DLSS would not give more frames: what holds the frame is the reader, not the card. A decision from the owner on how NVIDIA's code comes in is still missing.
+
+### 21/11/2026 — The reader and the two helper threads stop fighting over the same memory (−0.6 ms)
+- The reader's profile showed about 0.45 ms per frame just passing tickets to the two helper threads ("memory asker" and "draw recorder"). The ticket counters of the reader and of the helper were in the same 64-byte piece of memory (the "line" the processor moves whole from one core to another). Each ticket made this line go back and forth between the two cores, and the reader waited for it. This happens about 20 thousand times per frame in the "memory asker" and about 10 thousand in the "draw recorder" (each draw closes its own ticket).
+- Now each counter and each ticket sits on a line of its own. The reader keeps its own copy of how far the helper got and only rereads the helper's counter when the queue looks full.
+- Measured in the market, the previous build against the new one, twice each: 14.98 and 14.94 ms against 14.50 and 14.24 ms per frame. The reader's part dropped from 12.0 to 11.2 to 11.4 ms. Validation without messages and right picture in the tunnel with combat.
+- `tools\speed.ps1` got `-Exes`: it alternates between two built programs (to measure a change that has no option to turn on and off).
+- **Tried and undone:**
+  - asking Windows about a quiet part of memory only once per game call, and not at each batch: 14.79 against 14.75 ms, and the same ~505 questions per frame. It saved nothing. The missed pages did not go up (40 against 43 per batch). Removed;
+  - the look ahead at the compute programs copying only the registers it needs: nothing changed (0.28 ms per frame both ways). Undone.
+
+### 21/11/2026 — Reading on its own thread has a low ceiling (about 1 ms)
+- Measured in the market, `gpu_reader_thread` alone against the default, twice each: 14.7 and 14.8 ms (off) against 15.5 and 15.5 ms (on). The wait for the look at the whole memory goes up from 0.2 to 0.4 to 1.6 ms, as expected.
+- The main finding: with its own thread, the game's work in the way drops only from 3.0 to 1.8 ms. After waiting for the card to finish the compute work, the game does one more stretch of its work that depends on that result, and this stretch cannot run alongside the reader. The most this step can gain is about 1.2 ms, minus what its own thread costs, and not the 3 ms estimated.
+- Decision: the option stays off and step 1 of the 144 plan moves out of the way. The next focus is what still weighs in reading the commands (11.7 ms in the market: the draws 6.2, the search for written pages 1.8, the compute work 0.7 and reading the packets) and the card's work (10.2 ms).
+
+### 21/11/2026 — Reading the commands on its own thread (ready, off)
+- New option `gpu_reader_thread` (off by default). The game's calls only leave tickets in a queue, and a thread of its own ("command reader") runs the commands in the same order. The read pointer of the compute ring is written by the reader after the stretch (`Gpu::ReadPointerAfter`).
+- Measured in the market, on together with `gpu_look_read_only`, against the default, twice each: 15.2 and 14.8 ms (off) against 16.1 and 15.4 ms (on). The game's own work in the way dropped from 3.0 to 1.8 ms (it now runs at the same time), but the reader became about 2 ms slower:
+  - the hot parts went from 0.4 to 2.0 ms per frame: with the whole look only reading the marks, more parts stay hot and are looked at on every call;
+  - the draws, from 6.3 to 7.7 ms: the game and the reader fight over the processor at the same time.
+- It stays off. Next: measure its own thread without `gpu_look_read_only`; make the hot parts cheaper; put the reader and the game's thread on different cores.
+
+### 21/11/2026 — Cloud review of the night's commits and a new README
+- At the owner's request, each batch review in the cloud now also asks for new versions of the documents. I check them lightly (only the defects pointed out and what changed in the documents), keep the old versions in `local\docs-antigos\<data>\` and swap them. This time (US\$ 8.20, the US\$ 8 ceiling) the session spent the budget reading the code and writing the README: the report on the commits and the other documents never came out.
+- **New README:** the useful options organized in groups and the "Próximo passo" (Next step) rewritten in the order agreed with the owner (the game and the port at the same time, more helper threads, DLSS, measuring; then the card's programs, waits and drawing at the engine level), with what is open outside the speed order and what has already been done. Previous version in `local\docs-antigos\2026-11-21\`.
+- **Two defects the review found, checked and fixed:**
+  - in a frame with no batch at all, the look at the whole memory of the next frame started on top of the previous one, not yet used: the pages the previous one found were lost and the main thread waited for it to finish. Now, while there is an unused look, another one does not start;
+  - the analysis of the programs did not forget the scalar register written by `v_readlane_b32` (nor by the long forms of `v_readlane_b32` and `v_readfirstlane_b32`), and could follow a read to the wrong place. No defect seen because of this.
+
+### 21/11/2026 — The look at the whole memory only reading the marks (ready, off)
+- New option `gpu_look_read_only` (off by default). The look at the whole memory, once per frame, now only reads the written-page marks, without clearing any, and nothing waits for it. The "hot" and "quiet" marks are updated when it arrives. The only ones that take the pages to the card are the looks of each batch (the parts the programs ask for and the hot parts). New function `AddrSpace::PeekWrittenPages` (asks Windows without clearing the marks).
+- Checked on: validation without messages (tunnel with combat), right picture of the market, tunnel with combat and `--gpu_sync_gap=2` to the end, with no frame above 25 ms.
+- Measured in the market (off and on, twice): 15.8 and 15.5 ms against 16.7 and 15.8 ms. With a single thread it costs about 0.3 to 0.6 ms: the pages the whole look no longer picks up are picked up by the look at the hot parts, on the main thread (0.4 to 0.5 up to 0.6 to 0.7 ms). It is only worth it with reading the commands on its own thread, when it takes the whole look's 2.15 ms wait out of the way. It stays off until then (step 3 of `docs/game-and-port-together.md`).
+
+### 21/11/2026 — Audit: the look at the whole memory finds nothing the batches do not find
+- New test option `--gpu_look_audit=1`. The pages the look at the whole memory finds in each frame (2.15 ms per frame in the market) are sorted by what read their parts in the next frame: parts the programs asked for (the batch finds them by itself), texture-only parts, or nothing.
+- Result in the market, in the tunnel with combat and in the city, still and turning the camera: from 9 to 24 pages per frame, all in parts the programs asked for in the next frame (in the tunnel, 0 to 1 in a part nothing read). No texture-only page in these places.
+- Conclusion in `docs/game-and-port-together.md`: the whole look can leave the frame's path. Before that, each texture used will ask for its parts once per frame, to cover textures the game rewrites in the same place, such as videos.
+
+### 21/11/2026 — Plan for the game and the port at the same time; the look at the whole memory measured
+- The pace line now shows how long the look at the whole memory (once per frame, in a helper) takes on its own: 2.15 ms per frame in the market at night. Today it is hidden behind the game's own work (3.2 ms).
+- Plan in `docs/game-and-port-together.md`. Just putting the reading of the commands on its own thread would gain about 1 ms (the look would then be waited on); with the look out of the way, up to about 3 ms. The new idea for this is that the textures ask for their parts at each batch, like the buffers, so that the whole look is no longer required before each frame. Before that, an audit will count what only the whole look finds.
+
+### 21/11/2026 — A draw the same as the previous one gets the same pixel program answer
+- **What it was:** for each draw, the port reread from the game's memory the pixel program's texture and sampler tables, built the state the translation depends on, and looked for the drawn images it reads and the slot of each texture and sampler. In the market this cost 3.1 ms per frame of the main thread. More than half the draws repeat exactly what the previous draw asked for (the same material on several objects).
+- **Now** (`gpu_pixel_memo`, on by default): the port keeps the previous draw's answer and everything it came from (the program, the 16 data words, the 38 registers the choice reads, the images the draw paints into and the vertex program's outputs). If the next draw asks for the same thing, in the same frame, in the same game call and in the same stage, with no new image created in between, it gets the same answer: the same translated program, the same texture and sampler slots and the same images read. Nothing is kept when some texture of the draw was still being prepared.
+- **Measured in the market** (off and on twice, in the same session): 16.1 and 16.0 ms per frame against 15.6 and 15.6 ms. 57% of the draws reused it (5,698 of 9,965 per frame), and the pixel program choice dropped from 3.1 to 2.5 ms. In the tunnel with combat, 73% reuse it.
+- **Checked with the reuse on:** validation layer without messages in the tunnel with combat and in the market. Flicker test: in a first series, 1 of 3 runs had a small jump (−4 levels in a single frame, at 37.7 s); the next series of 6 runs passed entirely. The owner thought it will not come back and asked to move on. `--gpu_pixel_memo=0` turns it off.
+
+### 21/11/2026 — Goal of 144 frames per second in the plan
+- The owner wants the game smooth at at least 144 frames per second. It went into the README's "Próximo passo" (Next step), with the agreed order: the game and the port working at the same time, more helper threads, DLSS and, after measuring what is left, translating the card's programs better and studying changing the way of drawing at the level of the game's engine. Recompiling the game's code is not part of it: it already runs directly on the PC's processor.
+
+### 21/11/2026 — Recording each draw's commands moves to a helper thread
+- **What it was:** in the market at night, the thread that reads the game's commands is what holds the frame (about 14.5 ms of the 17.4; the card does its 10 ms at the same time, without waiting). Of this thread, 2.5 to 3 ms per frame went to recording in Vulkan the commands of each draw, almost 9,900 per frame, and a good part of this time was the card's driver.
+- **Now** (`gpu_record_thread`, on by default): recording each draw becomes tickets in a ring of 1 KB slots, with the state (depth, stencil, cull, bias, blend constants), viewport and scissor, the constants, the pipeline, the index buffer, the draw and the occlusion query. A helper thread ("draw recorder") records the tickets into the batch, in the same order. Everything else that goes into the batch (stage change, barriers, copies, compute programs, the start and end of the batch) goes through `Direct()`, which first waits for the helper to record all the tickets left. Each slot says which command list it is for. With the helper off, the main thread itself records the tickets as soon as the draw ends (the same tickets, the same recording code).
+- **Own pool:** Vulkan only accepts one thread at a time on a command pool, and the main thread keeps recording into other lists while the helper works (texture copies, memory copies). That is why the batches' lists moved to a pool of their own.
+- **Measured in the market** (off and on twice, in the same session): 17.9 and 17.5 ms per frame against 16.4 and 16.1 ms. Recording on the main thread dropped from 3.0 to 1.3 ms (just the tickets). Off, the helper costs about 0.4 ms more than the old code, which recorded directly. In the tunnel with combat, the main thread dropped from 9.3 to 8.2 ms per frame, and the frame from 13.2 to 12.1 ms.
+- **Checked with the helper on:** the Vulkan validation layer, which also flags two threads on the same list or the same pool, had no message at all in the tunnel with combat and in the market; right pictures in both; flicker test 3 of 3; tunnel with combat and `--gpu_sync_gap=2` to the end, with 1 frame of 25 ms. `--gpu_record_thread=0` makes the main thread record the tickets.
+- **In the market, tonight:** from about 19 ms per frame to about 16.2 ms (about 62 frames per second without the 60 cap).
+
+### 21/11/2026 — Checking each draw's memory moves to a helper thread
+- **What it was:** the new check (what each draw reads, from the analysis of the programs) cost 1.9 ms per frame of the thread that reads the commands, and in the market this thread is what holds the frame (15.7 ms of the 18.7; the card does its 10 ms at the same time).
+- **Now** (`gpu_touch_thread`, on by default): the thread that reads the commands just leaves a ticket with the program and its 16 data words, or with the index memory range, and moves on. A helper thread ("memory asker") does the same math as before, in the same order, and marks the parts to ask Windows about. Before each look at memory (`SyncMemory`) and before the pace line that reads the counters, the main thread waits for the helper to finish the tickets. If the helper is asleep at that moment, it is woken up, so nobody waits forever. Between one frame and the next the helper sleeps.
+- **Measured in the market** (off and on twice, in the same session): 18.8 and 18.6 ms per frame against 17.5 and 17.3 ms. The "ask about memory" part of the main thread dropped from 1.9 to 0.6 ms (just the ticket), and the frames above 25 ms from 15 and 4 to 2 and 2.
+- **Checked with the helper on:** validation layer without messages (tunnel with combat); flicker test 3 of 3; tunnel with combat and `--gpu_sync_gap=2` (the test that hung on 19/11) to the end, with 1 frame above 25 ms (26 ms). `--gpu_touch_thread=0` goes back to the previous way.
+
+### 21/11/2026 — Notes revised with the owner's answers
+- **Tunnel car:** the owner said it does not look different from the PS5; taken off the list.
+- **Overall color:** left for later. The owner prefers that I focus on concrete image defects.
+- **Rain, smoke and sparks from afar, late objects:** "probably" solved. In the city save, reflections, raindrops and fog are "almost perfect".
+- **Occasional flicker (20/11):** the owner has not seen it again, and the pier test passed in the 6 runs in a row on 21/11. It is closed; the test keeps running at each risky change.
+- The README ("Próximo passo", the Next step section) and the list on the owner's desktop (now in English) were cleaned of the solved items and of the requests he has already answered.
+- **Texture search remembering the last one:** tested and undone. In the market, 18.0 and 18.4 ms per frame, against 17.9 and 18.0 before; the pixel programs stayed at 3.3 to 3.4 ms. The second search was already cheap.
+- **Copying only the table words used** (the idea: the data loads that do not lead to a descriptor would keep only the address): tested and undone. "Ask about memory" stayed at 1.9 to 2.0 ms per frame in the market, the same as before.
+- **Binding the game's memory once per batch as an index buffer** (each draw would say where its indices start, instead of one binding per draw, about 9,900 per frame in the market): tested and undone. The validation layer had no messages and the flicker test passed, but, alternating off and on in the market, recording the commands dropped only from 2.5 to 2.6 down to 2.4 ms, and the frame got worse: 18.9, 18.1 and 17.9 ms off against 18.5, 19.3 and 18.6 ms on, with more frames above 25 ms. Most likely the card's driver has extra work with an index buffer the size of the whole memory.
+
+### 21/11/2026 — DLSS goes into the plan; tunnel smoke set aside
+- **DLSS** (the owner's request): still missing from the port and it went into the README's "Próximo passo" (Next step), before the FPS counter. It helps with speed, and the one in the old build did not turn out well. The reference will be the community's work with emulated Bloodborne (only facts and the way of doing it, never code). Fact noted from the old build: it also passes through DLSS the 720p frames of the engine's video scenes (`SHADPS4_DLSS_CUTSCENES`), mixing frames.
+- **Smoke with Delsin lying in the tunnel** (save 06, the scene right after the opening): the owner found it too strong and asked for all the frames of both builds. The port recorded the scene's 1,400 frames (`--gpu_frame_at=33 --gpu_save=1 --gpu_save_burst=1400`). The pictures recorded by the port have the same colors as the window (average measured the same). The old build can only handle about 1 s of per-frame pictures per run: after that the card's memory runs out and it closes. With DLSS on, its "game only" picture comes out black; the one that works is the screen one. The owner looked and said the difference is small: the work was stopped and the pictures deleted.
+- **PS5 reference** (the owner's 4K picture, start of the fight in the tunnel): the old build is very close to it. I found the side of the car darker in the port; the owner looked and said it is not.
+
+### 21/11/2026 — Each draw asks Windows only for the memory its programs read
+- **Before:** before each batch went to the card, the port asks Windows which parts of memory the game wrote, to bring to the card's copy what the batch's programs will read. To know what they read, the port looked at the 16 data words of each program and treated as a read place everything that looked like an address, plus 64 words of each table pointed to. This gave many parts that no program reads.
+- **Now** (`gpu_touch_analysed`, idea 1 of the cloud research on per-draw cost; shadPS4 does it this way): the analysis of each program already knew which tables it loads and through which descriptors it reads buffers. It now also records the constant loads (`s_buffer_load`), the data loads that do not lead to a descriptor and whether the program reads some place that cannot be followed (a computed pointer, an offset in a register). For each draw, the port asks only for the words of these loads and the buffers read or written. A program with a read that cannot be followed keeps the old way (in the market, 28 of 20,500 per frame).
+- **Check before turning it on** (`--gpu_touch_audit=1`, both ways on each draw, only one counted): in the market at night, the old way asked for about 3,430 parts of 256 KB per frame, and the new one asks for 1,170. The new one also finds about 8 parts per frame the old one did not see (tables reached through two pointers in a row).
+- **Measured in the market** (`tools\speed.ps1 -Scene market`, off and on twice): frame from 19.2 and 18.7 ms to 17.9 and 18.0 ms (about 1 ms less); frames above 25 ms from 27 and 16 to 7 and 7. The questions to Windows dropped from about 455 thousand to 311 thousand pages per frame.
+- **Checked:** same pictures both ways (market and tunnel); flicker test with the new way, 3 of 3 runs without a jump; tunnel with combat and `--gpu_sync_gap=2` (the test that hung on 19/11) to the end, with no frame above 25 ms. The count of pages the normal looks would miss (`--gpu_sync_whole_always=1`) stayed similar: in the market, 40.0 against 39.6 per batch; in the tunnel, 8.3 against 9.7, a value that varies a lot from one window to another during the fight. This count includes pages no program reads, so it naturally goes up when less is asked.
+- **Translator:** since the analysis is part of it, the saved translations are redone on the first run.
+- **Translator checked** (save 06, tunnel with combat, ``--translator_check --compute_check --vk_validation``): 698 of 698 vertex programs match the interpreter; compute programs with only rounding differences; validation without any message; ``spirv-val`` 1,727 of 1,727. The first run gave 5 different vertex programs: the check runs the program on the card right away, before the new way asks for the draw's memory. Now this check asks for the vertex program's memory before running. In normal play the draw only goes into the batch after the request.
+- **On by default;** ``--gpu_touch_analysed=0`` goes back to the old way.
+
+### 21/11/2026 — Fixes from the cloud review of the 20/11 commits
+- The owner asked that a cloud session review the commits of each work session, in a batch, at the end. The first review (US$ 2.83) read the 9 commits of 20/11 and found no serious defect in the risky code: the hand-written bytes for the mouse camera match the comments, the draw constants match the translator (the clip plane at 232 bytes), the pipeline shortcut does not leave a dangling pointer and the sampler behaves as before.
+- **Fixed:**
+  - **window title:** it only changed when a new frame arrived, so a hung game kept showing the last frames-per-second number. Now it changes every half second and shows 0 when the game hangs;
+  - **mouse camera:** checked in the game's disassembly what the review could not see. After the detour, the game does not read the processor's comparison flags before the next call, and the pointer used for the tilt limit is read by the game itself right after, on both paths. The routine is now also refused, with a warning, if one day the short jump does not reach, and the detour is only installed when there is a window (not with `--load_only`);
+  - **clip plane:** on a card without the clip distance feature, the translator no longer asks for it (before, the card would refuse the programs); a warning stays in the log;
+  - **sampler:** looking up an already known sampler does a single calculation (before there were two: one to know whether it existed and another to get the slot);
+  - `mouse_sensitivity` in `ssn.cfg` accepts 1 to 256, like the `-` and `=` keys.
+- **Leftovers removed:** the "MILESTONE 1" banner in the log (now a simple line, "first GPU submit"); the summary at the end of the log said "draws skipped" even when the port draws (now it says "seen"); comments from before the new keyboard, the mouse camera and the window; three comments that had ended up separated from the code they describe.
+- **README:** the key list (it was the old one), the current state (it spoke of the "fake card", of "milestone 3 of 6" and of 45 frames per second), the `--window=1` option (it spoke of the "spinning color") and the options for the mouse, the clip plane and the test tilt.
+- **Not changed:** the review said the W A S D commit changed the line endings of `gamepad.cpp`; the file was already like that before. The repository mixes both kinds of line endings in 17 files; normalizing would touch all of them at once and is left for when the owner wants it.
+
+### 20/11/2026 — Two test scenes further into the game
+- The owner added saves from later points (11 to 34). All of them opened in the port and the pictures showed no new defect.
+- `tools\speed.ps1` got `-Scene market` (the market at night, save 34, 59% of the game) and `-Scene roof` (a rooftop at sunset with the city down below, save 32, 44%). Both are measured from second 27, in 75 s runs.
+- First measurements: market 20.1 ms per frame (card 9.8, reading the commands 16.9, almost 9,800 draws); rooftop 19.8 ms (card 9.6, reading 16.8). The city gives 13.3 ms. In the market, asking about each draw's memory costs 2.1 ms per frame, the pixel programs 3.4 and recording the commands 2.6.
+- Saves 11 (a video) and 17 (a loading screen) are no good for measuring speed.
+
+### 20/11/2026 — Mouse straight on the camera and W A S D in eight directions (the owner's request)
+- **Mouse on the camera:** imitating the stick, the mouse had the same top speed as it: even with the sensitivity at 256, the camera did not turn faster. Now, as in the old build, the mouse moves the game camera's angle directly. The last instruction of the camera update (the write of pan and tilt at `câmera + 0x330`, in `eboot.bin` at 0x14ebce, update 1.07) becomes a detour to a short routine of the port, in a page reserved right after the executable. The routine adds the mouse movement since the last update, keeps the tilt within the game's own limits and does the original write. The stick keeps the game's behavior.
+- The port checks the game's bytes at that point before changing anything; if they do not match, the mouse goes back to moving the stick. It also tells the game that the player is steering the camera (without this the camera swings back behind the character by itself) and respects the game's "Vertical" and "Horizontal" options. In menus and scenes, the mouse stays on the stick.
+- Options: `mouse_camera=0` turns it off; `mouse_camera_speed` (5.12 degrees per 100 mouse points, the old build's default); `-` and `=` adjust it during play; `mouse_camera_flip_x` / `_flip_y` invert; `mouse_camera_bound=0` removes the tilt limit. The addresses and the way of doing it come from the camera study done for the old build; the code is this project's.
+- **W A S D:** two keys together pushed the stick to the corner of the square (a longer push and at another angle: "W+D fica bugando", W+D keeps glitching). Now each key goes at full speed in its direction and two together give the 45 degrees between them, on the edge of the circle.
+- Tested by the owner on the pier (save 03): "ta perfeito" (it's perfect). The vertical direction came out inverted in the first test and was fixed.
+
+### 20/11/2026 — Dark stripes on the sea fixed (the reflection's clip plane); keyboard the same as the old build's
+- **The defect (the owner's report and video, compared with the old build on the same pier):** on top of the water tank, the sea showed long dark stripes that came out of the piles and changed with any camera movement, "como se a fonte de luz fosse eu" (as if I were the light source).
+- **The cause:** to reflect the pier in the sea, the game draws a small mirrored scene (480×270) and turns on a clip plane on the card, the waterline (`PA_CL_CLIP_CNTL` bit 0, plane in `PA_CL_UCP_0`), so that what is below the water does not go into the reflection. The port ignored this plane, so the whole piles, down to the sea floor, went into the reflection as huge black bars.
+- **The fix:** every translated vertex program works out the distance from the point to the plane (at the position the game exports) and hands it to the card as a clip distance. The plane goes in four new words at the end of the draw constants (from 232 to 248 bytes); with the plane off they are zeroed and nothing is clipped. Planes 1 to 5 are not carried over (noted in the log if they show up). `--gpu_clip_plane=0` brings the defect back.
+- **Checked:** pictures of the sea at the same angle, with and without the fix (the pink sky and the trees reflected, without the bars); the owner tested on top of the water tank: "funcionando bonitinho" (working nicely). Vulkan validation layer: 0 messages. Flicker test: 1 of 3 runs with small jumps (±3 levels), the same occasional defect already noted before this change.
+- **How to reach the angle in the tests:** `--pad_turn=22 --pad_turn_ms=2700 --pad_tilt=25 --pad_tilt_ms=700` in save 03. The draw trace (`--gpu_trace_pass`) now shows the vertex output control and the first two clip planes.
+- **Keyboard:** the same layout as the old build (the owner's `default.ini`): W A S D walk, I J K L camera, Space X, left Shift circle, C square, F triangle, Q / E L1 / R1, U / O L3 / R3, Enter (or Esc) options, arrows d-pad, numpad 8 / 6 / 2 / 4 buttons. The touchpad now sends a finger resting on it, besides the click: R on the left half, G on the right, Tab in the middle (and the Xbox controller's Back). Without the finger, the game did not accept "back to the shore" in the water.
+- **Mouse:** default sensitivity from 16 to 32; `-` and `=` make it slower or faster during play (a quarter per press, as in the old build), and the value appears in the log so it can be fixed in `mouse_sensitivity`. The mouse still tilts the right stick; in the old build it moved the game camera's angle directly.
+
+### 20/11/2026 — Sea reflection (the owner's report): first measurements
+- Report: dark stripes on the sea, on top of the pier's water tank, that change with any camera movement. One millimeter of camera makes the sky's reflection appear or disappear almost entirely.
+- New test aid `--pad_tilt=N --pad_tilt_ms=M` (and `--pad_tilt_down=0` for up): tilts the camera at second N. With `--pad_turn=22 --pad_turn_ms=2700 --pad_tilt=25 --pad_tilt_ms=700`, save 03 shows the sea with the stripes.
+- What the frame does: the game draws a second small mirrored scene (480×270, at `0x1107980000`), seen from below the water. The piles and beams of the pier appear in it as black bars, which become the stripes on the sea. Before that, a compute program builds a 512×512 image with 10 levels (`0x10f9522000`): the port reads and writes the right levels (checked in the disassembly, `image_load_mip` on the read and `image_store` with the descriptor's level on the write).
+- With the camera still, looking at the sea, the water's shine does not flicker (1,224 frames, no jump). The reflection only changes when the camera moves. It remains to be seen whether the real game shows the reflection like this: the comparison is with the old build in the same place.
+
+### 20/11/2026 — Slightly cheaper draws, from the ideas of the cloud research
+- Cloud research (US$ 2.64): how shadPS4 and RPCS3 keep each draw cheap. shadPS4 is not cheaper per draw than the port (the port's way of binding textures is better than its). The waste pointed out is in the port itself: each texture looked up twice, the sampler doing the same math three times, the pipeline looked up in a tree even when it is the same as the previous draw's (about 3 in every 4 draws), a tree per draw just to count draws per stage, a new list created at each draw and repeated reads of the options inside loops.
+- Done now (the low-risk ones):
+  - the pipeline that is the same as the previous draw's is used without looking it up (`--gpu_pipeline_memo=0` turns it off);
+  - the count per stage became a list by stage number;
+  - the draw's texture list is reused;
+  - the sampler does the math only once;
+  - the short memory of textures grew from 1,024 to 8,192 slots (the city uses about 1,650 textures per frame) and that of samplers from 256 to 1,024;
+  - the options are read once, outside the loops.
+- Measured with samples of the port's thread (city, 40 s, before and after): looking up the pipeline dropped from 0.20 to 0.07 ms per frame, the count per stage from 0.09 to zero, the samplers from 0.12 to 0.07 and the texture search from 0.29 to 0.23. That is about 0.3 ms per frame in total. The whole frame showed no difference (13.65 and 13.76 ms): the PC was in use at the same time and the variation between runs is bigger than that.
+- Checked: flicker test on the pier. It passed in 6 runs with the changes. In two earlier series, the same build had 1 to 2 runs with flash jumps (+2 to +21 levels, at 30-31 s and at 55 s), which did not repeat with the same settings. Noted as an occasional defect, to investigate.
+
+### 20/11/2026 — FPS in the window title; partial wait for the card checked and dropped
+- **FPS in the title:** the window title now shows the game's frames per second right after the name ("Second Son Native — 78 FPS — ..."), counted by the game's image swaps and updated every half second. The owner's request: he wants to see the FPS while playing. A counter drawn in a corner of the image, in the style of Steam's, is left for the end of the project.
+- **Sampling the port's thread in the city** (`--cpu_samples=1000`, 40 s): the biggest parts of its own were the game's code (2.5 ms per frame), the card's driver (1.5 ms), the questions to Windows about written memory (1.1 ms), the search for the memory parts each draw uses (`TouchFrom`, 1.0 ms) and the pixel program choice (0.6 ms). By stack: 0.4 ms per frame waiting for the card to finish everything, when a page the game wrote falls in a buffer that a batch on its way also writes (7 to 13 times every 50 frames), and 0.3 ms waiting for the look at the whole memory that runs in the helper.
+- **Skipping the memory search of a draw with the same 16 registers as another in the same batch:** tested (city, 2 runs of each, with the owner using the PC at the same time). It skips 29% of the searches (2,850 of 9,900 per frame), but they are precisely the cheapest: each piece was already skipped by a memory that existed. The "ask about memory" time stayed at 1.1 ms with and without the change, and the frame varied from 13.6 to 15.7 ms between identical runs. Undone.
+- `tools\speed.ps1` opens the window on monitor 2 by default (`-Display`), at the owner's request.
+- **Waiting only for the batch that writes that page, not all of them:** tested (city, 2 runs of each). In every wait the batch that writes the page was the last one sent (for example, 205 of 205 batches), so there is nothing left to skip: frame of 13.62 and 13.70 ms with the change, against 13.64 and 13.76 without. Undone.
+
+### 20/11/2026 — Alarm on the memory drawers: shelved; stutter when turning the camera checked
+- The count got a second measurement (with `--gpu_track_census=1`): of the questions to Windows about the parts each batch's programs point to, how many are only about drawers idle for 300 frames or more (the alarm would not make them) and how much they cost.
+- Measured: city turning the camera, 0.56 ms per frame in these questions, of which 0.22 ms only about idle drawers and 0.34 ms in mixed questions (83% of the drawers asked about were idle); tunnel with combat, 0.38 ms, 0.15 and 0.23. The alarm would take 0.3 to 0.45 ms per frame off in the city (about 3%) and nothing that shortens the frame in the tunnel, where the limit is the card (9.9 ms against the reader's 9.3).
+- Decision: the count passed, but the measured gain is too small for the riskiest change in the plan. It is shelved (`docs/tracing-by-protection.md`, results section); the measurements stay in the port.
+- Stutter when turning the camera: 5 runs of the turning scene, 0 to 2 frames above 25 ms per run (the worst 28 ms, apart from one of 54 ms with nothing new, already described). Average frame of 12.2 to 12.7 ms.
+
+### 20/11/2026 — Shorter speed tests (`tools\speed.ps1`)
+- Where the ~40 s before each test started measuring went (caches ready): 3 s opening, 10 s of the game's opening video (308 images, always whole: pressing buttons does not skip it), 4 s in the menu and the save load, and the scene steady around second 20 (in the city, 13.3 ms per frame already at second 20). The rest was idle waiting.
+- New tool `tools\speed.ps1`, which brings together the speed test scripts that lived outside the project. It has three ready scenes (still city, city turning the camera, tunnel with combat), alternates an option (A/B) and summarizes each run. The city is now measured from second 23 to 25, and a run takes 70 to 85 s instead of 90 to 120.
+- Found along the way: walking (`--pad_walk`) already turns the camera slowly all the time, and this hides the stutter of the first look, which spreads over many frames. The turning scene stands still and only turns.
+- First runs of the turning scene (two): average frame of 12.3 to 12.7 ms. One run had no frame above 25 ms and the other had one of 54 ms. That frame had nothing new (no program, no texture): everything in it became about 4 times slower evenly, which looks like the port's thread losing the processor for a moment, not the work of the first look.
+
+### 20/11/2026 — Count for the alarm on the memory drawers: passed
+- New measurement option `--gpu_track_census=1`: at each pace report, it counts per frame how many 256 KB drawers of the game's memory reach 300 (and 60) frames without being written, and how many of those get written again. It is the first step (M2) of the plan in `docs/tracing-by-protection.md`: replacing the questions to Windows about written memory with an alarm on the idle drawers is only worth it if they wake up rarely.
+- Measured (240 Hz, after second 40): city walking and turning the camera, 0.42 drawers per frame reach 300 frames and 0.35 wake up (total 0.77; peak 4.6); tunnel with combat, 0.05 and 0.02. The plan's rule was to go on with about 5 or fewer and to stop with 25 or more: it goes on. With 60 frames the count barely changes.
+- Still to do, before building: measure how much of the time of each batch's questions falls on idle drawers (the real gain) and check the stacks the game itself sets up.
+
+### 20/11/2026 — Stutter when turning the camera: the saved translations read earlier, at startup
+- What weighed: each vertex or pixel program the camera sees for the first time had its translation read from disk at draw time, one file per program, in a folder with the translations of every translator version (152,548 files, 9.6 GB). Measured with the files out of Windows' memory (the first start after turning on the PC): 30 to 96 reads in one frame, about 0.3 ms each, up to 29 ms of a 53 ms frame.
+- Now each translator version has a list of the translations it used (`translations\used_<versão>.txt`, written by a helper at the end of each frame, never in the middle). At startup, a helper reads the translations in the list into memory while the game loads (2,450 translations, 158 MB, in 170 ms with the files already in Windows' memory). The draw that needs one takes it from memory; one that has not been read yet comes from disk as before. Each one is handed over once and leaves memory (the program keeps it). `--gpu_translation_preload=0` goes back to the old way.
+- Measured turning the camera (city, save 10, alternating runs, files already in Windows' memory because of the earlier runs): reading translations in the slow frames, added up, 33 and 35 ms with the early read against 99 to 126 ms without; in the slow frames of the turns, 1.4 to 3.4 ms per frame against 5.2 to 6.9 ms. The stutters of the turns are now 25 to 33 ms (they were 60 to 88 ms at the start of the night, before the texture memory blocks). Pictures with and without the change differ as much as two identical runs.
+- What is left in these frames is the work of the new draws themselves: choosing the pixel programs (7 to 9 ms, with variants and texture slots) and the vertex programs (2 to 5 ms).
+
+### 20/11/2026 — Less stutter when turning the camera: memory for new textures taken from big blocks
+- What weighed: the first time the camera looks one way, 24 to 64 new textures arrive in one frame. For each one the port asked the driver for its own piece of card memory (a call that goes to the Windows kernel), at about 0.1 ms each: up to 5.6 ms of a 34 ms frame.
+- Now the texture images take their memory from 256 MB blocks kept for them. Each block is cut at the alignment the image asks for, and a piece given back (when the texture goes away for not being used) joins the neighboring free space. An image above 64 MB, or one that does not find room, gets its own memory as before (at most 16 blocks, 4 GB). Only optimal-layout images go in the blocks. `--gpu_texture_blocks=0` goes back to the old way.
+- New per-frame measurements in the stutter lines (with `--gpu_times=1`): the port's parts and the game's own time, and the textures by path (new on the card and how much making the images cost, new on the processor, sent again, finished by the helpers, and the cleanups of idle textures, which were not counted before).
+- Measured turning the camera (city, save 10, 0.6 s every 4 s, 120 s, alternating runs): making the texture images cost 286 and 271 ms over the whole run without the blocks, 9.8 and 8.6 ms with them (about 30 times less); frames above 25 ms after second 39: 10 and 12 without, 10 and 3 with. The stutters that are left, of about 29 ms, come almost all from the vertex programs and pixel variants taken from the saved translations: that is the next step.
+- Checked: Vulkan validation layer with the camera turning, 0 messages (3 blocks made, 768 MB); pictures at second 60 with and without the blocks differ as much as two identical runs (the camera is moving), with no wrong texture in sight; flicker test on the pier: PASS in all 3 runs (0 brightness drops).
+
+### 20/11/2026 — Test with the camera turning: the stutters appear the first time the camera sees a new side
+- The owner's report: when turning the camera, even a little, the game stutters and then recovers.
+- Two new test aids: `--pad_turn_every=N` repeats the `--pad_turn` turn every N seconds (for `--pad_turn_ms`), and `--gpu_hitch_ms=N` picks from how many ms a frame goes into the log with what took the time (before, fixed at 50). The line now also gives the time spent finding written pages, the batches and the draws.
+- Measured in the city (save 10, 240 Hz, turning 0.6 s every 4 s from second 40, warm caches): the frame time varies from 11.7 to 15 ms depending on which side the camera looks at, and no frame goes over 25 ms once each side has been seen once. The stutters are from the first time: 3 frames of 38, 60 and 43 ms at second 48.5. In the 60 ms one: 16 ms sending new textures and 130 programs taken from the saved cache; in the 50 frames around it, the pixel program choice went up from 1.4 to 4.3 ms (texture slots from 0.5 to 2.2 ms) and the process had 214 page faults per frame, against 5.
+
+### 20/11/2026 — Two ideas for the processor side, checked and dropped
+- **Pipelines shared through dynamic color blending:** in the city there are about 1,120 pipeline switches per frame. The port's log already gives the reason for each one: 962 because both programs changed (another material), 115 only the pixel one, 13 only the vertex one, 4 the formats, 25 others, and **none** only because of color blending or write mask. Making blending dynamic would not remove a single switch; it was not done.
+- **The look at the whole memory in pieces, on several cores:** it is what made the 19/11 attempt with its own thread lose (reading the commands started waiting for it). Split into 8 pieces asked for at the same time, it took 2.3 ms in the helper, against 2.1 ms in a single piece (city, two runs of each; the time was measured in the helper itself). Windows answers these questions one at a time, even coming from several cores. Undone. The own-thread idea still has no way forward here.
+- **The port's own compute programs between the draws:** the trace counted about 1,300 compute runs and 213 switches between drawing and compute per frame in the city, against about 600 runs asked for by the game. A temporary count in the port showed that its own are few: 24 quad expansions and 19 to 22 memory give-backs per frame (no texture preparation with the city loaded), and 60 switches between drawing and compute in what the port records. The rest comes from inside the driver. Nothing to cut here; the count was removed.
+
+### 20/11/2026 — What the driver does with each compute program (new measurement option)
+- New option `--gpu_pipeline_stats=1` (off by default): the port asks the driver, through the `VK_KHR_pipeline_executable_properties` extension, what the compiled version of each compute program uses, and writes it in the log (line "compute program ..., compiled part 0: Register Count ...; Shared Memory Size ..."). It is the number that decides how many thread groups the card runs at the same time. With the option off nothing changes.
+- Time of each program in the tunnel with combat (save 06, `--gpu_program_times=1`, each one measured alone): the lighting (CE1675E0) takes 2.76 ms of the 4.17 ms of compute per frame. The "640 small runs" at the start of the frame are almost all a single program (5B1E2375): 493 per frame, 0.4 microseconds each, about 0.22 ms in total; they are not the problem.
+- What the driver says about the lighting: 80 registers per thread and 20 to 22 KB of shared memory, in groups of 256 threads. On the RTX 4060 that fits 3 groups at a time in each unit (half the maximum of threads). To fit a fourth group it would need at most 64 registers, and Vulkan has no way of asking that of NVIDIA's driver. The translation itself does not have the common slow pattern (registers in lists that go to slow memory): they are simple variables, 8 loops and 3 barriers.
+- In the rest of the compute programs, most use 40 to 72 registers; 27 compilations reach 255.
+
+### 20/11/2026 — Card profiler (Nsight GPU Trace) in the city, and an attempt with no gain
+- First trace of the card with Nsight Graphics 2026.4 from the command line (save 10, starts at 150 s, half a second, 28 frames; the card's clock is held at base during the trace, which is why the frame gives 17.5 ms there, against 9.0 ms of card in normal use). Precautions that paid off: do not pass `--platform` (Nsight's Qt takes it as its own option and opens an error window), and wait about 5 minutes of black screen on the first preparation of the effects, because Nsight turns off the driver cache.
+- What the card does in a city frame, on average: draws 6.4 ms, compute programs 5.4 ms, copies 0.7 ms (base clock). The shader units are 33% busy and the memory 13%: the card is not at its power limit. What shows up is waiting: 29% of the frame with the card stopped on "wait for everything to finish" orders, about 377 of these stops per frame and 213 switches between drawing mode and compute mode.
+- The port's log counts 175 image layout changes per frame (from "drawn" to "read" and back), each one with its full barrier. I tried sending consecutive changes in a single barrier (at the start of each set of drawn images, in a draw's textures and in a compute program's): the barriers dropped from 175 to 150 per frame, and the time stayed the same (13.28 and 13.23 ms without, 13.32 and 13.27 ms with; card 9.0 ms in both). The change was undone. Most changes do not come in sequence.
+- The math that explains it: in the city the card works 9.0 ms per frame and reading the game's commands takes 10.3 ms. What holds back the city is the processor side; fewer stops on the card only help where the card is the limit, which is the tunnel with combat (save 06: card 10.0 ms, reading 8.7 ms).
+- Trace of the tunnel with combat (save 06, attacks every 3 s, start at 150 s): there the card is busy 88% of the time, the shader units 44%, and 32% of the frame with the card stopped at barriers (about 334 stops and 177 switches between drawing and compute per frame). Draws 7.1 ms, about 680 compute runs 6.3 ms, copies 0.7 ms (base clock).
+- The same merging of layout changes, redone and measured in the tunnel in alternating runs: barriers from 173 to 146 per frame; frame 12.39 and 12.37 ms without, 12.31 and 12.34 ms with (card 10.39 and 10.35 against 10.31 and 10.32 ms; the first run without the change came out at 13.30 ms, warm-up, and was left out). A difference of 0.05 ms, within the variation between identical runs. Undone again: removing 27 of 334 stops does not shorten the card's work.
+- The profiler's per-program time (`--architecture Ada --real-time-shader-profiler`) did not come in the tables the local server reads, in two attempts. For that, the port's own measurement (`--gpu_program_times=1`) still applies.
+- The tables exported from the trace (`out\nsight\city\BASE\*.xls`) only have the summary; the per-pass rows come from the local server that comes with Nsight (`ngfx-mcp.exe`, which only listens on the PC itself), which opens the `.ngfx-gputrace` file and answers questions about it. The per-shader-program time needs the profiler's sampling mode (`--real-time-shader-profiler`), which this trace did not use.
+
+### 20/11/2026 — Long run with the late-night changes: stable
+- With the textures prepared by the card and the tiny ones on the spot (now the default) and the new translation key, 10 minutes walking through the city (save 10, `--pad_walk=40`), one picture per minute and the card memory read by `nvidia-smi` every 30 s:
+  - 2,996 to 2,998 frames per minute from minute 1 to 9 (60 per second all the time), no slow frame;
+  - card memory (total, with the rest of the system): 0.8 GB before opening, 6.0 to 6.8 GB while new parts of the city loaded, steady at 6.8 to 6.86 GB from minute 2 to 10, and 0.8 GB again on closing (the long runs of 19/11 settled at 6.7 GB);
+  - 4,810 texture slots in use out of 8,191 at the end; no new warning (only the known ones from startup and from 4 textures the port reads as zero);
+  - the pictures show the city right.
+- The same in the tunnel with combat (save 06, attacks every 3 s, 10 minutes): 2,997 to 2,998 frames per minute from minute 1 to 9, no slow frame, card memory steady at 6.76 GB from minute 2 to the end (on 19/11 it was 6.44 to 6.49 GB; the difference must come from the textures the card prepares now, and it does not grow over time). Vulkan validation in the tunnel with combat (90 s): 0 messages. The pictures show the combat right.
+
+### 20/11/2026 — Speed measurements: tunnel with combat and the lighting program optimized from outside
+- Tunnel with combat (save 06, attacks every 3 s, without the 60 cap): 12.2 ms per frame (82 per second); here the card is the limit (10.0 ms, against 8.7 ms for reading the commands). What weighs most on the card is the lighting program (2.45 ms in a single dispatch), then the roughly 640 small dispatches at the start of the frame (1.7 ms) and the materials (1.5 ms). In the city it is the opposite: 13.3 ms, reading the commands (10.3) above the card (9.0).
+- Test: the city's lighting program passed through the official SPIR-V optimizer (`spirv-opt -O`, the code drops from 282 to 191 KB and passes `spirv-val`), used in place of the translation with the new test option `--gpu_spirv_override=1`. Time on the card: 1.97 ms with and without (two runs of each). The driver's compiler already does these optimizations; cleaning up the translated code in a generic way is not the way to go. To go further, we need to see in the card profiler (Nsight) what holds this program back.
+
+### 20/11/2026 — Tiny textures prepared on the spot (the last texture waits while walking)
+- After the card started preparing the new textures, there were still about 90 to 110 texture waits in a 150 s walk through the city. A temporary record showed which they were: 78 of 85 were 1x1 pixel textures (the game's fillers, almost all of the one-dimensional type, which the card path does not accept), sent to the helpers' queue; the draw waited one frame for them.
+- Now a new texture of up to 64x64 elements is put in order on the spot, by the same path that already served the first 32 new textures of each frame.
+- Measured on the same walk (save 10, `--pad_walk=40`, 150 s): texture waits 111 without the change and 1 with it; adding up programs, textures and pipelines, 14 draws waited over the whole walk. The slow frames are the same in both runs (4, during the scene load); the image comes out the same.
+- `--gpu_tiny_textures_here=0` goes back to how it was.
+- Tried and undone the same night, with no measured gain: skipping the scan of a draw's 16 registers when the same block already went through in the batch (29% of the draws, but the frame time did not change).
+- Also tried and undone (morning of 20/11): sending to the card only the part of each draw's constants that changed since the previous one. The bytes sent dropped from 1.16 MB to 0.35 MB per frame, and the frame time stayed the same (13.56 and 13.50 ms against 13.58 and 13.51 ms). The driver's cost of recording the draws is not in the size of the constants.
+
+### 20/11/2026 — A new build no longer throws away the saved translations (fewer objects vanishing after an update)
+- What happened: the vertex and pixel program translations kept between starts had the size and date of `ssn.exe` in their name. Any new build, even without touching the translator, redid all of them. On the first start after each update, the draws waited for the programs and objects vanished and appeared while walking.
+- Measured walking through the city (save 10, `--pad_walk=40`, 150 s), right after a build with no change in the translator: 9,229 draws waited for a program (5,782 vertex, 3,447 pixel); on the second start of the same build, 5.
+- The change: the build computes a digest (SHA-256) of the translator's files (`gcn_spirv.cpp`, `gcn_spirv.h`, `gcn_opcodes.h`, `spirv.cpp`, `spirv.h`; `tools\translator_stamp.cmake`), and it is this digest that goes into the name of the saved translations, along with the structured flow key. The log says which it is, in the line "translations kept between runs belong to the translator's source ...".
+- Proven: (1) with one extra comment in the translator the digest changed, and it went back to the same value when the comment was removed; (2) after a build with a change outside the translator, the same walk had 11 draws waiting for a program (9 vertex, 2 pixel), against 9,229 before this change. The pipelines were already kept by content and stay the same (2 waits on the first start).
+- If the translator changes, the translations are redone once, as they should be. `--gpu_cache_by_build=1` goes back to the old way.
+- Also measured this night and noted so as not to repeat it: a shortcut that reuses the pixel program choice when the draw repeats the previous one's state (52% of the draws) did not change the frame time (13.66 against 13.63 ms) and was undone; reading the commands on its own thread had already been tried on 19/11 with no gain.
+
+### 20/11/2026 — Rainy street corner compared with the PS4 picture: the tone matches
+- Picture 2 the owner sent on 18/11 (`local\refs\feedback-2026-11-18\2.webp`) is from a PS4 video at the same corner, with the camera a little further up the street. It is a better yardstick than the old build's pictures, since that build is not the PS4 and its pictures of this corner are from another camera.
+- Average color per region (red/green/blue), PS4 / today's port (save 10, at 235 s, with the week's fixes):
+  - beige wall of the corner building: 88/85/72, 86/81/72 (the exposure is the same);
+  - sky above the buildings: 178/181/180, 195/196/201 (about 10% lighter in the port);
+  - asphalt near the camera: 48/51/52, 40/40/42 (about 20% darker and less bluish in the port);
+  - asphalt further away: 54/55/57, 70/68/70.
+- By eye, both have the same look: gray fog, washed-out buildings in the background, dark asphalt with a wet shine. The differences that are left are small and may come from the camera, the moment of the rain and the video compression. Nothing changed in the port.
+
+### 20/11/2026 — New textures unscrambled by the card, now on by default (fewer late objects)
+- What it is: when walking into a new area, some objects appeared 1 to 3 frames late, because the draw waited for the processor to put into row order the textures the game had just loaded. The 19/11 option that does this on the card itself, in the same batch as the draw, without waiting, now comes on.
+- Measured walking through the city (save 10, `--pad_walk=40`, 150 s, with the cache already ready, the two runs one after the other): draws that waited for a texture, 1,581 without the option and 89 with it (94% fewer); the waits for programs and pipelines also stayed close to zero (2, 1 and 21, against 50, 7 and 140). An earlier run with the cache still cold was left out of the comparison.
+- Checked with the option on: Vulkan validation with 0 messages (city, walking, 90 s); flicker test `PASS` in all 3 runs (0 brightness drops); in the pictures of the walk the textures come out right; in the infirmary, standing still, with and without the option at the same second, only the character differs (the pose changes from run to run, as between two runs without the option).
+- `--gpu_card_textures=0` goes back to the old path.
+
+### 20/11/2026 — Census of the whole game's programs: what the translator still refuses
+- Ran `--scan_packs=1 --scan_translate=1` (the game's 1,621 shader packs, 30 s): of 8,049 compute programs, 1,986 pixel and 339 vertex, only 5 are refused.
+- The 4 compute ones (`AA2BB7C0`, `3CB121FC`, `5C5DF01A`, `0F8A8FED`) use an instruction form from newer AMD cards (operand `0xF9`, the control word comes right after and the translator reads it as a nonexistent instruction). The regular PS4 does not have this form; most likely they are versions for the PS4 Pro, which the port does not run. Nothing to do.
+- The pixel one (`A55DAC75`) is real: it measures the luminance of each pixel, and the very bright ones go into a list (a counter in the card's global memory, `ds_append`, and two writes into a buffer), the classic way of making the round highlights of the blur in cinematic scenes. To accept it, the port has to handle a draw that writes into the game's memory (today only compute programs write). No run has recorded this program in use so far (only the censuses), so the change waits until there is a test scene where it shows up; tested and undone: allowing just the counter is not enough, the translation stops at the buffer write.
+- At the rainy street corner (save 10): 912 vertex and 957 pixel programs translated, none refused, no draw or dispatch left out.
+
+### 20/11/2026 — Infirmary: the boxes that were too bright were the particle defect, already fixed
+- On 19/11 the cardboard boxes on the right of the infirmary came out almost white in the port and orange in the old build (2.5 to 9 times more light per channel), with no cause found.
+- Checked today in save 01, at 95 s, against the no-DLSS picture the old build's test took at the same moment (`WIP\scripts\bench-shots\20261118-170202-01-enfermaria-akomish-semdlss-r1-jogo.png` in the old build's folder), average color per region (red/green/blue), old build / port:
+  - middle boxes: 172/96/45, 185/106/49;
+  - bottom boxes: 137/88/50, 153/99/56;
+  - bed sheet: 83/63/71, 84/64/72; X-ray panel: 225/226/228, 225/226/228; floor: 32/17/8, 33/17/8;
+  - whole image: 53/39/32, 53/39/31.
+- In a grid of differences, only 4.6% of the pixels differ by more than 24 (out of 255), almost all on the character, who is in another pose. On the right edge the port comes out 8% to 17% brighter.
+- The proof of what fixed it: with `--gpu_flat_parameters=0` (the 19/11 particle fix turned off) the boxes come out almost white again (middle boxes 218/173/126) and 11.3% of the pixels differ. It was a particle reading another one's record and picture (the same defect as the white discs of the rain), drawn over the boxes.
+- Also looked at today: the sky and the asphalt of the rainy street corner have no picture from the old build with the same camera (the picture kept with save 10 is from another place, because the game goes back to the last save point). Measured in the lighting program: the smoothness of the wet ground comes out right (puddles and walls with running water very smooth) and the light ratio that adjusts the reflection of each reflection box is 0.71 on the asphalt; the format of the reflection maps is the same as the old build's. The comparison of the sky and the asphalt waits until there is an old build picture from the same spot.
+
+### 20/11/2026 — The little white dots on the clothes, in the rain, came from the picture tool, not the game
+- In the test pictures of the rainy street corner (save 10) dozens of little white dots appeared on Delsin's hood, shoulders and arms, always in the same places. They are not in the old build.
+- The hunt: removing the frame's stages one by one pointed to the second-to-last stage (the pixel program `0x10edadfe00`, which applies a distortion to the final image), but no image the port saves internally had the dots: not the final image, not the reduced copy that goes to the window (new option `--gpu_save_window=1`), not the transparency channel (new option `--gpu_save_alpha=1`, all 255). With 120 consecutive frames saved internally and a picture of the window in the middle of them, the frame that matches the picture (average difference 0.01) has color 13/11/12 exactly where the picture has the dots.
+- Cause: `tools\shots.ps1` asked the window for the picture in a GDI+ image (`Graphics.GetHdc`), which uses one color as a mark for "nobody drew here"; every window pixel that came out exactly with that color (an almost black gray, common on the dark clothes) came back as transparent black, and the viewer shows transparency as white. Removing the distortion stage changed the colors a little, and that is why the dots went away.
+- Fix: the tool now asks for the picture in a plain Windows image (32-bit DIB) and saves the PNG without transparency. Proof: at the same corner, at 50 and 60 s, 0 transparent pixels and 0 black pixels around the character (before: 30 to 66 transparent per picture).
+- Consequence: the old test pictures of the rain and the tunnel have these false dots; what the owner sees while playing never had them. His complaint about raindrops that are too bright is still open and needs his eye.
+
+### 20/11/2026 — Pier checked against the old build after the level fixes: the floor in the shade matches
+- The pier floor in the shade had been noted since 18/11 at 67% of the old build's brightness, with no cause. It was the same defect fixed on 19/11: the wood is rough, reads the reflection map at a blurred level, and that level came out black.
+- Measured in save 03, at 95 s, against the old build's no-DLSS picture (`local\captures\legacy-semdlss-03.png`), average color per region (red/green/blue, 0 to 255), old build / port before / port after:
+  - floor on the left: 29/26/22, 18/19/15, 29/27/23;
+  - floor on the right: 33/30/27, 24/23/21, 34/30/27;
+  - large tank: 75/36/30, 74/35/29, 75/36/30;
+  - crane: 96/60/27, 94/58/24, 97/61/28;
+  - whole image: 88/74/63, 84/71/61, 88/74/64.
+- What still differs a little is the sky (198/171/157 in the old build, 191/169/155 in the port), with the clouds in another position in the two pictures.
+
+### 20/11/2026 — Audit of the levels of all textures at the rainy street corner (no other layout error)
+- So as not to depend on finding them case by case, the `--gpu_dump_textures=N` audit now also reads back the cubes and the layer stacks (the last layer, the one that shifts the most when the number of stored layers is wrong), and the log line now gives the texture's type.
+- Result in save 10, with both 19/11 fixes on: 1,292 textures read back. In the BC1 (305), BC4 (540), BC5 (249), BC6H (46 regular and 2 cubes) and 8-bit RGBA (2) formats, none has a level far from the previous one reduced. High distances only show up in BC3 textures (19 of 143 regular and 2 of 3 stacks), the format with transparency: in them the drawing is usually in the transparency, which the tool does not compare (the color of the biggest level is flat and that of the smaller ones already comes cut out), so it is not a sign of bytes out of place.
+- Leads dropped on the same day, so as not to repeat them: the draws the port counts as "draw nothing" are just the preparation of the depth for reading (control 0x60), with no hidden clear or copy; in the rain the sun is off (the sun's shadow masks are not drawn, and the 1024x1024 depth of that frame is another map); the small ambient light cube reads the three colors separately (in the infirmary it comes almost gray because of the game's data); the pictures of the infirmary and the pier do not change visibly with the level fixes (the bright boxes in the infirmary remain open).
+
+### 19/11/2026 — The same fix for layer stacks (particle textures)
+- What it is: the cube map fix (entry below) applies to every "rounded" texture with layers. Layer stacks with smaller levels and a number of layers that is not a power of two also keep, in all levels, the number rounded up (16 for a stack of 10), and the port counted the plain number: all the levels after the first were read from the wrong place.
+- Which ones: in save 10 there are four stacks in the particle format (BC3), of 128x128 (two), 256x256 and 512x512. The port now warns in the log when it finds a texture of this kind (line "padded texture with levels...", only in the test runs where the textures go through the CPU).
+- The proof, reading back the levels of the 512x512 stack (10 layers, 7 levels): before, the second level came out with garbage (distance of 37 to 255 from the first one reduced) and all the following ones black; after, in the layers with drawing in the color, distance of 2 to 10 in all levels (in the others the shape is in the transparency, which the tool does not compare).
+- In the test pictures (rainy street corner and tunnel, same second, with and without the fix) there is no difference above the noise between two identical runs: these textures appear in effects seen from afar, which were not on screen. The visible gain remains to be checked while playing (smoke, sparks and rain in the distance).
+- `--gpu_stack_pad=0` goes back to how it was.
+- Checks: save 06, 685 of 685 vertex programs match the interpreter; 162 compute ones compared, 32 differ only in values that depend on rounding and 1 inconclusive; save 10, 904 of 904 and 101 compared with 21 only from rounding; no absurd number; Vulkan validation with 0 messages; 3,009 modules approved by `spirv-val`; flicker test `PASS` in all 3 runs (run alongside the remote desktop).
+
+### 19/11/2026 — Smaller levels of the cube maps read from the wrong place (blown-out sky, washed-out fog, gray veil on the clothes)
+- What the owner pointed out: white sky without the old build's clouds, washed-out fog and buildings, raindrops too bright. During the tests he himself noticed, in the tunnel, the character's pants and arms light gray before and right after ("bem melhor no teste de agora": much better in this test).
+- The path to the cause (all measured in save 10, the rainy street corner):
+  - the sky program is right: the raw sky has clouds with contrast (from 0.15 to 1.0);
+  - the color of the materials is right (the buffer stores sRGB and the lighting program undoes the curve only once);
+  - the ambient light is right: it comes from light probes read by the vertex programs, and the interpreter's math on the CPU matches what the card writes;
+  - what was wrong was the reflection of rough surfaces: the wet asphalt reflected about 0.4% of the sky's light. With the ground (almost half the screen) too dark, the game's automatic exposure went up and blew out the sky, the fog and the raindrops.
+- The cause: the game reads the reflection cube maps at a blurrier level the rougher the surface (level = 5 x (1 - gloss)). In "rounded" cube textures, the PS4 stores a number of faces rounded up to a power of two in ALL levels, the first one too (8 faces for one cube, 2,048 for the city's set of 256 reflection cubes). The port only counted this extra from the second level on: all the levels after the first were read from the wrong place (the second came out black, the others with garbage). Sharp reflections (puddle, level 0) came out right; blurred reflections (asphalt, fabric, skin) came out black or gray. The fact came from the old build's code (how it works out the number of layers and the size of each level).
+- The proof, with the new tool that reads the levels back from the card and measures the distance of each one to the previous one reduced (0 to 255, brightness x8): in the cube the ground uses (number 228 of the set), distances of 30 to 229 before and 1 to 20 after; in a single cube (the general reflection), 3 to 255 before and 0.2 to 20 after. In the images, each level now becomes the reduced copy of the previous one.
+- Result in the pictures (average color, 0 to 255), rainy street corner: sky from 227 to 217, beige wall from 120 to 101, background building from 115 to 100, asphalt from 25 to 40. In the old build (another camera): sky from 172 to 243, the same building 85, asphalt 74. It went in the right direction and did not get there: the sky still comes out brighter. In the tunnel: the pants from 75/56/47 to 65/39/27 (the gray veil is gone).
+- `--gpu_cube_pad_first=0` goes back to the old layout.
+- Tool: `--gpu_dump_texture=0x<endereço>` now reads back the levels of the chosen texture, of any type, at each upload (a texture the game fills little by little is uploaded several times), for six layers starting from `--gpu_dump_layer`, with `--gpu_dump_gain` to brighten dark high-range images.
+- Checks: save 06, 662 of 662 vertex programs match the interpreter; 152 compute ones compared, 28 differ only in values that depend on rounding and 1 inconclusive; save 10, 895 of 895 and 106 compared with 19 only from rounding; Vulkan validation with 0 messages; 2,951 modules approved by `spirv-val`; flicker test `PASS` in all 3 runs (run alongside the remote desktop).
+- Still open at the same corner: the sky brighter than in the old build and the asphalt less shiny; the raindrops are waiting for the owner's eye.
+
+### 19/11/2026 — Black distant windows: the vertex programs now read textures (the fog on glass and effects)
+- What the owner pointed out: "janelas, e névoa" (windows, and fog). At the rainy street corner, the windows of the most distant buildings appeared as black panels in the middle of the fog.
+- How the game does it: the fog of opaque surfaces is a fullscreen stage (read in full today: a blend from 8% near to 90% far of the color of a sky map; nothing wrong in it). What is drawn afterwards (glass, signs, effects, particles: 263 draws in this frame) works out its own fog in the vertex program, reading two textures: the fog's sky map and a small mask image.
+- The cause: the port handed over zero for every texture read done by a vertex program (23 of the saved vertex programs read textures; 241 of the 264 draws of this stage use one of them). The fog color of these draws came out black: the farther the glass, the blacker.
+- The fix: the translator now translates the texture reads of the vertex programs (up to 4 textures and 8 samplers per program; the type of each texture goes into the translation, as in the pixel programs), and the draw now finds these textures, gives them a slot on the card and waits when they have not arrived yet.
+- Result in the pictures from the same spot (save 10): with the fix, the windows of the building on the left and of the background building fade into the fog like the walls around them; with `--gpu_vertex_textures=0` the black panels come back.
+- Speed: no measured difference (3,343 game frames in 60 s with the fix, 3,362 without). The first start after this change redoes the preparation of the compute programs once (about 2 and a half minutes), because the description of the textures for the card changed.
+- Checks: save 06, 492 of 492 vertex programs match the interpreter (the check compares the positions, which do not depend on these reads); 124 compute ones compared, 28 differ only in values that depend on rounding; save 10, 896 of 896 and 84 compared with 17 only from rounding; no absurd number; Vulkan validation with 0 messages; 2,604 modules approved by `spirv-val`; flicker test `PASS` in all 3 runs.
+- Still open at the same corner: the sky without the cloud contrast the old build shows.
+
+### 19/11/2026 — Wet asphalt without reflection: the reflection map texture has several cubes and the port only saw the first
+- What the owner showed: at the rainy street corner the ground came out almost black and matte; in the picture of the same spot on a PS4 (a video, which he sent today) the puddles reflect the bright sky.
+- The cause: the game keeps the city's reflection maps (256×256 cubes) in a single texture, with several cubes one after another, and the lighting program picks the cube of each reflection box by number. The port treated every cube texture as a single cube (six faces): any box that did not use the first cube always read the same face of the first one. Measured at a point on the asphalt: the color read from the map was 0.002, against 0.06 for the sky.
+- The fix, in two parts: (1) the texture's description now counts the cubes (the descriptor's depth field is the number of cubes minus one; six layers for each); (2) the game's program counts eight layers per cube (layer = 8 × cube + face) and the image has six, so the translator converts. Both facts were checked in the old build's shadPS4 code.
+- Result measured on the ground at the corner (save 10, same frames in both runs): the average brightness went up from 9.3 to 15.9 (frames 3100 to 3400) and from 12.3 to 23.4 (frames 2200 to 2500). In the pictures, the asphalt shows the sky in the puddles and the wet shine; in the tunnel (save 06) the red car got the reflection on its bodywork.
+- The conclusion of the entry below ("the parts that read the reflection maps never run") was wrong. The box loop always ran (2 boxes per piece of ground). The zeros came from the measuring tool: the lighting program writes at three points (the diffuse light at `0x10fdde0000`, the complete result at `0x10fcdf0000`, zeros in a shortcut), the capture only shows up in the writes that come after it, and I was reading the first image; one of the reads even came from a file from an earlier run.
+- Regression test: the layer conversion is a small function (`Gcn::CubeArrayLayer`) checked during the build itself; `--gpu_cube_arrays=0` shows the defect again.
+- Checks: save 06, 674 of 674 vertex programs match the interpreter; 154 compute ones compared, 27 differ only in values that depend on rounding, 1 inconclusive; save 10, 887 of 887 and 87 compared with 12 only from rounding; no absurd number; Vulkan validation with 0 messages in both runs; 2,942 modules approved by `spirv-val`; flicker test `PASS` in all 3 runs.
+- Tools: `tools\shots.ps1` and `tools\flicker_test.ps1` got the `-Shared` switch, for the runs the owner allows with the card in use by something else (remote desktop, browser); an open game still blocks the run.
+- Still open at the same corner: sky and fog too white, the building on the left washed out, windows.
+
+### 19/11/2026 — Wet ground without reflection: the lighting program never reaches the reflection maps
+- Turning off one stage of the frame at a time (36 runs): stage 30 is the one that wets the surfaces (without it the ground is dry and matte); no separate stage puts in the reflection. What has to put the reflection of the sky and the buildings on the wet asphalt is the compute program that lights the scene, from the game's reflection maps.
+- Measured inside this program: the parts that read the three reflection maps never run in the port, at any point on the screen. The loop that goes through the reflection boxes is skipped entirely. The program's general guard passes; it remains to find why the box count (or the group's shared memory value the loop checks) arrives as zero. Nothing fixed yet.
+- Tool: `--gpu_debug_int=1` (with `--gpu_debug_cs`) saves the captured registers as integers.
+
+### 19/11/2026 — Rain splashes still bright: what is wrong is the dark ground
+- The owner checked the rain in the old build, in the same save: it appears very faintly. In the port, after the particle fix, the streaks match, but small white dots still appear on the ground (the splashes), about ten every 12 frames.
+- Measured in the rain program: the splashes read the right picture (pictures 123 to 126 of an album of 200, with a drawing, not white) and are worth 0.005 to 0.035 in the scene image. The ground around is worth 0.0027 and the sky 0.06. In other words: the splash is not strong; it is the asphalt that is too dark. In the old build the wet asphalt reflects the sky and the puddles are bright, and the splash disappears among them.
+- Conclusion: the next defect to tackle is the reflection of the sky on the wet ground (the "black asphalt"), which is also what differs most from the old build's pictures, along with the sky and fog that are too white.
+- Noted for this search: in the traced frame no stage draws the sun's shadow maps (2048×2048 stack) or the fullscreen shadow masks, and the compute programs only write two images (the scene's and a 512×512 one).
+- Tool: `--gpu_debug_end=N` (with `--gpu_debug_ps` and `--gpu_debug_at`) saves, as a third value, register N at the end of the program.
+
+### 19/11/2026 — Rain as white discs and smoke in bands: every particle read record 0 and picture 0
+- What the owner showed: in the city, when the rain starts, drops like white discs on the ground and streaks that are too bright; in the tunnel, bright bands over Delsin's body.
+- The cause: the particles' vertex program hands the pixel program, for each particle, two integers: which record it uses (transparency, cutout, which picture album) and which picture of the album. This data comes marked as "flat" (the same value over the whole quad, without interpolation). The PS4 register that describes this data (`SPI_PS_INPUT_CNTL`, value `0x427`) has a bit the port read as "use a fixed value instead"; this bit only means that when the data is not flat. Result: all of the game's particles that use this path read record 0 and picture 0, instead of their own.
+- This morning's conclusion ("the discs are what the game asks for") was wrong: it correctly described what the port drew, but the port drew with the wrong particle's data.
+- How it was found: measuring, inside the rain's pixel program, where each point checks the depth; the program's translation showed that the particle number was always zero; the draw trace showed the register's `0x427` value. The fact (with the "flat" bit, the parameter is read anyway) was checked in the old build's shadPS4 code.
+- Result measured in the city (save 10, same frame): the particle points with opacity above 5% dropped from 12,146 to 577; the pictures read went from "always 0" to their own (78 to 80 and 122 to 126 in the measured frame). In the pictures, the white discs and the bright streaks are gone. In the tunnel (save 06), the wide orange bands over Delsin's face and body in the cut-scene are gone (thin embers remain on the jacket), and the wide gray swirl of the charged shot became small sparks in the hand.
+- The fine rain now barely shows in a still picture (as in the old build). The owner still has to check while playing whether this is really how it should be.
+- Regression test: the rule became a small function (`Gcn::PixelInputControl`) checked during the build itself (`0x427` has to give "parameter 7, flat"); with the old rule the build fails. `--gpu_flat_parameters=0` shows the defect again.
+- Checks: 567 of 567 vertex programs match the interpreter; 239 compute ones compared, 47 differ only in values that depend on rounding; no absurd number; Vulkan validation with 0 messages; 1,424 modules approved by `spirv-val`; flicker test `PASS` in all 3 runs.
+- Tools: the draw trace (`--gpu_trace_target`) shows the "pixel inputs" line (what feeds each attribute of the pixel program); `--gpu_debug_at` now also works with `--gpu_debug_ps`. Warning: while `--gpu_debug_ps` is on, the particles appear as opaque black shapes in the window (the "spheres" the owner photographed during the tests); it is the measurement, not a defect.
+
+### 19/11/2026 — New textures unscrambled by the card (option, off) and the new order of work
+- New option `--gpu_card_textures=1`: a new texture, instead of being put into row order by the processor (or by a helper, with the draw waiting), is unscrambled by the card itself, from the copy of the game's memory it keeps, in the same batch as the draw that asks for it. Nothing waits. The texture's pages are checked before the batch goes to the card, so the copy has what the game wrote.
+- It applies to flat textures (also layered) of 4, 8 or 16 bytes per element, in rows or in 8×8 blocks; the others follow the earlier path.
+- Checked in the city (save 10): 1,685 to 1,712 of the roughly 1,900 textures went through the card; Vulkan validation with 0 messages; the pictures with and without the option at the same second show the same textures; the textures re-sent because the game changed them stay at the same number (21,645 without the option, 21,846 with, in 105 s).
+- It stays off by default. Still to do: measure whether it removes the late objects while walking, and run the flicker test with it on.
+- The owner's request on 19/11, with screenshots of the rain before and after it starts: first get the whole image right, then optimize. The order of work becomes: the rain (the drops on the ground and the shine of the streaks), the fog and sky that are too white in the city, the windows, and the other open image defects.
+
+### 19/11/2026 — Objects that appear late while walking: now it is the new textures
+- Walking through the city (save 10, `--pad_walk=40`), new objects sometimes appear 1 to 3 frames late. Measured twice, with the same build:
+  - in the first run after the build, hundreds of draws wait for the pipeline (the shadow maps of the new objects), because each new build redoes the cache;
+  - in the second run, the same walk: only 5 draws waited for a pipeline in 2 minutes. The rest waited for new textures the game had just loaded and that a helper of the port was still unscrambling (the PS4 keeps textures in blocks): 85, 20, 11, 6 and 5 draws at different moments.
+- The next step to remove this delay is to unscramble the textures faster (for example, on the card itself). The README was updated with this.
+
+### 19/11/2026 — Long runs with the day's build: stable
+- After the day's changes (per-draw state, the image table, the window scissor, the save windows, the controller held during them), two 10-minute runs, with one picture per minute and the card memory noted every 30 s:
+  - city (save 10), Delsin walking and looking around all the time: 60 frames per second from start to end (3,575 to 3,605 frames per minute), the card memory going up from 6.0 to 6.7 GB while new parts of the city loaded and steady at 6,743 MB from minute 7 to 10;
+  - tunnel with combat (save 06, the attacks pressed every 3 s): 60 frames per second, the card memory between 6,438 and 6,493 MB all the time.
+- No error, no hang, no warning besides the known ones from startup (trophies, SSL). The pictures show the right scenes.
+
+### 19/11/2026 — Why the pipeline changes: almost always it is another material
+- In the city the card switches pipeline about 1,100 times per frame, and each switch costs the driver something. The idea was to merge pipelines that only differ in color blending or the write mask, leaving those parts to each draw (the "extended dynamic state 3" feature of newer cards).
+- Measured before touching anything: the log's `pace, recording:` line now says what changed in each switch. In the city, of 1,107 switches per frame: 950 change both programs (another material), 115 only the pixel program, 13 only the vertex one, 4 only the formats, 0 only the blend or the mask, 25 others (the start of each batch). In the tunnel with combat: 572 switches, 543 because of programs, 1 only because of the blend.
+- Conclusion: leaving the blend to each draw would not remove a single switch; the idea was dropped without writing the code. The switches come from the order of the game's own draws (one material after another), which the port cannot change.
+
+### 19/11/2026 — Sweep of the game's menus with simulated buttons
+- With `--pad_script` and pictures of the window (`tools\shots.ps1`), in save 10: the map (opened with OPTIONS) and the tabs switched with R2 (powers, Delsin's profile, map), the details of the map (big map with the satellite view) and of the powers (the power's demo video playing, the description, "LOCKED"), the options menu scrolled to the end, Save Game, Load Game and New Game.
+- Everything drawn right after the day's fixes (the scissor of the lists). No new defect.
+- New Game asks "save before starting a new game?". With No, the game starts the new game, and the automatic saves become its own: that is the game's own behavior, the same on the PS4. The port's backup copy (`local\user\savedata-backup`) keeps the earlier saves.
+
+### 19/11/2026 — Review of the day's code: a held key no longer answers the save windows
+- The day's new code went through an independent read-only review: four reviewers, one per area (save windows, controller, drawing and tools), and each finding checked by another one who tried to knock it down. The drawing (per-draw state, the image table, the window scissor) passed without findings.
+- Serious finding, confirmed and fixed: holding Enter, the keyboard's automatic repeat answered the following windows without you seeing. The game opens the next question a few milliseconds after the previous one. So an Enter held after "save before loading?" picked the save in focus and confirmed "overwrite": you could lose a save's content. The controller was already protected (the button has to be pressed with the window open). Now the keyboard too: only a key pressed with the window open counts, and the arrows still repeat to move through the list. Proven with the key sent straight to the window: in the earlier code, an Enter from a held key answered "Yes" immediately; now it is ignored, and a new Enter answers.
+- In the tests' no-window mode (`--save_dialog_window=0`), a list for deleting is now canceled (before it would delete the save in focus) and, for saving, the game goes to a new save when the list offers one.
+- `tools\shots.ps1`: if the question window closes between the search and the picture, the script says so instead of announcing a picture it did not save.
+
+### 19/11/2026 — Menus: the list no longer spills out of the panel, and the controller does not pass through the save window
+- The options menu list (Options and Saves), when it scrolls, appeared over the "OPTIONS" title and below the panel's edge. Tracing the menu frame (now the trace shows all the scissors of each draw), the list's draws use the PS4's window scissor (from y 225 to 987 on the 1920x1080 screen, the list's area). The port only used the screen, generic and first-viewport scissors. Now it also uses the window one, with the window offset as the PS4 applies it (fact checked in the old build's code). The list stays inside the panel. `--gpu_window_scissor=0` goes back to the old way.
+- While the port's save window was open, the buttons also reached the game: the "up" that picked the row in the window also moved the game's menu cursor up. Now, as on the PS4, the game sees the controller idle while the window is open, and only gets it back after all buttons are released (the X that confirmed does not reach the game).
+- Tested: the menu scrolled to the end stays clipped in the panel; saving through the menu (Save Game, new save) keeps the game's cursor in place; city and tunnel with the same image as before; Vulkan validation with zero messages in the tunnel with combat; box test (`tools\flicker_test.ps1`) with PASS in all three runs.
+
+### 19/11/2026 — Milestone 5: the load menu works, and the save windows ask you
+- Before: choosing Load Game in the game's menu loaded nothing. The game asks through the system's save window (on the PS4, drawn by the console over the game), and the port answered OK right away without saying which save was chosen. The game stayed stuck in the menu.
+- Now the port opens its own window over the game's:
+  - the list of saves to load, to overwrite (with the "new save" row) or to delete, with the date and the text the game stored in each one (where the story is and the percentage), and the focus where the game asks (the newest save, for example);
+  - the game's and the system's questions ("save before loading?", "overwrite this save?"), with Yes and No. Before it was always Yes, without you seeing.
+- The window responds to the controller (up and down, X confirms, circle goes back), to the keyboard (arrows, Enter, Esc) and to the mouse. While it is open the game waits, as on the PS4. It only takes the keyboard if the game's window had it, so hands-free tests do not take the keyboard away from whatever you are using.
+- Tested in save 10 with simulated buttons: Load Game, "save first?" Yes, choose where to save, "overwrite?" Yes, choose the save to load: the game loads the chosen save and goes back to the scene. Also with No (goes straight to the list) and Back (loads nothing).
+- For hands-free tests: `--save_dialog_window=0` goes back to the immediate answers (now choosing the save the game puts the focus on); `--pad_script=40:options,43:triangle,46:down,49:cross` presses buttons at set seconds (250 ms, or the time given in `segundo:botão:ms`); and `tools\shots.ps1` also photographs the port's question window when it is open (`out\<nome>-<segundo>-question.png`).
+
+### 19/11/2026 — Attempt: the card's commands on their own thread (undone)
+- The idea: the port processes the card's commands inside the game's call (about 10 ms of the 13.3 ms frame in the city). On its own thread, the game would go on with its work meanwhile, as in the old build.
+- What the game does each frame (read in the sampling stacks): it sends the compute work, waits for the card to finish everything and only then sends the drawing frame and the screen swap. Its own work on this thread is small (about 1.5 ms per frame), so that is all that could run alongside.
+- Measured (city, save 10): 13.57 ms per frame, against 13.25 ms without its own thread. The look at the whole memory (once per frame, 2.1 to 2.8 ms, done by a helper while the game works) becomes something the new thread waits for, since it already has the next submission in the queue: from 0.2 to 1.7 ms per frame on the main path.
+- Undone (the code was kept outside the repository). It is only worth it again if the look at the whole memory gets cheaper or moves somewhere else.
+
+### 19/11/2026 — Finding the already drawn images faster
+- For each texture of each draw (about 23 thousand per frame in the city), the port asks whether that address is an image the card itself drew. That list was in a sorted tree, and the order was never used. Now it is in a direct-access table, with the images of each address in the same order as before (the search result does not change).
+- Still city (save 10, three runs): from 13.3 to 13.6 ms per frame (average 13.44) to 13.2 to 13.3 ms (average 13.25; 75 frames per second). The "images" part of the draw time dropped from 0.4 to 0.2 ms per frame, and the port's time inside the frame, from 10.3 to 10.0 ms.
+- Checked: Vulkan validation with zero messages in the tunnel with combat (85 s) and the box test with PASS in all three runs.
+
+### 19/11/2026 — Fewer state commands per draw
+- In the city, each frame the port records about 4,700 draws. When a draw changes anything in the state (depth test, stencil mask, reference and operations, hidden faces, depth bias, blend colors), the port sent the 20 commands of this state to the driver again, even if only one had changed. This happened about 560 times per frame: about 11,300 commands.
+- Now it keeps what it has already sent and only sends what changed: about 1,600 commands per frame.
+- Still city (save 10, three runs of each): from 13.7 to 13.9 ms per frame to 13.3 to 13.6 ms (average from 13.8 to 13.4 ms; from 72 to 74 frames per second). The time to record the commands dropped from 1.4 to 1.2 ms per frame. The tunnel with combat does not change (12.44 ms), because there the limit is the card.
+- The log's pace report got a new line (`pace, recording:`) with the draws recorded per frame, how many times the state changed, how many commands that cost and how many pipeline switches there were (1,100 per frame in the city).
+- Checked: Vulkan validation with zero messages in the city, the box test (`tools\flicker_test.ps1`) with PASS in all three runs and the tunnel image normal.
+
+### 19/11/2026 — The raindrops as white discs: it is what the game asks for (and a new trace)
+- In the city (save 10), the round little white dots on the wet ground and the streaks of the falling rain come from the same particle program. Following what it reads:
+  - while it runs, the game builds an album of 180 pictures of 64×64 (with the smaller sizes of each one), copying each picture from an effect image, and redoes about 120 pictures per second;
+  - the whole rain (streaks and splashes) uses picture 1 of this album, copied from an image that has a single point, white;
+  - the particle's own program cuts each one into a soft circle. A white point cut into a circle is exactly what the game asks for the splashes; stretched, it becomes the rain streak.
+- How it was proven: reading only this one-point image as zero (`--gpu_zero_texture=10dfd25f00`), the discs and the streaks disappear; reading the other three textures the program uses as zero, nothing changes. The discs change place from one second to the next (the drop simulation is running).
+- The old build, at the same corner, shows neither the discs nor the streaks: there the rain does not appear. Most likely it is a defect of the old build (the one-point image is of a rare type, one-dimensional and compressed), but without a PS4 image with rain in this place it cannot be proven. The port stays as it is.
+- Attempts that changed nothing and were undone: letting the album also be read through the smaller sizes the game draws (it worked, but the image stayed the same) and accepting more than 64 layers per image.
+- Tools:
+  - `--gpu_trace_target=<endereço>` without `--gpu_trace` records the draws into that image in every frame (before, only in one chosen frame, and the album's building falls in a different frame on each run);
+  - `--gpu_trace_target_to=<endereço>` extends the record up to that address (the other layers and sizes of the image);
+  - each recorded draw shows the target image (address, format, layer, the program's output format);
+  - `tools\gcndis.py` shows the constant of the `v_madak_f32`/`v_madmk_f32` instructions and the target of the comparisons.
+
+### 19/11/2026 — Correction: the city measurements vary by half a millisecond from one run to another
+- The same version of the port, run three times in the city (save 10, standing still), gave 13.41, 13.85 and 13.91 ms per frame. The traffic, the people and the rain never repeat the same way, so the work of each run changes a little.
+- So the gain noted for the small copies by the card in the city (from 13.87 to 13.41 ms) is not proven: it may largely be this variation. What repeated in every run was the end of the full waits for copies and the card working a little less (from 9.22 to 8.96–9.12 ms per frame). In the tunnel with combat the variation is smaller (12.40 and 12.38 ms in two runs).
+- Also tested and undone: waiting only for the batch that writes the buffer, instead of everything on its way, when the game writes one of its pages. The city gave 13.81 ms, within the same range, and the tunnel had a 42 ms frame. With no proven gain, and since it touches a delicate part, the change did not go in.
+- From here on, each comparison in the city uses at least three runs of each version.
+
+### 19/11/2026 — The waits for the card inside the look at memory, counted
+- Every 50 frames, the log now counts the full waits for the card that happen inside the look at memory. They are of two kinds: a page the game wrote falls inside a buffer that a batch on its way writes; or there is no room to prepare the pages.
+- In the city (save 10) there were 6 to 12 waits every 50 frames, all of the first kind, and none for lack of room. Each one waits for everything the card still has, about 2 ms, and on average that comes to about 0.46 ms per frame.
+- This wait exists because, if the port took the page right away, its old bytes would overwrite, in the card's copy, what the batch itself wrote. The next step is to wait only for the batch that writes that buffer, and not for all of them.
+
+### 19/11/2026 — Small copies by the card, with the barriers grouped
+- In the city, the game asks for about 150 copies of 4 bytes per frame: the counts of each particle system, copied into a table. The port did these copies on the processor, and sometimes had to wait for the card to finish everything first.
+- First attempt: moving the small copies (up to 4 KiB) between parts of the game's memory to the card itself, as already happened with the small zero-fills. The waits disappeared, but the frame did not change (city 13.87 to 13.82 ms), because each copy done by the card came surrounded by two full barriers, which make the card stop everything. This attempt was undone.
+- Now consecutive copies share the barriers: one at the start of the sequence and another before the next draw, the next compute program, the particle expansion or the end of the batch. In the middle of the sequence a barrier only goes in when a copy reads or writes bytes that an earlier one wrote.
+- With both things together (`--gpu_card_fills=0` puts everything back the old way):
+  - city (save 10, standing still): the frame went from 13.87 to 13.41 ms (from 72 to 75 frames per second). The card also got faster (9.22 to 8.96 ms), because it stopped halting at each copy, and the slowest frame dropped from 20 to 18 ms;
+  - tunnel with combat: the frame went from 12.60 to 12.40 ms (81 frames per second).
+- Checked:
+  - box test (`tools\flicker_test.ps1`) with PASS in all three runs;
+  - Vulkan validation with zero messages in the tunnel with combat (85 s) and in the city (60 s);
+  - no freeze.
+
+### 19/11/2026 — The cause of the freeze found and fixed: "hot" memory written in the middle of a call
+- **The defect:** the "hot" parts of memory (written in the last frames) were looked at only once, at the start of each game call, and never went into the list of what each batch asks for. If another game thread wrote into one of them between two batches of the same call, the card read the old version until the next call. That is what happened with the particle data of an attack effect: with narrower questions (`--gpu_sync_gap=2`), the effect's new programs read old data and the card hung. With the default (16), the wide questions went over these parts by chance.
+- **The fix:** the hot parts that a batch's programs point to now also go into the batch's list. `--gpu_ask_hot=0` goes back to the old way.
+- **Regression test:** tunnel with combat (save 06, `--pad_attack_every=3`) with `--gpu_sync_gap=2`. Before the fix, the game froze in all 4 runs, around second 37. After it, the runs went to the end.
+- **What was dropped along the way:** reading more of each table and asking at each batch only about the cold parts. With that alone the game still froze.
+- **Cost:** none in the tunnel (12.60 ms per frame, against 12.58). In the city, 0.17 ms per frame (13.87 against 13.70).
+- With the fix, narrow or wide questions give the same result. The default stays 16.
+- **Checked:**
+  - box test (`tools\flicker_test.ps1`) with PASS in all three runs;
+  - Vulkan validation with zero messages in 85 s of tunnel with combat, without the card being reset.
+
+### 19/11/2026 — Hang report, and the freeze with narrow questions investigated
+- When the image stops for 10 s, the log already said where each game thread was. Now it also says:
+  - whether the card finished everything it received;
+  - how many batches are on their way and how many "the card got here" writes are waiting for it;
+  - what is in the first batch the card did not finish: the compute programs, with the groups or with the counts read from memory, and the first draws.
+- This report explained the freeze found earlier with `--gpu_sync_gap=2` (tunnel with combat, around second 37). The card got stuck: after 10 s it still had not finished the 15 batches it received. In one of the runs, Windows reset the card (`VK_ERROR_DEVICE_LOST` at second 38.9). The hang starts together with 16 new particle programs, from an attack effect.
+- A new audit, `--gpu_sync_gap_audit=1`, used together with a `--gpu_sync_gap` smaller than 16, records the pages written in the gaps that only a question of 16 would cover (without clearing their mark). Right before the hang it found 2 pages in `0x1070040000..0x1070140000` and, before that, in `0x106e2c0000..0x106e440000`. The programs of this effect get buffer descriptors exactly there (`0x106e2f9300`, `0x10700b4b00`), in tables the port already reads.
+- Two hypotheses tested and dropped (in both, the game froze the same way):
+  - reading more of each table (`--gpu_touch_table_words=256`, against 64);
+  - asking about the memory parts at each batch, and not once per game call (`--gpu_ask_every_batch=1`).
+- The exact cause is still open. With the default values (16) the game does not freeze; a check run in the tunnel with combat went to the end at 12.1 ms per frame.
+
+### 19/11/2026 — The questions about written memory, measured (and a warning)
+- The log line about finding the written pages now says how many questions to Windows the port's thread made per frame and how many pages they covered. In the city (save 10): 441 questions per frame, covering about 375 thousand pages (1.5 GB of addresses).
+- Two new test options, with the usual values as default:
+  - `--gpu_sync_heat=N` (default 60): for how many frames a written piece of memory stays "hot" and is looked at on every game call;
+  - `--gpu_sync_gap=N` (default 16): how many 256 KiB pieces with nothing asked for a question can cross to join two parts that were asked for.
+- Measured in the city: with `--gpu_sync_heat=4` or `12`, nothing changed in the frame. With `--gpu_sync_gap=2` there were 585 questions over 273 thousand pages, and the frame got 0.14 ms shorter.
+- **Warning:** in the tunnel with combat, with `--gpu_sync_gap=2`, the game froze twice at the same point (frame ~2,849, second ~37), stuck in the loop where it waits for the card to finish. With 16 the same run goes to the end. So there is data the game writes and the card reads in the same frame, reached through an address inside other data, that today only arrives in time because the wide questions also go over it. The default stays 16. Finding out which data this is was left for later: the audit (`--gpu_sync_whole_always=1`) makes the game too slow to reach that point in 50 s.
+- Also measured: bigger batch pieces (`--gpu_piece_draws=512` or `1024`) did not help in the city (13.81 and 14.21 ms, against 13.70 with 256): the card starts later and the game waits more at the end of the frame.
+
+### 19/11/2026 — The time of each compute program on the card
+- New test option: `--gpu_program_times=1`, together with `--gpu_times=1`. The port reads the card's clock right before and right after each compute program, and every 10 s the log lists the 20 programs that cost the most: time per frame, how many times they ran and how much each run costs. Since reading the clock makes each program wait for the earlier ones, the time is that of each program alone.
+- Measured in the tunnel with combat (4.0 ms of compute per frame, 675 programs run per frame):
+  - the lighting (`CE1675E0`): 2.56 ms in a single run;
+  - `C73C37C1`: 0.52 ms (2.7 runs of 195 µs);
+  - `64AD2129`: 0.32 ms in one run (a fullscreen filter);
+  - the 509 small programs (`5B1E2375`) add up to only 0.23 ms (0.5 µs each).
+  - So the cost at the start of the frame does not come from the hundreds of small programs, but from three heavy programs.
+- The translated code of the lighting was looked at: 1,423 PS4 instructions become about 70 thousand SPIR-V numbers. Each instruction becomes the math plus a choice that keeps the old value in the lanes that are off. There are no indexed variables or anything out of the ordinary. Finding where the card loses time there needs NVIDIA's shader profiler (Nsight Graphics, which is installed). It was tried from the command line and stood still without any message, even with a trivial program: it must be waiting for some confirmation on screen (license, Windows firewall).
+
+### 19/11/2026 — Textures: only check for changes in the ones that are in written memory
+- To know whether the game changed a texture, the port read 64 points of its bytes once per frame, for each texture used. In the city that was about 1,650 reads per frame (0.7 ms), and only about 8 found a change.
+- Now the port notes, for each 256 KiB piece of the game's memory, the frame of the last known write there. This includes the pages the looks at memory find written and what the card writes back into the game's memory; the latter count as written two frames ahead, because the bytes arrive by the end of the next frame. A texture whose memory nobody has written since the last check is not read again.
+- The difference: a first write into a quiet part, done in the middle of a frame, is only seen by the look at memory at the end of that frame. In that case the texture is sent again one frame later. Textures the game changes all the time (videos, some small animated textures) are still checked every frame.
+- `--gpu_quiet_textures=0` goes back to the old way.
+- Every 600 frames the log says how many checks were made, how many found a change and how many were saved. In the city:
+  - checks: from 1,650 to 16 per frame;
+  - changes found: the same (from 4,604 to 4,620 every 600 frames, against 4,616 to 4,640 before).
+- Measured:
+  - still city (save 10, 4,600 to 4,800 draws): the frame went from 14.4 to 13.7 ms (from 70 to 73 frames per second), and the port's time from 11.3 to 10.4 ms;
+  - tunnel with combat: the frame went from 12.85 to 12.55 ms (80 frames per second). There the limit is now the card (10.2 ms per frame).
+- Also measured and dropped: keeping the blocks of 16 registers already scanned for addresses, and skipping the memory of small buffers in this scan (the scan costs 1.2 ms per frame in the city). Neither of them gained anything.
+- Checked: box test (`tools\flicker_test.ps1`) with PASS in all three runs.
+
+### 19/11/2026 — The small zero-fills the game asks of the card: done by the card, without cutting batches
+- After the previous change, what cut batches the most in combat were 36 requests per frame for the card to zero 256 bytes of the game's memory, one before each particle system. The port did these zero-fills on the processor, and before each one it sent the batch, so that the earlier draws would still see the old bytes.
+- Now a small zero-fill (up to 4 KiB) goes to the card, in the order of the commands, as was already done with the particle counter copies. The card writes the zeros into its copy and into the game's pages when it reaches that point, as on the PS4.
+- This brought a new wait: when the game writes something else on the same page, the port waited for the card to finish the zero-fill before taking the page (1.3 ms per frame). Now it takes the page without the bytes the card is still going to write. The end result is the same as before with the wait, without the wait.
+- `--gpu_card_fills=0` goes back to the old way in both parts.
+- Measured in the tunnel with combat:
+  - batches per frame: from 67 to 31;
+  - frame: from 13.6 to 12.85 ms (from 73 to 78 frames per second);
+  - port's time: from 10.9 to 10.0 ms per frame;
+  - card's work: 10.0–10.1 ms per frame (no change).
+  - The port and the card now take almost the same time per frame: from here on the gains have to come from both sides.
+- Adding up today's steps, in the same stretch of combat the frame went from 14.2–15.7 ms to 12.85 ms.
+- Checked:
+  - box test (`tools\flicker_test.ps1`) with PASS in all three runs;
+  - Vulkan validation with zero messages in 85 s of tunnel with combat;
+  - images of the charged shot (sparks and fire) and of the smoke with no defect in sight.
+
+### 19/11/2026 — Fewer batches per frame: the "end of stage" marks wait for the next batch
+- The game puts marks in the commands that say "the card got this far": a value written to memory when the card finishes a stage (end of drawing, end of the programs), and sometimes a notice to the system. Until now, each such mark cut the batch on the spot: the port sent the card what it had recorded, along with the memory those draws read, and only then wrote the mark. In the tunnel combat this gave 27 extra batches per frame, many with a single draw.
+- Now the mark waits for the next batch that goes to the card for any reason, the end of the game's submission or the frame swap. Only after that batch carries the memory the draws read does the game see the mark, so it still cannot reuse a buffer too early. On the PS4 the card itself can only read back such a mark after a wait; that is why the draws that come after it see no difference.
+- These still cut the batch, as before:
+  - the small data writes (WRITE_DATA), which a following draw may read;
+  - the copies;
+  - the marks that write the card's clock, because their value is the moment of the write.
+- `--gpu_hold_marks=0` goes back to the old way.
+- Measured in the tunnel with combat, in the same build, turning the option on and off:
+  - batches per frame: from 89 to 67;
+  - frame: from 14.2 to 13.6 ms (from 70 to 73 frames per second);
+  - port's time: from 11.5 to 10.9 ms per frame.
+  - What still cuts batches: 36 memory copies (DMA_DATA) per frame.
+- The log's batch list (`--gpu_times=1`) now says which command cut each batch ("by DMA_DATA" and so on).
+- Fix to the previous change (the look at the whole memory running alongside the game): the Vulkan validation, in a run with combat, found copies to the card with the same page twice in the same command. It was a page found by the whole look and again by the batch's look, because the game wrote it again in between, and that gave 10 messages. Now the copy list is always sorted and merged. The next run gave zero messages.
+- Checked:
+  - box test (`tools\flicker_test.ps1`) with PASS in all three runs;
+  - Vulkan validation with zero messages in 85 s of tunnel with combat;
+  - images of the combat with no defect in sight.
+
+### 19/11/2026 — The readable-memory check of each resource became almost free
+- Before reading a resource (texture, buffer, table), the port checks whether that address belongs to a part of the game's memory that really exists. This happens about 12 thousand times per frame, and each time it locked the list of the game's memory parts and searched in it.
+- Now each thread remembers the last parts it found. They stay valid until the game maps, cuts or releases some part; then everything is searched again.
+- Measured in the tunnel with combat (`--cpu_samples`): reading the resources dropped from 0.60 to 0.29 ms per frame, and the port's time handling the commands from 11.7 to 11.3 ms. The frame barely changed (14.27 to 14.20 ms), because the game waits for the card to finish everything each frame.
+- What the same measurement showed for the next step: the frame goes out in 87 batches to the card, many with a single draw. At each mark the game puts in the commands ("the card got this far"), the port sends what it recorded, with the memory those draws read. Sending the batches and looking at memory together cost about 3.4 ms per frame.
+- Checked:
+  - run with the translator check and the Vulkan validation in save 06: the 692 vertex programs match the interpreter;
+  - of the 205 compute programs, 38 differ only in rounding, and there was no warning of an absurd number;
+  - zero validation messages;
+  - `spirv-val` with no error on the 1,650 programs generated.
+
+### 19/11/2026 — A tool that shows where the port spends its time, and the look at memory out of the frame's path
+- First, a comparison with the build from before today (`61df2bb`), in the same tunnel-with-combat run: at the same point of the game (about 3,600 images drawn per frame), the port's thread used 9.6–10.1 ms of processor per frame in the old build and 9.4–9.6 ms in the current one. Today's changes did not make the port slower. The 10.7 ms seen before were from a heavier stretch (4,800 draws per frame), which the current build reaches earlier because it starts faster. The cost grows with the number of draws: about 2 microseconds of processor per draw (640 draws: 3.3 ms; 3,600: 9.5 ms; 4,800: 10.7 ms).
+- New test tool: `--cpu_samples=1000 --cpu_samples_at=50`. From second 50, it looks a thousand times per second at where the thread that reads the game's commands is. At the end of the run, it writes in the log the functions where the thread was most often (its own time and the time counting everything it called, in ms per frame) and the places in the game's code where it was most often, with who called them. The full stacks go to `local\captures\cpu-samples.txt`. Windows' own profiler needs administrator rights; this tool does not.
+- What the tool found: the "look at the whole memory" (asking Windows which pages, of the game's 3.6 GB of memory, were written since the previous frame; it takes 2.1 to 2.8 ms) was supposed to run on a helper thread while the game prepares the next frame. But since 18/11, when the end of the frame stopped waiting for the card, it started right before the frame's last batch, and that batch waited for it right away: 1.9 ms stopped every frame. A separate test showed that splitting this question across several threads does not help, because Windows answers one at a time (with 1, 2, 4 or 8 threads, always 2.1 to 2.8 ms).
+- Now it starts after the last batch and runs while the image goes to the window and the game prepares the next frame. Measured in the tunnel with combat (save 06, `--vblank_hz=240`): the wait for it dropped from 1.8–2.0 to 0.4–0.6 ms per frame, the port's time per frame dropped by 1.2 to 1.4 ms, and the frame got 0.3 to 1.0 ms shorter (in the heaviest stretch, from 14.9–15.7 to 14.0–14.5 ms). In the city (save 10, standing still, about 4,700 draws per frame), against the old build: the frame went from 15.3–16.1 to 14.8–15.1 ms.
+- Why the frame did not drop by all that the port saved: after handing over the frame, the game waits for the card to finish everything that was sent. It is a loop that rereads a counter written by the card, with 50-microsecond pauses; the tool found this loop in the game's code. Since the port now gives control back earlier, part of the gain became waiting for the card. From here on, each millisecond less in the port becomes almost a millisecond less in the frame, as long as the card keeps up.
+- Where the time goes today in combat (14.3 ms per frame):
+  - 11.7 ms with the port handling the game's commands:
+    - draws: 6.2 ms, of which 3.0 choosing the pixel programs;
+    - looking at memory: 2.4 ms, half of it inside Windows itself;
+    - compute programs: 1.9 ms;
+    - card driver: about 3 ms.
+  - 1.3 ms with the game waiting for the card.
+  - 1 ms with the game working.
+- Checked: box test (`tools\flicker_test.ps1`) with PASS in all three runs.
+
+### 19/11/2026 — Vertex program translations kept too: the scene appears whole at once
+- The vertex program translations were missing, and they still made about 4,300 draws wait during the city load. Now they are also kept in `local\cache\<nome>\translations`, with a name that combines the program's code, the code of the routine it calls to read the vertices (up to its return), the formats of the data it reads and the mark of the port's executable.
+- Measured in the city (save 10), two runs in a row: in the second, during the load window, 1 draw waited for a vertex program (there were 4,347), none for a pixel program (there were 3,090), none for a texture and none for a pipeline; 893 vertex translations, 948 pixel ones and 976 pipelines came from what the earlier run kept. From the second time on, the scene appears whole at once.
+- With `--translator_check=1` or `--shader_dump=1` the vertex programs are always translated again (the check needs the translation done on the spot).
+- Checked: run in save 06 with the Vulkan validation layer using the kept translations (zero messages); box test (`tools\flicker_test.ps1`) with PASS.
+
+### 19/11/2026 — Pixel program translations kept between runs
+- Even with the pipelines kept, the first time in each run the draws still waited for the translation of their programs (in the city load, about 3 thousand draws waiting for pixel programs). Now each translated pixel program is kept in `local\cache\<nome>\translations`, with a name that combines the program's code, all the state the translation depends on and a mark of the port's own executable (size and date): any new version of the port translates everything again once, and never uses a translation from another version.
+- Measured in the city (save 10), two runs in a row: in the second, 952 of the 953 pixel translations came from what was kept and no draw waited for a pixel program (there were 3,061); the pipelines also came out almost all ready (974 kept ones used, 3 made on the spot). What still waits, the first time in each run, are the vertex program translations and the textures: the vertex ones are the next step.
+- The final record of each run (the `GPU view:` line) now also says how many pixel translations and how many pipelines came from what the earlier runs kept.
+- Checked: run in save 06 with the Vulkan validation layer (zero messages) and the vertex programs matching the interpreter, already using the kept translations; box test (`tools\flicker_test.ps1`) with PASS.
+
+### 19/11/2026 — Graphics pipelines kept from one run to the next
+- Until now, each graphics pipeline (the combination of a draw's two programs with its state) was built by the driver the first time it appeared in each run; meanwhile, the draw was left out for one or more frames. In a 50 s run in the city, 3,294 draws waited for a pipeline (more than 3 thousand of them on an image the game does not draw again in the next frame, that is, something that shows up late), and the load stood still for 0.7 s building pipelines.
+- Now each built pipeline is kept in `local\cache\<nome>\graphics`: a small record with the state and the names of the two already translated programs, and each program only once (several pipelines use the same one). On the next start, the helpers build all these pipelines while the game loads, without jumping ahead of any more urgent work, and the draw that asks for one of them finds it ready. The names come from the content itself: if the translator changes, the content changes and the old record simply stops being used.
+- Measured in the city (save 10), two runs in a row: in the second, 975 of the 977 kept pipelines came out ready at startup, the draws that waited for a pipeline dropped from 3,294 to 11, and the load no longer stood still waiting for pipelines. What still makes draws wait the first time in each run is the translation of the programs (about 4,400 vertex and 3,700 pixel during the load) and the textures: keeping the translations too is the next step.
+- Checked: run with the Vulkan validation layer in save 06 (zero messages) with the vertex programs matching the interpreter; box test (`tools\flicker_test.ps1`) with PASS.
+
+### 19/11/2026 — New instructions in the translator, and what is still refused
+- Group shared memory: `ds_write2_b64` and `ds_read2_b64` (two 64-bit values at once, each at the address plus its own offset, counted in 8 bytes) and the `st64` forms (offset 64 times bigger), also for 32-bit values.
+- Exact division on the graphics processor, in three steps: `v_div_scale_f32` (prepares the scale), `v_div_fmas_f32` (multiply-add that would undo the scale) and `v_div_fixup_f32` (checks the special cases and hands over the quotient). For numbers in the normal range the scale is not used, so the port passes the value straight through, does the plain multiply-add and hands over the division of the numerator by the denominator, which already handles zero, infinity and "not a number".
+- What is still refused in the census of the whole game (5 programs, none in the tested scenes): four compute programs were written in the encoding of the next generation of cards (an operand that takes an extra word, and that word showed up as an unknown instruction); the port emulates the regular PS4, which does not run these programs. And one pixel program builds a list with a global counter and writes the data into a buffer, which the translator does not do in pixel programs yet; allowing just the counter would leave whoever reads the list reading data that does not exist, so it is left out on purpose.
+- Checked: two new tests in the interpreter's unit test (they fail without the change and pass with it; 0 failures in total); census with 4 compute programs refused instead of 6, all because of the next-generation encoding; standard run in save 06 with the vertex programs matching the interpreter, zero messages from the validation layer and the new modules approved by `spirv-val`; box test (`tools\flicker_test.ps1`) with PASS.
+
+### 19/11/2026 — Infirmary: where the light on the boxes comes from, and new test tools
+- Following the tone measurement (the cardboard boxes on the right of the infirmary come out brighter and whiter than in the old build): all the light that reaches them comes from a small ambient light cube (8x8 points per face, in 16-bit numbers) that the game itself works out and writes to memory once after loading. Read as zero, the box's light drops to almost nothing; the other light textures change nothing there.
+- What was checked and is right in the port: the cube reaches the card whole (the 3,072 bytes, re-sent when the game writes it); the six faces the game writes are all a neutral gray (averages of 0.03 to 0.21); at the box's point, the light program uses the direction of the box's side face, picks the right face of the cube and reads 0.079 there (gray). The cube read (face and position) follows the PS4 convention, and the old build's shadPS4 reads it the same way.
+- In other words: the difference from the old build does not come from the cube, and the cause is still open. Since the old build is not the PS4, a reliable reference is missing: the infirmary picture the owner sent agrees with the old build, but it is not known whether it came from a PS4 video or from the old build itself. Until then, nothing was changed in the light.
+- New test tools (off by default, in the README): `--gpu_zero_texture`, `--gpu_dump_texture` and `--gpu_debug_cs` with `--gpu_debug_at` and `--gpu_debug_reg` (the same way of seeing internal values as `--gpu_debug_ps`, now also for compute programs).
+- Checked (they are changes in the translator, even if they only act with the options on): standard run in save 06 with the vertex programs matching the interpreter, zero messages from the validation layer and the new modules approved by `spirv-val`; box test (`tools\flicker_test.ps1`) with PASS.
+
+### 19/11/2026 — Measurements: yellow flash of the load and the image tone against the old build
+- Yellow flash at the end of the load (report of 19/11): it did not happen again in today's build. The average color of each frame shown, recorded from the start to the end of the load (`--gpu_watch` on the whole screen): in the city (save 10) the first frames of the scene are neutral gray, only with the brightness adjusting; most likely the flash was the same particle defect fixed today (a particle with an absurd brightness becomes a flash for an instant). In the tunnel (save 06) something else appears: when the scene shows up, a strong red light on the left pillar goes out by itself in about 20 frames (a third of a second). It is not yet known whether it is the game's or the port's; it is left to compare with the old build.
+- Image tone: pictures of the port in the infirmary (save 01) and on the pier (save 03) 95 s after opening, compared with the no-DLSS pictures the old build's own test took at the same moment. The overall tone is the same: the X-ray panel, the bed sheet and the infirmary floor come out with almost the same color in the port, in the old build and in the owner's reference picture (the bed sheet, for example, 69/51/56 in the port and 70/51/56 in the old one). The difference is local: the cardboard boxes on the right, lit by the lamp, come out almost white in the port (241/211/165) and orange in the old build (196/123/64) and in the owner's picture (192/110/51); the top box comes out 2.5 to 9 times brighter per channel, and the extra light is whiter. On the pier, the port comes out a little darker in the darkest parts and the same in the rest. Next step: find, in the game's light calculation, what light reaches the boxes.
+
+### 19/11/2026 — Black screen, not red, while the game opens
+- What the owner saw (report of 19/11, with a capture): every time the port opened, the window was entirely red for 1 to 2 s, with the title "tela de teste" (test screen), and only then did the opening go on. It looked like an error.
+- The cause: before the game handed over the first frame, the window showed a test color that cycled with the game's frame counter (a leftover from the first milestones, to see if the game was alive); at frame 0 this color is exactly the red of the capture.
+- Now the window stays black until the game's first frame, and the title says "carregando" (loading) (the frame counter stays in the title, which is enough to see whether the game is alive).
+- Checked with `tools\shots.ps1 -From 1 -Every 1` in save 06: the images of seconds 1 to 3 are black (average 0, 0, 0) and the title at second 1 is "carregando"; then come the game's own screens.
+
+### 19/11/2026 — The flash of the charged shot and the orange bands of the smoke: one instruction read wrong
+- What the owner saw (reports of 18/11 and 19/11): the charged smoke shot (R2) became a white flash that took over the middle of the screen, with black spots inside; and in the tunnel cut-scene the smoke Delsin gives off came out as wide, bright orange bands, where the reference shows dark, subtle smoke.
+- The cause: on the PS4's graphics processor, the instruction that reads constants (`s_load` and `s_buffer_load`, SMRD family) can carry, right after it, a 32-bit number that says where to read from. The shader translator, the interpreter that checks the translator and the `tools\gcndis.py` tool did not know this form: they took the number as if it were a register, read the constant from the wrong place and even ran the number itself as if it were an instruction. The game's particle programs use this form to read the intensity curves; with the wrong curve, the brightness math (2 raised to a value from the curve) gave up to 10^17. Some smoke particles came out with this color, the game's blur spread the points and the glow (bloom) became the flash. In the whole game, about 850 places in compute programs use this form.
+- Why the check did not catch it: the interpreter got it wrong the same way as the translator, so the two agreed. Now the compute program check also warns when a program writes an absurd number, even if the two agree.
+- How it was found, step by step: removing draws until the flash disappeared (it was a single draw, the smoke particles'); measuring, with a new tool, the values the smoke's pixel program receives (the emission color reached 5 x 10^17); following this value to the simulation program that writes it; reading that program. The shadPS4 code (old build) confirmed the fact: in this form the number is the offset, counted in 4-byte words.
+- Result in the tunnel (save 06) with R2 held: the scene image, which had more than 13 thousand points above 1,000, now has none above 100; in place of the flash the fire and smoke effect around Delsin appears. In the cut-scene, the wide bands are gone: the jacket and the face show up, with a flame and sparks.
+- New test tools (off by default, in the README): `--gpu_trace_target`, `--gpu_skip_ps`, `--gpu_debug_ps` with `--gpu_debug_attr` or `--gpu_debug_reg`, and the compute programs' address table in `--gpu_trace_buffers`.
+- Checked: new test in the interpreter's unit test (fails without the fix, passes with it; 0 failures in total); census of the whole game with no new refusal (the same 6); standard run in save 06 with 685 of 685 vertex programs matching the interpreter, 210 compute ones compared (162 match, 48 differ only in values that depend on rounding), no absurd number, zero messages from the validation layer and 1,641 modules approved by `spirv-val`; box test (`tools\flicker_test.ps1`) with PASS in all three runs.
+
+### 19/11/2026 — Reading the neighboring pixel in the translator, and the charged shot in the tests
+- The shader translator now understands `ds_swizzle_b32` in pixel programs. On the PS4's card, pixels are painted in 2x2 groups, and this instruction lets a pixel read a value from its neighbor in the group (that is how smooth effects, like smoke and blur, measure how much a value changes from one pixel to the next). In Vulkan there is no direct read of the neighbor inside a pixel program; the neighbor's value is built from the card's derivatives (the difference between the pixels of the group), which gives the same number down to the last or second-to-last bit. With this, 10 of the 11 pixel programs the census showed as refused are now translated; in the whole game 6 refused ones are left (1 pixel, 5 compute).
+- New test options, for the owner's report about the charged shot: `--pad_r2_every=10` holds R2 by itself every 10 s, for `--pad_r2_ms=4000` milliseconds (default 3000). In the tunnel (save 06) the defect appears in every run: during each held R2 the middle of the image goes entirely white (average 255 of 255 in the observed area, against about 88 outside it).
+- What is already known about the flash (cause not proven yet): at the end of the frame, the scene image (before the glow and the final tone) has about 9,200 pixels above 1,000, many at the highest value the format holds (65,504); the game's glow (bloom) spreads these pixels across the screen. They are in the top-left corner, inside a 1024x1024 square, and every frame has square stages of this size (shadow maps, which should only write depth) that the port records with the scene image as the color target. The suspicion is that the port is painting color from stages that on the PS4 do not write color. That is the next step.
+- In the tunnel cut-scene (around 38-40 s of save 06), a single smoke particle draw brightens the scene more than ten times at the measured point. Its vertex program reads two textures, and the translator today gives zero for texture reads in vertex programs; left for after the flash.
+- Checked: the new program passes `spirv-val`; standard run in save 06 with 700 of 700 vertex programs matching the interpreter, 223 compute ones compared (186 match, 37 differ only in values that depend on rounding), zero messages from the validation layer and 1,689 modules approved by `spirv-val`; box test (`tools\flicker_test.ps1`) with PASS in all three runs.
+
+### 19/11/2026 — Captures in the test runs, and the city street corner checked
+- New tool, `tools\shots.ps1`: it runs a test save and keeps images of what the port's window shows, at chosen seconds (`-At 30,50,66`) or every so many seconds (`-From 20 -Every 5`), in `out\<nome>-<segundo>.png`. Reason (the owner's remark): the combat runs only measured stutters and did not keep images, so an image defect went unseen. The image is requested from the port's window itself; nothing else on the screen gets into it.
+- The owner's report (18/11): in the city, windows "without a background" (black) and white cars. Checked in test save 10, which loads at the same corner ("Poem Tree" shop): in today's build the windows of the stone building appear lit and the cars have color, both with everything kept (at 30, 50 and 66 s) and on a very first start (new cache: the first image of the scene, after the "preparando os desenhos da cena" (preparing the scene's draws) notice, already comes whole). The image in the report was from before the 18/11 fix that only shows the scene when it is whole, or from an earlier version.
+- Still open at this corner, waiting for a comparison with the old build at the same spot: dark glass on the white building on the left and on the background buildings, very white sky and fog, raindrops as opaque white discs, very black asphalt.
+
+### 19/11/2026 — Three new instructions in the translator
+- The shader translator now understands `v_bfrev_b32` (reverses the order of a number's bits) and the add and subtract "with carry" `s_addc_u32` and `s_subb_u32` (the upper half of a 64-bit calculation). With this, two of the programs the 18/11 census showed as refused are now translated: one pixel and one compute. In the whole game 16 refused ones are left (11 pixel, 5 compute), against 18.
+- New options for the census: `--scan_dump_a=N` and `--scan_dump_b=N` (the program's name, in decimal) save the translation of these programs in `local\captures\spirv-packs`, to run through `spirv-val`.
+- Checked: the two new programs pass `spirv-val`; standard run in save 06 with 693 of 693 vertex programs matching the interpreter, 205 compute ones compared (165 match, 40 differ only in values that depend on rounding), zero messages from the validation layer and 1,657 modules approved by `spirv-val`; box test (`tools\flicker_test.ps1`) with PASS in all three runs.
+
+### 18/11/2026 — Census of the translator over the whole game
+- Until now we only knew what the shader translator refuses in the scenes that had already been run. Now `--scan_packs=1 --scan_translate=1` runs all the programs of the game's 1,621 packs through the translator, without a graphics card and without starting the game (32 s on this machine), and lists what is refused, program by program and totaled by reason. The code of the refused ones is kept in `local\captures\refused-packs` for study with `tools\gcndis.py`.
+- Result on version 1.07 (10,374 programs, the same total counted on 16/11): of 8,049 compute programs, 6 refused; of 1,986 pixel ones, 12 refused; of the 339 vertex ones, 30 translate whole and 309 stop at the call of the routine that fetches the vertices (it comes from the game's memory, it is not a refusal; only the part before the call is checked).
+- What is missing, in the whole game: in pixel programs, `ds_swizzle_b32` (10 programs: reading the neighboring pixel's value, used for derivatives), `ds_append` (1) and `v_bfrev_b32` (1); in compute ones, `v_div_scale_f32` (2), `ds_write2_b64` (1), `s_addc_u32` (1) and an operand number 249 that takes a second word and that no table read so far names (2). They are the next items for the translator (README).
+- Size of the translations: 229.6 million SPIR-V words for the compute programs (28.5 thousand per program, on average), which explains a good part of the 118 s of preparation on the first start.
+
+### 18/11/2026 — The port no longer waits for the card at the end of each frame
+- Until now, at the end of each frame the port stopped until the graphics card finished everything, and only then started the next frame. In the tunnel the card works about 11 ms per frame and the port 3 ms: the two took turns instead of working together, and the frame took 14.5 ms.
+- Now the copy of the image to the window is recorded along with the frame's last commands and goes to the card without waiting; the window shows the image when the card gets there. The port goes straight on to the next frame and only waits for the frame before this one, that is, the card is never more than one frame behind.
+- What had to change for this: the work buffers (pages on their way to the card, indices and arguments of the quads) became two halves, one per frame in progress; the lists of what each batch writes into the game's memory are released per frame; the writes that tell the game "the card got this far" are now done when the batches before them have finished (before, only when everything finished); the window got a rotation of semaphores (the Vulkan validation flagged the reuse of the same semaphore before the card used it).
+- Measurements with `--vblank_hz=240`, same stretch of the scene in both modes. Tunnel: from 14.1–14.9 to 12.6–13.4 ms per frame (from 69 to 77 frames per second); the limit now is only the card's work (11.5 ms). City walking: from 65–68 to 74–76 frames per second.
+- When something needs to read the finished frame (saving an image, probes, traces, comparisons with the interpreter), the old end of frame still applies by itself. The flicker test now works in the new mode: the observed part of the image is read along with the frame and checked one frame later.
+- Checks: flicker test `PASS` in both modes (in the new one, 4,348 of 4,348 frames through the new path); Vulkan validation with 0 messages in the tunnel with combat; combat and city without any frame above 50 ms; the window image matches the old mode's. `--gpu_frame_ahead=0` goes back to the old end of frame.
+- The default pace stays 60 per second (the PS4's): to go beyond that, `--vblank_hz=240` (or `vblank_hz=240` in the `local\ssn.cfg` file).
+
+### 18/11/2026 — Speed above 60: a pace option and the end of four waits per frame
+- The port set the frame pace at a fixed 59.94 per second (the PS4's). New option `--vblank_hz=N` (default 60, which is still the PS4's): with 240, as the owner uses in the old build, the game draws as many frames as it can. The game takes the time between frames from its own clock, so it does not speed up.
+- Measured with 240 in the tunnel: the loading screen goes at 144 frames per second, but the scene stayed between 59 and 65. The limit is the port's own time: from 14.6 to 16.4 ms per frame, of which 1 ms is the game's, about 11 ms are the card's work and 7.8 ms were the port standing still waiting for the card four times per frame.
+- These four waits came from copies the game asks of the card in the middle of the commands, all of particle counters: zeroing the counter of the card's "global store", copying it to memory (4 bytes) and copying the count of each particle system from its buffer into a table (about 40 copies of 4 bytes). The port did these copies on the processor, and for that it waited for the card to finish everything that had been sent.
+- Now the card itself does these copies, in the order they appear in the commands, without anyone waiting. The target in the game's memory is written in both places (in the card's copy and in the game's pages), and a game page that touches one of these targets is not taken to the card before the copy has run. `--gpu_card_copies=0` goes back to the old behavior.
+- The rule for who does each copy (settled the same day, after a first cut by size): the card does the ones that touch the global store and the ones that come from a part of memory it is still going to write itself (the bytes do not exist in the game's pages yet). The processor does the others on the spot, without waiting for the card, as long as nothing pending touches the bytes read or written (neither a card write nor a command write still held back); it is enough to send to the card first what was already recorded. That is the case for 4 copies of 320 to 1,408 bytes per frame (data the game fills in and the particle programs read) and for the copies that build textures during loading. Only when there is something pending on the bytes does the old wait apply.
+- Result in the tunnel: the waits in the middle of the frame are gone (zero waits for copies) and the frame went to 14.0 ms (71 per second). The gain is still small because the time ended up in the wait at the end of the frame: the card takes about 11 ms per frame and the port only starts the next frame when it finishes. Removing this wait is the next step (README). An experiment without this wait (and without showing the image) gave 12 ms per frame in the same stretch of the scene (83 per second), with the same processor use (3.1 ms per frame inside the port).
+- Careful when measuring: comparing "the last stretch" of two runs is misleading, because the faster run reaches the heavy parts of the scene earlier. The time log now also says how much processor the port's thread used per frame and the size of the internal lists.
+- Checks: Vulkan validation with 0 messages (tunnel with combat, 90 s); flicker test `PASS`; images of the pier at the same second with and without the change differ on average by 0.4 levels out of 255 (the same run, 20 s later, differs by 2.8: the fog and the water move).
+- Tool: `--gpu_copy_trace=35` lists, from second 35, the next 60 copies in the commands (from where, to where, how many bytes, who did it).
+
+### 18/11/2026 — The scene only appears when it is whole (objects popping in one by one during loading)
+- The owner's report: when a save loads, the scene appears while still being built, with objects popping in one by one ("não carrega como um jogo deveria": it does not load the way a game should).
+- Cause, measured before touching anything: a draw whose program or pipeline is still being made by the helper threads is left out (the game does not wait, so as not to hang). When a scene loads there are thousands at once. Tunnel, with everything already kept by the driver: the first 4 frames of the scene came out with 4,963, 3,046, 1,478 and 249 of the roughly 5,350 draws left out. On the very first time (driver compiling everything), the scene took about 6.5 s to complete, with the game already running.
+- Change: a frame with many draws left out (an eighth or more, and at least 48, waiting for a program or pipeline) is not shown; the game stays stopped at the end of that frame while all the cores finish what is missing, and this goes on until a frame comes practically whole (fewer than 16 left out). The screen keeps the previous image (the loading one) and the window title says "preparando os desenhos da cena: N de M" (preparing the scene's draws: N of M) when it takes a while.
+- Measurements, tunnel: with everything kept, the 4 incomplete frames are no longer shown and there is no noticeable wait; on the very first time, the wait adds up to 6.0 s and the scene appears whole, and after that there were 100 s of combat without any frame above 50 ms. City walking, with everything kept: 5 frames hidden during loading and 50 s without any frame above 50 ms.
+- What does not change: a few draws left out in the middle of the game (a new object in the distance, an effect seen for the first time) still appear late, without stopping the game: 3 frames with everything kept; a fraction of a second on the very first time. To end this, we still need to keep between starts what each drawing pipeline needs and prepare everything at startup (next step in the README).
+- Checked that nothing is lost for good: the images that stay more than one frame without their draws are two shadow ones the game draws in alternate frames and a chain of small images drawn every 8 frames; no image drawn only once showed up.
+- The log now says, every 10 s and at the end, how many draws were left out and why (vertex program, pixel program, texture pixels, pipeline), and lists the frames with 16 or more left out. `--gpu_draw_hold=0` goes back to the old behavior.
+- Checks: Vulkan validation with 0 messages (city); flicker test `PASS`.
+
+### 18/11/2026 — Stutter the first time of each effect: everything ready before the game starts (second part)
+- The owner's request: "se um jogo roda, ele deve rodar sem travar; a ideia é esses programas já estarem feitos previamente" (if a game runs, it should run without stuttering; the idea is for these programs to be made beforehand). The first part (entry below) found the programs in the game's memory when the level loaded. Now the port reads the programs straight from the game's files, before the game starts.
+- What the files contain: the 1,621 shader packs (`*.xpps`, 21.7 GB) hold the code of each compute program and, in a separate table, the registers of each of its dispatches (thread group size and the like). Nothing in the table says where the code is, but the two lists are in the same order and the sizes match pair by pair; this was checked in every pair of the 326 packs that have compute programs (no pack refused). There are 37,069 programs, 8,049 distinct.
+- On the first start the port reads the packs (21 s) and prepares the 8,049 programs (118 s on this machine), with the window title showing the progress ("lendo os arquivos do jogo" (reading the game's files), then "preparando os efeitos: N de M" (preparing the effects: N of M)). This happens only once; on the following starts the preparation takes 1 second.
+- Check that the prepared programs are the ones the game asks for: the cache records made from the files have exactly the same name as the ones the game generated while running (tunnel and pier, four runs): of the programs without textures, none was left out.
+- Programs that read textures (97 of the 8,049): the texture type is only known at dispatch time. The port prepares them with the guess "all two-dimensional", which is right for 13 of the 15 the tested scenes use. The two left over (the lighting one, which has variants, and one that reads a one-dimensional table) are made on first use, in the first seconds of the first scene, and stay kept from then on.
+- Cold measurement (nothing kept, driver forced to compile everything), tunnel, combat with all attacks pressed automatically: after the scene opens, 240 s in a row without any frame above 50 ms. In the first 4 s of the scene, 2 frames waited for the lighting program (0.4 s each), only this first time. Before any change there were 59 frames and 26.5 s of waiting in 150 s.
+- Second start (everything kept): preparation of 1.0 s and no frame above 50 ms in 80 s of combat.
+- The search in the game's memory (first part) now only turns on if the game's files cannot be read: the scan it did every 10 s left a 55 to 60 ms frame every 10 s exactly (measured: with it, 13 slow frames in 130 s; without it, zero).
+- Checks: Vulkan validation with 0 messages; flicker test `PASS`. Note about the flicker test: the first time with a new cache it lands on top of the one-time preparation and reports missing frames; just run it again.
+- Tools: `--scan_packs=1` reads the packs and writes the records without opening a window or starting the game (it says how many programs it found); `--gpu_pack_programs=0` turns off reading the files.
+- Still to do: the drawing pipelines (objects popping in one by one during loading) and shortening the 118 s of the first time.
+
+### 18/11/2026 — Stutter the first time of each effect: programs ready before use (first part)
+- The owner's report: in the tunnel, almost every time a new smoke effect appeared, the game stuttered hard; with a new ult, the same thing; after the first time it no longer stuttered. Checked before touching anything: he was playing the old build, and that build's cache gained 636 new programs during the 17/11 session, in bursts (181 in a single minute). It is work done on first use and kept afterwards.
+- The port had the same defect. Cold measurement (nothing kept: empty cache folder and driver forced to compile everything), tunnel, 150 s, with the attack buttons pressed automatically: 59 frames above 50 ms, 28.6 s stopped, of which 26.5 s waiting for compute pipelines, spread over the whole run (worst frame: 2 s).
+- What the game knows and the port was not using: when loading a level, the game fills in its memory a record for each compute program, with the seven registers of a dispatch (code address, thread group size and the like). That is everything the translation depends on when the program does not read textures.
+- Change: a background thread finds these records (it looks for new compute code in the pages the game wrote and, right after, scans the game's own memory, about 0.2 s per scan) and sends each new program to the helper threads. At the end of the frame the game waits until all are ready, with the window title saying "preparando os efeitos: N de M" (preparing the effects: N of M); while it waits, more cores help.
+- Measurements with the change, same cold run extended to 300 s: one 75 s wait during loading (4,546 programs; the scene has 4,681 without textures and the game used 355), three waits of about 1 s, and then 2.4 s of waiting for pipelines in 5 frames over the next 200 s; from 130 s on, none. With the driver's cache already full, the loading wait is 1.1 s.
+- What is left (the 5 stutters): programs that read a texture and programs from packs the game loads and uses at the same instant. And the 75 s wait the first time is long. Both have a way forward: the game's files carry the code and configuration of all compute programs, so everything can be prepared before any level loads (next step in the README).
+- Without the wait (only in the background) the result gets worse while the queue is full (42 s of waiting), because what the game needs right away competes with the queue; that is why the wait stays on.
+- Tools: `tools\hitches.py` (totals a log's stutters by cause; exits with an error if any frame waited more than 30 ms for a compute pipeline), `--pad_attack_every`, `--gpu_cache_name`, `--gpu_scan_programs`, `--gpu_scan_hold`. The test scripts now refuse to run when another program is using the graphics card (an open game spoils the measurements and would be disturbed by them).
+- The Vulkan validation run and the flicker test, which were left pending here (the card was busy), were done together with the second part (entry above): 0 messages and `PASS`.
+
+### 18/11/2026 — The light calculated by the card went into an 8-bit image
+- The game uses the same memory block for several images over the frame. At address `0x10fdde0000` there are, with the same size, the 16-bit floating-point light image (written by the compute program that lights the scene) and, later, the final 8-bit image. The port picked the image only by address and size, keeping the last one drawn: the lighting program wrote the light into the 8-bit image. Every small value (shadow, interior) became zero or a step of 1/255.
+- Now, among the images with the same address and size, the texture gets the one with its format; and a compute program that writes into a texture of another format gets an image of its own. Without an image of the same format, the old rule applies (that is how depth is read as a number).
+- How it was found: a new probe shows what a compute program left at a point right after running; it showed the light going out into an 8-bit format image.
+- Measured: on the pier, the large tank in the shade went from 83% to 95% of the old build's brightness, and the crane went up in the dark tones; in the infirmary, details that used to be black appear (ceiling beams, hoodie, curtains). Translator check in save 06 without any validation message (685 vertex programs match, 1,648 modules approved); flicker test `PASS`.
+- Still open: the pier floor in the shade (67% of the old build) and, in the infirmary, boxes and table brighter and more washed out than in the old build. Ruled out by measurement: the wait between compute programs and the two compute translation shortcuts do not change the result. The 32×32×32 3D color table the infirmary uses is in the game's memory and is smooth (it does not explain the difference).
+- The scene saves also open in the port: the notebook scene (save 11) appears with subtitles, and Fetch's drawn videos (saves 17 and 31) play.
+
+### 18/11/2026 — Sky and shadows: what was measured
+- "Blotchy sky" (noted on 16/11 from captures): it is not a defect of the port. Measured on the final image: equal stretches are 2.8 pixels long on average and more than 80% of the steps change direction, that is, the fine noise the game applies is there; enlarged twice, the sky is smooth. The blotches only appeared in the viewer used to look at the captures, which reduces the image's colors. The same goes for the old build's F7 pictures.
+- Comparison by regions of the same view of the pier (old build × port, median brightness from 0 to 255): small tank in the sun 130 × 128, trees 109 × 110, sky 201 × 207; floor in the shade 27 × 18, large tank 43 × 36, crane 52 × 45. The bright areas match; the shadows come out darker in the port. Cause not found yet (item in the README).
+- Tools: the stage trace shows the layer when it is not the first (`/layer N`); `--gpu_dma_census=1` lists the memory copies of 1 MiB or more asked of the card (on the pier there are none; the smaller copies build the particle atlases from the files).
+
+### 18/11/2026 — The card clock the game reads
+- The game stamps the start and end of the particle stage and of the whole frame with the card's "performance counter" and, when the stage seems slow, starts drawing the particles into an image at half or a quarter of the size. It does the math with 800 MHz, the core clock of the PS4's card, a number that is fixed in its code. The port handed over the PC processor's counter (4.7 GHz on this machine), and every interval looked 5.9 times bigger.
+- Now the "performance counter" runs at 800 MHz and the "card clock" counts nanoseconds (the facts come from the old build's code and the analysis of the executable; the conversion is written here).
+- Measurement, with the new option `--gpu_watch_word` on the address of the particles' resolution level (still city, save 10, 60 s): with the old clock the level left zero in 2 of 3,600 frames; with the new one, in none. The game's general quality level stayed at zero in both cases. The effect should be bigger in scenes with many particles; it still has to be measured in a fight.
+
+### 18/11/2026 — Bands over the scene and "transparent" Delsin: fixed
+- Symptom: in some views of the pier a bright, semi-transparent panel appeared over Delsin and the blue box, with horizontal streaks that crossed the screen; Delsin looked half transparent.
+- How it was found: the per-stage probe showed that the band starts in the particle draw (the mist over the water), not in the water or the reflection. Three defects added up:
+  1. **Particle atlas read only through the first layer.** During loading the game draws the particles' 189 pictures of 64×64 (and the smaller levels), each layer as its own image, at the layer's address; then it reads everything as a single texture, in layers. The port kept 189 loose images and the read only saw the first one: every particle came out with the wrong picture. Now images of the same size and type, drawn one after another in memory, are layers of a single image (which grows, keeping what has already been drawn), and reading a layer by its address also works.
+  2. **"Straight line on the screen" interpolation.** The particles' pixel program asks for two kinds of interpolation weights: the usual one (straight in 3D) and the screen-linear one, which it uses for the screen position and the depth already divided in the vertex program. The translator treated both as the usual one. On small quads it changes nothing; on a large, tilted sheet of mist, the mist's own depth test read the wrong point on the screen, and it appeared in front of what should hide it. Now the translator recognizes the linear weights (bits 4 to 6 of `SPI_PS_INPUT_ENA`) and declares the attribute without perspective correction.
+  3. **Two-color blending.** The pier uses the blending in which the pixel program hands over a second color (factors 15 to 18 of `CB_BLEND0_CONTROL`: what is behind is multiplied by this color). The port counted the second color as zero, and these draws covered the background instead of darkening it. Now the second color comes from the program (what it exports to target 1) and the graphics card does the blending.
+- Proof: the same view recorded with each fix off and on (`--gpu_linear_attributes=0`, `--gpu_layers_by_address=0`, `--gpu_dual_source=0`): the panel disappears, Delsin becomes opaque and the mist stays only over the water. Translator check in save 06: 692 vertex programs match the interpreter, the compute differences are all of the rounding kind, zero messages from the validation layer and 1,644 modules approved by `spirv-val`. Flicker test: 3 runs, `PASS`.
+- The three new city saves (32, 33 and 34 from F7) open in the port and show the scene (rooftop at dusk, red rooftop, night market).
+- The draw trace (`--gpu_trace_pass`) now also shows target 0's blend register.
+
+### 18/11/2026 — Flicker of the box on the pier: fixed
+- Symptom (the owner's report on 16/11): with the camera still, the cardboard box on the cart on the pier went dark for two frames and came back, in bursts.
+- How it was found, by measurement and not by guessing: a probe recorded, for 400 frames in a row, the value each stage of the frame leaves at a point on the box. In the bad frames the first stage that differs is the one that draws the scene's objects, and only in the ambient light image. The box gets this light from a table with one row per object; the data of the box and of the table were right, the same in the game's memory and in the card's copy, in every frame. What changed in the bad frames was only the row number: the game renumbers the objects every now and then, and the box landed next to an object with different light.
+- Cause: the row number goes from the vertex program to the pixel program as a floating-point value interpolated over the triangle. The PS4 interpolates as P0 + (P1 − P0)·i + (P2 − P0)·j, so a value that is the same in the three corners arrives exact. The PC card interpolates another way and can hand over 123.99999 instead of 124; cut to an integer, it becomes 123, the neighboring object's row. When the neighbor has similar light nobody sees it; when it does not, the box flickers.
+- Fix in the shader translator: in a pixel program, when an interpolated attribute is converted straight to an integer, a value that is less than 1/4096 away from a whole number becomes that whole number before the conversion. It only applies to this case (the attribute as it arrived, converted to an integer).
+- Proof: the new test `tools\flicker_test.ps1` (camera still in front of the box, 75 s per run) gave zero brightness drops in three runs in a row; with `--gpu_whole_attributes=0` the defect comes back (208 drops in 2,720 frames). Translator check in save 06: 669 vertex programs match the interpreter, 201 compute programs compared (38 differ, all only in values that depend on rounding), zero messages from the validation layer and 1,602 modules approved by `spirv-val`.
+- Hypotheses ruled out along the way, each one by measurement: re-sent textures, occlusion, tuning numbers that would arrive late at the card (the same in the game and on the card over 600 frames) and the wait points of the command queue.
+- New diagnostic tools: `--gpu_probe_frames`, `--gpu_probe_ps`, `--gpu_probe_card`, `--gpu_probe_table`, `--gpu_probe_index`; `--shader_dump=1` now also keeps the machine code of the vertex and pixel programs in `local\captures\gcn\` (for `tools\gcndis.py`).
+- Also read on this date: the research into the old build's history and the PS4 images (done on 16/11). Three concrete causes for the other image defects were noted in the README (two-color blending, card clock, reflection bands). On the PS4 Delsin is always opaque, the sky has no bands and there is no flicker on the pier.
+
+### 18/11/2026 — Flicker: a deciding test and measuring tools
+- New test, which runs from a command: `--gpu_watch_x/y/w/h` records every frame the average color of a piece of the final image, and `tools\watch_dips.py` counts the frames in which the brightness goes off by more than 2 levels and comes back (the flicker the owner saw on the cardboard box on the pier). Proven both ways: in the current state it reports 256 drops in 2,686 frames (9.5%), almost always of 2 frames in a row, of 3 to 10 levels; in a run with all of the game's memory looked at before each batch (`--gpu_sync_whole_always=1`) it gives zero. Slow changes in the scene (cloud, exposure) do not count.
+- Other tools published, all off by default: `--gpu_watch_textures=1` (re-sent textures), the `--gpu_sync_whole_always=1` audit (pages the normal looks would miss), the count of the waits the game puts in the command queue (`WAIT_REG_MEM`: about 15 per frame on the pier, almost all still unmet when the reader gets to them) and `--gpu_honor_waits=1` (test: waiting on them hangs the frame, because the awaited mark is written by the queue itself, later).
+- Already ruled out as the cause of the box flicker: textures (only 4 noise ones are re-sent) and occlusion (no query on the pier).
+
+### 17/11/2026 — F7: a sound you can hear
+- F7 kept saving the saves (folders 11 to 23 today), but the notice was the old Windows beep (`Beep`), which did not play on the owner's PC. Hearing nothing, he pressed again, and each press became one more save.
+- Now the success notice is the sound chosen by the owner, `local\tools\sounds\f7-salvo.mp3` (taken from the Downloads folder), played through Windows' normal sound path. Without the file, the Windows notification sound plays; on failure, the Windows error sound.
+- Checked: the file plays through this path (1.2 s, no error). The copy used by the shortcut, in `local\tools\save-capture.exe`, was updated.
+
+### 16/11/2026 — The game sometimes did not open: fixed
+- Symptom: in some starts the window stayed on the waiting screen and the game did not begin; once it took 34 s, another time it stayed stuck until it was closed by hand. The frozen-screen report of one of these starts showed the game's main thread stuck inside `sceGnmDingDong`, the function that receives the first compute work.
+- Cause: at that moment the card is prepared and the window switches from the waiting screen to the game's image (`Host::Presenter::TakeOver`). The switch first took the lock of the card's queue and only then told the waiting screen. But the waiting screen drew in a loop without pause (in the presentation mode that does not wait for the screen), released the lock and took it again within nanoseconds. Windows locks are not fair, so the game's thread waited from milliseconds to tens of seconds, or forever.
+- Fix: the notice comes before the lock (the waiting screen checks the notice on each pass and stops after at most one more draw); the waiting screen draws about once per screen refresh, sleeping outside the lock; the wait for its last draw has a 5 s limit and a warning in the log.
+- A new line in the log measures the switch on every start. In 8 starts in a row: 0.0 ms of waiting (before, the median was 188 ms), the game's image in about 0.65 s, no hang.
+- The cause was found by reading the code, from the report of the hung start (the exact point of the wait in Windows indicated a lock, not a wait for the card), without running the game again.
+
+### 16/11/2026 — Image of the pier compared with the old build; diagnostic tools
+- The owner reported texture and light flicker (a cardboard box on a cart at the back of the pier) and strange lighting in general. Comparison made with the old build, first through its code, then by measurement:
+  - Old build without DLSS (run with its test script, which keeps and restores the owner's saves; checked file by file): it is still softer and less contrasted than the port. So DLAA does not explain everything.
+  - But the old build draws the game internally at 1280×720 and enlarges it to 1080p, even without DLSS: the game's own light measurement in it has 10×10 blocks, and in the port 15×15, as on the PS4 at 1080p. Its reference is softer by nature.
+  - Average scene light measured by the game (the exposure function `0x171610` adds up the luminance of each block; read from the memory of both programs while they run save 03): 0.026 in the old build and from 0.028 to 0.031 in the port. The scene arrives with the same light, and the exposure gets the same value.
+  - The same as the old build, checked in its code and in the trace of a pier frame: the sampler fields (filters, levels, bias, anisotropy), the "force degamma" conversion (the port already applies it), the depth bias, the stencil reference value (the frame's 996 draws with stencil use the case where both do the same), no drawn image read in another format (new warning in the log, zero cases) and no image in sRGB.
+  - The smaller levels of the textures reach the card right: read back and compared with the previous level reduced (BC1, BC3, BC5 and BC6H; the high distances were from textures with transparency, checked by eye).
+  - The flicker did not appear in recordings of 12 to 30 frames in a row with the camera still, including facing the cart (the box's color stays stable). It still has to be seen with the camera moving.
+  - Seen in the recordings and still without a cause: semi-transparent bands and rectangles floating in some views, Delsin half transparent, and the blotchy sky.
+- New tools:
+  - `--gpu_dump_textures=N`: reads back from the card the first N new textures with three or more levels; saves each one with all levels side by side in `local\captures\textures\` and records in the log the distance of each level to the previous one reduced.
+  - `--pad_turn=S --pad_turn_ms=M`: at second S, turns the camera for M ms and stops (to record a fixed view hands-free).
+  - Warning in the log when a texture reads an image drawn in a format different from the draw's format.
+
+### 16/11/2026 — Barriers around the copies of the game's memory to the card
+- The card draws from a copy of the game's memory kept on it. Before each batch, the port copies over the pages the game wrote. This copy had no barrier at all: neither before (an earlier batch still reading or writing those pages, or an earlier batch's copy still writing), nor after (the batch's draws and programs, the indices and the arguments of indirect draws). By Vulkan's rules, the card could draw with bytes from another moment, and an old copy could land on top of a new one and leave old data until the game rewrote the page. It is the kind of defect that causes position, light or texture flicker. Now there is a barrier before and another after each copy.
+- The validation layer's synchronization check (save 10, 90 s) went from 20 warnings to 1, and after fixing that last one, to zero (pier, 75 s). That last one was also real: at startup, the dark gray waiting image was cleared and right after cleared again, to black.
+- Cost: nothing measurable (still city, 17.1 to 18.0 ms per frame; the card at the same 9.0 ms).
+- The flicker did not appear in the recordings of consecutive frames, neither with nor without the fix (pier, 12 frames). In one of the 3 runs without the barriers, the ground near the camera came out covered by a wrong band, hiding Delsin's legs in the 12 frames; in the 3 runs with them, this did not appear. It is a hint, not proof.
+- New option `--gpu_save_burst=N`: with `--gpu_save`, saves N frames in a row. A flicker shows up as a difference between neighbors.
+
+### 16/11/2026 — A texture changed by the game no longer makes the game's thread wait for the card
+- Where the still city's time went (save 10, start, 18.4 ms per frame). The `gpu_times` option showed that only 2.6 ms are the game's own; the rest is the port's. A measurement of each thread's CPU time confirmed it: the game's main thread, which also sends the work to the card, uses 73% of a core, and the others stay below 10%. The biggest item was the textures: 4.0 ms per frame, of which 2.5 ms stopped waiting for the card.
+- The cause: when the game changes the pixels of a texture the card already has (2 to 3 times per frame in this scene), the port sent the already recorded draws and waited for the card to finish them before sending the new pixels. The wait was not needed: the copy of the new pixels goes in the same queue, after those draws, with a barrier that already makes the card wait for all earlier reads. Now the batch goes without waiting, as at the other points where this was already safe. On a card without the per-slot texture list, the wait remains for new textures.
+- Still city: textures from 4.0 to 1.3 ms per frame, no wait for textures; the average frame from 18.4 to 17.6 ms. Part of the gain became waiting at the end of the frame (from 1.4 to 3.2 ms): now the CPU gets there earlier and waits for the card to finish the frame. That is the next big gain: not waiting for the card at the end of each frame.
+- Checked with the validation layer and its synchronization check on (save 10, 90 s): no warning about textures. It flags three old warnings (the previous version gives the same ones): copies of the game's memory to the card without a barrier between batches, indirect draws reading copied data without the right barrier, and an image clear at the start. They are the first point of the flicker investigation.
+
+### 16/11/2026 — Independent review of the day's changes
+- Four reviewers (read-only), one per area: the work moved to the helper threads, the interpreter, the check in the renderer, and the translator with the options. The 5 most serious findings went through a verifier tasked with knocking them down: 4 confirmed, 1 knocked down. Another 23, smaller and not verified, stayed on the list.
+- Fixed in the interpreter:
+  - Formatted write at a place given by the order of the threads: the whole word keeps the rounding of the value itself and goes into the comparison as a set (before it was left out). The word parts are still left out, because the pair of halves depends on the order.
+  - A branch on EXEC (`s_cbranch_execz`) no longer marks the rest of the thread as "depends on rounding". Before, an exact translation error after an `if` on a float would pass as rounding.
+- Save 06: 163 programs compared, 134 match, the 29 that differ only in values that depend on rounding; the 688 vertex ones match. Unit test: 62 of 62.
+- Fixed in the pending textures:
+  - a texture sent after waiting a long time could be evicted right after, with an already recorded draw still using its slot; now it stays marked as used in the frame it was sent;
+  - a pending texture that is never asked for again kept its slot and the copy of the pixels forever; now both are released after 300 frames;
+  - the first 32 new textures of each frame are again sent on the spot, and only the peak of a scene load goes to the helpers. A texture with a new descriptor at each use (written again every frame) would never be drawn.
+  - Pier: the load still takes two frames, of 143 and 131 ms, and after it no draw is left out.
+- Fixed in the comparison:
+  - an infinite value only matches the same infinity (the relative tolerance let any value through);
+  - a check in which all the words were left out counts as inconclusive, not as "match";
+  - a set that mixes floats and integers is sorted and compared by the bits, on both sides;
+  - `compute_check_program` reads the number as the log prints it (hexadecimal, with or without `0x`); the README example was refused.
+  - Save 06: 162 compared, 129 match, the 33 that differ only in values that depend on rounding, 1 inconclusive (before counted as "match").
+- Fixed in the translator: every float multiplication is now forbidden from fusing with an addition. On the PS4, a `v_mul` followed by a `v_add` rounds twice; NVIDIA's driver fused the two into a single operation (before, only the one-instruction multiply-add was protected). Save 06: 132 match (it was 129), the 28 that differ only in rounding. Translator check: 495 vertex ones match, `spirv-val` with no failure in 1,116 modules, zero validation messages. Frame time in the city, alternating runs with and without the change: 19.68 and 19.59 ms without, 19.58 and 19.95 ms with, within the noise.
+
+### 16/11/2026 — Scene load: new textures unscrambled by the helper threads
+- Sending a new texture had two parts on the game's thread: putting the pixels into row order (unscrambling the PS4's block layout) and handing it to the card. Now the first part goes to the helper threads. The draw that uses the texture waits, as it waits for a pipeline, and the hand-over to the card happens when the pixels are ready.
+- The compute programs skip nothing: when one of them asks for a pending texture, the game's thread finishes the work right there. Re-sending the textures the game changed stays as before.
+- Pier (save 03): the scene load became two frames of 144 and 126 ms, against one of 255 ms before. Adding the translation on the helpers, the worst frame of the pier load went from 849 to 144 ms. Tunnel (save 06): no frame went over 108 ms. The 1,582 textures were sent as before, and after the load no draw is left out.
+- With the validation layer on, handing over to the card gets much slower and the load gets worse; the measurement that counts is without it.
+- The `gpu_textures_ahead=0` option goes back to the old way, for comparison.
+- Long stability run, 8 minutes walking by itself through the city (save 10): 4,538 textures seen, without any failure. The card's memory reached 6,092 MiB and stayed stable until the end, as in the earlier long runs; the frames, 16.7 to 17 ms after the load.
+
+### 16/11/2026 — Scene load: the translation of the graphics programs left the game's thread
+- Before, each new vertex and pixel program was translated on the spot, on the game's thread. In the pier load there were 1,780 programs in a single frame: 481 ms of translation in an 849 ms frame.
+- Now the helper threads translate, as they already did for the pipelines. While a program is not ready, its draws are left out (as while the pipeline is being made), and the game does not wait.
+- Pier (save 03): the worst frame of the load dropped from **849 ms to 255 ms**; what is left is almost all texture uploads (222 ms). The translation added up to 800 ms across the 8 helpers. All 980 vertex programs and 1,005 pixel ones were translated, and after the load no draw is left out.
+- Tunnel (save 06), with the validation layer: zero messages.
+- With `translator_check` or `shader_dump` the translation stays on the spot (they need the result at that moment). The `gpu_translate_ahead=0` option goes back to the old way, for comparison.
+
+### 16/11/2026 — Interpreter: the group memory; no compute program left out in save 06
+- The interpreter now reads and writes the group memory (`ds_write_b32`/`b64`, `ds_write2_b32`, `ds_read_b32`/`b64`, `ds_read2_b32`), like the translator. The threads of a group run one after another over the same memory, which starts over for each group. A thread that reads or overwrites what another wrote there counts as a conflict, because the barriers are not followed yet.
+- The 5 programs that were missing use this memory without a barrier: each lane keeps there values that do not fit in the registers, in its own place.
+- Save 06, 70 s: **no program that passes the filter is left out because of a missing instruction**. 161 programs compared, 127 match, the 34 that differ only in values that depend on rounding, none inconclusive. Two of the new programs write 850 thousand words each and match. The 687 vertex programs match, and the validation gave no message. Unit test: 60 of 60.
+- Still outside the comparison: the 7 programs that read textures, the lockstep one (A16FA93A), and, in other scenes, the ones that use barriers and the group memory atomics.
+- Checked in two more scenes, 80 s each, with the same result (no program missing an instruction, every difference of the rounding kind, none inconclusive): city (save 10), 106 compared, 96 match; pier (save 03), 77 compared, 66 match.
+
+### 16/11/2026 — Interpreter: writes through the buffer format
+- The interpreter now runs `buffer_store_format_x` to `_xyzw` like the translator: each component is converted by the buffer's format (normalized integer, signed, scaled, 16-bit float) and the 8- and 16-bit parts are merged into the word, keeping the other bytes.
+- Two threads writing different parts of the same word (16-bit elements side by side) no longer count as a conflict: the result does not depend on the order.
+- Save 06, 70 s: the program that uses this write (5B1E2375) matches the interpreter; 163 programs compared, 130 match, the 33 that differ only in values that depend on rounding, none inconclusive. Only the 5 that use the group memory are missing. The 717 vertex programs match, and the validation gave no message. Unit test: 58 of 58.
+
+### 16/11/2026 — Compute comparison: writes out of place
+- When the interpreter runs all the groups of a dispatch, the check now copies whole the buffers the program writes (up to 8 MiB). That way any word the card changed and the interpreter did not write shows up: a write that the translation sends to the wrong place.
+- When which threads write depends on rounding or on the order, the card may legitimately write other places; these cases stay in the "rounding" class.
+- Save 06, 70 s: 78 programs checked with the whole buffers, without any write out of place; only one particle emitter of the rounding class changed extra words. 162 programs compared, 130 match, the 32 that differ only in values that depend on rounding; zero validation messages.
+- Mutation test: in a temporary build, `buffer_store_dword` wrote one word further on. The check flagged the program that uses this write in all 141 words, and several others with words changed out of place. Reverted.
+
+### 16/11/2026 — Compute comparison: `ds_append` and the global memory counters
+- The interpreter now runs `ds_append` and `ds_consume` on the card's global memory (where the game keeps the counters of the buffers the programs append things to), like the translator: the counter at the address M0 points to counts the thread and returns the previous value, which depends on the order of the threads.
+- The check copies the global memory to the interpreter after the first wait, and after the second it compares the final value of each counter used, when all groups have run. A counter that some threads counted under a condition that depends on rounding stays in the "rounding" class.
+- Save 06, 70 s: **181 programs compared**, 134 match; the 47 that differ differ only in values that depend on rounding (particles with random numbers in float). Only 6 programs still stop at a missing instruction: `ds_write_b32` (5, group memory) and `buffer_store_format_x` (1). The 720 vertex programs match, and the validation layer gave no message. Unit test: 55 of 55.
+
+### 16/11/2026 — Interpreter: `v_cmp_class_f32`, `v_mad_u64_u32`, `v_readlane` and `v_writelane`
+- Four more instructions in the interpreter, the same way as the translator:
+  - `v_cmp_class_f32`: tests a float's type (infinity, zero, very small number, normal, "not a number") against a mask;
+  - `v_mad_u64_u32`: multiplies two 32-bit numbers and adds a 64-bit one, with the carry in a scalar register;
+  - `v_readlane_b32` and `v_writelane_b32`: scalar registers kept in the lanes of a vector register.
+- Unit test: 54 of 54.
+- Save 06, 70 s: 124 programs compared. 102 match, and the 22 that differ differ only in values that depend on rounding. What is still missing is from the group memory: `ds_append` (28 programs) and `ds_write_b32` (5); and `buffer_store_format_x` (1). The 707 vertex programs match, and the validation layer gave no message.
+
+### 16/11/2026 — Compute comparison: what still differs is only rounding
+- The programs that still differed were all particle emitters. The group decides who emits, and what is emitted, with float math that goes through random number generators. The precision of `v_rsq_f32` and similar functions is not the same on the PS4, the card and the processor. A one-bit difference, amplified by the generator, changes which thread emits or the emitted value, and that cannot match bit for bit outside the PS4 itself.
+- The comparison now marks the write whose decision (lane mask or branch) depends on rounding. These differences, and those of float values compared as a set, count as "rounding" ones.
+- Save 06, two 70 s runs: 112 programs compared; 88 to 98 match, depending on the frame. All the ones that differ differ only in values that depend on rounding; no exact difference.
+- AGENTS: the rule for whoever changes the translator becomes: in the `compute check:` line, every program that differs has to be among the "only in values that depend on rounding".
+
+### 16/11/2026 — Atomics in the comparison, and multiply-add like the PS4's
+- The interpreter now runs the buffer atomics the same way as the translator: `buffer_atomic_add`, `sub`, `umin`, `umax`, `smin`, `smax`, `and`, `or`, `xor` and `swap`. On the card the threads arrive in any order. The final value of the counter (or of the box that encloses the particles) does not depend on that, but the place each thread gets does. So:
+  - the final value of an atomic word is compared exactly, when the interpreter ran all the groups;
+  - the writes into a place that came from the order of the threads are compared as a set (the same values, in any order), per instruction and per component;
+  - what has no single answer is left out: the write that only some threads do depending on the order (limited places, because of a test of the place received or because the buffer filled up), and the value calculated from the place itself.
+- The interpreter also now follows branches. After a branch decided by a value that depends on rounding or on the order, everything that comes after inherits that.
+- **Finding from the comparison:** on the PS4, `v_mad_f32` and `v_mac_f32` (and `v_madak`/`v_madmk`) round the product before adding. The translator let NVIDIA's driver fuse the two operations into one (FMA, a single rounding), and the result changed in the last bit. In the particles' random number generators, which repeat `fract(c × (x + 3)²)`, this difference grows at each pass, and the particles' random values came out different from the PS4's.
+  - Now the translator forbids the fusion (`NoContraction`).
+  - `v_fma_f32`, which on the PS4 is fused, became a real FMA.
+  - The interpreter does both operations the same way.
+- Save 06, 70 s: 112 programs compared (there were 7), 92 match. Before the multiply-add fix there were 68. The 20 that still differ are all writes into places given by the order; the analysis continues. No different input, nothing lost in the copy back.
+- Translator check: 495 vertex programs match (in the run with `shader_dump`), `spirv-val` with no failure on the 1,107 new modules, and the validation layer gave no message. Unit test: 51 of 51.
+
+### 16/11/2026 — Interpreter: `v_readfirstlane_b32` and `v_mbcnt`
+- First growth step for the compute comparison (`docs/compute-check.md`, section 15). The interpreter now runs two wave instructions, the same way as the translator:
+  - `v_readfirstlane_b32`: the lane's own value goes into a scalar register;
+  - `v_mbcnt_lo/hi_u32_b32`: with a constant mask, counts the lanes below the thread (its index in the group, modulo 64); with a mask in a register, returns the second value.
+- Unit test: 37 of 37.
+- Save 06: the 7 earlier programs still match, and 21 already run group 0 in the interpreter (there were 14). The block now is almost all atomics: `buffer_atomic_add` in 78 programs and `buffer_atomic_umin` in 66. The 719 vertex programs still match.
+
+### 16/11/2026 — Comparison of the compute programs, step 9: documentation
+- Last step of the plan in `docs/compute-check.md`.
+  - README: the `--compute_check`, `--compute_check_threads` and `--compute_check_program` options in the list, the check in the state summary, and the "Próximo passo" (Next step) with the instructions the interpreter lacks most, in census order.
+  - AGENTS: whoever changes the translator now also runs `--compute_check=1`, and whoever changes the interpreter runs the unit test.
+  - `docs/compute-check.md`: the state of the plan and what changed along the way.
+- Final check with the full AGENTS run (`--translator_check=1 --compute_check=1 --shader_dump=1 --vk_validation=1`, save 06, 70 s): 714 vertex programs and the 7 compute ones match the interpreter, and the validation layer gave no message.
+
+### 16/11/2026 — Comparison of the compute programs, step 8: the comparison
+- Eighth step of the plan in `docs/compute-check.md`. After the dispatch, the card copies what it wrote in the words the interpreter wrote (the "after"). Each word is compared by the design's rules:
+  - an exact word has to match bit for bit;
+  - a float can differ by up to 0.1% of the value;
+  - an integer that came from a float, if it differs, counts as a difference marked "rounding".
+- The check also sees whether what the card wrote reached the game's memory after the copy back, and warns if the program writes outside what goes back to the game.
+- When there is a difference: a warning with the first 9 words (buffer, element and word; the interpreter's and the card's value; thread and group; the place of the write instruction in the program) and a file with all of them in `local\captures\compute-check\`, together with the program's code for `tools\gcndis.py`.
+- Save 06, 70 s: **the 7 candidates match the interpreter**. That is 200,102 words written by 24,704 threads, no difference, largest float difference 4.7e-07. Nothing was lost on the way back to the game's memory, and the validation layer gave no message. The check took 154 ms over the whole run.
+- Mutation test: in a temporary build, the translator swapped the first two words of `buffer_store_dwordx3`. The check flagged exactly the 4 programs that use this instruction (the other 3 kept matching), showed the swapped words and pointed to the right place of the instruction in all 4, checked in the disassembled code. Mutation reverted; back to normal, all 7 match.
+
+### 16/11/2026 — Comparison of the compute programs, step 7: the card read the same as the interpreter
+- Seventh step of the plan in `docs/compute-check.md`. In the dispatch's batch, right before it, the card copies to the check's area what its copy of memory has in the pages the interpreter read and in the words it wrote (the "before"). After the dispatch comes a second wait, and each word read by the interpreter is compared with the card's.
+- If any differs, the card ran on other data and the comparison would prove nothing. The warning says where, and that is already a finding about how the card's copy keeps up to date. The check tries again, up to 4 times.
+- Save 06: in the 7 candidates, the card read exactly what the interpreter read (from 65 to 139,703 words). Zero messages from the Vulkan validation layer. Without the memory mirror (`gpu_mirror=0`), the same result.
+- Total time of the check: 177 ms in 70 s.
+
+### 16/11/2026 — Comparison of the compute programs, step 6: preparing the comparison
+- Sixth step of the plan in `docs/compute-check.md`. When a program passes the filter and the probe, the dispatch now:
+  1. waits for the card to finish everything that came before, and for what it wrote to come back to the game's memory;
+  2. runs the chosen groups in the interpreter;
+  3. builds the lists of what to copy from the card: the pages read and the words written.
+- For now it only records the sizes; the copies and the comparison come in steps 7 and 8.
+- The groups: all of them, when the threads fit under the ceiling (`compute_check_threads`, 16,384); otherwise group 0, the last one (where the threads meet the end of the buffers) and the following ones up to the ceiling. At most 50 million steps per check.
+- Save 06, 70 s: the 7 candidates were ready to compare. The sizes, which the study had not been able to confirm: all are direct dispatches of 64-thread groups; 4F62C46C, CFE61C5C and BDB8B51B with 1 group, D7FE6238 with 3, 046E8C53 with 14, 929B8015 and 2BCE4AEE with 183. The biggest wrote 105,075 words (410 KiB) and took 83 ms of interpreter, only once per program. No written word falls outside what goes back to the game.
+- With memory already updated by the wait, 6 programs the probe had run took another path and reached a missing instruction (`buffer_atomic_umin`/`umax`, `v_readfirstlane_b32`, `v_cmp_class_f32`). They stay marked and are not tried again.
+- Total time of the check in the run: 150 ms.
+
+### 16/11/2026 — Comparison of the compute programs, step 5: the filter, the probe and the census
+- Fifth step of the plan in `docs/compute-check.md`. With `compute_check=1`, each compute program goes through a filter the first time it appears: it has to write memory into buffers at a known place, not read textures and not run in lockstep (A16FA93A). Whoever passes goes to the probe: group 0 runs in the interpreter over the game's pages as they are, only reading, without waiting for the card.
+- Save 06, 70 s, 181 programs seen:
+  - 14 run whole in the interpreter, among them the design's 7 candidates (4F62C46C, 929B8015, D7FE6238, 046E8C53, CFE61C5C, BDB8B51B, 2BCE4AEE); the other 7 wrote nothing in group 0;
+  - 156 stop at an instruction the interpreter does not have yet;
+  - 11 are left out by the filter: 8 read textures, 2 do not write memory, 1 runs in lockstep.
+- The census at the end of the run says what is missing, by the first unknown instruction of each program: `v_readfirstlane_b32` in 69 programs, `buffer_atomic_add` in 65, `buffer_atomic_umin` and `v_mad_u64_u32` in 10 each, `buffer_atomic_umax` and `buffer_store_format_x` in 1. The study expected `buffer_atomic_add` at the top; it came second, almost tied.
+- Cost: the probes added up to 4 ms over the whole run. The number of frames every 10 s stayed the same as in the run without the check.
+
+### 16/11/2026 — Comparison of the compute programs, step 4: the options
+- Fourth step of the plan in `docs/compute-check.md`. Three new options:
+  - `compute_check`: turns on the comparison;
+  - `compute_check_threads`: how many threads, at most, the interpreter runs per program (16,384);
+  - `compute_check_program`: only the program with this number, as the log shows it (0 = all).
+- With the option on, the renderer reserves 64 MiB of memory the CPU reads, for the copies of the card's words, and at the end of the run writes the totals line. It does not compare anything yet: that comes in steps 5 to 8.
+- The comparison needs the compute programs on the card (`gpu_compute`); without them, just a warning.
+- Checked in save 06: off, the log has no new line and nothing is reserved; on, "compute check on" appears at the start and the totals (zeroed) at the end.
+
+### 16/11/2026 — Comparison of the compute programs, step 3: writes and rounding
+- Third step of the plan in `docs/compute-check.md`. The interpreter now writes to buffers (whole words, 1 to 4 per instruction) with the translator's rules: the same address as a read, and nothing written beyond the buffer's size or by a lane that is off. The writes go to an area set apart for the run, never to the game's memory.
+- Each value carries how it depends on float rounding:
+  - **exact:** it has to match the card bit for bit;
+  - **integer that came from a float:** a difference still counts, but marked as rounding;
+  - **float:** it can differ in the last bits, so it is compared with a tolerance.
+- The original design had a single mark ("derived"). With it, an index or a sort key calculated from a float would always pass the comparison, even when wrong.
+- The run notices when threads talk through memory: one reads what another wrote, writes what another read, or writes another value over another's. On the card they run together, here one after the other, so in that case the comparison does not hold.
+- Two small fixes in the interpreter, which also apply to the vertex program check: a lane that is off no longer reads memory (the card does not read), and a formatted read reads only the element's bytes, not 16.
+- Unit test: 34 of 34 right. Three defects planted on purpose in a copy of the interpreter (ignoring the buffer's size, not marking a float, not recording the second reader) were caught by the right tests.
+- Vertex programs: in save 06, 719 compared with the interpreter, all equal.
+
+### 16/11/2026 — Comparison of the compute programs, step 2: the interpreter runs a compute thread
+- Second step of the plan in `docs/compute-check.md` (section 14). The interpreter got `RunComputeThread`: it runs one thread of a compute program with the registers the card hands over (the user data, the group number on the requested axes, the thread's place in the group).
+- The run reads from its own copy of the game's memory, made page by page (4 KiB) on the first read, and marks each word read and the thread that read it first. Nothing it does reaches the game. Reading outside the range the card sees fails; going over 16 MiB of pages too (program too big to check).
+- A thread alone does not know how to wait for the others (barrier), read textures or export: in these cases the run stops and says the instruction is not covered.
+- First unit test of the interpreter, `src/tests/gcn_interp_test.cpp`, with hand-assembled programs: 8 of 8 right.
+- Nothing changes for the vertex programs: in save 06, 720 compared with the interpreter, all equal.
+
+### 16/11/2026 — Comparison of the compute programs, step 1: a read-only path
+- First step of the plan in `docs/compute-check.md` (section 14). Every memory read of the interpreter (scalar loads, reads of words, of bytes and of formatted elements) now goes through a single function, `ReadData`. It is the point where, in step 2, a compute run will get its own memory, without touching the game's. The formatted element read gets the bytes already read, no longer an address.
+- No change in behavior: in save 06, 718 vertex programs compared with the interpreter, all equal.
+
+### 16/11/2026 — Sine and cosine fixed (particles)
+- On the PS4's GPU, `v_sin_f32` and `v_cos_f32` take the angle in turns: they calculate the sine and cosine of 2π times the value. The translator and the interpreter calculated the sine of the value itself. Since both got it wrong the same way, the vertex program comparison did not see it. The old build does the math right.
+- These instructions appear in 501 compute programs of the census, almost all for particles (directions, spins, spirals). Until now the smoke, the sparks and the power effects moved and spun differently from the original game.
+- Found by the study for the automatic comparison of the compute programs (next step).
+- Check in the tunnel: 564 vertex programs match the interpreter, `spirv-val` with no failure in 1,330 modules, zero messages from the validation layer.
+
+### 16/11/2026 — Independent review of the day's changes: three fixes
+- Four reviewers (read-only) examined the changes since the stutter report, each in one area: cache and helper threads, records and look-ahead scan, texture uploads, translator and saves. Each problem pointed out went through a second reviewer tasked with knocking it down. Result: 3 confirmed, all of low severity; 1 dropped.
+- Fixed:
+  - **New texture on a card without "descriptor indexing".** Skipping the batch submission for a new texture is only valid when the set of textures can change while in use, which the RTX 4060 allows. On a card without this feature, the batch again goes before any new texture, as it used to.
+  - **Texture whose bytes the card has just written.** Without the batch submission, the copy may read the old bytes, and the "fingerprint" taken afterwards may hide the difference forever. Now the fingerprint is taken before the read: at worst, the texture stays one frame old and is re-sent by itself.
+  - **Compute program that reads its own address, running at two addresses.** The cache kept a single record per program and it changed address on every run, which could double the wait. Now this kind of program has one record per address. It was latent: none of the 841 captured programs reads its own address.
+- Check in the tunnel with validation on: the 428 old records are still valid and zero messages from the validation layer.
+
+### 16/11/2026 — Long run in the city; test pictures without stalling the game
+- A 10-minute run in save 10 (city, walking by itself) with all of the day's changes: video memory peaking at 6.08 GB and stable until the end (the same as before), frames almost always between 16.7 and 18 ms.
+- The real stutters were the initial load (764 ms) and three of 120 to 190 ms around 100 s, from compute programs that had never appeared before (next time they already come from the cache).
+- The run showed a stutter of ~615 ms every 60 s. It was the test tool itself: the picture every minute (`--gpu_save_every`) was read from memory without processor cache, pixel by pixel, which takes half a second for a full image.
+  - Now the buffers the processor reads back (pictures, probes, depth copy, translator check, write marks) ask for cached memory.
+  - The PNG is saved on a separate thread.
+  - The pictures no longer stall any frame. Zero messages from the validation layer.
+
+### 16/11/2026 — A single staging buffer for the textures
+- Measuring the parts of the texture upload in the tunnel (60 s): of 1,518 ms, 478 went just into creating each texture's staging buffer (asking the system for memory and mapping it), more than unscrambling (312 ms) and copying the pixels (87 ms).
+- Now there is a single 256 MB staging buffer, mapped once, used as a ring: each copy takes the next piece, and only waits if the ring comes around to a piece the card is still reading. Textures above 64 MB (none so far) still create their own.
+- Result, same save and duration, without validation:
+  - texture upload: 1,518 → 731 ms (creating buffers: 478 → 1 ms; and creating the images also got faster);
+  - the frame of the tunnel scene load: 882 → 577 ms (it was 1,870 ms at the start of the day).
+- The report at the end of the run now splits the texture time: unscrambling, creating images and buffers, copying.
+- Zero messages from the validation layer; a close-up scene (Delsin) appears with all the right textures.
+
+### 16/11/2026 — Textures unscrambled twice as fast
+- Most of the game's textures are kept in memory in blocks of 8×8 elements, in a scrambled order; the port puts them into row order before uploading. This was done element by element, with a small copy and the position calculation each time.
+- Now each block is walked in the order it is in memory, with a table of the 64 positions and fixed-size copies (1, 2, 4, 8 or 16 bytes), which the compiler does in a single instruction. A test compared the two versions in 150 cases (all element sizes and dimensions that are not multiples of 8): identical result.
+- Measurement in save 06 (tunnel), 2 minutes, with a warm cache:
+  - the frame of the scene load dropped from 1,578 to 882 ms (textures: 1,028 → 468 ms);
+  - frames above 50 ms: from 17 to 6, adding up to 3.3 s → 2.1 s.
+- The textures appear right in the tunnel picture.
+
+### 16/11/2026 — Textures uploaded without waiting for the card
+- Each new texture made the port send the card the batch of draws being recorded, send the texture's copy and wait for the card to finish everything before going on. In a scene load with a thousand textures, that was a thousand full waits.
+- Now the copy goes in the card's queue and nobody waits: the queue order and the copy's barriers already put it between the draws before and the ones after. The staging buffer of each copy is released when the card says it is done (up to 32 copies and 256 MB in flight).
+- A new texture gets its own image, so it no longer needs to send the batch first. That remains only for an already uploaded texture the game changed (the earlier draws have to see the old pixels).
+- Measurement in save 06 (tunnel), 2 minutes, with a warm cache:
+  - frames above 50 ms adding up to 4.4 s → 3.3 s;
+  - wait for the card in these frames: 144 → 57 ms;
+  - worst frame (the scene load): 1.87 → 1.58 s.
+  - What is left is processor work: unscrambling about a thousand textures (about 1 s in that frame).
+- Zero messages from the validation layer.
+- Effect of the UBNORM texture change: the game rewrites 6 of them every frame, and now they are re-sent (about 50 per second). They are small (16 KB).
+
+### 16/11/2026 — Backup copy of the saves
+- Before the game changes a save (when it mounts it for writing, or when it deletes it), the port copies the save as it is to `local\user\savedata-backup\CUSA00004\<save>\<data e hora>`.
+  - At most one copy every 5 minutes per save; the 10 newest of each are kept (`--save_backups=N` changes the amount; 0 turns it off).
+  - The game never sees these copies. If the port damages a save, the copy can be put back by hand.
+- Checked in a run on the pier: the game mounted the two automatic saves for writing, each one was copied first, and the copy is identical to the original save (same files, same content).
+
+### 16/11/2026 — New compute programs: seen earlier, made in parallel
+- When the game hands over a batch of commands, the port now goes through it once before running it. There it finds the compute program dispatches nobody has made yet and sends all of them to the helper threads at once. Before, they were made one after the other, on the game's thread, when execution reached each one. Now the wait becomes roughly that of the slowest program, not the sum of all.
+  - It applies to the programs without textures (the particle ones, most of them), whose translation only depends on the registers. The others are still made on the spot.
+  - The helpers take these programs before anything else, because the game's thread is going to stop for them; the drawing pipelines come afterwards (a draw is only left out for a few frames).
+- Measurement in save 06 (tunnel), 2 minutes, with an empty cache and the driver forced to compile everything from scratch (the worst case, as in a new installation):
+  - before: 37.5 s waiting for compute pipelines; worst frames of 5.9, 5.5, 4.5 and 4.3 s;
+  - now: 17.3 s; worst frames of 2.8, 2.0, 1.2 and 1.1 s.
+  - With the cache already full, the wait stays close to zero.
+- Cost: going through the batches first takes 0.2 ms per frame on the pier. Zero messages from the validation layer.
+- The end of the run says how many programs were seen early and how long that took.
+
+### 16/11/2026 — "UBNORM" textures and the list of textures read as zero
+- The log now says, once per texture, which one cannot be read (read as zero) and which pixel program reads it. On the pier there were 10:
+  - 6 noise textures of 64×64 with two 16-bit channels in the "UBNORM" format, read by two material programs. The game rewrites them every frame;
+  - 4 in the "2D tiled" memory layout (or in layout 0), which the port does not read yet: two image stacks (one of 2048×2048 with 32-bit float, another of 1920×1080 with 8 bits) and two images drawn by the game read before they exist (in the first frame).
+- UBNORM is an unsigned number read as -1 to 1 (twice the 0-to-1 reading, minus one; the old build converts the same way). The PC card does not have this format. Now the port converts the values when uploading the texture and keeps it in the equivalent signed format (SNORM), for 8 and 16 bits per channel. The 6 noise textures are now read, and 4 unusable ones are left. Zero messages from the validation layer; the pier looks the same.
+- Tool: with `--gpu_save_all=1`, the 16-bit float images are also saved raw (`.bin`, 8 bytes per pixel), because PNG cuts off everything above 1. That is how we saw that the light image arrives smooth at the final tone adjustment: in the sky, 80 different values in 90 rows.
+
+### 16/11/2026 — Compute programs 26% faster to compile (aligned read)
+- Each program now records in the log how long the driver took to create the pipeline. In a run with everything new to the driver, the time grows faster than the program's size: 10 thousand SPIR-V words take about 50 to 80 ms; 30 thousand, 330 ms; 60 thousand, 880 ms; 84 thousand, 1.3 s.
+- What weighed most: every whole-word read through buffers (`buffer_load_dword`) used a routine that accepts a misaligned address (two reads, shifts and a choice), and the driver copies this routine into every place that calls it, up to about 460 times in a big program.
+- According to AMD's manuals for this GPU generation, in a whole-word read the two lowest bits of the address are ignored: the read is always aligned. The old build reads this way, and our interpreter already did this in the scalar reads. Now word reads through buffers are a single aligned read, in the translator and in the interpreter. Bytes and half-words are still read at any address.
+- Result (the same 254 tasks prepared from scratch by the driver, save 06): average from 247 to 183 ms per program, and from 1,332 to 829 ms for the biggest. Total time of the helpers: 76.6 s to 53.5 s.
+- Check:
+  - 502 vertex programs match the interpreter;
+  - `spirv-val` with no failure on 1,048 new modules;
+  - zero messages from the validation layer;
+  - the pier looks the same as before.
+- Found in the pictures, already there before this change: compared with the old build's picture, the port's image has strong color bands (sky and surfaces "posterized").
+  - In a column of the pier's sky, the port has 10 shades of red (218 to 227), and the old build 32 (196 to 227): the port's gradient is 3 times flatter.
+  - The light image (16 bits) arrives smooth at the final tone adjustment stage (number 113 on the pier), and the bands are born there.
+  - Checked and right in this stage: the 4×4×4 3D color table (read with interpolation), the 64×64 noise that hides bands (±0.5/255) and the color write in half precision.
+  - Main suspicion, not confirmed yet: exposure too high (9.85 on the pier), coming from the automatic brightness measurement. That would push the sky into the flat part of the tone curve. What measures it is the compute program `0x10edad7200`, which weights the center of the screen with 64-bit math and adds up the group through shared memory; reading the code showed no translation error.
+
+### 16/11/2026 — Cache of compute programs (shaders before playing)
+- The port keeps each compute program the game uses in `local\cache\compute\` (outside git, because it is the game's code). Each file has a copy of the code and of the state the translation depends on, and the name comes from a digest (hash) of all that.
+- On the next start, as soon as the card receives the game's memory, the helper threads translate these copies and create the pipelines while the game loads. They are the same threads as for the drawing pipelines, and the drawing ones still go first.
+- When the game asks for one of these programs, the pipeline is already ready. If no helper has started yet, the game's thread does it on the spot; if one is doing it, it waits for it. It never takes longer than before.
+- A compute dispatch is never skipped while the pipeline is not ready, unlike the draws. What it writes may be needed forever (for example, a particle list built only once). The old build and the other emulators also wait.
+- The name of each translated program carried the address where the game loaded it. But the game loads the same program in several places (a particle program appeared at 6 addresses in one run), and each copy became a new program for the driver, compiled from scratch.
+  - Now the name is the program's own identifier (for example "cs_5B1E2375").
+  - A copy in another place uses the same pipeline already made, without calling the driver: 49 copies in a 2-minute run.
+  - Only the programs that read their own address (`s_getpc`) still apply only to that place.
+- Measurement in save 06 (tunnel), 2 minutes each. In the first two runs the driver was forced to compile everything from scratch (test option `gpu_spirv_salt`), as after a change in the translator:
+  - without the cache: 37.5 s with the game stopped waiting for compute pipelines, and the scene load stalled for 2 to 5 s several times;
+  - with the cache: 12.8 s, all from 41 programs that had never appeared. The scene load had no pipeline wait at all (246 programs ready from the cache, no wait for a helper);
+  - with the cache and the driver already knowing everything (normal use): 0.6 s, from 7 new programs.
+- Check:
+  - 457 vertex programs match the interpreter;
+  - `spirv-val` with no failure on 957 new modules;
+  - zero messages from the validation layer, also in the run with the cache.
+- Options:
+  - `--gpu_shader_cache=0` turns off the cache;
+  - `--gpu_spirv_salt=N` (tests) makes the driver compile everything again;
+  - with `--shader_dump=1` the cache prepares nothing, so that every program is translated (and saved) where the game asks for it.
+- Still missing:
+  - the programs that appear for the first time still stall, from 150 ms to 1 s each;
+  - the drawing pipelines, which are already made off the game's thread, do not go into the cache. The first time, the draws are left out for a few frames.
+
+### 16/11/2026 — Stutter report: the cause is the creation of compute pipelines
+- Every frame above 50 ms now appears in the log with what took it: translation of new programs, creation of compute pipelines (done on the spot, on the game's thread), texture uploads and waiting for the card.
+- A 4.5-minute run in save 06 (tunnel, walking by itself): almost all of the stutter time is the creation of compute pipelines. Examples: 5,097 ms of 5,136 ms (14 new programs), 4,916 of 4,955, 3,381 of 3,412, and dozens of 150 to 1,100 ms. Translation (1 to 36 ms), textures and waiting for the card add up to little.
+- NVIDIA's driver keeps on disk what it has already compiled (after that, ~1 ms per pipeline), but the change in the size of the texture array made everything new to it. On a new installation, that is what happens the first time of each effect. Next step: create the compute pipelines off the game's thread, and create before playing the ones already seen (the "shaders before playing" decision in `docs/PROJECT.md`).
+
+### 16/11/2026 — Sound check (no change in the code)
+- In the long runs (10 saves, 10 minutes each), the sound played the whole time, without a single audio frame lost. The loudest volume every 10 s follows the scene:
+  - peaks of 0.78 and 0.93 in the car scene with Reggie (siren and speech);
+  - up to 0.73 in the tunnel;
+  - from 0.05 to 0.3 in the calm scenes.
+- The PS4's audio decoding library (Ajm), which in the port does not decode anything yet, is not missed in these scenes: in all the runs the game only starts it and registers the module, without ever asking for a decode. It decodes its own audio.
+- Not verified: the quality (only by listening) and whether some scene further on asks Ajm for decoding. If it does, the log shows the call.
+
+### 16/11/2026 — Save texts kept (param.sfo)
+- The game writes, at each save, the texts the save list shows: title ("inFAMOUS™ Second Son"), subtitle (for example "(Autosave) Aftermath (Protector) - 4%"), detail and a number of its own. The port accepted them and threw them away.
+- Now they go into each save's `sce_sys\param.sfo`, in the PS4 format (PSF), the same file the old build writes. The other fields that already exist in the file (account, size, game title) are kept. And the game's save search (`sceSaveDataDirNameSearch`) returns these texts, which is where the "Load" menu reads from. The F7 saves, which come from the old build, already carry their own.
+- Checked: the automatic saves of a run got a `param.sfo` with title, subtitle, detail and folder; the old manual save kept the old build's file, intact.
+- System save window (`sceSaveDataDialog*`): the game imports five functions (Initialize, Open, UpdateStatus, GetResult, Terminate), and the port had none (the old build's loading stopped at "save first?"). Now they exist. Since there is no window on screen yet, opening ends right away with the most common answer (OK, or YES to a question), and the log records the text the game asked. That way, when it shows up in the load menu, we can see what was asked. Not exercised yet: the test runs do not go through this menu.
+- Still missing: the size of the saves in the search and the backup copy.
+
+### 16/11/2026 — Frozen screen report
+- A watchdog checks every second how many frames the game has sent to the screen. If the number stays still for 10 s, including before the first frame, the log gets "no picture to the screen for 10 s" and where each game thread is at that moment (the same snapshot as the end by timeout), once per stop. When the frames come back, the log says after how long.
+- It serves to find the 34 s delay that sometimes happens before the first frame: next time, the log shows where the game was waiting.
+- Checked: in a normal run it stays quiet; with the limit lowered to 1 s (only in the test), it fired at 1.37 s with the 18 threads and reported the return 1 s later.
+
+### 16/11/2026 — Indirect draws of "quads" (particle squares)
+- The ~24 indirect draws per frame that were still left out in the city were all of "quads" (4 vertices per square, the typical particle format), with and without an index list. The PC card does not have "quads", and only the card knows how many there are.
+- Now, right before such a draw, a small compute program of the port itself runs on the card and rewrites the arguments as a triangle draw (6 indices per square):
+  - without an index list, the draw uses a fixed list (0,1,2, 0,2,3, 4,5,6...);
+  - with a list, the small program also expands the game's indices into triangles, in a 32 MB scratch buffer.
+- Result: in the city, 150 indirect draws and dispatches per frame and none left out; in save 05, 284. Zero messages from the validation layer (city, 120 s).
+
+### 16/11/2026 — Pixel programs that keep values in the group memory
+- The two pixel programs refused in the long runs (saves 04, 05, 06) do the same as the city's particle programs. They keep values that do not fit in the registers in the group memory, each thread in its own slot, chosen by the thread number (`v_mbcnt` with mask -1, addresses 0, 0x100, 0x200 and 0x300 further on), and read them back later.
+- In a vertex or pixel program, the port models one thread per invocation. So this slot becomes private memory of the invocation itself (1,024 words). The group memory of the compute programs is still the group's. Atomic operations and global storage (GDS) outside the compute programs are still refused: they have not appeared yet.
+- Check in save 06: the program is translated, the module passes `spirv-val` (1,224 in total), zero messages from the validation layer, 507 vertex programs match the interpreter.
+
+### 16/11/2026 — Indirect draws and dispatches; texture slots; long runs
+- **Long runs (step 5 of the plan).** Saves 01 to 10 ran for 10 minutes each, with the character walking by itself from 40 s (`pad_walk`), one picture per minute and the video memory measured every 10 s (`out\long_run.ps1`, results in `out\long\`). In all of them:
+  - 16.7 ms per frame most of the time (the game's 60 cap), with peaks when something new appears (up to 151 ms in the tunnel and 274 ms in the city, program compilation);
+  - video memory of 5.6 to 6.0 GB in total (the port uses about 4.8 to 5.2), not growing after the start;
+  - pipelines up to about 2,200 in the city, without the variant explosion iss_pc had.
+- **What the runs found:**
+  - The texture slots (2,047) ran out: at 52 s on the pier walking, at 55 s and 41 s in the city. In the end, up to 3,764 textures appeared white or black (newspaper boxes with black squares, for example).
+  - The game makes **120 to 310 indirect draws and dispatches per frame** (save 05 and city), and the port made none. It only drew DRAW_INDEX_2 and DRAW_INDEX_AUTO. The indirect draws (the count comes from memory, written by a compute program), DRAW_INDEX_OFFSET_2 and the indirect dispatches were counted and thrown away. It is the typical way of drawing particles and effects generated on the card. Found by the independent code review.
+  - Two pixel programs are refused because they use the group memory (`ds_write`, saves 04, 05, 06).
+  - The infirmary and almost all scenes use occlusion queries (82 thousand in 10 minutes in the infirmary). This corrects the earlier record, which said only save 05 used them: the earlier short runs did not get there.
+- **Indirect draws and dispatches**, the shadPS4 way: the card reads the numbers straight from the copy of the game's memory it already keeps, without waiting for anything, and draws with `vkCmdDrawIndirect`/`vkCmdDrawIndexedIndirect` and dispatches with `vkCmdDispatchIndirect`. The argument table comes from the SET_BASE packet; the index buffer comes from INDEX_BASE, INDEX_BUFFER_SIZE or from the last DRAW_INDEX_2. The simple and "multi" forms (several in one call) apply, as do DRAW_INDEX_OFFSET_2 and the indirect dispatch of both queues (graphics, by offset; compute, by address). Still left out, counted in the log ("not drawn"): the indirect draw with its own draw count in memory (DRAW_INDEX_INDIRECT_COUNT_MULTI) and the indirect ones of "quads"; they are about 24 per frame in the city.
+- **Texture slots:**
+  - the programs' texture array went from 2,048 to 8,192 slots. In the city about 4,500 are in use and only 11 textures refused (unreadable), against 3,764 before;
+  - the port now keeps the memory and view of each image. When the slots run out, or when the textures go over 2 GB on the card, it first gives back the ones no draw has asked for in the last 5 s: it deletes the image and gives the slot to another one. The refused ones are tried again every 5 s;
+  - with 2,048 slots the city kept swapping nonstop (640 swaps in 3 minutes). With 8,192 there was no swap at all;
+  - since the array size goes into the translated programs, the driver recompiles everything once (first ~100 s heavy on the first run).
+- **Fixes confirmed by the independent review** (23 agents, read-only, each finding checked by two skeptics):
+  - occlusion: the counts now reach the game in the order they were made. Before, an old count could overwrite a new one, because of the order in which the command batches are reused. The results are read as soon as the batch ends, and each query keeps the number of the run that gave its count;
+  - occlusion: a query whose slots had already been read before the closing flush lost its count;
+  - the indices of the "quads" were treated as free in a window in which the batch that still read them had not been sent.
+- A one-time warning in the log when a compute program writes into a "per thread" buffer (ADD_TID/SWIZZLE bits of the descriptor, the PS4's way of keeping scratch memory), which the port does not place that way. It did not appear in the runs.
+- Periodic log line: slots given back, indirect draws and dispatches per frame, and the ones left out.
+- Check: zero messages from the validation layer (save 05, 110 s; save 10, 120 s), 574 vertex programs match the interpreter, 1,335 modules pass `spirv-val`.
+
+### 16/11/2026 — Particle sorting without the group's halves running over each other
+- Program A16FA93A (it runs in all the tested saves, from ~13 s on) sorts the particles of each group of 64. It is a "merge sort": each pass reads the items all 64 threads wrote in the previous pass, alternating between two buffers, without any barrier. On the PS4 the 64 threads of a group move in lockstep, and this works. On an NVIDIA card the group moves in two halves of 32, and one half can read before the other writes: the order comes out wrong and the particles flicker. It is the same program as shadPS4's PR #5310 ("particles flickering on cards that are not AMD").
+- Fix, only for this program (recognized by name, with a group of 64):
+  - a barrier after each buffer write;
+  - for all threads to reach these barriers together, each branch of the program is now decided by the whole group, as the PS4's 64-wide "wave" decides, and not by half. Each thread puts its answer in a word of the group memory, all wait and all read; there are three words in rotation, one barrier per decision.
+- Check: the module passes `spirv-val` (17 group decisions, 3 write barriers, 1 at the start), the validation layer gives no message, 971 vertex programs match the interpreter, and the game keeps running without hanging. Speed on the pier: 17.1 ms per frame with and without the fix.
+
+### 16/11/2026 — Check: what the game's CPU reads back from the card
+- Exposure (function 0x171610 of the executable): each frame it adds up the luminance measured by the card, block by block of the screen (625 blocks, in a buffer described by a card descriptor), from the previous frame and without waiting, and calculates the exposure. Measured in the port, on the pier: the buffer arrives with 225 values other than zero, which change from one frame to the next. The compute programs' writes come back right to the game's memory.
+- Particle control blocks (0x3f3ed0) and mesh "fitting" for collisions (0x3fed00): they read the particle area, written by the compute programs, through the same path.
+- Producer → consumer pair without a wait packet (Castlesea's finding): the port only put a barrier between two compute programs when the game asked.
+  - Measured with the PC free, on the pier, in alternating runs: a barrier after every program that writes memory costs about 5 ms per frame (17–20 → 22.6–24.5 ms; 600 barriers per frame).
+  - I tried a finer rule: a barrier only when the next program reads or writes a range the earlier ones wrote. It did not help (536 barriers). The particle programs all write the same big buffer, each in its own part, and the descriptor's range cannot tell them apart. That is why Castlesea needed a hand-checked list.
+  - Decision: the barrier goes in before the known consumer, program 03E4B72E (which reads what E902349D wrote), at practically zero cost. Programs are now recognized by the name they have in the game's shader files (the first hash of the "OrbShdr" description after the code), the same name the other ports use, and this name appears in the log of each compute program.
+- Periodic summary of the port (every 10 s): a new line with the texture slots in use (flat and volume), textures seen, MiB uploaded, textures without a slot, pipelines made, drawing images and compute programs. It is for the long runs of the next step.
+
+### 16/11/2026 — Occlusion: the glow of lights according to what is in view
+- How the game asks (facts from the old build, checked in the port): it zeroes a memory block and sends the EVENT_WRITE "dump counters" packet (type 57, ZPASS_DONE index) at the start of the block. Then it draws a small shape in the place of a light, writing neither color nor depth, and sends another dump 8 bytes further on. The PS4's card writes 8 64-bit counters, 16 bytes apart, with bit 63 marking "written". Later the CPU reads `fim − início` (end − start).
+- In save 05 (the D.U.P. checkpoint at night) there are 8 blocks per frame, in pairs. The even block measures the part of the shape the depth lets through (0 to 8 samples); the odd one, with the depth test off, measures the whole shape. The glow of each light comes from the visible ÷ total ratio. In the other tested scenes (infirmary, pier, city by day, bridge, Reggie's car), the game asks nothing.
+- Before, the port ignored the packet: the blocks never became "written". Besides, it discarded the test draws, because they write nothing.
+- Now:
+  - each dump is answered with the counters marked as written;
+  - the draws between the two dumps are really drawn, each inside a Vulkan occlusion query (counting samples, `occlusionQueryPrecise`);
+  - the result is not waited for: the closing dump gets the last value the card already gave for the same query (one frame earlier), as in the old build;
+  - a query is identified by the block and by its first draw, because the old build found that mixing queries of the same block makes the headlights flicker.
+- There are 32 query slots per command batch, zeroed at the start of the batch and read when the batch is used again (it has already finished on the card).
+- Result in save 05: the lamps in view get a halo, and so does the tower's red light. At the end of the run the log shows how many queries, counted draws and visible results there were. With validation on: 5,998 queries and zero messages.
+
+### 16/11/2026 — Thread number in the compute programs (city particles)
+- Survey of the 763 compute programs the game used in saves 01, 01b, 03 and 05 to 10 (45 s each). With `--shader_dump=1`, the code of each translated program is now kept in `local\captures\gcn\`, with the group size and the group memory size in the name.
+- On the PS4, 64 threads move together, in lockstep. On an NVIDIA card they move in two groups of 32. The worry was the game exchanging data between threads counting on this lockstep (shadPS4's particle flicker, PR #5310). What the programs actually do:
+  - the 625 `readlane` read values kept earlier with `writelane` in a fixed slot, and the port already got this case right;
+  - of the 8 programs that use the group memory, 2 have the game's own barriers. The other 6 (city particles, simplex noise) keep there values that do not fit in the registers, each thread in its own slot, chosen by the thread number (`v_mbcnt` with mask -1).
+- The port answered 0 as the number of every thread. The 64 threads of a group wrote to the same slot and erased each other's values. Now, when the mask is a constant, `v_mbcnt` gives the real thread number (0 to 63, by its position in the group), as on the PS4 and in shadPS4. With a mask from a register (the case of the particle counter, DS_APPEND), it stays the same.
+- These programs appear in saves 06 to 10 (city). Check in save 10: 608 vertex programs match the interpreter, 1,286 modules pass `spirv-val`, zero messages from the validation layer.
+- Not verified yet: buffer writes that another thread of the same group reads right after (the PR #5310 case). A simple filter flags 137 programs, most by mistake (the same register holds different descriptors over the program). Left for the comparison with the old build (step 4), if a flickering particle shows up.
+
+### 16/11/2026 — Writes through the buffer format; refused programs kept
+- The list of "programs without translation" in the 16/11 check was out of date. DS_APPEND, V_WRITELANE and operation 374 had already been translated since 15/11 01:36. The "strange" instructions (0xff800000, 0xdc833c89 and others) only appeared in the runs with corrupted memory, which has already been fixed. In today's tests only one was left: `buffer_store_format_xyz` (0xe0182000).
+- It is in a compute program of the infirmary (the October manual save): it reads the color of each item of a list, multiplies it by the color of a texture and writes it back as three floats. Now it is translated.
+- Writing through the buffer format (`buffer_store_format_x/xy/xyz/xyzw`) now converts to the format the buffer declares: 32 bits copied straight; 8 and 16 bits converted (normalized, scaled, integer, 16-bit float) and written only into the part of the word that is theirs. Before, the `_x` form always wrote a 32-bit word. Two infirmary programs write 16-bit numbers this way: half the items landed in the wrong place and erased the neighbor. Checked: now each word comes out with both numbers (`023e023e`).
+- 8- and 16-bit writes (`buffer_store_byte/short` and the converted ones) now use two atomic operations: two threads writing parts of the same word at the same time no longer erase each other.
+- The packed formats (10-11-11, 10-10-10-2...) are not converted: if a program writes into a buffer like that, the log warns.
+- With `--shader_dump=1`, the code of every program the translator refuses (or that writes in a format that is not converted) is kept in `local\captures\refused\`, ready for `tools\gcndis.py`.
+- `gpu_trace_dispatch` also shows the written words in hexadecimal.
+- New test save: `01b-enfermaria-outubro` (only the October manual save, where this program appears).
+- Check: 187 vertex programs match the interpreter, 419 modules pass `spirv-val`, zero messages from the validation layer.
+
+### 16/11/2026 — Fix: "Continue" opened an old save
+- The game asks for the save list from newest to oldest and continues from the first. The port dated each save by its folder, but Windows only changes a folder's date when a file is created or deleted, not when the game rewrites the save; and a copied folder gets the time of the copy. So the port could make the game continue from an old save.
+- Now a save's date is that of the newest file inside it (the save itself changes with each write; a copy keeps the files' dates).
+- Found with the new test save `04-carro-com-reggie` (the owner's save in the old build, before the car scene with Reggie): the port opened the October manual save, in the infirmary; with the fix, it opens the most recent automatic save, like the old build.
+- The game copy and the old build moved to `D:\Games\inFAMOUS-Dev-legado` (done by another session); `local\ssn.cfg` already points there.
+
+### 15/11/2026 — F7 key in the old build: picture + save for the port's tests
+- New small program `save-capture` (`tools\save-capture\`): it opens the old build through the usual shortcut and, with the game in front, the **F7** key saves a picture of the screen and a copy of the three save slots in `local\test-saves\NN-f7-<data>_<hora>\`, with a `LEIA.txt`. Two high beeps = it worked; a low one = it failed (reason in `local\test-saves\save-capture.log`).
+- The picture comes from Windows' screen duplication (what the monitor shows), cropped to the game's area; if that fails, from the regular screen copy. If the game is writing a save at that moment, the copy is redone until it comes out the same.
+- F7 was chosen because it is free in both builds (the old build uses F1–F5 and F8–F12).
+- New shortcut on the desktop: "inFAMOUS Dev (F7 guarda save)". The old build was not changed.
+- Test: with a fake window in place of the game, the picture, the save copy and the LEIA came out right. The key path itself (F7 with the game in front) has not been tested with the real game yet.
+
+### 15/11/2026 — Memory corruption fix; look at memory on a helper thread (pier 17–19 ms, infirmary at the 60 cap)
+- **Memory corruption (important).** In a test walk the image got completely garbled, the card started taking 400 ms per frame and the game began drawing with "garbage" programs: the game's memory had been corrupted. Likely cause: when a compute program writes to memory, the card gave back to the game the whole 16 KB piece around it, including bytes it did not write, erasing what the game had written there in the meantime. With the previous change (the end of the call no longer waits for the card) this became much more likely. **The version published before (`11b7278`) has this risk.**
+- **Fix:** each write of a compute program also marks the 64-byte line it touched (one byte per line, in an area of its own), and the card gives back only the marked lines. Two attempts along the way, dropped: marking with bits and an atomic operation made the compute work at the start of the frame 6 times slower; the first version with bytes made the screen black (the new area was missing from the binding description, and the Vulkan validation flagged it). In the final version the copy is done in contiguous stretches, and the cost went back to what it was.
+- **Look at the whole memory on a helper thread.** The search for the pages the game wrote in the whole memory (2.2 ms) is now requested as soon as the frame goes to the window, while the game prepares the next one; the first batch of the next frame waits for it to finish (so no batch misses a page it found). Option `--gpu_early_whole_look` (on).
+- **The frame's last batch no longer waits for the card:** the interface quads' indices are only reused when nothing else in flight reads them.
+- **Check:** translator 959/959 programs equal to the interpreter; Vulkan validation 0 messages; spirv-val on 2017 programs, all valid; six 95 s walks without corruption.
+- **Measurements:** pier (save 03) 17–19 ms per frame depending on the compute work of the moment; infirmary (save 01) 16.7 ms, the game's own 60 cap.
+- **Stutters found in the tests (the owner did not use the PC):** (1) ~1.6 s on the first frame after loading; (2) ~0.4–0.5 s when a new effect appears: the port builds the compute program on the spot, on the game's thread; (3) the PNG pictures of the test tools (0.6 s, only in the tests). (2) is the next one to solve.
+- **Tests separated from the owner's sessions:** the tests now use the `local\user-test` folder and write logs to `local\logs\tests`, and do not run if the port or the old build is open.
+
+### 15/11/2026 — Speed: the end of each game call no longer waits for the card (pier 22.8 → 19 ms)
+- **Where the time went.** The game waits for the card to finish everything before showing each frame. The first ~8 ms of the frame were the game's compute calls, and at the end of each one the port stopped until the card was done. The graphics part only started at 8.3 ms and, from there on, the card is what limits. That is why cutting the port's work in the graphics part did not change the frame.
+- **What changed.** At the end of a call, the port gives control back to the game right away. A helper line waits for the card and only then does the writes that tell the game "the card got here", in order, as the PS4's card does by itself. Only whoever needs the result waits. Option `--gpu_deliver_late` (on by default). A test with no delivery at all made the game hang while loading: the game really does wait for these results.
+- **Compute memory barriers.** What a compute program writes only holds for the next command after a barrier. Before, the wait at the end of each call hid its absence. Now the port puts the barrier where the PS4 puts it: between compute programs when the game asks (wait and cache flush packets) and always before a draw. There are 12 or 13 per frame.
+- **Cheaper search for written pages.** Windows prepares the whole answer list at each question; the port now offers only the size the asked range can have (5.1 → 3.9 ms per frame).
+- **Measurements:** pier (save 03) 22.8 → 18–19.5 ms in four runs, about 53 frames per second; infirmary (save 01) 18.2 → 17.8 ms. Same images; Vulkan validation with 0 messages.
+- **Finding:** in one run the game took 34 s to the first frame, with nothing in the log (it may be the "sometimes it does not open"). Cause not found yet.
+
+### 15/11/2026 — Check walking around the pier
+- New test option `--pad_walk=N`: from second N the port pushes the left stick forward and turns the camera slowly, to see the world from several angles hands-free.
+- Walking 100 s around the pier (save 03): sheds, nets, barrels, the crane, the water with the posts and the lighthouse appear with no obvious defect, with "Press ✗ to jump" and "GO TO LONGHOUSE" on screen. Reference pictures from these angles are missing for a point-by-point comparison.
+
+### 15/11/2026 — Check: the video intro scene plays whole
+- New game without a save, pressing X automatically every 10 s (`--pad_cross_every=10`): the video intro (1920x1080) plays from start to end, with 1,690 decoded images and none black: forest, "A Sucker Punch Production", landscapes, the army truck. Then the game starts at the poster with Delsin.
+- **Finding:** right after that the game asks "Hold Wireless Controller Sideways", the graffiti tutorial, which uses the controller's motion sensor. The port always sends the controller as still, so a new game stops there. Noted with the controller (still, for now).
+- **False alarm, corrected later:** the 0.6 s frames every 15 s were from the test tool itself (`--gpu_save_every=15` saves a PNG picture of the screen, which takes 0.6 s). Without it there are no such stutters.
+
+### 15/11/2026 — Milestone 5: vibration on the DualSense
+- When the game asks for vibration, the port turns on the DualSense's two motors (the strong one, on the left, and the light one, on the right), by cable or Bluetooth, in the controller's public format (over Bluetooth with the checksum the controller requires).
+- The motor command uses its own connection to the controller, so as not to wait for the button reading.
+- **Not yet tested with the controller connected.**
+
+### 15/11/2026 — Fixes from the first hands-on test (Alt closed the game, slow mouse)
+- **Gabriel's test:** sticks and mouse work. Alt closed the game (three times), the mouse was not sensitive enough and sometimes the game did not open from the command.
+- **Alt.** The routine that handles the window, when dealing with Alt (and the click and the loss of focus), ended without giving an answer back to Windows and fell into a stop point: the port closed. Now every message not handled goes to Windows' default handling, and Alt alone does not open the window menu.
+- **Mouse.** Almost 3 times more sensitive, and adjustable: `--mouse_sensitivity=N` (default 16).
+- **"Sometimes it does not open".** Cause not found yet; the log of each run was erased by the next one. Now the port keeps the logs of the last 5 (`local\logs\ssn.log`, `ssn.1.log` ... `ssn.5.log`), to find the cause next time.
+
+### 15/11/2026 — Milestone 5: DualSense read directly
+- The port looks for a DualSense (or DualSense Edge) connected by cable or Bluetooth and reads the buttons, sticks and triggers straight from the controller (as a Windows HID device, without a program in between). It is looked for every few seconds, so it can be connected with the game open. The buttons of an Xbox controller, the keyboard and the mouse still work alongside.
+- The DualSense data format is public (the same one Linux uses); over Bluetooth, the port asks once for the calibration report, which makes the controller send the full data.
+- **Not yet tested with the controller connected** (in today's runs the DualSense was off). Vibration, light, gyroscope and touchpad (only the click) not yet.
+
+### 15/11/2026 — Milestone 5: mouse to look around
+- A click inside the game's window captures the mouse (it disappears and stays inside the window); Alt, or switching windows, releases it. With the mouse captured, moving the mouse tilts the right stick (the camera turns), the left button is R2 (shoot) and the right one is L2 (aim). The movement is read straight from the mouse (Windows "raw" input), without the cursor's acceleration.
+- **Not yet tested by hand** (the test runs do not move the mouse); the sensitivity is a fixed value for now.
+
+### 15/11/2026 — Milestone 5: the game's sound comes out of the PC's speakers
+- **Before.** The port kept the pace of the game's sound (which makes the game run at the right speed), but threw away the samples.
+- **Change.** The game mixes everything into a main 8-channel stream at 48 kHz. The port merges the 8 channels into stereo (front, center and the surrounds added with weights; the separate bass is left out), applies the volume the game asked for and sends it to Windows' default sound device (WASAPI, which comes with Windows; Windows converts to the device's format). The pace is still that of the port's clock; what does not fit in the device's buffer is discarded instead of holding up the game. The controller's speaker (a second stream, mono) does not play yet.
+- **Result.** The opening music plays: 481,280 samples in 10 s (48 kHz), none discarded.
+- `--sound=0` makes the port silent (for test runs); every 10 s the log says how much played and the loudest volume.
+
+### 15/11/2026 — Milestone 5 begins: controller (Xbox and keyboard); the new game works
+- **The "new game" was not broken.** Without a save, the game shows the title screen with "✗ Continue" and waits for someone to press X. The port handed over an idle controller (no button, ever), so it waited forever.
+- **Change.** The PS4 controller the game sees now receives what the player does with an Xbox controller (the Windows standard, XInput, which comes with Windows) and with the keyboard, while the game's window is in front. Both work at the same time. Keyboard: W A S D = left stick, arrows = right stick, Enter or Space = X, Backspace = circle, R = square, F = triangle, Q / E = L1 / R1, Z / C = L2 / R2, Shift = L3, Ctrl = R3, I J K L = d-pad, Esc = Options, Tab = touchpad. Motion and touch are still idle.
+- **Result.** Without a save, pressing X: title screen, opening text ("Seven years ago..."), and the intro starts (the truck in the forest).
+- For hands-free tests: `--pad_cross_every=N` presses X for a quarter of a second every N seconds.
+- **Not yet:** PlayStation controller (DualShock 4 / DualSense) directly, vibration, light, motion and touch.
+
+### 15/11/2026 — Milestone 4: the game's videos appear (real H.264 decoding)
+- **First, to understand.** A three-part read: the game's video player (in the disassembly), the old build and the H.264 decoder Windows already has. The game's videos are pure H.264 (`movies/<pasta>/<nome>.bsf`). The game hands over one piece at a time and reads back only three fields: whether an image came, the width and the height. It builds two textures with each image (brightness and color), waits for the images in display order, without missing any, and at the end asks for the ones stuck in the decoder. It keeps the time itself (29.97 images per second). Kinds of video: opening and scenes at 1920x1080, TVs in the world at 256x144 and 640x360, interface at 544x304.
+- **Change.** The port passes each piece to Windows' H.264 decoder (Media Foundation, in software, nothing to download) and copies the finished image into the format the game expects. If Windows does not have the decoder ("N" editions without the media features), the port goes back to the black images from before, with the video keeping its length, and warns once in the log.
+- **A detail that cost a test:** Windows' decoder refuses an output sample it has already used once; each image gets a new one.
+- **Result.** The opening video appears (the 308 images decoded, none black): "Sony Computer Entertainment presents", the Sucker Punch logo. The infirmary TV shows the news. The frame time does not change (the video is decoded on the game's own video thread).
+- Test outside the game: `src\tests\h264_selftest.cpp` reads a game video and counts the images (the opening: 309 images).
+
+### 15/11/2026 — Milestone 4: the infirmary scene (and other indoor ones) no longer comes out white
+- **Symptom.** In test scenes 01 and 02 (the Akomish infirmary, at night) the image came out entirely white, with only the logo and the subtitles. Before, this looked like a news video; it was not.
+- **How it was found.** The 3D scene was drawn in full (the port showed the right image without the final stage). What made everything white was the stage that adjusts brightness and colors at the end of the frame. Comparing this stage's constants on the pier and in the infirmary, the difference was a second color table (a 32x32x32 3D texture) the game only uses in indoor scenes. The port had only 16 slots for 3D textures, the game uses 22, and the one left over was replaced by the fallback texture, which is white. The white color table made the whole image white.
+- **Change.** 256 slots for 3D textures, and a warning in the log if any kind of slot runs out.
+- **Result.** The infirmary appears as in the reference picture (lamp lighting, curtains, the bed). In scene 01 the frame takes about 17 ms (58 frames per second).
+- **Checked:** 971 of 971 vertex programs match the interpreter; 2,089 translated shaders pass the official validator; zero messages from the Vulkan validation layer.
+- **New tools:** `--gpu_trace_dispatch=0x<endereço>` lists the textures a compute program reads and the beginning of what it writes; the draw trace shows the first bytes of each texture and the numbers of the constant tables.
+
+### 15/11/2026 — Milestone 4: speed, 13th round (programs with loops translated as real loops)
+- **First, to understand.** A three-part read: our translator, a survey of the game's 568 programs already captured, and how the old build and other translators organize the flow. Of the 568, 91 have loops (172 loops in all), and all have the simple form: one entry, one back edge, at most two levels one inside the other, no irregular flow. Until now the port translated any program with a loop as a repeated block choice (a "switch" inside a loop), in which any block can come after any other. That way the card has to keep all of the program's values alive all the time, and does not know where the pixel groups come back together.
+- **Change.** Each loop of the game becomes a real loop in the card's program, and what is inside and outside it follows the program's own order, each stretch guarded by a "reached" mark, the way the programs without loops were already done. The idea of using marks instead of jumps comes from Erosa and Hendren's goto-elimination technique, used in similar translators. Each pixel goes through the same stretches in the same order as before, so the result is the same. The safety limit against infinite loops now counts loop iterations (65,536 in the program), not stretches (the old one could cut off the lighting with many lights). `--gpu_structured_flow=0` goes back to the old form.
+- **Result.** The lighting dropped from 3.6 to 1.85 ms and the card's work per frame from 15.4 to 12.3 ms. The frame on the pier dropped from 25 to 22 ms (45 frames per second); in scene 01, from 19.8 to 17.1 ms.
+- **Checked:** 971 of 971 vertex programs match the interpreter; 2,087 translated shaders pass the official validator; zero messages from the Vulkan validation layer; no program fell back to the old form; image of the pier the same as with the old form.
+
+### 15/11/2026 — Milestone 4: speed, 12th round (the card gives back by itself what the compute work writes)
+- **Measured.** At the start of each frame the game makes 8 or 9 compute calls in a row (the particles), and each one waits for the answer before the next: the game reads the result right after. In each call the port went to the card twice: once for the batch and once to copy back to the game's memory the pieces the programs wrote (1.1 ms per frame just in these second trips).
+- **Change.** A small program of the port itself, at the end of the same batch, copies back the marked pieces and clears the marks. One trip to the card per call is left. `--gpu_copy_back_on_card=0` goes back to the previous way.
+- **Result.** The frame on the pier dropped from 27 to 25.3 ms (39.5 frames per second).
+- **Checked:** pier image the same; zero messages from the Vulkan validation layer on the pier and in scene 02. The "game and compute wrote the same piece" warning is no longer counted in this mode (the copy happens on the card); the case is still handled as before (the port looks at these pieces before each batch).
+- **Tested and dropped:** asking Windows for the written pages in 4 parts at the same time (Windows answers one at a time: no gain) and reading the first active pixel of the group in the lighting (no gain).
+
+### 15/11/2026 — Milestone 4: speed, 11th round (decals read the frame without a copy)
+- **Measured.** Per frame, 44 whole copies of 1920x1080 images and 344 image layout changes on the card. The decal stages (17 small stages, of 1 to 11 draws each) read the material images they themselves draw into (color and normal); the port copied these images at the start of each stage, which cost about 0.2 ms per stage even with a single draw.
+- **How the old build does it.** shadPS4 uses the card mode made for this (VK_EXT_attachment_feedback_loop_layout, with the dynamic state): the image stays in place and is read and written at the same time. The RTX 4060 has both.
+- **Change.** The port does the same when the card offers it: no copy, the image goes into this mode before the stage. `--gpu_feedback_loop=0` goes back to the copies.
+- **Result.** Card work per frame from 17.6 to 14.9 ms; layout changes from 344 to 177; copies from 44 to 1. The frame on the pier dropped from 29.1 to 26.6 ms (from 34 to 37.5 frames per second).
+- **Fix along with it.** With the per-call question of the previous round, the warning that the game and a compute program wrote the same piece of memory between two questions appeared once, during loading. Now, before each batch, the port also looks at the pieces that batches sent ahead will still give back and at the buffers the batch is going to write; the warning is gone (it costs 0.5 ms per frame).
+- **Checked:** pier image the same (the ground, where the decals are, with an average difference of 0.24 out of 255); zero messages from the Vulkan validation layer on the pier and in scene 01.
+
+### 15/11/2026 — Milestone 4: speed, tenth round (one question per game call about the written pages)
+- **Why.** The port asked Windows for the pages the game wrote before each batch sent to the card, about 30 times per frame. The data a game call hands over was already written before the call; what changes in the middle of it are only the writes of the command stream itself (markers, data and copies), which the port does itself.
+- **Change.** The port asks about the parts the game writes every frame once per game call, and notes itself each write of the command stream, which goes to the card's copy in the next batch.
+- **Result.** The time spent finding written pages dropped from 7.7 to 4.6 ms per frame. The frame on the pier dropped from 29.9 to 29 ms; the rest became waiting for the card at the end of the frame.
+- **Checked:** pier image the same; zero messages from the Vulkan validation layer in scene 02; no page written at the same time by the game and by the card.
+
+### 15/11/2026 — Milestone 4: speed, ninth round (the lighting dropped from 9 to 3.4 ms)
+- **First, to understand.** A four-part read (the game's lighting program, our translation of it and the reference projects, with a cross-review). The game's program divides the screen into blocks of 16x16 pixels: each block builds the list of lights that touch it and then each pixel adds up those lights. There is nothing wrong with it, and a reference project (kam0n4ik) runs this same program in 1.6 to 1.8 ms on a weaker card, without changing anything in it. The difference was in our translation: on the PS4, what decides to skip a stretch is the group of 64 pixels that runs together; in our translation each pixel decided on its own. Inside the light loops, the lit and unlit pixels followed different paths, fell out of step, and the card ended up running the loop several times for the same group. Dee0n's fix does not apply here (it is about another kind of program).
+- **Change.** In the compute programs, the branches are now decided as a group, by the pixels the card runs together (32 on NVIDIA), as the PS4 decides by the group of 64. A pixel from outside still goes through the stretch without writing anything, so the result is the same.
+- **Result.** The lighting dropped from 9.1 to 3.4 ms on the card, and the other compute tasks at the start of the frame from 2.5 to 1.9 ms. The frame on the pier dropped from 36.4 to 29.9 ms (from 27 to 33 frames per second). `--gpu_wave_votes=0` goes back to the old way.
+- **Checked:** 971 of 971 vertex programs match the interpreter; 2,089 translated shaders pass the official validator; zero messages from the Vulkan validation layer; pier image the same (the only differences are the tree leaves, which sway in the wind, and Delsin's pose).
+- **Found while reading, not fixed yet:** some texture reads of the lighting program are not recognized by the translation and come back as zero (one of them is each light's shadow mask). Noted for the check.
+
+### 15/11/2026 — Milestone 4: speed, eighth round (choosing the pixel program of each draw got cheaper)
+- **Measured.** Choosing the pixel program and the textures of each draw cost the port 7 ms per frame: 3.3 ms looking up the textures in the table of already uploaded ones (two lookups per texture), 2 ms reading the descriptors (the port reserved new memory at each draw), 0.9 ms building the rest and 0.5 ms on the samplers.
+- **Change.** A small memo table in front of the texture table and the sampler table (the same few hundred appear draw after draw), a single lookup per texture, and reading the descriptors reuses the same memory from one draw to the next.
+- **Result.** From 7 ms to 3.2 ms per frame. The frame on the pier went from 38.7 to 37.2 ms: the card gets the work earlier, and the rest of the gain became waiting for the lighting, which is still the bottleneck.
+- With `--gpu_times=1` the log shows the parts of this choice.
+- **Checked:** pier image the same as before (differences only from animation); no new warning.
+
+### 15/11/2026 — Milestone 4: speed, seventh round (draws sent to the card in pieces)
+- **First, to understand.** A four-part read (the port's code, the game's disassembly and the old build's code, with a cross-review) showed how the game closes a frame. It keeps one frame on the card at a time: before handing over the next frame, it waits for a marker that the end of the previous frame writes. It does not wait for the screen's vertical sync, and in the same frame it only reads back the particle data (with a wait) and the camera exposure (without a wait). Since the port prepares the commands inside the hand-over itself, the card can only get ahead on work within the same frame.
+- **What the measurement showed.** With a new stopwatch per wait reason: of the 16 ms of waiting per frame, 13 ms were in the frame's last batch. The card got the biggest stage (2,076 draws) only at 21 ms into the frame, and the lighting stage at 25 ms: until then it stood idle while the port recorded.
+- **Change, the way FixBuild does it (sending the draws in pieces).** A batch that reaches 256 draws or compute tasks goes to the card right away, without waiting for the next marker. Within the same game call, these pieces do not ask Windows again for the pages the game writes every frame (the data the call uses was written before it); any write of the command stream itself makes the next batch ask again.
+- **Result.** Pier: from 40.5 to 38 ms per frame. Scene 02: from 34.7 to 33.2 ms. Scene 01: from 35.3 to 34.1 ms. The wait at the end of the frame dropped from 13 to 9 ms. Now the card gets the lighting at 21.5 ms and it alone takes 9.3 ms: it is the next target.
+- `--gpu_piece_draws=N` changes the piece size (0 turns it off; 128 and 1024 were worse). With `--gpu_times=1` the log shows the wait by reason and, for each batch, the moment it went out.
+- **Checked:** pier image the same as before; zero messages from the Vulkan validation layer; no new warning. **Found in scenes 01 and 02:** at 75 s both show a TV news broadcast with the image all white and only the subtitle, with and without the change; it must be a video the port does not decode yet (left for the video step).
+
+### 15/11/2026 — Milestone 4: speed, sixth round (the port does not repeat the same state at every draw)
+- **What was measured.** Stopwatches per part of each draw's work. Of the 15 ms the port spent on the draws of a frame: 6.8 ms choosing the pixel program and the textures, 5 ms recording the commands, 1.3 ms asking for updated memory and the rest in small parts.
+- **Change.** Each draw sent the card about 25 settings (depth and stencil tests, scissor, viewport, pipeline), even when they were the same as the previous draw's. Now the port keeps what it has already sent in the batch and only sends what changed.
+- **Result.** Recording dropped from 5 ms to 2 ms per frame. The whole frame dropped little (from 40 ms to 39 ms), because now what holds the frame is the card: it works 22 ms, and the compute lighting (9 ms) only starts when the port gets to it. The time the port saves earlier becomes waiting later.
+- **Also measured: finding the written pages (8 ms per frame).** One question to Windows about the whole memory takes 2.2 ms. The questions asked at each batch add up to more: 2.9 ms about the parts the game writes every frame and 2.7 ms about the parts the batch's programs point to. Joining in a single question the parts separated by up to 4 MiB, the total dropped from 8.1 ms to 7.0 ms. It is still expensive: the next step here is to ask fewer times (once per command hand-over from the game, not per batch).
+- With `--gpu_times=1` the log shows the port's time per part of the draw and per part of the written-page search.
+- **Checked:** pier image the same as before; zero messages from the Vulkan validation layer (it would flag a missing state); no new warning in the log.
+
+### 15/11/2026 — Milestone 4: speed, fifth round (batches that write into the game's memory also go without waiting)
+- **What was measured first.** A new stopwatch separates, within the frame, the game's time from the port's time. On the pier, of 48 ms per frame, only 2 ms are the game's. The other 46 ms are spent inside the command hand-overs: 20 waiting for the card, 8 finding written pages and about 18 preparing commands.
+- **What the reference projects do.** In shadPS4 (checked in the old build's code) reading the commands runs on a separate thread, behind the game, and the game only gets the "the card got this far" notice when the card gets there. The separate thread would give no gain here, from the measurement above: the game has nothing to do while it waits. The second half of the idea is the one that helps.
+- **Change.** A batch with compute programs that write into the game's memory went to the card and the port waited right there, to give back to the game's pages what was written. There were 19 waits per frame. Now this batch also goes without waiting, and what it wrote comes back all at once at the next wait. Until it comes back, the notices the game gets (markers and interrupts) stay in a queue, in order, and are only delivered after the memory has come back. Everything is delivered before the game call that sent the commands returns.
+- **Safeguards.** A packet that copies memory through the command reader itself, or that writes more than a marker, still waits for everything first. If the game writes to a page that is inside a buffer that a batch sent ahead also writes, the port waits and gives it back before copying the page (it did not happen in the two scenes tested).
+- **Result.** On the pier the frame dropped from 48 ms to 40 ms (from about 21 to 25 frames per second) and the waits, from 20 ms to 12 ms. In scene 02 (near the cut-scenes) the frame takes 36.5 ms.
+- `--gpu_late_writes=0` goes back to the previous behavior. With `--gpu_times=1` the pace line shows the game's time and the port's, and the log counts the batches sent ahead and the full waits.
+- **Checked:** pier image the same as before; zero messages from the Vulkan validation layer; no new warning in the log, in both scenes. The shader translator did not change, so its check was not repeated. In scene 02 there is a warning that already existed: a compute program with an instruction not yet translated (0xe0182000).
+
+### 15/11/2026 — Milestone 4: speed, fourth round (vertex programs translated for the format of their data)
+- **Change.** The translator now finds out where the descriptor of each buffer a vertex program reads comes from. At draw time the port reads the stride and the format of these descriptors and asks for a translation with these values fixed; the card then does only the conversion that format needs, instead of testing all formats at each vertex. A translation is valid for one fetch subroutine and one set of formats; if another draw uses the same program with different formats, it gets its own.
+- **Result.** The materials stage dropped from 9.3 ms to 3.3 ms on the card, and the characters' stage from 1.35 ms to 0.4 ms. The card's work per frame dropped from 29 ms to about 23 ms. The whole frame dropped little (from 55 ms to about 54 ms), because now what limits it is what happens outside the card: the game, the preparation of the commands and the required waits. What is left on the card is the compute lighting (about 10 ms in a single task).
+- `--gpu_vertex_formats=0` goes back to the generic translation.
+- **Checked:** 972 of 972 vertex shader translations match the interpreter, already with the fixed formats (5 programs without comparison); 2,095 translated shaders pass the official validator; zero messages from the Vulkan validation layer; pier image the same as the reference.
+
+### 15/11/2026 — Milestone 4: speed, investigation of the materials stage (no gain yet)
+- **What was measured.** The materials stage spends about 9 ms on the card. Tests, one at a time: with a trivial pixel program it drops to 1 ms; reading zeros instead of the constants, no change; with textures three levels coarser, no change; with the draws limited to 1 pixel, no change. Conclusion: the cost is not per pixel. It is per draw, about 7 microseconds, and it only shows up with the real pixel programs.
+- **Cause confirmed.** With the trivial pixel program, the driver drops from the vertex program everything that is not position; with the real one, the vertex program runs in full. Test: a trivial pixel program that reads the data the vertex hands over made the stage cost 7.9 ms again. The weight is in the vertex programs (fetching and converting each attribute in a generic way, at each vertex). The fix, translating each vertex program already knowing the format of its attributes, is left for the next step.
+- **Two changes that stay (correct, with no measured effect on speed).** When the game declares that a draw's pixel program neither discards pixels nor changes depth, the depth test is now done before the program, as on the PS4. And the texture tables are now bound as slots looked up at the time the program runs.
+- With `--gpu_times=1` the log also shows how many times each stage restarted drawing into its targets.
+- **Checked:** 958 of 958 vertex shaders match the interpreter (5 without comparison); 2,081 translated shaders pass the official validator; zero messages from the Vulkan validation layer.
+
+### 15/11/2026 — Milestone 4: speed, third round (the card works while the game prepares the next batch)
+- **Change.** When the game reaches a point where it would see the result (a marker write), and the recorded batch leaves nothing for the game or the port to read back, the batch goes to the card without waiting, and the port goes on recording the next one. Up to 47 batches can be ahead; any read-back waits for all of them.
+- **Why it is safe.** The shaders read the copy of memory that is on the card. The pages the game wrote are snapshotted on the spot, in an intermediate buffer, and the card copies from this buffer in batch order. What the game writes afterwards only reaches the copy after the batch that has already gone.
+- **What still waits.** Batches with simulations or other compute programs that write into the game's memory (the start of the frame, the lighting, the exposure measurement), batches with the interface quads, the texture swap and the end of the frame. On the pier, 12 of the frame's 32 batches go without waiting.
+- **Result.** The frame on the pier dropped from 61 ms to about 55 ms (from 16 to 18 frames per second). The gain is small because the two heaviest blocks on the card (materials and lighting) sit right before batches that need to wait.
+- **Tidying up.** The file `src\gpu\renderer.cpp` had gone into the repository with Windows line endings in commit `917c4fe` (that is why that commit's diff is huge); it went back to the project's standard.
+- `--gpu_async=0` goes back to waiting for each batch. With `--gpu_times=1` the log lists a frame's batches and why each one waited.
+- **Checked:** 958 of 958 vertex shaders match the interpreter (5 without comparison); 2,077 translated shaders pass the official validator; zero messages from the Vulkan validation layer; pier image the same as the reference.
+
+### 15/11/2026 — Milestone 4: speed, second round (the simulations' writes)
+- **Cause.** The simulations at the start of the frame are hundreds of small compute tasks (600 to 860 per frame, almost all of a single group). Each word they wrote also went, one by one, to the game's pages, over the bus. In a test without these writes the block dropped from 26 ms to 1 ms.
+- **Change.** The compute programs now write only to the copy of memory that is on the card and mark, in a table also on the card, each 16 KiB piece they wrote to. At the end of the batch the port reads the marks of the buffers these programs write (the translator finds out which ones by following where the descriptors come from) and copies back to the game's pages only the marked pieces, all at once. A program that writes through a descriptor the translator cannot follow still writes word by word in both places (6 of 115 programs on the pier).
+- **Known limit.** If the game and a compute program write to the same 16 KiB piece between two checks, the copy back erases what the game wrote there. The port detects it and warns in the log; on the pier it did not happen even once.
+- **Result.** The frame on the pier dropped from 84 ms to about 61 ms (from 12 to 16 frames per second). The card's work dropped from 53 ms to 29 ms: simulations from 26 ms to 2.3 ms; the copy back stayed at about 8 MB per frame. What is left is the compute lighting (8.7 ms in a single task) and the materials (8.5 ms); outside the card, 7.5 ms finding written pages and about 20 ms of the game and the preparation of the commands.
+- **Checked:** 958 of 958 vertex shaders match the interpreter (5 without comparison); 2,075 translated shaders pass the official validator; zero messages from the Vulkan validation layer; the pier image is still the same as the reference, with the seagulls (which are simulated) flying.
+
+### 15/11/2026 — Milestone 4: speed, first round (the card reads a copy of the game's memory)
+- **Measurement.** `--gpu_times=1` reads the graphics card's clock at the start and end of each command batch and at each stage change, and records in the log how long the card worked on each stage, plus a pace line every 50 frames. Result on the pier: of the 76 ms of waiting, 63 ms were real work by the card.
+- **Main cause.** The card read the game's memory straight from the PC's pages, over the bus. Each vertex and each constant read by a shader went that way. In a test, with the same data inside the card's own memory, the stages that only draw geometry became 5 to 12 times faster.
+- **Change.** The shaders now read a copy of the game's memory kept inside the card (3,647 MiB). Windows notes which pages the game writes (the memory manager's own "write watch" feature, with no exception in the game's threads), and before each batch the port copies only those pages to the card. What the compute shaders write goes to both places, so the game keeps seeing it.
+- **Cost of finding the pages.** Asking Windows about the whole memory takes 2 to 3 ms, and the game makes dozens of batches per frame. That is why the whole memory is checked once per frame; in between, only the regions written in the last frames and the regions the batch's draws point to (vertex and index buffers, tables and constants reachable from the registers). Known limit: data reached only through an address kept inside another buffer, written and used in the same frame, arrives one frame late.
+- **Fewer batches.** The port sent a batch to the card at the end of each command submission from the game (about 107 per frame). Now it only sends one when the game is going to see the result (a marker write or a memory copy) and at the end of the frame: about 34 per frame. `--gpu_flush_submits=1` goes back to the old behavior; `--gpu_mirror=0` goes back to reading the game's pages directly.
+- **Result.** The frame on the pier dropped from 95 ms to about 84 ms (from 10 to 12 frames per second). The card's work dropped from 63 ms to 53 ms: the biggest shadow band went from 5.9 ms to 0.5 ms and the materials stage from 17.8 ms to 8.5 ms. The total gain is still small because three blocks are left: the simulations at the start of the frame (26 ms in 600 to 860 small compute tasks), the compute lighting (9 ms in a single task) and the materials (8.5 ms).
+- **Checked:** 958 of 958 vertex shaders match the interpreter reading the copy (5 without comparison); 2,077 translated shaders pass the official validator; zero messages from the Vulkan validation layer. The pier image is still the same as the reference.
+
+### 15/11/2026 — Milestone 4: Delsin fixed, textures that change and layered one-dimensional textures
+- **Blotchy Delsin.** The characters' bump vectors arrive packed in 10+10+10+2 bits. The PS4 has two formats like this, and the name of each one lists the fields from the high bits to the low ones; the port read both with the fields reversed. Checked with real data from the game: in the right order the vector has length 1.0003; in the old order, 0.87. Fixed in the translator and in the interpreter. Delsin's vest, beanie and skin now match the reference image.
+- **Layered one-dimensional textures.** The game uses this type (512x1 strips in 32 layers) as color ramps for fabrics. The port did not read it and put a placeholder white in its place; now it reads it.
+- **Textures that change.** The port keeps a fingerprint of each texture (samples of the bytes in the game's memory) and compares it once per frame, the first time the texture is asked for. If it changed, it sends the pixels again to the same image on the card. In the pier scene one texture was re-sent. Not yet tested with video, because video is still a black screen. A change that touches none of the samples goes unnoticed.
+- **Tools.** `--gpu_trace_buffers=1` (with `--gpu_trace_pass`) shows the buffers handed to the vertex program, the descriptor of each texture of the pixel program and what the vertex program hands to the pixel one, calculated by the interpreter (which before only returned the position).
+- **Record correction.** The previous entry mentioned color steps in the sky. They do not exist: at real size the sky comes out smooth, the same as the reference; the effect came from the thumbnail used to look at the image.
+- **Checked:** 958 of 958 vertex shaders match the interpreter (5 were left without comparison: they use an instruction the interpreter does not have yet); 2,081 translated shaders pass the official validator; zero messages from the Vulkan validation layer. The comparison still looks only at the position: the other data the vertex shader hands over are not compared yet, and that is where this defect stayed hidden.
+
+### 15/11/2026 — Milestone 4: light color fixed (the sun's shadows were right)
+- **Change of course.** The previous entry said the sun's direct light was missing near the camera because of a broken simulated mesh. That was wrong. Comparing point by point with the old build's image, the pier really is in the shade (the sun is low). The 96 triangles drawn before the objects in each shadow band are 7 closed volumes the game itself sends (boxes, some cut), and they block the light on purpose.
+- **The real defect.** The painted surfaces (tanks, crane) came out purple instead of orange and yellow. The image of the lit scene is written by a compute program. On the PS4 this write respects the color order of the texture descriptor: what is written comes back the same when read through the same descriptor. The port wrote in one order and read in another, so red and blue came out swapped in every read of this image (the reflections and the final composition of the scene).
+- **Fix.** The image created by a compute program now keeps the color order of the descriptor it was written through. If a program writes through an order different from the one the image already has, the log warns (this case is not handled yet).
+- **New tools.** `--gpu_trace_pass=N` (together with `--gpu_trace`) lists each draw of stage N: the registers that decide what it does, where the vertices go and, in fullscreen draws, the data handed to the pixel program. With `--gpu_probe_x` and `--gpu_probe_y`, it records the point after each draw that changed it and also in the images the draw reads. `--gpu_trace_pass_to=M` and `--gpu_skip_pass_to=M` extend both options to a range of stages.
+- **Result.** The colors of the pier match the reference image. Differences that are left: the sky comes out with color steps and Delsin comes out with a dark face and beanie.
+- **Checked:** zero messages from the Vulkan validation layer, with the new tools on; no change in the translator.
+
+### 15/11/2026 — Milestone 4: first speed measurement in the game
+- The log now says, every 10 seconds, how long the frame took, how many command batches were sent to the graphics card and how much time was spent sending and waiting for it.
+- Measured on the pier (6,200 draws per frame): the frame takes about 95 ms (10 frames per second). Of these, 76 ms are the card working, in 110 batches; the other 19 ms are the game and the preparation of the commands. Turning off the compute programs, the card's time drops only 3 ms, so the weight is in the draws.
+- Nothing has been optimized yet. The next speed step is to measure the time of each stage inside the card to find where it goes.
+
+### 15/11/2026 — Milestone 4: interface texts
+- The game sends the texts and other interface elements as lists of quads, a kind of draw the PC's graphics card does not have. The port now turns each quad into two triangles, with an index list of its own (it works with or without the game's index list).
+- Result: the game's guidance text appears on screen ("Move along the beach to the Longhouse") and no draw is left out of the frame.
+- Checked: zero messages from the Vulkan validation layer; no change in the translator.
+
+### 15/11/2026 — Milestone 4: probe tools and the cause of the nearby shadows
+- **New tools.** `--gpu_probe_x=X --gpu_probe_y=Y` (together with `--gpu_trace`) records in the log the value each stage left at that point of each image it drew into, including the depth one. `--gpu_show_pass=N` on a stage that only draws depth saves its depth image (`gpu-depth-N.png`, white = highest value). The stage list also shows the vertex program of the last draw of each stage.
+- **The sun's shadows near the camera.** With the tools it was possible to follow the problem to its origin. The math of the program that applies the shadow is right (replacing the map read with fixed values, the result comes out right). What is wrong is the content of the shadow map of the two nearby bands: a mesh of 190 triangles, which comes from the same package as the compute queue simulations, comes out with broken geometry and covers almost the whole map with the value "closest possible to the light". Everything under it is marked as shadow. The distant band is not affected.
+- **Not fixed yet.** It remains to find which simulation feeds this mesh and what goes wrong in it. The suspects are the instructions added today to the translator (the card's global counters and the 64-bit multiplication), which have no automatic check, because the interpreter only runs vertex programs.
+- Checked: the tools run with zero messages from the Vulkan validation layer; no change in the translator in this entry.
+
+### 15/11/2026 — Milestone 4: white outlines and an image that was too bright, solved
+- **Cause.** On the PS4, a texture's filter can ask the card to convert the color from sRGB to linear light at read time. The game uses this in two places at the end of the frame: the edge smoother reads the image this way and converts back on its own, and the final copy to the screen does the same. The port ignored the request, so the conversion back was applied to a color that had never been converted: at the edges white outlines came out, and in the final copy the whole image got brighter.
+- **Fix.** The translator now honors this request in pixel shaders (the conversion is done on the already filtered color). The material textures that use the same request are now also read the right way.
+- **Shadows.** The translator now does the shadow read that compares four points at once (it was not used in this scene, but it was missing).
+- **Tool:** the stage list (`--gpu_trace`) shows the range of the depth bounds test when it is on.
+- **Result.** The pier image comes out sharp, without outlines and with contrast. It still comes out too dark: the two sun shadow bands closest to the camera mark almost everything as shadow, so the sun's direct light is missing on the ground and the tanks. The distant band works.
+- **Checked:** 952 of 952 vertex shaders match the interpreter (5 programs use an instruction the interpreter does not have yet and were left without comparison); 2,067 translated shaders pass the official validator; zero messages from the Vulkan validation layer.
+
+### 15/11/2026 — Milestone 4 begins: the port reaches the game and shows the pier
+- **Video (first version).** `src\libs\videodec.cpp` implements the PS4's video decoder (`libSceVideodec`, 6 functions). It does not decode yet: each piece of the video gets a black frame. The game keeps the video's time on its own, so the opening video lasts its 10 s (black screen) and the game goes on. Before, the game stood still waiting for the video.
+- **Compute queue.** In the game, part of the compute tasks arrives through a queue separate from the drawing queue (particle and cloth simulations, with programs of more than a thousand instructions). The card now runs these tasks too. With them, a game frame has about 630 compute tasks.
+- **The card's global counters.** The PS4 has a small memory on the card itself, where the game keeps the counters of the lists the programs append items to. The port now has this memory; the instructions that append and remove items work, and so do the game's packets that zero it and copy from it.
+- **New instructions in the translator:** count of active neighbors, 64-bit multiply-add, and storing/reading a value in a fixed position of a register (the game's compiler uses this to park values). All the compute programs seen in the game are now translated (113).
+- **Reading past the end of a list.** On the PS4 the card checks each read and write of a program against the list's size: outside it, the read returns zero and the write does not happen. The port read whatever was in memory after the list. That was the cause of the huge black triangles coming out of Delsin: his skeleton mixes bones with zero weight that point outside the list, and the garbage read there spoiled the math. The rule applies in the translator and in the interpreter.
+- **Order.** The card now finishes the pending draws before any packet that changes memory ("I got this far" marks, copies). The game uses these marks to know when it can reuse memory.
+- **New tool:** `--gpu_frame_at=N` makes `--gpu_save` and `--gpu_trace` look at the first whole frame after second N, instead of a frame number.
+- **Result.** With a save from the start of the game in `local\user\savedata\CUSA00004`, the port goes through the opening video, loads the world and shows the Salmon Bay pier with Delsin, by itself, in about 25 s. It runs at about 8 frames per second (6,200 draws per frame), without optimization.
+- **What is still wrong in the image:** everything comes out too bright and with white outlines at the edges; the interface texts do not appear; while the world loads, pieces appear little by little. With a new game (no save), the game prepares the intro video and never gets to play it.
+- **Checked:** 819 of 819 vertex shaders match the interpreter; 2,061 translated shaders (956 vertex, 996 pixel, 109 compute) pass the official validator; zero messages from the Vulkan validation layer.
+
+### 15/11/2026 — Milestone 3: the washed-out image was the game's waiting screen
+- **What was measured.** The final adjustment stage multiplies the image by the exposure, removes color, applies contrast, darkens the edges, applies the tone curve and mixes two color tables (a neutral 4x4x4 one and a 32x32x32 one). The numbers the game hands to this stage were printed over the run. Before the scene loads: 0% color removal and only the neutral table. With the scene behind the logo: 65% of the color removed and only the 32x32x32 table used, which lightens the blacks and pulls toward pink. Both tables reach the card right (the neutral one is an exact ramp; the other varies smoothly on the three axes). The exposure meter returns consistent values (average light 0.011; exposure around 9.5).
+- **Conclusion.** The washed-out image was not a drawing error. It is the look the game itself asks for the scene while the logo screen is in front. What was wrong was that the port never left this screen.
+- **Why it did not leave.** (1) The opening video (`splash_europe.bsf`, pure H.264, 308 frames) never ended: the PS4's video decoder does not exist in the port yet, and the game only starts the initial sequence when the video ends. (2) The saves the port used were from a new game, stopped before the intro video (`v_vor_opening_no_text.bsf`), which the game prepares and never gets to play.
+- **Test that confirmed it** (test code, outside the repository): with a decoder that returns black frames and with the test save from the start of the game (`local\test-saves\03-comeco-do-jogo`), the opening video goes by in 10 s, the game's initial sequence goes through its 28 stages and, at 25 s, the port shows the game: the Salmon Bay pier with vivid colors, the same place as the old build's reference picture. At 60 s the sky and the color tone match the reference.
+- **Defects seen in the game**, for the next steps: Delsin's body comes out black and then becomes huge black triangles that cover the screen; there are white outlines at the edges of objects; the sky takes a while to appear; the interface texts do not appear.
+- **New tool:** `--gpu_save_every=N` saves an image every N seconds (`gpu-t<segundo>.png`). The game runs by the clock, so runs are compared by the second and not by the frame number.
+
+### 14/11/2026 — Milestone 3: reading layout 14 undone; a lead on the colors
+- **Correcting a mistake.** An earlier entry on this date (commit `a751a1c`) said the opening logo appeared because the code started reading memory layout 14. That was not true: the logo is a regular texture (512x256, layout 13) and already appeared before. This was checked by running the old code. The "white rectangle" seen in the previous step did not happen again, and its cause was not found (suspicion, not checked: the texture was sent to the card before the game finished loading it; there is no texture change detection yet).
+- **The step was undone.** `src\gpu\textures.cpp` is again identical to the one in commit `6fdf72f`. In this game, every texture with layout 14 is an image the game itself draws. The game's memory does not have their content, because the card does not write the images back yet. Reading from there gave zeros, and the scene behind the logo was black (checked at frame 450, at the same moment the old code shows the scene). Commit `a751a1c` went out with this defect; this one fixes it.
+- **A lead on the color problem.** Three images are read as textures before the game draws into them for the first time: `0x10fb600000`, `0x10fbe00000` and `0x11080a0000` (the latter is the history of a stage at a quarter of the resolution, which blends the current frame with the previous one). At that moment the code hands over white. With zeros instead, the whole scene is still black 13 seconds later. In other words: what is read in this first frame seems to get stuck in the chain that passes data from one frame to the next (stages 45 to 48 and the lit image of the previous frame). It is the first place to look for the cause of the washed-out colors.
+- Also checked: the GPU's "legacy" math that the translator treats as regular math (multiplication, inverse and root with their own rules for zero) does not appear in any of the game's shaders, so it is not the cause.
+- **Where the color is lost.** Looking at the stages one by one at the same moment: the material color comes out right and very colorful (red wall, blue window) before stage 14. Stage 14 applies the rain on the surfaces and converts this color to sRGB encoding, which makes it light and pastel; this is expected, and the lighting shader undoes the conversion on its own. The lit image (after stage 52) is dark but has color: the sky comes out orange. The final image comes out pinkish gray. So the color is lost after the lighting. The glow image was also looked at and is right (black, with the lamp's warm flare). What is left is the final adjustment stage (number 115 in this stretch): the exposure value, the tone curve or the read of the color table.
+- Ruled out: the color table (32x32x32) and the other five volume textures do not change in the game's memory after being sent to the card (checked over 18 s), so it is not an outdated table.
+- Checked after undoing: frame 450 shows the logo; with `--gpu_skip_pass=118` it shows the lit scene as before; zero messages from the validation layer.
+- Careful for the next comparisons: the opening is a scene with camera cuts that runs by the clock, not by the frame number. The same frame 450 falls at different seconds depending on the speed (15 s without the validation layer, 22 s with it) and shows different things. Compare images taken at the same second.
+
+### 14/11/2026 — Milestone 3: the light reaches the surfaces
+- **Cause of the unlit scene.** The shaders use the comparison mask register (VCC) also as a regular register: they keep in it the light count of a screen block, constants, whatever they need. The translator and the interpreter kept only one bit of it (that of the modeled lane), and the lighting shader read "zero or one light". Now VCC is kept whole; only the mask operations that write to it stay in one lane. The active lanes register (EXEC) still has one bit.
+- `src\gpu\gcn_spirv.cpp`: the analysis that finds where the texture descriptors come from now follows the program's paths, block by block, instead of the order of the addresses. Where two paths arrive with different origins for a register, the origin becomes unknown from there on. The lighting shader reuses the table pointer's registers on one path, and the old analysis spoiled the read on the other path.
+- Tool: `gpu_skip_pass=N` leaves out the draws of a stage.
+- Checked: 394 vertex shaders match the interpreter (the two changed together), 808 modules pass `spirv-val`, zero messages from the validation layer in 80 s.
+- How the image is: the final image shows the lit scene (the character on the pier, the planks, the building, the background blur, the lamp's glow). Missing: the colors come out washed out, pulling toward pinkish gray, and there are white dots on shiny surfaces; the interface stage covers the scene in black with a white rectangle in the middle during the opening (its texture uses a memory layout not read yet), so the capture was made without this stage.
+
+### 14/11/2026 — Milestone 3: compute shaders and the first final image
+- `src\gpu\gcn_spirv.cpp`: the translator now covers compute shaders (`TranslateComputeProgram`). Each invocation is a thread of a group: it gets its place in the group and the group number. New: writes to the game's memory and atomic operations on it, writes to textures, the memory the threads of a group share (read, write, atomic add, min and max), the barrier that waits for the whole group, double-precision math (one shader uses it), number type test, min and max of three integers. An instruction that only applies to lanes that are on and has an effect outside the registers (writing) goes inside a branch of its own.
+- `src\gpu\renderer.cpp`: the compute dispatches of the command stream are run in order, between the draws (38 per frame in the opening scene). The texture a compute shader writes becomes an image of ours with all levels, which the following draws read like any target. The card now writes to the game's memory (the same one it already read without a copy).
+- Volume textures (`src\gpu\textures.cpp` and the translator): the game uses one to adjust the colors at the end of the frame; without it the final image came out black.
+- A descriptor pointer that leads nowhere no longer makes the whole shader be refused: that texture reads zero. That was what kept the biggest compute shader (1,423 instructions, the lighting) from running.
+- Checked: 10 compute shaders translated, none refused; 808 modules pass `spirv-val`; zero messages from the validation layer in 70 s; 394 vertex shaders match the interpreter; the game keeps running with the card writing to its memory.
+- How the image is: the game's final image appears for the first time, with the sky, the glow around it and the color adjustment, but all the surfaces come out a uniform purplish gray: the light does not reach them yet. The compute shaders have no numerical check (there is no interpreter for them); the cause may be in them or in reading what they write.
+
+### 14/11/2026 — Milestone 3: the card draws all the stages of the frame
+- `src\gpu\renderer.cpp`: the drawer no longer picks only the material stages and now repeats all the frame's draws (1,963 per frame in the opening scene, plus 10 clears).
+  - **Targets.** Each target of the game becomes an image of ours, recognized by address, size and format (the game uses the same address for different targets over the frame). Depth targets with stencil, layered targets (the sun shadow slices), targets of any size.
+  - **Target as texture.** When a shader reads a texture whose address is a target's, it gets the target's image: color, depth or stencil. If the draw reads the target it is drawing into (decals), it reads a copy taken at the start of the stage. If it reads the depth it is testing, the depth stays read-only in that draw.
+  - **State of each draw**, taken from the registers: depth test and write, stencil, color blending per target, discarded faces, scissor, depth bias and bounds, primitive type. The depth clear the game asks for through a register becomes a real clear; the draws that only prepare the depth for reading on the PS4's GPU are skipped.
+  - **What goes to the window** is the last image the frame drew (the one the game would show). `gpu_show_pass=N` shows the image of stage N as it ended up; `gpu_trace=N` lists the stages of frame N and what was done with each draw; `gpu_save_all=1` saves all the images of the frame.
+- `src\gpu\gcn_spirv.cpp`: texture reads that were missing: comparison with a reference (shadows), the four neighbors, offset in pixels, texture size, layered textures, cube maps and integer textures (stencil); depth written by the pixel shader. Every texture is now a stack of layers on the card (a cube is six). Programs with loops got an iteration cap, so wrong data does not hang the card. Instructions that only talk to the GPU's scheduler and debugger are accepted.
+- `src\gpu\textures.cpp`: cube maps and layered textures go to the card; comparison samplers.
+- Checked: 394 vertex shaders and 413 pixel ones translated, none refused; 392 vertex ones compared with the interpreter, all match (largest difference 3.4e-06); 800 modules pass `spirv-val`; zero messages from the validation layer in 75 s.
+- How the image is: the geometry, the depth, the shadows and the sky come out right in the intermediate stages, but the final image is still black. The light, the exposure and the sky map depend on data the compute shaders write, and they do not run yet. The speed dropped to about 20 frames per second with the whole frame; it has not been optimized yet.
+
+### 14/11/2026 — Milestone 3: map of the whole frame (who feeds whom)
+- `src\libs\gnm_census.cpp`: the census of a frame (`--frame_census=N`) now says, for each stage, which images it reads and where each one comes from: "color 2 of stage 14", "depth of stage 5", "written by a compute shader", "from the previous frame". It also lists the state of each stage (depth test, color blending, discarded faces, clear) and the compute shader dispatches in the order they happen, with what they read and write.
+- `src\gpu\gcn_spirv.cpp`: the analysis that finds where a shader's textures come from now works for any stage (`AnalyzeProgram`, `ReadResources`) and says what the shader does with each texture: filtered read, comparison (shadow), direct read, read of the four neighbors, write. The shared memory instructions of the compute shaders are recognized (not translated yet).
+- Result, at frame 1200 of the opening scene (125 stages, 1,996 draws, 38 compute dispatches): the path to the final image is described in `docs\PROJECT.md`, section 12. It serves as a roadmap for the card's drawer.
+
+### 14/11/2026 — Milestone 3: first image with the game's textures
+- `src\gpu\gcn_spirv.cpp`: the translator now covers pixel programs. Interpolated attributes (read from the parameters the vertex program writes), texture reads (with and without level choice, and direct pixel read), output colors for several targets (including those packed in 16 bits), pixel discard, cube face math, packing in half precision and in normalized integers.
+- **Lanes and neighbors.** On the PS4's GPU a branch applies to the whole wave. What matters of this in a pixel program are the four pixels of a 2x2 square, because the texture read takes the slope from them. The translator asks "does any of the four have this bit?" through the screen derivatives, and so the four follow the same path, as on the GPU. A discarded pixel keeps calculating for its neighbors and just does not write.
+- **Where the textures come from.** The translator follows the registers and finds out, for each texture read, where the program loads the descriptor from (from the user data registers or from a table they point to). Before each draw the drawer reads these descriptors in the game's memory.
+- `src\gpu\textures.cpp`: the game's textures and samplers on the card. It reads the pixels from the game's memory, undoes the PS4's layout (blocks of 8x8 elements in interleaved order), sends them to the card with all levels of detail and keeps them by descriptor. Formats: BC1 to BC7 and the most common uncompressed ones. The textures go into a list of 2,048 slots the programs index; each draw says in which slot each of its textures is.
+- `src\gpu\renderer.cpp`: the draws of the main stage use the game's own pixel program and write to the game's render targets (five per draw, recognized by address, each in its own format). One pipeline per pair of programs. `gpu_target=N` picks which target goes to the window (0 = material color); `gpu_stand_in=1` goes back to the stand-in pixel program.
+- Checked: 120 vertex programs and 124 pixel ones translated, none refused; the 244 modules pass `spirv-val`; zero messages from the validation layer in 110 s; the 120 vertex ones still match the interpreter; 471 of the scene's 481 textures on the card (131 MiB, 0.4 s in total); 241 draws per frame at 60 frames per second. The image shows the pier with the right textures: red wall, planks, window, crates, buoys, net, the character's clothes.
+- Known limits: it is the material color, without light, shadow or sky (that comes from the other stages of the frame); the character's head, hands and beanie come out black in this target: their programs read a cube map, which does not go to the card yet (reads zero), and it was not checked whether their color goes through this target or straight to the light stage; layered, volume and "2D in large blocks" textures are also missing (10 of the 481); a texture the game changes after its first use keeps the old content; the pixel programs have no numerical check like the vertex ones (only visual, validation and `spirv-val`).
+
+### 14/11/2026 — Milestone 3: shaders prepared in the background
+- Measured before touching anything: the driver's time to prepare a translated program grows with the program's number of instructions (about 0.45 ms per game instruction) and doubles in the "loop + `switch`" form.
+- `src\gpu\gcn_spirv.cpp`: a program whose branches only go forward (108 of the 120) comes out as blocks in sequence, each one inside an `if` on a "a branch got here" mark; the general form was kept only for the 12 that have a loop. Driver time on these programs: from 0.59 s to 0.28 s each.
+- Within a block, the current value of each register is remembered: it loads once and stores once at the end. The generated code got 37% smaller. The driver's time did not change with this, which shows the cost is the driver's compiler, not the size of what we send.
+- `src\gpu\renderer.cpp`: the pipelines are made by 8 helper threads. While one is not ready, the draws that depend on it are left out and the game does not wait. On the first run the full scene appears 5.2 s after the first draw, with the game at 59.8 frames per second in that interval (before: game stopped for 50 s). On the following runs the driver's cache takes care of it in 0.06 s.
+- The functions of the SPIR-V modules carry the program's address in their name (`vs_<endereço>`), for tools and debuggers.
+- Checked: 120 of 120 programs match the interpreter on 25,740 vertices (largest difference 0.0002%); the 120 modules pass `spirv-val`; zero messages from the validation layer in 100 s.
+- Known limits: with `translator_check=1` the first frame of the scene waits, because each program is prepared again with vertex capture on the spot; the 12 programs with loops take 0.5 to 0.8 s of driver time each.
+
+### 14/11/2026 — Milestone 3: the graphics card draws the scene
+- `src\gpu\gcn_spirv.cpp`: translator of the game's vertex programs to SPIR-V (Vulkan's format). It finds the code by following the branches, inlines the vertex fetch subroutine the program calls, cuts it into blocks and generates a function in which each register is a variable. A one-block program becomes straight-line code; with branches, the blocks go into a `switch` inside a loop.
+- `src\gpu\spirv.cpp`: SPIR-V module writer (sections, types and constants without repetition, local variables in the right place).
+- **The card reads the game's memory directly.** The part of memory the game marked as visible to the GPU (3,647 MiB) is handed to the card as a single buffer, without a copy (`VK_EXT_external_memory_host`). The translated programs read vertices, indices and constants through the addresses they calculate themselves, as on the PS4, where the two processors share memory.
+- `src\gpu\renderer.cpp` and the `gpu_view=1` option: it follows the game's commands and draws on the card, every frame, the draws of the scene's main stage, at 1920x1080, with a stand-in pixel program (how much the surface faces the camera, with distance fog). `gpu_save=N` saves frame N in `local\captures\gpu-N.png`.
+- `translator_check=1`: for each translated program, the first vertices go through the card (vertex capture) and through the interpreter, and the positions are compared. `shader_dump=1` saves the modules in `local\captures\spirv\`.
+- `vk_validation=1` turns on the Vulkan validation layer (`vulkan_sdk_dir` says where the kit is). `src\host\presenter.cpp`: new extensions and functions, one semaphore per window image (an error pointed out by the validation), and the drawer takes over the window when `gpu_view` is on.
+- `tools\fetch-deps.ps1` also downloads the official SPIR-V headers (Khronos). LunarG Vulkan SDK 1.4.363.1 installed on the machine by copying files only, outside the repository.
+- The interpreter now keeps a single bit in the lane masks (EXEC, VCC), the same rule as the translator.
+- Checked: 67 programs compared with the interpreter on 14,658 vertices, 67 match (largest difference 0.0002% of the position's size); the 68 modules pass `spirv-val`; the validation layer pointed out nothing in a 30 s run; 241 draws per frame at 59.9 frames per second; the image shows the whole opening scene, without the cut triangles of the image made on the processor.
+- Known limits: only the scene's main stage; no textures, no game pixel programs, no game render targets; a texture read in a vertex program returns zero; on the first run the driver takes 50 s to prepare the 120 programs (0.6 s each for the ones with branches; the translation itself takes 0.1 s in total) and the game waits; on the following ones the driver uses its cache and takes 0.06 s (solved in the entry above).
+
+### 14/11/2026 — Milestone 3: first image of the game's scene
+- `src\gpu\gcn_interp.cpp`: interpreter of the game's shader programs (the PS4 card's machine code), one vertex at a time, on the processor. It covers the instructions the vertex shaders use, the buffer reads with all the vertex formats seen and the call to the vertex fetch subroutine. It will serve as the translator's answer key.
+- `src\gpu\geometry_view.cpp` and the `geometry_view=N` and `geometry_save=N` options: every N frames, it follows the draws of the scene's main stage, runs the game's own vertex shaders for each vertex and fills the triangles with a simple drawer on the processor (flat shading, no textures). The image goes to the window and to `local\captures\geometry-<quadro>.png`.
+- `src\host\presenter.cpp`: the window shows an image built on the processor, copied straight into the window image. `src\base\png.cpp`: PNG writing.
+- `tools\gen_gcn_opcodes.py` generates `src\gpu\gcn_opcodes.h` (instruction numbers) from the disassembler's table.
+- Checked by looking at the image: the opening scene (the character on the wooden pier, the building with a window, crates, buoys, railing) appears whole and in the right perspective. Frame numbers: 244 draws, 331,819 vertices calculated, 307,530 triangles, 1.7 s per image.
+- Known limits: it is a check image, not the final drawing (no textures, no game lighting, made on the processor at 1.7 s per image); triangles that cross the camera plane are discarded (66 thousand in the frame); foliage and debris appear as shards because their shape comes from the texture; 3 draws were left out because they are not triangle lists.
+
+### 14/11/2026 — Milestone 3, step 4 (start): disassembler and an X-ray of the shaders
+- `tools\gcndis.py` and `tools\gcn_tables.py`: they disassemble the captured shader programs (the PS4 card's machine code) and count what they all use.
+- Result: 314 programs, 84,098 instructions of about 170 kinds; the vertex ones use about 90. Summary in `docs\PROJECT.md`, section 9.
+- Decision: first write a shader interpreter on the processor (first image of the geometry and answer key for the translator), then the translator to Vulkan.
+- Not checked: a few words appear as an unknown instruction (data in the middle of the code or an instruction not yet named in the table).
+
+### 14/11/2026 — Milestone 3, step 2: first window, with Vulkan
+- `src\host\window.cpp`: its own window on a thread of its own, opened without stealing keyboard focus, on the screen chosen by the `display` option (0 = main, n = the n-th from the left).
+- `src\host\vk.cpp`: the Vulkan functions are found at runtime in the driver's `vulkan-1.dll`; no SDK needs to be installed to run.
+- `src\host\presenter.cpp`: picks the graphics card, creates the window's image chain and presents a test screen: a color that cycles with the game's frame counter. The window title shows the frame number.
+- New options: `window=1` opens the window (default: no window, for automated tests) and `display=N`.
+- Third-party dependency, outside the repository: the official Vulkan headers (Khronos, Apache-2.0/MIT), downloaded by `tools\fetch-deps.ps1` into `third_party\`.
+- Checked by running: 1280x720 window on the second screen, RTX 4060 with Vulkan 1.4, title advancing with the game's frames, three samples of the color at the center of the window in 6 s, all different (the screen changes) and equal to the corner (flat color).
+- Not checked: resizing the window and device loss (the window has a fixed size for now); no Vulkan validation layers, which only come with the full SDK.
+
+### 14/11/2026 — Milestone 3, step 1: an X-ray of a frame
+- `src\libs\gnm_census.cpp` and the `frame_census=N` option: it follows the commands with a model of the card's registers and, at frame N, writes a report to `local\captures\frame-N.txt` (packets by type, stages in order with targets and formats, registers written) and saves each distinct shader program in `local\captures\shaders\`.
+- Result at frame 1,200: 1,996 draws in 125 stages, 38 compute tasks, 19 packet types, 314 distinct shaders (only vertex, pixel and compute). Three quarters of the draws go to 2048x2048 shadow maps; the scene is built at 1920x1080. Summary in `docs\PROJECT.md`, section 8.
+- Not checked: other frames and other scenes.
+
+### 14/11/2026 — Milestone 2 complete: main loop stable at 60 frames per second
+- `src\libs\savedata.cpp`: mounting saves goes through the file layer (`/savedata0` leads to the save's folder in `local\user\savedata`). The game creates the two automatic saves of a new game, writes the icon and unmounts.
+- `Runtime::AddShutdownReport`: each part can register an end-of-run report. The "fake" card registers its counters.
+- Checked by running for 60 s: 3,586 screen flips (59.8 per second), 190,520 command submissions, 6,759,940 draws and 130,916 compute tasks counted, 14,850 interrupts, no unknown packet, no failure. Memory handed to the game: 4,930 MiB.
+- Checked by running for 5 minutes: 17,973 screen flips (59.9 per second), 35,476,392 draws counted, no unknown packet, no failure, memory steady at 4,930 MiB from start to end.
+- Not checked: what the game is showing (there is no image; from the volume of draws it is a complete 3D scene); controller input; the opening film (video decoding still answers zero).
+
+### 14/11/2026 — Milestone 1 complete: first frame sent to the graphics card
+- `src\libs\gnm.cpp`: the 85 video driver functions the game uses. The ones that write commands check the size reserved by the game and write the packets word by word; command submission, compute queues and interrupts go to the "fake" card.
+- `src\libs\gnm_gpu.cpp`: "fake" card. It reads the commands sent and runs on the spot what the game can observe without an image: memory writes, end-of-frame and compute interrupts, the screen flip point. Draws are only counted.
+- `src\libs\videoout.cpp`: video output without a window. It keeps the registered screens and the flip counters, with flips at a 59.94 Hz pace.
+- `src\libs\gnm_init_state.h`: default register values the driver writes, packet by packet.
+- The driver's built-in shaders: instead of Sony's binary, a marker block per shader, so the shader translator can provide its own equivalent.
+- Checked by running: `MILESTONE 1: first GPU submit (sceGnmSubmitAndFlipCommandBuffers)` at 0.297 s, with 4 pairs of buffers. Without stopping there, the main loop spins at about 60 turns per second during the 20 s of the test, without failure.
+- Where it stops now: at 7 s the game's state thread tries to mount the save `infamousssAuto1`; the mount answers an internal error (not yet connected to the file layer) and the game opens a save dialog that does not exist.
+- Not checked: packet content against a real console (only the sizes match what the game reserves); `sceGnmDrawOpaqueAuto` uses the natural encoding, without comparison; two rare kinds of draw refuse the call.
+
+### 14/11/2026 — The game runs for the first time (no image)
+- Reader of the program files (`src\loader`): reads PS4 SELF/ELF with Sony's tables. Its own test against the three real files and against damaged copies: 1,257 checks, no failure.
+- Core (`src\core`): game memory in three fixed areas, linker (relocations, imports by NID and library, page protection), thread pointer rewritten to a Windows slot, threads with a fully committed stack, stubs that log calls to functions that do not exist yet, crash report and watchdog.
+- System (`src\kernel`): threads, mutexes, condition variables, semaphores, event flags and event queues; direct and flexible memory; files with the update over the base game; clocks (the processor counter is measured on the machine); module information and process parameters.
+- Libraries (`src\libs`): C functions for the game's file library, user, system, controller (idle, connected), sound output (discards the audio, keeps the pace), PlayGo (everything installed), saves, dialogs, disc map.
+- `tools\coverage.py`: lists the census functions that do not exist yet.
+- Checked by running: loading with the census numbers (95,231 relative, 448 absolute, 460 PLT, 3,616 thread pointer reads); the game starts `libSceFios2.prx` and `libc.prx`, enters the entry point, allocates 4.8 GB, creates 18 threads and gets as far as building draw commands. It stops waiting for an answer from the graphics card (`sceGnmDingDong` / `sceGnmSubmitDone`), which are still stubs.
+- Not checked: the fine behavior of mutexes and queues under contention (the separate tests for these parts were not written); the ten network, PSN, trophy, AJM and video decoding libraries do not exist yet.
+
+### 14/11/2026 — Census of the game's files
+- `tools\selfdump.py`: reads the PS4's program files (SELF/ELF) and lists what the loader needs: segments, dynamic tables, modules and libraries, symbols, relocations, TLS model and the byte patterns of the thread pointer. The reports go to `local\analysis\` and do not go into the repository.
+- Result on game 1.07: the executable and the two libraries it carries (`libc.prx`, `libSceFios2.prx`) ask for **417 system symbols in 27 libraries**; another 153 are resolved among the three files. The executable exports nothing, has 95,231 relative relocations and 3,616 thread pointer reads, all in the same form.
+- A fact that changes the loader: the executable's entry point calls its own initialization routine; the loader must not call it again.
+
+### 14/11/2026 — Project created
+- The owner's decision: rewrite the port from scratch, only with code written in this project. The previous build (axylpup's shadPS4 fork) was set apart and stays as a playable version and a comparison model.
+- Repository structure, GPL-3.0 license, build with clang-cl + CMake + Ninja (`build.ps1`), single-file check (`tools\check.ps1`). Checked: a call in the PS4 convention (`PS4_ABI`) compiles and runs.
+- Technical project in `docs\PROJECT.md` (decisions, the origin of each one, six milestones) and the milestone 1 contract in `docs\m1-contract.md`.
+- Milestone 1 code contracts: types and log (`src\base`), PS4 function registry (`src\hle\hle.h`), read program file (`src\loader\module_image.h`), game memory, threads, thread pointer, modules and execution (`src\core\*.h`), PS4 error numbers (`src\kernel\errors.h`).

@@ -1,132 +1,132 @@
-# DLSS no porte (plano)
+# DLSS in the port (plan)
 
-Passo 3 da ordem combinada com o dono para chegar a 144 quadros por segundo (6,9 ms por quadro). Aqui ficam os fatos que já se sabem e a ordem dos passos. Regra do `AGENTS.md`: de outros projetos, só fatos e o jeito de fazer, nunca código.
+Step 3 of the order agreed with the owner to reach 144 frames per second (6.9 ms per frame). Here are the facts already known and the order of the steps. Rule of `AGENTS.md`: from other projects, only facts and the way of doing things, never code.
 
-## Por que e quando
+## Why and when
 
-- O DLSS desenha a cena com menos pixels e completa a imagem final. Ele corta o trabalho da **placa de vídeo** (no mercado à noite, uns 10,2 ms por quadro em 21/11).
-- No mercado (o lugar mais pesado) o quadro é segurado pelo **leitor** dos comandos (uns 9,8 ms) mais o trabalho próprio do jogo (uns 3 ms), um depois do outro, enquanto a placa trabalha ao mesmo tempo. Ali o DLSS dá pouco por enquanto (a 720p, uns 0,45 ms).
-- Mas nos lugares mais leves a placa já segura o quadro: no túnel com combate, a 720p, de 86 para 122 quadros por segundo (21/11). Ali o jogo espera a placa terminar a computação que acabou de mandar (`docs/jogo-e-porte-juntos.md`, "O jogo esperando a placa").
-- Para os 144: o leitor e o jogo juntos abaixo de 6,9 ms, e a placa também. O DLSS é a parte da placa.
+- DLSS draws the scene with fewer pixels and completes the final picture. It cuts the work of the **graphics card** (in the market at night, about 10.2 ms per frame on 21/11).
+- In the market (the heaviest place) the frame is held back by the command **reader** (about 9.8 ms) plus the game's own work (about 3 ms), one after the other, while the card works at the same time. There DLSS gives little for now (at 720p, about 0.45 ms).
+- But in the lighter places the card already holds the frame back: in the tunnel with combat, at 720p, from 86 to 122 frames per second (21/11). There the game waits for the card to finish the compute work it has just sent (`docs/game-and-port-together.md`, "The game waiting for the card").
+- For the 144: the reader and the game together below 6.9 ms, and the card too. DLSS is the card's part.
 
-## Fatos do build antigo (trabalho anterior deste projeto)
+## Facts from the old build (earlier work of this project)
 
-- O anti-serrilhado do jogo é o **SMAA T2x**. O desenho final dele (o "resolve", programa de pixel `a6d23116`) lê exatamente o que o DLSS pede: a cor depois do ajuste de tons (RGBA8), a profundidade da cena e os vetores de movimento (RG16F). A interface é desenhada por cima do resultado dele.
-- O jogo mexe a câmera entre duas posições de 1/4 de pixel, quadro sim, quadro não (o "jitter" do T2x). O índice da posição fica na constante do desenho de pesos do SMAA, dois desenhos antes do resolve.
-- O tamanho em que o jogo desenha vem de oito valores 1920 e 1080 escritos no próprio código, na função que monta os tamanhos do renderizador. O build antigo trocava esses valores na carga (720p, 480p, ou acima de 1080p) e tudo o que o jogo cria segue o tamanho novo: as imagens, a interface e a câmera.
-- Nas cenas de vídeo do motor o jogo desliga o SMAA e desenha a 720p; o build antigo passava esses quadros pelo DLSS também.
-- O DLSS do build antigo entrava pelo Streamline da NVIDIA, com as DLLs do próprio jogador numa pasta ao lado do programa. O dono achou o resultado fraco.
+- The game's anti-aliasing is **SMAA T2x**. Its final draw (the "resolve", pixel program `a6d23116`) reads exactly what DLSS asks for: the color after tone mapping (RGBA8), the scene's depth and the motion vectors (RG16F). The interface is drawn over its result.
+- The game moves the camera between two positions a quarter of a pixel apart, every other frame (the T2x "jitter"). The position's index is in the constant of the SMAA weights draw, two draws before the resolve.
+- The size the game draws at comes from eight values 1920 and 1080 written in the code itself, in the function that sets up the renderer's sizes. The old build swapped these values at load time (720p, 480p, or above 1080p) and everything the game creates follows the new size: the pictures, the interface and the camera.
+- In the engine's cutscenes the game turns SMAA off and draws at 720p; the old build passed these frames through DLSS too.
+- The old build's DLSS went in through NVIDIA's Streamline, with the player's own DLLs in a folder next to the program. The owner found the result weak.
 
-## Fatos da comunidade (pesquisa na nuvem de 21/11, US$ 4,05)
+## Facts from the community (cloud research of 21/11, US$ 4.05)
 
-Relatório completo em `C:\Claude folder\cloud-research\relatorios\2026-11-21_0428-dlss-no-bloodborne-emulado\relatorio.md`.
+Full report in `C:\Claude folder\cloud-research\relatorios\2026-11-21_0428-dlss-no-bloodborne-emulado\relatorio.md`.
 
-- **Bloodborne, fork do shadPS4 de eFMann** (o mais completo, DLSS em versão lançada):
-  - baixa a resolução trocando bytes do executável na carga ("Resolution" e "Decoupled UI" da comunidade); no modo "Decoupled" só a cena 3D encolhe, o pós-processamento e a interface ficam no tamanho da tela;
-  - o DLSS entra no primeiro desenho da interface (achado pelo código do programa) ou no lugar da passada que aumenta a cena;
-  - desligam o anti-serrilhado, a aberração cromática e a profundidade de campo do jogo; o desfoque de movimento vira cópia simples (ele deixava rastros);
-  - o jitter é deles (sequência de Halton, 8 posições ou mais), só nos desenhos da cena: telas cheias, desenhos de até 6 índices, interface e máscaras de stencil ficam sem;
-  - texturas: viés de nível de detalhe de log2(render/saída) − 1, senão ficam borradas;
-  - o DLSS é chamado pela NGX da NVIDIA, por uma DLL ponte pequena carregada na hora; `nvngx_dlss.dll` vai ao lado do programa.
-- **bbport** (porte nativo do Bloodborne, dono das próprias imagens, como nós): tentou imagens menores "por baixo" com o jogo achando que desenhava em 1080p; ficou caro (cópias a cada quadro) e voltou a trocar o tamanho do jogo na carga.
-- **Porte de Second Son de kam0n4ik** (o mesmo jogo, a mesma atualização 1.07):
-  - o motor guarda dois tamanhos, o da tela e o de desenho (caminho do PS4 Pro), ambos escritos no código; eles gravam um tamanho de desenho menor antes de começar, e o motor deriva sozinho os buffers de metade, um quarto e a grade de luz. O desenho final do próprio jogo escala a cena para a imagem da tela;
-  - a passada `CFxVelocityBuffer` grava vetores de movimento RG16F no tamanho de desenho (câmera e objetos); a profundidade é D32F **invertida**; o ajuste de tons mais o SMAA T2x gravam RGBA8 no tamanho de desenho;
-  - a interface sobrescreve a profundidade da cena: copiam a profundidade e os vetores quando a passada de velocidade termina;
-  - o DLSS entra no primeiro desenho na imagem da tela que lê a cena RGBA8 do tamanho de desenho; a saída do DLSS toma o lugar dessa textura e o jogo desenha a interface em 1080p por cima. Vídeos e menus não passam no teste e ficam como estão;
-  - jitter próprio (Halton) nos desenhos da cena antes da passada de velocidade, e **o jitter do SMAA T2x desligado** (com os dois juntos a imagem borrava);
-  - armadilha da NVIDIA: a extensão `VK_NVX_binary_import` liga o CUDA, que quer uns 48 GiB de endereços abaixo de 1 TiB. A memória do jogo já tinha ocupado essa área e a criação do dispositivo falhava; a saída foi ligar o CUDA antes de reservar a memória do jogo;
-  - custo do DLSS numa RTX 2060: 2,6 ms (Qualidade), 4,2 ms (Desempenho).
+- **Bloodborne, eFMann's shadPS4 fork** (the most complete, DLSS in a released version):
+  - lowers the resolution by swapping bytes of the executable at load time (the community's "Resolution" and "Decoupled UI"); in "Decoupled" mode only the 3D scene shrinks, the post-processing and the interface stay at the screen's size;
+  - DLSS goes in at the first draw of the interface (found by the program's code) or in place of the pass that enlarges the scene;
+  - they turn off the game's anti-aliasing, chromatic aberration and depth of field; the motion blur becomes a plain copy (it left trails);
+  - the jitter is theirs (Halton sequence, 8 positions or more), only on the scene's draws: full screens, draws of up to 6 indices, the interface and stencil masks go without;
+  - textures: a level-of-detail bias of log2(render/output) − 1, or else they come out blurry;
+  - DLSS is called through NVIDIA's NGX, by a small bridge DLL loaded at run time; `nvngx_dlss.dll` goes next to the program.
+- **bbport** (a native Bloodborne port that owns its pictures, like us): tried smaller pictures "underneath" with the game thinking it drew at 1080p; it got expensive (copies every frame) and went back to swapping the game's size at load time.
+- **kam0n4ik's Second Son port** (the same game, the same update 1.07):
+  - the engine keeps two sizes, the screen's and the render size (the PS4 Pro path), both written in the code; they write a smaller render size before starting, and the engine derives by itself the half and quarter buffers and the light grid. The game's own final draw scales the scene to the screen's picture;
+  - the `CFxVelocityBuffer` pass writes RG16F motion vectors at the render size (camera and objects); the depth is **inverted** D32F; the tone mapping plus SMAA T2x write RGBA8 at the render size;
+  - the interface overwrites the scene's depth: they copy the depth and the vectors when the velocity pass ends;
+  - DLSS goes in at the first draw into the screen's picture that reads the RGBA8 scene of the render size; DLSS's output takes the place of that texture and the game draws the interface at 1080p over it. Videos and menus do not pass the test and stay as they are;
+  - their own jitter (Halton) on the scene's draws before the velocity pass, and **the SMAA T2x jitter turned off** (with both together the picture blurred);
+  - an NVIDIA trap: the `VK_NVX_binary_import` extension starts CUDA, which wants about 48 GiB of addresses below 1 TiB. The game's memory had already taken that area and creating the device failed; the way out was to start CUDA before reserving the game's memory;
+  - the cost of DLSS on an RTX 2060: 2.6 ms (Quality), 4.2 ms (Performance).
 
-## Como encaixa neste porte
+## How it fits in this port
 
-- **Imagens menores sem truque:** o porte cria cada imagem com o tamanho que os registradores do desenho dão (`ColourTarget`, `DepthTarget`, `CreateTargetImage`). Se o jogo desenhar num tamanho menor, as imagens do porte encolhem sozinhas.
-- **Presos em 1920x1080 hoje:** `IsScenePass` e `kWidth`/`kHeight` em `src/gpu/renderer.cpp`, e `geometry_view.cpp`. Precisam seguir o tamanho de desenho.
-- **Modo base:** `sceKernelIsNeoMode` responde 0 (PS4 comum). Falta conferir se o caminho de dois tamanhos funciona nesse modo.
-- **Endereços abaixo de 1 TiB:** a memória do jogo também fica abaixo de 1 TiB (`src/core/addrspace.h`), mas o porte só reserva o que usa e deixa livre de `0x50'0000'0000` até 1 TiB. **Conferido em 21/11:** com a memória do jogo já reservada, o dispositivo é criado com as extensões da NVIDIA (que ligam o CUDA) e a NGX inicia; a armadilha do outro porte não aparece aqui.
-- **Código da NVIDIA (decidido em 21/11):** entra por uma DLL ponte à parte, `dlss-bridge\ssn_dlss.dll`, com licença MIT, a única parte que fala com a NGX. O porte (GPL-3) a carrega na hora e roda como antes sem ela. O kit da NVIDIA (cabeçalhos, biblioteca de importação e licença, 4,5 MB) fica em `third_party\DLSS`, baixado por `tools\fetch-deps.ps1 -Dlss`; `nvngx_dlss.dll` fica em `local\dlss\` (`dlss_dir`) ou ao lado do programa. Nada da NVIDIA entra no repositório.
+- **Smaller pictures with no trick:** the port creates each picture with the size the draw's registers give (`ColourTarget`, `DepthTarget`, `CreateTargetImage`). If the game draws at a smaller size, the port's pictures shrink by themselves.
+- **Stuck at 1920x1080 today:** `IsScenePass` and `kWidth`/`kHeight` in `src/gpu/renderer.cpp`, and `geometry_view.cpp`. They need to follow the render size.
+- **Base mode:** `sceKernelIsNeoMode` answers 0 (regular PS4). Still to check whether the two-size path works in this mode.
+- **Addresses below 1 TiB:** the game's memory is also below 1 TiB (`src/core/addrspace.h`), but the port only reserves what it uses and leaves free from `0x50'0000'0000` up to 1 TiB. **Checked on 21/11:** with the game's memory already reserved, the device is created with NVIDIA's extensions (which start CUDA) and NGX starts; the other port's trap does not show up here.
+- **NVIDIA's code (decided on 21/11):** it goes in through a separate bridge DLL, `dlss-bridge\ssn_dlss.dll`, under the MIT license, the only part that talks to NGX. The port (GPL-3) loads it at run time and runs as before without it. NVIDIA's kit (headers, import library and license, 4.5 MB) lives in `third_party\DLSS`, downloaded by `tools\fetch-deps.ps1 -Dlss`; `nvngx_dlss.dll` lives in `local\dlss\` (`dlss_dir`) or next to the program. Nothing from NVIDIA goes into the repository.
 
-## A ponte (21/11)
+## The bridge (21/11)
 
-- `--dlss=quality` (ou `dlaa`, `balanced`, `performance`, `ultra_performance`; `off` é o padrão) carrega `ssn_dlss.dll`, pede à NGX as extensões do Vulkan que o DLSS quer, cria o dispositivo com elas e inicia a NGX. `--dlss_dir=` diz onde está `nvngx_dlss.dll`; `--dlss_verbose=1` põe as linhas da NGX no log (ela sempre escreve as dela em `local\logs\ngx\`).
-- Na RTX 4060 (21/11): instância `VK_KHR_get_physical_device_properties2`; dispositivo `VK_NVX_binary_import`, `VK_NVX_image_view_handle`, `VK_KHR_buffer_device_address`, `VK_KHR_push_descriptor`, e o recurso `bufferDeviceAddress` ligado.
-- Tamanhos que o DLSS pede para 1920x1080, lidos dele: DLAA 1920x1080, Qualidade 1280x720, Equilíbrio 1114x626, Desempenho 960x540, Ultra desempenho 640x360.
-- O identificador: um GUID próprio do projeto com o tipo de motor "custom" (sem um número dado pela NVIDIA, é o caminho que o guia manda).
-- Ainda não muda a imagem.
+- `--dlss=quality` (or `dlaa`, `balanced`, `performance`, `ultra_performance`; `off` is the default) loads `ssn_dlss.dll`, asks NGX for the Vulkan extensions DLSS wants, creates the device with them and starts NGX. `--dlss_dir=` says where `nvngx_dlss.dll` is; `--dlss_verbose=1` puts NGX's lines in the log (it always writes its own in `local\logs\ngx\`).
+- On the RTX 4060 (21/11): instance `VK_KHR_get_physical_device_properties2`; device `VK_NVX_binary_import`, `VK_NVX_image_view_handle`, `VK_KHR_buffer_device_address`, `VK_KHR_push_descriptor`, and the `bufferDeviceAddress` feature turned on.
+- The sizes DLSS asks for at 1920x1080, read from it: DLAA 1920x1080, Quality 1280x720, Balanced 1114x626, Performance 960x540, Ultra performance 640x360.
+- The identifier: a GUID of the project's own with the "custom" engine type (with no number given by NVIDIA, it is the path the guide prescribes).
+- It does not change the picture yet.
 
-## O DLSS no jogo (21/11)
+## DLSS in the game (21/11)
 
-- **Como entra:** quando termina o passo dos vetores de movimento (uma imagem RG16F do tamanho da cena, desenhada com a profundidade da cena), o porte guarda uma cópia dessa profundidade numa imagem própria: o jogo a apaga antes do último passo. No último passo, o DLSS recebe a cena (a imagem que o último passo leria, já com o anti-serrilhado do jogo e os desenhos que vêm depois dele), a profundidade guardada e os vetores, e escreve uma imagem própria do tamanho da imagem final (1920x1080). O último passo do jogo roda normal, mas lendo a imagem do DLSS no lugar da cena (o jeito do porte de kam0n4ik: o que mais esse passo fizer continua). A interface vem por cima, em 1080p.
-- **Valores:** vetores com escala (−largura, −altura) da cena (o jogo grava "atual − anterior" em fração da imagem, y para baixo; o DLSS quer pixels apontando para o quadro anterior); profundidade invertida; `MVLowRes`; cor depois do ajuste de tons (`IsHDR` desligado); o jitter próprio (abaixo). O histórico recomeça quando um quadro fica sem DLSS. `--dlss_motion_flip=1` troca o sinal dos vetores, para testar.
-- **Tamanho da cena:** com `--dlss=<modo>` e sem `render_scene_height`, a cena segue o modo, em múltiplos de 8 como o carregador pede: Qualidade 1280x720, Equilíbrio 1112x624 (o DLSS sugere 1114x626), Desempenho 952x536 (sugere 960x540), Ultra desempenho 640x360. Só quando `ssn_dlss.dll` e `nvngx_dlss.dll` estão lá; sem eles o jogo fica no tamanho e no balanço dele. O DLAA (cena inteira) ainda não existe aqui: `dlss=dlaa` deixa o DLSS desligado. Se o DLSS falhar já com o jogo rodando (uma placa sem DLSS, por exemplo), a cena continua menor e com FXAA, sem o DLSS.
-- **Conferido (túnel com combate, Qualidade):** a validação do Vulkan sem nenhuma mensagem; a imagem certa (cena, personagem, carro, luzes, legenda). Custo na placa: 6,49 ms por quadro com o aumento do próprio jogo a 720 linhas, 7,98 ms com o DLSS (uns 1,5 ms do DLSS, modelo K, o transformer). O quadro inteiro ficou em 10,00 ms nos dois: desde a manhã de 21/11 o ritmo fica em 100 quadros por segundo no monitor 2 (a cidade a 720 linhas também dá 10,00 ms, contra 8,77 de manhã): o monitor 2 passou a estar ligado na placa integrada do processador (AMD, 100 Hz), e cada imagem é copiada da RTX para ela. Por ora só os tempos da placa e do trabalho do porte servem para comparar.
-- **Jitter (21/11, feito):** com o DLSS ligado, o carregador troca uma instrução de `CameraJitter` (em + `0x472905`, `and al, dl` vira `xor al, al`): o byte do SMAA T2x fica sempre 0, a câmera do jogo não balança mais e o passo do anti-serrilhado roda o FXAA. O porte desloca o viewport dos desenhos da cena (Halton 2,3 menos meio, 18 posições em Qualidade) e passa o mesmo valor ao DLSS. Deslocados: os desenhos na profundidade da cena, com teste de profundidade, antes do passo dos vetores deste quadro, e com mais de 6 índices, ou indiretos, ou com mais de uma instância. Conferido no túnel: o passo dos vetores continua rodando sem o T2x; uns 4.170 desenhos deslocados por quadro; validação sem mensagens; foto certa; a placa igual (7,93 ms).
-- **Viés das texturas (21/11, feito):** os desenhos deslocados leem as texturas log2(desenho/saída) − 1 níveis mais nítidas (o guia da NVIDIA; −1,58 em Qualidade), com samplers próprios (de 36 para 57 no túnel, o limite é 128). Validação sem mensagens.
-- **Os modos (21/11, túnel com combate, tempo da placa por quadro):** Qualidade 7,93 ms, Equilíbrio 7,22 ms, Desempenho 6,97 ms (normal, a 1080 linhas: uns 10,2 ms). Com o DLSS a placa já fica abaixo do leitor dos comandos (uns 8,2 ms, número inflado pela trava de 100 quadros por segundo): daqui em diante o que segura o quadro é o porte, e o passo "o jogo e o porte ao mesmo tempo" volta a valer.
-- **Histórico (21/11):** recomeça quando um quadro fica sem DLSS ou quando passa mais de um quarto de segundo sem ele (menu, carga).
-- **Revisão na nuvem (21/11, US$ 2,51), corrigido:** o DLAA desligava o balanço do jogo sem rodar o DLSS; sem os arquivos do DLSS a cena ficava menor; faltava uma barreira para o caso de a cena ou os vetores terem sido escritos por computação; o DLSS podia rodar duas vezes no mesmo quadro; a troca de textura usava uma só visão da imagem. Ficou de pé, de propósito: o passo dos vetores testa a profundidade (controle `0x62`: teste ligado, função "maior ou igual") contra a profundidade deslocada, sem ser deslocado. Isso pode deixar falhas mínimas nos vetores em superfícies inclinadas, mas o porte de kam0n4ik deixa esse passo sem deslocamento de propósito (os vetores saem certos assim): é o primeiro suspeito se houver defeito em movimento. A ponte ainda não solta os recursos trocados (só no fim do programa).
-- **Cutscenes (21/11):** nas desenhadas pelo jogo (save 17) o DLSS roda; nas de vídeo pré-gravado (save 04) não há passo de movimento e ele não roda, voltando sozinho depois. Com o DLSS o passo de movimento roda em todo quadro (`PatchMotionPass`, executável + `0x193d58`, `jne` vira `jmp`: sem o T2x o jogo só o rodava com desfoque de movimento). O DLSS não se desliga de vez numa falha (só depois de 30 seguidas).
-- **Vídeos (21/11, corrigido no mesmo dia; antes):** o jogo desenha o vídeo pré-gravado (1920x1080) dentro da imagem da cena (15 desenhos, programa de pixel `0x10ecfc4700`, o mesmo do passo que desenha por cima da cena depois do anti-serrilhado) e o último passo o estica. Com a cena menor o vídeo passa por 1280x720: mais mole que no tamanho normal.
-- **Desenhos por cima da cena em tamanho cheio (21/11):** com o DLSS, o que o jogo desenha na imagem da cena depois do anti-serrilhado vai direto para a imagem do DLSS, em 1920x1080 (viewport e recorte aumentados, uma profundidade própria apagada a cada quadro); o DLSS roda antes do primeiro desses desenhos. Num quadro sem cena 3D (sem passo de movimento nele nem no anterior, e sem profundidade gravada antes: um filme, um menu), todos os desenhos na imagem da cena vão para lá, e o filme e as legendas ficam em 1920x1080 como no jogo normal (conferido no recorte 1:1 da legenda, save 04). O último passo lê essa imagem. Se o passo de movimento aparecer no meio de um quadro tido como sem cena (o primeiro depois de um filme), a decisão é desfeita.
-- **Falta:** o DLAA; a imagem final no tamanho da tela (os dois monitores do dono são 1920x1080).
+- **How it goes in:** when the motion vectors pass ends (an RG16F picture of the scene's size, drawn with the scene's depth), the port keeps a copy of that depth in a picture of its own: the game clears it before the last pass. In the last pass, DLSS receives the scene (the picture the last pass would read, already with the game's anti-aliasing and the draws that come after it), the kept depth and the vectors, and writes a picture of its own of the final picture's size (1920x1080). The game's last pass runs as normal, but reading DLSS's picture in place of the scene (the way of kam0n4ik's port: whatever else this pass does still happens). The interface comes on top, at 1080p.
+- **Values:** vectors with a scale of (−width, −height) of the scene (the game writes "current − previous" as a fraction of the picture, y downward; DLSS wants pixels pointing to the previous frame); inverted depth; `MVLowRes`; color after tone mapping (`IsHDR` off); the port's own jitter (below). The history starts over when a frame goes without DLSS. `--dlss_motion_flip=1` flips the vectors' sign, for testing.
+- **Scene size:** with `--dlss=<mode>` and without `render_scene_height`, the scene follows the mode, in multiples of 8 as the loader requires: Quality 1280x720, Balanced 1112x624 (DLSS suggests 1114x626), Performance 952x536 (it suggests 960x540), Ultra performance 640x360. Only when `ssn_dlss.dll` and `nvngx_dlss.dll` are there; without them the game stays at its own size and with its own jitter. DLAA (the whole scene) does not exist here yet: `dlss=dlaa` leaves DLSS off. If DLSS fails with the game already running (a card without DLSS, for example), the scene stays smaller and with FXAA, without DLSS.
+- **Checked (tunnel with combat, Quality):** Vulkan validation with no message at all; the right picture (scene, character, car, lights, subtitle). Cost on the card: 6.49 ms per frame with the game's own upscale at 720 lines, 7.98 ms with DLSS (about 1.5 ms for DLSS, model K, the transformer). The whole frame came to 10.00 ms in both: since the morning of 21/11 the pace sits at 100 frames per second on monitor 2 (the city at 720 lines also gives 10.00 ms, against 8.77 in the morning): monitor 2 is now plugged into the processor's integrated graphics (AMD, 100 Hz), and each picture is copied from the RTX to it. For now only the card's times and the port's work times are good for comparing.
+- **Jitter (21/11, done):** with DLSS on, the loader swaps one instruction of `CameraJitter` (at + `0x472905`, `and al, dl` becomes `xor al, al`): the SMAA T2x byte is always 0, the game's camera no longer jitters and the anti-aliasing pass runs FXAA. The port shifts the viewport of the scene's draws (Halton 2,3 minus a half, 18 positions in Quality) and passes the same value to DLSS. Shifted: the draws into the scene's depth, with depth test, before this frame's vectors pass, and with more than 6 indices, or indirect, or with more than one instance. Checked in the tunnel: the vectors pass keeps running without T2x; about 4,170 shifted draws per frame; validation with no messages; the right picture; the card the same (7.93 ms).
+- **Texture bias (21/11, done):** the shifted draws read the textures log2(render/output) − 1 levels sharper (NVIDIA's guide; −1.58 in Quality), with samplers of their own (from 36 to 57 in the tunnel, the limit is 128). Validation with no messages.
+- **The modes (21/11, tunnel with combat, card time per frame):** Quality 7.93 ms, Balanced 7.22 ms, Performance 6.97 ms (normal, at 1080 lines: about 10.2 ms). With DLSS the card is already below the command reader (about 8.2 ms, a number inflated by the 100-frames-per-second cap): from here on what holds the frame back is the port, and the step "the game and the port at the same time" matters again.
+- **History (21/11):** starts over when a frame goes without DLSS or when more than a quarter of a second goes by without it (menu, loading).
+- **Cloud review (21/11, US$ 2.51), fixed:** DLAA turned off the game's jitter without running DLSS; without the DLSS files the scene became smaller; a barrier was missing for the case where the scene or the vectors were written by compute; DLSS could run twice in the same frame; the texture swap used a single view of the picture. Left standing, on purpose: the vectors pass tests depth (control `0x62`: test on, function "greater or equal") against the shifted depth, without being shifted. This may leave tiny gaps in the vectors on slanted surfaces, but kam0n4ik's port leaves this pass unshifted on purpose (the vectors come out right this way): it is the first suspect if there is a defect in motion. The bridge does not release the swapped resources yet (only at the end of the program).
+- **Cutscenes (21/11):** in the ones drawn by the game (save 17) DLSS runs; in the pre-recorded video ones (save 04) there is no motion pass and it does not run, coming back by itself afterwards. With DLSS the motion pass runs every frame (`PatchMotionPass`, executable + `0x193d58`, `jne` becomes `jmp`: without T2x the game only ran it with motion blur). DLSS does not turn itself off for good on one failure (only after 30 in a row).
+- **Videos (21/11, fixed the same day; before):** the game draws the pre-recorded video (1920x1080) into the scene's picture (15 draws, pixel program `0x10ecfc4700`, the same as the pass that draws over the scene after the anti-aliasing) and the last pass stretches it. With the scene smaller the video goes through 1280x720: softer than at the normal size.
+- **Draws over the scene at full size (21/11):** with DLSS, what the game draws into the scene's picture after the anti-aliasing goes straight to DLSS's picture, at 1920x1080 (viewport and scissor enlarged, a depth of its own cleared every frame); DLSS runs before the first of these draws. In a frame with no 3D scene (no motion pass in it or in the previous one, and no depth written before: a movie, a menu), all the draws into the scene's picture go there, and the movie and the subtitles stay at 1920x1080 as in the normal game (checked on the 1:1 crop of the subtitle, save 04). The last pass reads this picture. If the motion pass shows up in the middle of a frame taken to have no scene (the first one after a movie), the decision is undone.
+- **Missing:** DLAA; the final picture at the screen's size (the owner's two monitors are 1920x1080).
 
-## Fatos do porte de kam0n4ik (pesquisa na nuvem de 21/11, US$ 2,36)
+## Facts from kam0n4ik's port (cloud research of 21/11, US$ 2.36)
 
-Relatório completo em `C:\Claude folder\cloud-research\relatorios\2026-11-21_1209-dlss-kam0n4ik-second-son\relatorio.md` (o mesmo jogo, a mesma atualização 1.07).
+Full report in `C:\Claude folder\cloud-research\relatorios\2026-11-21_1209-dlss-kam0n4ik-second-son\relatorio.md` (the same game, the same update 1.07).
 
-- **O jitter do jogo:** a função `CameraJitter` (executável + `0x472810`) escolhe a cada quadro entre o SMAA T2x (um byte em + `0xda07f9`), enquanto a placa fica abaixo de um quadro de 30 por segundo, e o FXAA; com o T2x ela desloca a janela da câmera em ±0,5/largura e ∓0,5/altura (`SetFrustumWindow`, + `0x581a50`). Eles chamam a função original e depois zeram o byte e voltam a janela ao normal (`ResetFrustumWindow`, + `0x581a10`). Sem o byte, o passo do anti-serrilhado roda o FXAA (+ `0x1a71f0`) no lugar do resolve do T2x (+ `0x472010`). Com o T2x ligado junto com o jitter deles, o jitter efetivo caía para um quarto e a imagem borrava.
-- **O jitter deles:** Halton(2,3) menos 0,5, `max(8, 8·(saída/desenho)²)` posições (18 em Qualidade), avança a cada troca de tela; um deslocamento do viewport em pixels do desenho; só nos desenhos com teste de profundidade na profundidade da cena, antes da cópia dos vetores, e com mais de 6 índices, ou indiretos, ou com mais de uma instância; o passo dos vetores fica sem. Ao DLSS vai o mesmo valor com sinal (+, +).
-- **Viés das texturas:** log2(desenho/saída), sem o −1 do guia, só nos desenhos com jitter.
-- **Histórico zerado:** no começo, quando o tamanho ou o modo mudam, quando passam mais de 250 ms sem DLSS (pausa, carga, menu) e num quadro sem o passo dos vetores.
-- **Saída:** uma imagem própria (RGBA8, uso de armazenamento) que o último passo do jogo lê; o passo do jogo não é pulado.
+- **The game's jitter:** the `CameraJitter` function (executable + `0x472810`) chooses each frame between SMAA T2x (a byte at + `0xda07f9`), while the card stays below a frame of 30 per second, and FXAA; with T2x it shifts the camera's window by ±0.5/width and ∓0.5/height (`SetFrustumWindow`, + `0x581a50`). They call the original function and then zero the byte and set the window back to normal (`ResetFrustumWindow`, + `0x581a10`). Without the byte, the anti-aliasing pass runs FXAA (+ `0x1a71f0`) in place of the T2x resolve (+ `0x472010`). With T2x on together with their jitter, the effective jitter dropped to a quarter and the picture blurred.
+- **Their jitter:** Halton(2,3) minus 0.5, `max(8, 8·(output/render)²)` positions (18 in Quality), advances at each screen flip; a shift of the viewport in render pixels; only on the draws with depth test into the scene's depth, before the copy of the vectors, and with more than 6 indices, or indirect, or with more than one instance; the vectors pass goes without. DLSS gets the same value with sign (+, +).
+- **Texture bias:** log2(render/output), without the guide's −1, only on the draws with jitter.
+- **History reset:** at the start, when the size or the mode changes, when more than 250 ms go by without DLSS (pause, loading, menu) and in a frame without the vectors pass.
+- **Output:** a picture of its own (RGBA8, storage usage) that the game's last pass reads; the game's pass is not skipped.
 
-## Fatos do guia da NVIDIA (pesquisa na nuvem de 21/11, US$ 3,72)
+## Facts from NVIDIA's guide (cloud research of 21/11, US$ 3.72)
 
-Relatório completo em `C:\Claude folder\cloud-research\relatorios\2026-11-21_1156-dlss-vulkan-fatos\relatorio.md` (guia `DLSS_Programming_Guide_Release.pdf` e cabeçalhos do kit 310.9.16).
+Full report in `C:\Claude folder\cloud-research\relatorios\2026-11-21_1156-dlss-vulkan-fatos\relatorio.md` (guide `DLSS_Programming_Guide_Release.pdf` and headers of kit 310.9.16).
 
-- **Criar:** o tamanho de entrada tem que ser exatamente o que a consulta deu; a saída, pelo menos 64x32; trocar o tamanho de saída pede criar de novo. A criação grava num lote de comandos aberto (o Streamline cria e usa no mesmo quadro, sem esperar).
-- **Modelos (presets):** K (transformer) é o padrão de DLAA, Qualidade e Equilíbrio; M o de Desempenho; L o de Ultra desempenho. Cada recurso guarda o seu modelo. A nitidez extra não existe mais.
-- **Imagens:** as entradas com uso SAMPLED (o Streamline as deixa em `SHADER_READ_ONLY_OPTIMAL`); a saída com uso STORAGE, em `GENERAL`. Vetores RG16F ou RG32F; profundidade em qualquer formato de um canal.
-- **Jitter:** em pixels do tamanho de desenho, entre −0,5 e 0,5, sequência de Halton; posições = 8·(saída/desenho)²: Qualidade 18, Equilíbrio 24, Desempenho 32, Ultra 72, DLAA 8 (o guia recomenda pelo menos 16). Somado à projeção de todos os desenhos que alimentam o DLSS e passado a ele em cada quadro. O sinal segue o dos vetores (sem fórmula explícita; a DLL de desenvolvimento troca o sinal com Ctrl+Alt+F9/F10, para testar).
-- **Vetores:** em pixels do tamanho de desenho, do quadro atual para o anterior (uma escala própria é permitida). Marcar `MVLowRes`; `MVJittered` só se incluírem o jitter.
-- **Profundidade:** a do hardware; invertida, marcar `DepthInverted` (a do jogo é D32F invertida, pelo outro porte de Second Son).
-- **Cor:** o guia prefere antes do ajuste de tons (HDR, com exposição); depois do ajuste (RGBA8 entre 0 e 1, como o jogo entrega ao SMAA) também serve, com `IsHDR` desligado.
-- **Reset:** no primeiro quadro depois de um corte de câmera.
-- **Viés das texturas:** log2(desenho/saída) − 1: Qualidade −1,58, Equilíbrio −1,79, Desempenho −2, DLAA −1. Não em texturas de alta frequência (telas de LED).
-- **Depois da chamada:** o porte tem que religar pipeline, conjuntos de descritores, constantes e estado dinâmico (o guia não lista o que a NGX muda).
-- **Desligar:** esperar a placa, soltar o recurso, os parâmetros, e `Shutdown1` antes de destruir o dispositivo. A NGX não pode ser chamada de duas threads ao mesmo tempo.
-- **Se o porte for distribuído:** as marcas da NVIDIA na abertura, no "sobre" e nos créditos; só para placas NVIDIA; mostrar só os modos disponíveis, com o DLAA como opção à parte.
+- **Creating:** the input size must be exactly what the query gave; the output, at least 64x32; changing the output size requires creating it again. Creation records into an open command batch (Streamline creates and uses it in the same frame, without waiting).
+- **Models (presets):** K (transformer) is the default for DLAA, Quality and Balanced; M the one for Performance; L the one for Ultra performance. Each resource keeps its own model. The extra sharpening no longer exists.
+- **Pictures:** the inputs with SAMPLED usage (Streamline leaves them in `SHADER_READ_ONLY_OPTIMAL`); the output with STORAGE usage, in `GENERAL`. Vectors RG16F or RG32F; depth in any one-channel format.
+- **Jitter:** in pixels of the render size, between −0.5 and 0.5, Halton sequence; positions = 8·(output/render)²: Quality 18, Balanced 24, Performance 32, Ultra 72, DLAA 8 (the guide recommends at least 16). Added to the projection of all the draws that feed DLSS and passed to it every frame. The sign follows the vectors' sign (no explicit formula; the development DLL flips the sign with Ctrl+Alt+F9/F10, for testing).
+- **Vectors:** in pixels of the render size, from the current frame to the previous one (a scale of one's own is allowed). Set `MVLowRes`; `MVJittered` only if they include the jitter.
+- **Depth:** the hardware one; if inverted, set `DepthInverted` (the game's is inverted D32F, per the other Second Son port).
+- **Color:** the guide prefers before tone mapping (HDR, with exposure); after tone mapping (RGBA8 between 0 and 1, as the game hands it to SMAA) also works, with `IsHDR` off.
+- **Reset:** on the first frame after a camera cut.
+- **Texture bias:** log2(render/output) − 1: Quality −1.58, Balanced −1.79, Performance −2, DLAA −1. Not on high-frequency textures (LED screens).
+- **After the call:** the port must bind again the pipeline, descriptor sets, constants and dynamic state (the guide does not list what NGX changes).
+- **Shutting down:** wait for the card, release the resource, the parameters, and `Shutdown1` before destroying the device. NGX cannot be called from two threads at the same time.
+- **If the port is distributed:** NVIDIA's marks at the opening, in the "about" and in the credits; only for NVIDIA cards; show only the available modes, with DLAA as a separate option.
 
-## O fim do quadro, visto no porte (21/11, túnel com combate, `--render_scene_height=720`)
+## The end of the frame, as seen in the port (21/11, tunnel with combat, `--render_scene_height=720`)
 
-Rastreio de um quadro (`--gpu_trace`, `--gpu_trace_pass`). Endereços e números de etapa variam de cena para cena; os papéis não.
+Trace of one frame (`--gpu_trace`, `--gpu_trace_pass`). Addresses and pass numbers vary from scene to scene; the roles do not.
 
-| Etapa | O que faz | Lê | Grava |
+| Pass | What it does | Reads | Writes |
 |---|---|---|---|
-| 8 | os materiais (G-buffer) | | 5 imagens de cor + profundidade `106b200000` (1280x720) |
-| 61 | os **vetores de movimento** | | `1101e90000`, RG16F, 1280x720 |
-| 97 | o ajuste de tons | a cena com luz (`10fa9b0000`, RGBA16F) e o brilho (480x270) | `10f9330000`, RGBA8 |
-| 99 | preparo do SMAA T2x | a cor, os vetores, `1102288000` | `10fb130000` (RGBA8) e `1103890000` (R16F) |
-| 100 | o **resolve do SMAA T2x** (anti-serrilhado temporal) | os vetores, a cor, as duas imagens do quadro anterior | `106b6c8000`, RGBA8, 1280x720 |
-| 101, 102 | guarda o histórico para o quadro seguinte | | `1102648000`, `1102a08000` |
-| 107 | 25 desenhos por cima da cena, no tamanho de desenho | texturas pequenas | `106b6c8000` |
-| 108 | o **último passo**: aumenta a cena para a imagem final | `106b6c8000` | `106c280000`, 1920x1080 |
+| 8 | the materials (G-buffer) | | 5 color pictures + depth `106b200000` (1280x720) |
+| 61 | the **motion vectors** | | `1101e90000`, RG16F, 1280x720 |
+| 97 | the tone mapping | the lit scene (`10fa9b0000`, RGBA16F) and the glow (480x270) | `10f9330000`, RGBA8 |
+| 99 | SMAA T2x preparation | the color, the vectors, `1102288000` | `10fb130000` (RGBA8) and `1103890000` (R16F) |
+| 100 | the **SMAA T2x resolve** (temporal anti-aliasing) | the vectors, the color, the two pictures of the previous frame | `106b6c8000`, RGBA8, 1280x720 |
+| 101, 102 | keeps the history for the next frame | | `1102648000`, `1102a08000` |
+| 107 | 25 draws over the scene, at the render size | small textures | `106b6c8000` |
+| 108 | the **last pass**: enlarges the scene to the final picture | `106b6c8000` | `106c280000`, 1920x1080 |
 
-Para o DLSS: a cor antes do anti-serrilhado (a saída do ajuste de tons, RGBA8, sem exposição), os vetores de movimento da etapa 61 e a profundidade do G-buffer. Ele toma o lugar das etapas 100 e 108 (o resolve e o aumento); os desenhos da etapa 107 precisam ir para a imagem final, no tamanho dela. Bate com o que o build antigo já sabia (o resolve do T2x lê exatamente o que o DLSS pede).
+For DLSS: the color before the anti-aliasing (the output of the tone mapping, RGBA8, no exposure), the motion vectors of pass 61 and the G-buffer's depth. It takes the place of passes 100 and 108 (the resolve and the enlargement); the draws of pass 107 need to go to the final picture, at its size. It matches what the old build already knew (the T2x resolve reads exactly what DLSS asks for).
 
-Desde 21/11 o porte reconhece o último passo sozinho (um triângulo numa imagem de 1920x1080 que lê uma só imagem menor, de proporção 16:9) e escreve no log uma vez: "the game's last pass (pixel program ...) scales the scene at ... up to the picture at ...: where DLSS goes". Achado igual na cidade, no telhado, no mercado e no túnel (programa `0x10ecfcc000`). É onde o DLSS vai entrar.
+Since 21/11 the port recognizes the last pass by itself (one triangle into a 1920x1080 picture that reads a single smaller picture, of 16:9 proportion) and writes in the log once: "the game's last pass (pixel program ...) scales the scene at ... up to the picture at ...: where DLSS goes". Found the same in the city, on the rooftop, in the market and in the tunnel (program `0x10ecfcc000`). It is where DLSS will go in.
 
-## Ordem dos passos
+## Order of the steps
 
-1. ~~**Ler, sem mudar nada:**~~ feito em 21/11: os oito valores do tamanho, o caminho de dois tamanhos e o fim do quadro (tabela acima). Falta conferir se a profundidade é invertida.
-2. **Tamanho de desenho menor, sem DLSS:** trocar os valores na carga (por exemplo 1280x720) e deixar o desenho final do jogo escalar. Medir quanto a placa ganha: é o teto do que o DLSS pode dar. Conferir fotos (interface, partículas, chuva, reflexos).
-   - **Medido em 21/11** com o teste `--render_height=720` (o jogo inteiro a 1280x720, interface incluída, do jeito do build antigo; os oito valores conferidos antes da troca). Mercado, duas vezes cada: a placa cai de 10,16 para 6,72 ms por quadro (34% a menos); o trabalho do jogo no caminho, de 3,13 para 2,79 ms (ele espera menos a computação na placa); o quadro, de 13,81 e 13,65 para 13,21 e 13,34 ms, porque o leitor (uns 10,5 ms) ainda segura o quadro. A foto do mercado sai certa, só menor.
-   - **No túnel com combate (21/11)** a conta é outra: a 720p o quadro cai de 11,62 para 8,22 ms (de 86 para 122 quadros por segundo); a placa de 10,15 para 6,73 ms e o trabalho do jogo de 4,74 para 2,51 ms (ele esperava a placa). Nos lugares mais leves que o mercado, a placa já segura o quadro: o DLSS dá quadros a mais já agora.
-   - **Feito em 21/11: só a cena menor** (`--render_scene_height=N`, desligada por padrão). A imagem final e a interface ficam em 1920x1080 e o último passo do jogo aumenta a cena. No modo do PS4 comum, a função de troca de modo copia o mesmo par 1920/1080 para os dois tamanhos com duas instruções `cmove`; elas viram instruções vazias, e o tamanho de desenho do modo Pro (3200x1800) passa a ser o da cena. Túnel com combate a 720p: 8,23 ms (uns 122 quadros por segundo), com a interface nítida; mercado de 13,35 para 12,42 ms. Validação sem mensagens.
-   - Outros tamanhos (21/11, quadros por segundo; túnel com combate / mercado): 1080 (normal) 86 / 77; 960 linhas 97 / 82; 864 linhas 107 / 82; 720 linhas 122 / 81. No mercado, abaixo de 960 não ganha mais (o leitor segura o quadro ali).
-   - Era a pendência: o tamanho de desenho menor só para a cena, com a interface e a imagem final em 1080p (o caminho do outro porte de Second Son). No modo do PS4 comum o mesmo par de valores serve aos dois tamanhos na função de troca de modo, então ali é preciso trocar duas instruções, não só valores.
-3. **DLSS** no desenho que escala a cena (ou no resolve do T2x), com a profundidade e os vetores copiados antes da interface; a interface em 1080p por cima.
-   - Feito em 21/11: a ponte, o teste da memória e os tamanhos (seção "A ponte").
-   - Feito em 21/11: o DLSS no lugar do aumento do último passo (seção "O DLSS no jogo").
-4. **Jitter próprio** só nos desenhos da cena, jitter do T2x desligado, viés de nível de detalhe das texturas; histórico zerado em menus, cargas e cortes de câmera; cenas de vídeo do motor.
-5. Medir o custo do DLSS na RTX 4060 e o quadro inteiro; fotos lado a lado com o build antigo e com a foto do PS5 do dono.
+1. ~~**Read, without changing anything:**~~ done on 21/11: the eight size values, the two-size path and the end of the frame (table above). Still to check whether the depth is inverted.
+2. **Smaller render size, without DLSS:** swap the values at load time (for example 1280x720) and let the game's final draw scale. Measure how much the card gains: it is the ceiling of what DLSS can give. Check pictures (interface, particles, rain, reflections).
+   - **Measured on 21/11** with the test `--render_height=720` (the whole game at 1280x720, interface included, the old build's way; the eight values checked before the swap). Market, twice each: the card drops from 10.16 to 6.72 ms per frame (34% less); the game's work on the path, from 3.13 to 2.79 ms (it waits less for the compute work on the card); the frame, from 13.81 and 13.65 to 13.21 and 13.34 ms, because the reader (about 10.5 ms) still holds the frame back. The picture of the market comes out right, just smaller.
+   - **In the tunnel with combat (21/11)** the math is different: at 720p the frame drops from 11.62 to 8.22 ms (from 86 to 122 frames per second); the card from 10.15 to 6.73 ms and the game's work from 4.74 to 2.51 ms (it was waiting for the card). In places lighter than the market, the card already holds the frame back: DLSS gives extra frames already now.
+   - **Done on 21/11: only the scene smaller** (`--render_scene_height=N`, off by default). The final picture and the interface stay at 1920x1080 and the game's last pass enlarges the scene. In the regular PS4 mode, the mode-switch function copies the same 1920/1080 pair to both sizes with two `cmove` instructions; they become empty instructions, and the Pro mode's render size (3200x1800) becomes the scene's. Tunnel with combat at 720p: 8.23 ms (about 122 frames per second), with the interface sharp; market from 13.35 to 12.42 ms. Validation with no messages.
+   - Other sizes (21/11, frames per second; tunnel with combat / market): 1080 (normal) 86 / 77; 960 lines 97 / 82; 864 lines 107 / 82; 720 lines 122 / 81. In the market, below 960 it gains nothing more (the reader holds the frame back there).
+   - This was the open item: the smaller render size only for the scene, with the interface and the final picture at 1080p (the other Second Son port's path). In the regular PS4 mode the same pair of values serves both sizes in the mode-switch function, so there two instructions must be swapped, not just values.
+3. **DLSS** in the draw that scales the scene (or in the T2x resolve), with the depth and the vectors copied before the interface; the interface at 1080p on top.
+   - Done on 21/11: the bridge, the memory test and the sizes (section "The bridge").
+   - Done on 21/11: DLSS in place of the last pass's enlargement (section "DLSS in the game").
+4. **The port's own jitter** only on the scene's draws, the T2x jitter off, the textures' level-of-detail bias; history reset in menus, loading and camera cuts; the engine's cutscenes.
+5. Measure the cost of DLSS on the RTX 4060 and the whole frame; pictures side by side with the old build and with the owner's PS5 photo.

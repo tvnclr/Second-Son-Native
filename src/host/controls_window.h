@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The "Controles" window (F1 in the game's window): one row per PS4 control the keyboard and mouse
+// The "Controls" window (F1 in the game's window): one row per PS4 control the keyboard and mouse
 // drive, with the key or mouse button bound to it. Choosing a row (Enter, a click, or cross on the
 // controller) waits for the next key or mouse button and binds it; Esc (or circle) cancels. Each
 // change is put in use at once (Gamepad::SetBindings: the button icons follow) and kept in
