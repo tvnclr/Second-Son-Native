@@ -363,6 +363,20 @@ Per the perf review, use about 20 µs per wake plus cool, pessimistic.
 
 The burst peak in the camera-turn run decides whether open-ahead and the arm cap must be on before S4.
 
+### M2 result (20/11/2026, first cut)
+
+`--gpu_track_census=1`, 240 Hz, monitor 1, reports after second 40 (each report averages a pace window):
+
+| Run | Reached 300 quiet frames | Woke after 300 | Sum per frame | Peak wakes | After 60: reached / woke |
+|---|---|---|---|---|---|
+| City, save 10, walking, camera turn 0.6 s every 5 s, 180 s | 0.42 | 0.35 | **0.77** | 4.64 | 0.52 / 0.40 (peak 4.68) |
+| Tunnel combat, save 06, 120 s | 0.05 | 0.02 | **0.07** | 0.98 | 0.09 / 0.04 (peak 0.98) |
+
+- Both runs are far below "about 5 or fewer": **go**. The offline replay is not needed.
+- The 60-frame cool time gives almost the same counts, so the cool time is not sensitive.
+- The page-finding pace in the same runs: city hot parts 0.4 ms, asked parts 0.7-0.8 ms, 480-490 questions a frame over ~390k pages; tunnel whole look 0.5 ms, hot 0.1-0.2 ms, asked 0.4 ms.
+- Not measured yet (the rest of M2, before S4): the lap-2 split into quiet and hot questions (how much of the asked-parts time the alarm would actually remove) and the guest `rsp` sample against the stack span.
+
 ## 5. Staged plan
 
 **Every step:**

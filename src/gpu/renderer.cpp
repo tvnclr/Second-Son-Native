@@ -390,6 +390,9 @@ struct State {
     u64 timeline_sent = 0;                 // the value the last of them raises it to
     std::vector<u16> chunk_heat;                // per kSyncChunk of the memory: frames it stays hot
     std::vector<u64> chunk_written;             // per kSyncChunk: the frame of the last write known there
+    u64 census_wakes[2] = {}, census_quiet[2] = {}; // gpu_track_census, since the last pace line: parts
+                                                    // written again after a long / short quiet, and parts
+                                                    // that reached that quiet (would have been locked)
                                                 // (found by a look, or made by the card: StampWritten)
     // gpu_sync_whole_always: pages the usual looks of a batch would have missed, per chunk, for the
     // periodic audit line; and what that line counted over.
@@ -2362,6 +2365,22 @@ void LeaveOut(std::vector<VkBufferCopy>& regions, const std::vector<std::pair<u6
 // pages the game wrote since the last time; that batch of commands has to run before the one
 // about to be sent. The pages' bytes are taken now, into a staging buffer the card copies from,
 // so the game may write them again at once and nothing has to be waited for.
+// gpu_track_census (the first step of docs/rastreio-por-protecao.md, "M2"): how often memory that
+// tracking by page protection would have locked is written again. A 256 KiB part found written
+// after kCensusLong (or kCensusShort) frames without a write would have been locked by then: one
+// "wake" (a fault, an unlock and a lock again). Counted once per part and frame, before the part's
+// last-written frame moves on.
+constexpr u64 kCensusLong = 300, kCensusShort = 60;
+
+void CensusWake(State& s, u64 chunk) {
+    if (!Config::Get().gpu_track_census || s.chunk_written[chunk] >= s.frame) {
+        return; // already counted this frame, or stamped ahead by the card's writes (StampWritten)
+    }
+    const u64 quiet = s.frame - s.chunk_written[chunk];
+    s.census_wakes[0] += quiet >= kCensusLong ? 1 : 0;
+    s.census_wakes[1] += quiet >= kCensusShort ? 1 : 0;
+}
+
 // Returns 0: nothing to copy; 1: copies from the staging buffer; 2: too much for the staging
 // buffer, the copies read the game's own pages: they have to have run before the game goes on.
 u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
@@ -2400,6 +2419,7 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
             const size_t count = AddrSpace::TakeWrittenPages(start, size, s.sync_pages.data(), s.sync_pages.size());
             for (size_t i = 0; i < count; ++i) {
                 const u64 offset = s.sync_pages[i] - s.memory_base;
+                CensusWake(s, offset / kSyncChunk);
                 s.chunk_heat[offset / kSyncChunk] = SyncHeat();
                 s.chunk_written[offset / kSyncChunk] = s.frame;
                 if (!regions.empty() && regions.back().srcOffset + regions.back().size == offset) {
@@ -9423,6 +9443,7 @@ void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions) {
     s.whole_pending = false;
     const std::vector<u64> pages = s.whole_pages.get();
     for (const u64 offset : pages) {
+        CensusWake(s, offset / kSyncChunk);
         s.chunk_heat[offset / kSyncChunk] = SyncHeat();
         s.chunk_written[offset / kSyncChunk] = s.frame;
         if (!regions.empty() && regions.back().srcOffset + regions.back().size == offset) {
@@ -10671,6 +10692,14 @@ void OnFlip() {
         }
         s.pace_ms += ms;
         s.pace_frames += 1;
+        if (Config::Get().gpu_track_census) { // the parts whose quiet reaches each length this frame
+            for (const u64 written : s.chunk_written) {
+                if (written < s.frame) {
+                    s.census_quiet[0] += s.frame - written == kCensusLong ? 1 : 0;
+                    s.census_quiet[1] += s.frame - written == kCensusShort ? 1 : 0;
+                }
+            }
+        }
         s.pace_slowest = ms > s.pace_slowest ? ms : s.pace_slowest;
         s.pace_card_ms += s.frame_card_ms;
         s.pace_wait_ms += s.frame_submit_ms;
@@ -10762,6 +10791,15 @@ void OnFlip() {
                      s.pace_pixel_ms[0] / 50, s.pace_pixel_ms[1] / 50, s.pace_pixel_ms[2] / 50, s.pace_pixel_ms[3] / 50,
                      s.pace_pixel_ms[4] / 50);
             std::memset(s.pace_pixel_ms, 0, sizeof(s.pace_pixel_ms));
+            if (Config::Get().gpu_track_census) {
+                LOG_INFO(kLog, "pace, census for tracking by protection (parts of 256 KiB, a frame): after %llu quiet "
+                               "frames %.2f reached it and %.2f were written again; after %llu: %.2f and %.2f",
+                         kCensusLong, static_cast<double>(s.census_quiet[0]) / 50,
+                         static_cast<double>(s.census_wakes[0]) / 50, kCensusShort,
+                         static_cast<double>(s.census_quiet[1]) / 50, static_cast<double>(s.census_wakes[1]) / 50);
+                std::memset(s.census_wakes, 0, sizeof(s.census_wakes));
+                std::memset(s.census_quiet, 0, sizeof(s.census_quiet));
+            }
             std::memset(s.pace_part_ms, 0, sizeof(s.pace_part_ms));
             std::memset(s.pace_sync_part_ms, 0, sizeof(s.pace_sync_part_ms));
             s.pace_ms = s.pace_card_ms = s.pace_wait_ms = s.pace_sync_ms = s.pace_slowest = 0;

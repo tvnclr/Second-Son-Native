@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Contagem para o alarme nas gavetas da memória: passou
+- Nova opção de medida `--gpu_track_census=1`: a cada relatório do ritmo, conta por quadro quantas gavetas de 256 KB da memória do jogo chegam a 300 (e 60) quadros sem ser escritas, e quantas dessas voltam a ser escritas. É o primeiro passo (M2) do plano em `docs/rastreio-por-protecao.md`: trocar as perguntas ao Windows sobre memória escrita por um alarme nas gavetas paradas só vale se elas acordarem pouco.
+- Medido (240 Hz, depois do segundo 40): cidade andando e virando a câmera, 0,42 gavetas por quadro chegam aos 300 quadros e 0,35 acordam (soma 0,77; pico 4,6); túnel com combate, 0,05 e 0,02. A regra do plano era seguir com umas 5 ou menos e parar com 25 ou mais: segue. Com 60 quadros a conta quase não muda.
+- Ainda falta, antes de construir: medir quanto do tempo das perguntas de cada lote cai em gavetas paradas (o ganho real) e conferir as pilhas que o próprio jogo monta.
+
 ### 20/11/2026 — Engasgo ao virar a câmera: as traduções guardadas lidas antes, na abertura
 - O que pesava: cada programa de vértice ou de pixel que a câmera vê pela primeira vez tinha a tradução lida do disco na hora do desenho, um arquivo por programa, numa pasta com as traduções de todas as versões do tradutor (152.548 arquivos, 9,6 GB). Medido com os arquivos fora da memória do Windows (a primeira partida depois de ligar o PC): 30 a 96 leituras num quadro, uns 0,3 ms cada, até 29 ms de um quadro de 53 ms.
 - Agora cada versão do tradutor tem uma lista das traduções que usou (`translations\used_<versão>.txt`, escrita por um ajudante no fim de cada quadro, nunca no meio). Na abertura, um ajudante lê para a memória as traduções da lista enquanto o jogo carrega (2.450 traduções, 158 MB, em 170 ms com os arquivos já na memória do Windows). O desenho que precisa de uma a tira da memória; a que ainda não foi lida vem do disco como antes. Cada uma é entregue uma vez e sai da memória (o programa fica com ela). `--gpu_translation_preload=0` volta ao jeito antigo.
