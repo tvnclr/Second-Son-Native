@@ -4,6 +4,10 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — DLSS: filmes, legendas e desenhos por cima da cena em 1920x1080
+- Com a cena menor, o jogo desenhava os filmes das cutscenes (1920x1080) e as legendas deles dentro da imagem da cena (1280x720), e eles saíam moles. Agora, com o DLSS, o que o jogo desenha na imagem da cena depois do anti-serrilhado vai direto para a imagem do DLSS em 1920x1080, e nos quadros sem cena 3D (filme, menu) todos esses desenhos vão para lá. Conferido no recorte 1:1 da legenda do save 04: igual à do jogo no tamanho normal.
+- Conferido no túnel com combate: imagem certa, validação sem mensagens.
+
 ### 21/11/2026 — DLSS nas cutscenes
 - Testado em cutscenes. Nas desenhadas pelo jogo (save 17, os desenhos do Fetch) o DLSS roda a cena inteira. Nas que são vídeo pré-gravado (save 04, o carro com o Reggie) o jogo só desenha o vídeo e não há passo de movimento: ali o DLSS não roda, e volta sozinho quando o jogo volta.
 - Com o DLSS, o carregador também faz o passo de movimento do jogo rodar em todo quadro (executável + `0x193d58`: `jne` vira `jmp`). Sem o SMAA T2x, o jogo só rodava esse passo com o desfoque de movimento ligado (fato do porte de kam0n4ik).

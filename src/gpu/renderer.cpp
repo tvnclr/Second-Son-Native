@@ -801,6 +801,19 @@ struct State {
     u64 dlss_motion_frame = 0;
     std::unique_ptr<Target> dlss_depth;
     std::unique_ptr<Target> dlss_output; // what DLSS makes, read by the game's last pass
+    // Draws over the scene at full size (DlssOverlay): the scene picture the last pass scales, a
+    // depth picture of the full size for those draws, the frame the scene was written whole after
+    // the motion pass (the anti-aliasing), the frame and answer of the per-frame decisions, and the
+    // last frame in which a draw wrote depth.
+    Target* dlss_scene = nullptr;
+    std::unique_ptr<Target> dlss_overlay_depth;
+    u64 dlss_overlay_depth_frame = ~0ull;
+    u64 dlss_resolve_frame = ~0ull;
+    u64 dlss_flat_frame = ~0ull;
+    bool dlss_flat = false;
+    u64 dlss_overlay_frame = ~0ull;
+    bool dlss_overlay_on = false;
+    u64 dlss_depth_written_frame = ~0ull;
     VkImageView dlss_depth_view = VK_NULL_HANDLE;
     u64 dlss_frame = 0;
     u64 dlss_frames = 0;
@@ -7533,16 +7546,10 @@ u32 SlotWithKey(State& s, Target& target, u64 key) {
 // out. The game's last pass then reads that picture instead of the scene (as in kam0n4ik's port:
 // whatever else the pass does stays). True when DLSS's picture is there for this frame (it runs
 // once a frame: a second such draw reads the same picture).
-bool RunDlss(State& s, Target& colour, const Target& picture) {
-    if (s.dlss_frame == s.frame && s.dlss_output != nullptr) {
-        return true;
-    }
-    if (s.dlss_off || s.dlss_motion == nullptr || s.dlss_motion_frame != s.frame || s.dlss_depth == nullptr ||
-        colour.layer_views.empty() || s.dlss_motion->layer_views.empty()) {
-        return false;
-    }
-    if (s.dlss_output == nullptr || s.dlss_output->width != picture.width ||
-        s.dlss_output->height != picture.height || s.dlss_output->format != colour.format) {
+// DLSS's picture (s.dlss_output): the finished picture's size, the scene's format.
+bool DlssOutput(State& s, const Target& colour, u32 width, u32 height) {
+    if (s.dlss_output == nullptr || s.dlss_output->width != width || s.dlss_output->height != height ||
+        s.dlss_output->format != colour.format) {
         VkFormatProperties properties{};
         Vk::vkGetPhysicalDeviceFormatProperties(s.g->physical, colour.format, &properties);
         if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) == 0) {
@@ -7553,8 +7560,8 @@ bool RunDlss(State& s, Target& colour, const Target& picture) {
             return false;
         }
         auto output = std::make_unique<Target>();
-        output->width = picture.width;
-        output->height = picture.height;
+        output->width = width;
+        output->height = height;
         output->format = colour.format;
         output->swap = colour.swap;
         if (!CreateTargetImage(s, output.get())) {
@@ -7562,6 +7569,18 @@ bool RunDlss(State& s, Target& colour, const Target& picture) {
             return false;
         }
         s.dlss_output = std::move(output); // a picture it replaces stays behind (sizes change only at the start)
+    }
+    return true;
+}
+
+bool RunDlss(State& s, Target& colour, u32 out_width, u32 out_height) {
+    if (s.dlss_frame == s.frame && s.dlss_output != nullptr) {
+        return true;
+    }
+    if (s.dlss_off || s.dlss_motion == nullptr || s.dlss_motion_frame != s.frame || s.dlss_depth == nullptr ||
+        colour.layer_views.empty() || s.dlss_motion->layer_views.empty() ||
+        !DlssOutput(s, colour, out_width, out_height)) {
+        return false;
     }
     Target& motion = *s.dlss_motion;
     Target& depth = *s.dlss_depth;
@@ -7639,6 +7658,77 @@ bool RunDlss(State& s, Target& colour, const Target& picture) {
     s.dlss_frame = s.frame;
     s.dlss_time = now;
     return true;
+}
+
+// The depth picture of the draws over the scene at full size: like the game's (`like`), cleared once
+// a frame (the game clears its own scene depth just before those draws).
+Target* OverlayDepth(State& s, const Target& like) {
+    if (s.dlss_overlay_depth == nullptr || s.dlss_overlay_depth->format != like.format) {
+        auto depth = std::make_unique<Target>();
+        depth->depth = true;
+        depth->width = kWidth;
+        depth->height = kHeight;
+        depth->format = like.format;
+        if (!CreateTargetImage(s, depth.get())) {
+            return nullptr;
+        }
+        s.dlss_overlay_depth = std::move(depth);
+    }
+    if (s.dlss_overlay_depth_frame != s.frame) {
+        s.dlss_overlay_depth_frame = s.frame;
+        if (!s.recording) {
+            BeginRecording(s);
+        }
+        EndScope(s);
+        s.dlss_overlay_depth->fresh = true;
+        ClearFresh(Direct(s), *s.dlss_overlay_depth);
+    }
+    return s.dlss_overlay_depth.get();
+}
+
+// DLSS (docs/dlss.md): whether a draw into the scene picture goes, at the finished picture's size,
+// into DLSS's picture instead. In a frame with the 3D scene: the draws after the anti-aliasing pass
+// (the first single triangle over the scene after the motion pass); DLSS runs before the first of
+// them. In a frame without it (a cut-scene played as a film, a menu: no motion pass and no depth
+// written before the first draw into the scene picture): all of them, the film and its subtitles
+// too. The game's last pass then reads DLSS's picture (DrawOne), so these keep the full size that
+// the smaller scene took from them.
+bool DlssOverlay(State& s, u32 index_count, u64 index_address) {
+    Target& scene = *s.dlss_scene;
+    if (s.dlss_flat_frame != s.frame) { // the first draw into the scene picture in this frame
+        s.dlss_flat_frame = s.frame;
+        // No motion pass in this frame or the one before, and no depth written yet (in the tunnel a
+        // 3D frame's first draw into the scene picture comes before any depth is written: the frame
+        // before decides there).
+        s.dlss_flat = s.dlss_motion_frame + 1 < s.frame && s.dlss_depth_written_frame != s.frame;
+    }
+    if (s.dlss_flat && s.dlss_motion_frame == s.frame) { // a 3D frame after all (the first after a film)
+        s.dlss_flat = false;
+        s.dlss_overlay_frame = ~0ull; // decided again, with DLSS, at the first draw over the scene
+    }
+    if (!s.dlss_flat) {
+        if (s.dlss_motion_frame != s.frame) {
+            return false; // the scene is being made
+        }
+        if (s.dlss_resolve_frame != s.frame) {
+            if (index_count == 3 && index_address == 0 && s.indirect_args == 0) {
+                s.dlss_resolve_frame = s.frame; // the anti-aliasing: into the scene, as the game draws it
+            }
+            return false;
+        }
+    }
+    if (s.dlss_overlay_frame != s.frame) { // the first draw over the scene: decided for the whole frame
+        s.dlss_overlay_frame = s.frame;
+        s.dlss_overlay_on = s.dlss_flat ? DlssOutput(s, scene, kWidth, kHeight) : RunDlss(s, scene, kWidth, kHeight);
+        if (s.dlss_overlay_on && s.dlss_frames > 0 && s.dlss_flat) {
+            static u32 noted = 0;
+            if (noted++ < 20) {
+                LOG_INFO(kLog, "frame %llu: no 3D scene (a film or a menu): its draws into the scene picture go into "
+                               "a picture of %ux%u", s.frame, kWidth, kHeight);
+            }
+        }
+    }
+    return s.dlss_overlay_on;
 }
 
 // A pass is over. Keeps a copy of one of its pictures when a setting asks to see it as it is now
@@ -8221,6 +8311,24 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
             memo.any_colour = any_colour;
         }
     }
+    // DLSS: a draw over the scene goes into DLSS's picture at the finished picture's size (DlssOverlay).
+    bool overlay = false;
+    if (s.dlss_scene != nullptr && scope.colours[0] == s.dlss_scene && scope.colours[1] == nullptr &&
+        (render_control & 3) == 0 && Host::Dlss::Ready() && !s.dlss_off &&
+        DlssOverlay(s, index_count, index_address)) {
+        Target* depth = scope.depth != nullptr ? OverlayDepth(s, *scope.depth) : nullptr;
+        if (scope.depth == nullptr || depth != nullptr) {
+            overlay = true;
+            scope.colours[0] = s.dlss_output.get();
+            scope.layers[0] = 0;
+            scope.depth = depth;
+            scope.depth_layer = 0;
+            s.dlss_overlay_frame = s.frame;
+        }
+    }
+    if (scope.depth != nullptr && (s.ctx[0x200] & 4) != 0 && (render_control & 3) == 0 && !overlay) {
+        s.dlss_depth_written_frame = s.frame; // a 3D scene is drawn in this frame
+    }
     const u32 depth_control = scope.depth != nullptr ? s.ctx[0x200] : 0;
     if (scope.depth != nullptr && (render_control & 3) != 0) {
         // The draw is the game's way of clearing the depth picture (and the stencil values).
@@ -8436,8 +8544,16 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         uses[0].target->width == ((uses[0].target->height * 16 / 9 + 7) & ~7u)) {
         static std::set<u64> noted;
         const u64 size = (static_cast<u64>(uses[0].target->width) << 32) | uses[0].target->height;
-        if (Host::Dlss::Ready() && RunDlss(s, *uses[0].target, *scope.colours[0])) {
+        s.dlss_scene = uses[0].target;
+        const bool drawn_over = s.dlss_overlay_frame == s.frame && s.dlss_overlay_on && s.dlss_output != nullptr;
+        if (Host::Dlss::Ready() &&
+            (RunDlss(s, *uses[0].target, scope.colours[0]->width, scope.colours[0]->height) || drawn_over)) {
             Target& scene = *uses[0].target;
+            if (!s.recording) {
+                BeginRecording(s);
+            }
+            EndScope(s);
+            MoveTo(Direct(s), *s.dlss_output, ReadLayout(*s.dlss_output));
             for (u32 i = 0; i < Gcn::kMaxProgramTextures; ++i) {
                 for (const auto& [key, view] : scene.texture_views) {
                     if (view.slot != 0 && constants.texture_slot[i] == view.slot) {
@@ -8615,6 +8731,15 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     viewport.height = 2.0f * y_scale;
     viewport.minDepth = unit(z_minus_w_to_w ? z_offset - z_scale : z_offset);
     viewport.maxDepth = unit(z_offset + z_scale);
+    float overlay_x = 1.0f, overlay_y = 1.0f; // a draw over the scene at the full size: its area grows
+    if (overlay) {
+        overlay_x = static_cast<float>(kWidth) / static_cast<float>(width);
+        overlay_y = static_cast<float>(kHeight) / static_cast<float>(height);
+        viewport.x *= overlay_x;
+        viewport.y *= overlay_y;
+        viewport.width *= overlay_x;
+        viewport.height *= overlay_y;
+    }
     if (jittered) {
         viewport.x += jitter[0];
         viewport.y += jitter[1];
@@ -8623,7 +8748,15 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         NoteCommand(s.commands, kRecViewport, viewport);
         s.set_viewport = viewport;
     }
-    const VkRect2D scissor = ScissorOf(s, width, height);
+    VkRect2D scissor = ScissorOf(s, width, height);
+    if (overlay) {
+        const s32 x0 = static_cast<s32>(std::floor(static_cast<float>(scissor.offset.x) * overlay_x));
+        const s32 y0 = static_cast<s32>(std::floor(static_cast<float>(scissor.offset.y) * overlay_y));
+        const s32 x1 = static_cast<s32>(std::ceil(static_cast<float>(scissor.offset.x + static_cast<s32>(scissor.extent.width)) * overlay_x));
+        const s32 y1 = static_cast<s32>(std::ceil(static_cast<float>(scissor.offset.y + static_cast<s32>(scissor.extent.height)) * overlay_y));
+        scissor.offset = VkOffset2D{x0, y0};
+        scissor.extent = VkExtent2D{static_cast<u32>(std::min<s32>(x1, static_cast<s32>(kWidth)) - x0), static_cast<u32>(std::min<s32>(y1, static_cast<s32>(kHeight)) - y0)};
+    }
     if (!s.view_is_set || std::memcmp(&scissor, &s.set_scissor, sizeof(scissor)) != 0) {
         NoteCommand(s.commands, kRecScissor, scissor);
         s.set_scissor = scissor;
