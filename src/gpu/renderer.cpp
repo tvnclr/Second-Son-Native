@@ -323,6 +323,7 @@ struct State {
     u64 frame = 1;
 
     VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandPool batch_pool = VK_NULL_HANDLE; // the batches' command buffers alone (gpu_record_thread)
     VkCommandBuffer commands = VK_NULL_HANDLE; // the frame's draws
     VkCommandBuffer side = VK_NULL_HANDLE;     // presenting and checks
     VkFence fence = VK_NULL_HANDLE;
@@ -1376,6 +1377,315 @@ u64 LineBytesAt(u64 flag_byte) {
     return 64 * flag_byte;
 }
 
+// ---- gpu_record_thread: the draws' own commands recorded by a helper thread ----
+// A draw's commands (its dynamic state, viewport and scissor, constants, pipeline, index buffer, the
+// draw and its occlusion query) are written as small notes into a slot of a ring, and replayed into
+// the batch's command buffer in order: by a helper thread, or with gpu_record_thread=0 by the walker
+// itself as soon as the draw's notes are complete (the same notes and the same replay either way).
+// Everything else the walker records into the batch's command buffer goes through Direct(), which
+// first waits until every note left has been replayed. Each slot names the command buffer it is for.
+enum RecordOp : u32 {
+    kRecEnd, kRecDepthTest, kRecDepthWrite, kRecDepthCompare, kRecStencilTest, kRecStencilOp,
+    kRecStencilCompareMask, kRecStencilWriteMask, kRecStencilReference, kRecCull, kRecFrontFace,
+    kRecDepthBiasOn, kRecDepthBias, kRecBlendConstants, kRecFeedback, kRecDepthBoundsOn, kRecDepthBounds,
+    kRecViewport, kRecScissor, kRecPush, kRecPipeline, kRecIndex, kRecDrawIndexed, kRecDraw,
+    kRecDrawIndexedIndirect, kRecDrawIndirect, kRecBeginQuery, kRecEndQuery,
+};
+struct RecStencilOp {
+    VkStencilFaceFlags face;
+    VkStencilOp fail, pass, depth_fail;
+    VkCompareOp compare;
+};
+struct RecStencilValue {
+    VkStencilFaceFlags face;
+    u32 value;
+};
+struct RecIndex {
+    VkBuffer buffer;
+    VkDeviceSize offset;
+    VkIndexType type;
+};
+struct RecDrawIndexed {
+    u32 count, instances, first;
+    s32 vertex_offset;
+};
+struct RecDraw {
+    u32 count, instances, first;
+};
+struct RecIndirect {
+    VkBuffer buffer;
+    VkDeviceSize offset;
+    u32 count, stride;
+};
+struct RecQuery {
+    VkQueryPool pool;
+    u32 slot;
+    VkQueryControlFlags flags;
+};
+struct RecPush {
+    VkPipelineLayout layout;
+    u32 bytes; // followed by the bytes
+};
+
+constexpr u32 kRecordSlotBytes = 1024; // a draw's notes fit in one (about 350 bytes)
+constexpr u64 kRecordSlots = 1ull << 12;
+
+struct Recorder {
+    std::vector<u64> ring = std::vector<u64>(kRecordSlotBytes / 8 * kRecordSlots); // 8-byte aligned slots
+    std::atomic<u64> written{0}; // slots complete (the walker's count)
+    std::atomic<u64> done{0};    // slots replayed (the helper's count)
+    std::atomic<bool> asleep{false};
+    bool started = false;
+    u64 local[kRecordSlotBytes / 8] = {}; // the slot when the walker replays its own notes
+    u8* at = nullptr;  // the slot being written: where the next note goes,
+    u8* end = nullptr; // and where its room ends (nullptr: no slot open)
+};
+
+Recorder& GetRecorder() {
+    static Recorder recorder;
+    return recorder;
+}
+
+bool RecordOnHelper() {
+    static const bool on = Config::Get().gpu_record_thread;
+    return on;
+}
+
+template <typename T>
+T TakeNote(const u8*& at) {
+    T value;
+    std::memcpy(&value, at, sizeof(T));
+    at += (sizeof(T) + 3) & ~size_t{3};
+    return value;
+}
+
+// Replays one slot's notes into the command buffer it names.
+void ReplaySlot(const u8* at) {
+    const VkCommandBuffer c = TakeNote<VkCommandBuffer>(at);
+    for (;;) {
+        const u32 op = TakeNote<u32>(at);
+        switch (op) {
+        case kRecEnd: return;
+        case kRecDepthTest: Vk::vkCmdSetDepthTestEnable(c, TakeNote<u32>(at)); break;
+        case kRecDepthWrite: Vk::vkCmdSetDepthWriteEnable(c, TakeNote<u32>(at)); break;
+        case kRecDepthCompare: Vk::vkCmdSetDepthCompareOp(c, TakeNote<VkCompareOp>(at)); break;
+        case kRecStencilTest: Vk::vkCmdSetStencilTestEnable(c, TakeNote<u32>(at)); break;
+        case kRecStencilOp: {
+            const RecStencilOp v = TakeNote<RecStencilOp>(at);
+            Vk::vkCmdSetStencilOp(c, v.face, v.fail, v.pass, v.depth_fail, v.compare);
+            break;
+        }
+        case kRecStencilCompareMask: {
+            const RecStencilValue v = TakeNote<RecStencilValue>(at);
+            Vk::vkCmdSetStencilCompareMask(c, v.face, v.value);
+            break;
+        }
+        case kRecStencilWriteMask: {
+            const RecStencilValue v = TakeNote<RecStencilValue>(at);
+            Vk::vkCmdSetStencilWriteMask(c, v.face, v.value);
+            break;
+        }
+        case kRecStencilReference: {
+            const RecStencilValue v = TakeNote<RecStencilValue>(at);
+            Vk::vkCmdSetStencilReference(c, v.face, v.value);
+            break;
+        }
+        case kRecCull: Vk::vkCmdSetCullMode(c, TakeNote<u32>(at)); break;
+        case kRecFrontFace: Vk::vkCmdSetFrontFace(c, TakeNote<VkFrontFace>(at)); break;
+        case kRecDepthBiasOn: Vk::vkCmdSetDepthBiasEnable(c, TakeNote<u32>(at)); break;
+        case kRecDepthBias: {
+            const std::array<float, 3> v = TakeNote<std::array<float, 3>>(at);
+            Vk::vkCmdSetDepthBias(c, v[0], v[1], v[2]);
+            break;
+        }
+        case kRecBlendConstants: {
+            const std::array<float, 4> v = TakeNote<std::array<float, 4>>(at);
+            Vk::vkCmdSetBlendConstants(c, v.data());
+            break;
+        }
+        case kRecFeedback: Vk::vkCmdSetAttachmentFeedbackLoopEnableEXT(c, TakeNote<VkImageAspectFlags>(at)); break;
+        case kRecDepthBoundsOn: Vk::vkCmdSetDepthBoundsTestEnable(c, TakeNote<u32>(at)); break;
+        case kRecDepthBounds: {
+            const std::array<float, 2> v = TakeNote<std::array<float, 2>>(at);
+            Vk::vkCmdSetDepthBounds(c, v[0], v[1]);
+            break;
+        }
+        case kRecViewport: {
+            const VkViewport v = TakeNote<VkViewport>(at);
+            Vk::vkCmdSetViewport(c, 0, 1, &v);
+            break;
+        }
+        case kRecScissor: {
+            const VkRect2D v = TakeNote<VkRect2D>(at);
+            Vk::vkCmdSetScissor(c, 0, 1, &v);
+            break;
+        }
+        case kRecPush: {
+            const RecPush v = TakeNote<RecPush>(at);
+            Vk::vkCmdPushConstants(c, v.layout, kAllStages, 0, v.bytes, at);
+            at += (v.bytes + 3) & ~3u;
+            break;
+        }
+        case kRecPipeline: Vk::vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, TakeNote<VkPipeline>(at)); break;
+        case kRecIndex: {
+            const RecIndex v = TakeNote<RecIndex>(at);
+            Vk::vkCmdBindIndexBuffer(c, v.buffer, v.offset, v.type);
+            break;
+        }
+        case kRecDrawIndexed: {
+            const RecDrawIndexed v = TakeNote<RecDrawIndexed>(at);
+            Vk::vkCmdDrawIndexed(c, v.count, v.instances, v.first, v.vertex_offset, 0);
+            break;
+        }
+        case kRecDraw: {
+            const RecDraw v = TakeNote<RecDraw>(at);
+            Vk::vkCmdDraw(c, v.count, v.instances, v.first, 0);
+            break;
+        }
+        case kRecDrawIndexedIndirect: {
+            const RecIndirect v = TakeNote<RecIndirect>(at);
+            Vk::vkCmdDrawIndexedIndirect(c, v.buffer, v.offset, v.count, v.stride);
+            break;
+        }
+        case kRecDrawIndirect: {
+            const RecIndirect v = TakeNote<RecIndirect>(at);
+            Vk::vkCmdDrawIndirect(c, v.buffer, v.offset, v.count, v.stride);
+            break;
+        }
+        case kRecBeginQuery: {
+            const RecQuery v = TakeNote<RecQuery>(at);
+            Vk::vkCmdBeginQuery(c, v.pool, v.slot, v.flags);
+            break;
+        }
+        case kRecEndQuery: {
+            const RecQuery v = TakeNote<RecQuery>(at);
+            Vk::vkCmdEndQuery(c, v.pool, v.slot);
+            break;
+        }
+        default: return; // not written by NoteCommand: nothing after it is trusted
+        }
+    }
+}
+
+void RecorderThread() {
+    SetThreadDescription(GetCurrentThread(), L"draw recorder");
+    Recorder& r = GetRecorder();
+    for (;;) {
+        const u64 from = r.done.load(std::memory_order_relaxed);
+        u64 until = r.written.load(std::memory_order_acquire);
+        for (u32 spin = 0; until == from && spin < 4000; ++spin) { // draws come every microsecond or so
+            _mm_pause();
+            until = r.written.load(std::memory_order_acquire);
+        }
+        if (until == from) { // nothing for a while (between frames): sleep until a slot comes
+            r.asleep.store(true);
+            if (r.written.load() == from) {
+                r.written.wait(from);
+            }
+            r.asleep.store(false, std::memory_order_relaxed);
+            continue;
+        }
+        for (u64 n = from; n < until; ++n) {
+            ReplaySlot(reinterpret_cast<const u8*>(r.ring.data() + (n % kRecordSlots) * (kRecordSlotBytes / 8)));
+            r.done.store(n + 1, std::memory_order_release); // its slot may be written again
+        }
+    }
+}
+
+// Closes the slot being written: replayed at once (gpu_record_thread=0) or left to the helper.
+void CloseRecordSlot() {
+    Recorder& r = GetRecorder();
+    if (r.at == nullptr) {
+        return;
+    }
+    const u32 end = kRecEnd;
+    std::memcpy(r.at, &end, 4); // there is always room for it (NoteCommand keeps 4 bytes)
+    r.at = r.end = nullptr;
+    if (!RecordOnHelper()) {
+        ReplaySlot(reinterpret_cast<const u8*>(r.local));
+        return;
+    }
+    r.written.store(r.written.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+    if (r.asleep.load(std::memory_order_relaxed)) {
+        r.written.notify_one();
+    }
+}
+
+// Room for a note of `bytes` in the slot being written, a new slot (for `commands`) when none is
+// open or it is full.
+u8* RecordRoom(VkCommandBuffer commands, u32 bytes) {
+    Recorder& r = GetRecorder();
+    if (r.at != nullptr && static_cast<size_t>(r.end - r.at) >= bytes + 4ull) {
+        u8* at = r.at;
+        r.at += bytes;
+        return at;
+    }
+    CloseRecordSlot();
+    u64* slot = r.local;
+    if (RecordOnHelper()) {
+        if (!r.started) {
+            r.started = true;
+            std::thread(RecorderThread).detach();
+        }
+        const u64 n = r.written.load(std::memory_order_relaxed);
+        while (n - r.done.load(std::memory_order_acquire) >= kRecordSlots) { // all slots wait to be replayed
+            if (r.asleep.load()) {
+                r.written.notify_one();
+            }
+            _mm_pause();
+        }
+        slot = r.ring.data() + (n % kRecordSlots) * (kRecordSlotBytes / 8);
+    }
+    r.at = reinterpret_cast<u8*>(slot);
+    r.end = r.at + kRecordSlotBytes;
+    std::memcpy(r.at, &commands, sizeof(commands));
+    r.at += 8;
+    u8* at = r.at;
+    r.at += bytes;
+    return at;
+}
+
+// A note for `commands`: the operation and its values.
+template <typename T>
+void NoteCommand(VkCommandBuffer commands, RecordOp op, const T& value) {
+    const u32 size = (sizeof(T) + 3) & ~3u;
+    u8* at = RecordRoom(commands, 4 + size);
+    std::memcpy(at, &op, 4);
+    std::memcpy(at + 4, &value, sizeof(T));
+}
+
+void NotePush(VkCommandBuffer commands, VkPipelineLayout layout, const void* data, u32 bytes) {
+    const u32 size = (sizeof(RecPush) + 3) & ~3u;
+    u8* at = RecordRoom(commands, 4 + size + ((bytes + 3) & ~3u));
+    const u32 op = kRecPush;
+    const RecPush head{layout, bytes};
+    std::memcpy(at, &op, 4);
+    std::memcpy(at + 4, &head, sizeof(head));
+    std::memcpy(at + 4 + size, data, bytes);
+}
+
+// Waits until every note left has been replayed (closing the slot being written first).
+void DrainRecorder() {
+    CloseRecordSlot();
+    if (!RecordOnHelper()) {
+        return;
+    }
+    Recorder& r = GetRecorder();
+    const u64 until = r.written.load(std::memory_order_relaxed);
+    while (r.done.load(std::memory_order_acquire) != until) {
+        if (r.asleep.load()) {
+            r.written.notify_one();
+        }
+        _mm_pause();
+    }
+}
+
+// The batch's command buffer, for recording into it directly: the notes left go first.
+VkCommandBuffer Direct(State& s) {
+    DrainRecorder();
+    return s.commands;
+}
+
 void ImageBarrier(VkCommandBuffer commands, VkImage image, VkImageAspectFlags aspect,
                   VkImageLayout from, VkImageLayout to) {
     VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -1490,7 +1800,7 @@ bool Init(State& s) {
     VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pool.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     pool.queueFamilyIndex = g.queue_family;
-    VkCommandBuffer buffers[2 + 2 * kBatches] = {};
+    VkCommandBuffer buffers[2 + kBatches] = {};
     VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     allocate.commandBufferCount = static_cast<u32>(std::size(buffers));
@@ -1505,9 +1815,21 @@ bool Init(State& s) {
     }
     s.side = buffers[0];
     s.sync = buffers[1];
+    // The batches' own command buffers come from a pool of their own: a helper records the draws
+    // into them (gpu_record_thread) while this thread records into the others (texture copies, the
+    // memory's copies), and Vulkan wants one thread at a time on a pool.
+    VkCommandBuffer batch_buffers[kBatches] = {};
+    if (!Check(s, Vk::vkCreateCommandPool(g.device, &pool, nullptr, &s.batch_pool), "vkCreateCommandPool")) {
+        return false;
+    }
+    allocate.commandPool = s.batch_pool;
+    allocate.commandBufferCount = kBatches;
+    if (!Check(s, Vk::vkAllocateCommandBuffers(g.device, &allocate, batch_buffers), "vkAllocateCommandBuffers")) {
+        return false;
+    }
     for (u32 n = 0; n < kBatches; ++n) {
-        s.batches[n].commands = buffers[2 + 2 * n];
-        s.batches[n].sync = buffers[3 + 2 * n];
+        s.batches[n].commands = batch_buffers[n];
+        s.batches[n].sync = buffers[2 + n];
         if (!Check(s, Vk::vkCreateFence(g.device, &fence, nullptr, &s.batches[n].fence), "vkCreateFence")) {
             return false;
         }
@@ -2127,7 +2449,7 @@ void EndCopyRun(State& s) {
                           VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT |
                           VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT |
                           VK_ACCESS_TRANSFER_WRITE_BIT;
-    Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
+    Vk::vkCmdPipelineBarrier(Direct(s), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
                              &after, 0, nullptr, 0, nullptr);
 }
 
@@ -2146,16 +2468,16 @@ bool ExpandIndirectQuads(State& s, u64 index_address, u32 index_bytes) {
     }
     EndScope(s);
     ComputeBarrier(s); // the arguments may come from a dispatch just before
-    Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, s.quad_pipeline);
-    Vk::vkCmdBindDescriptorSets(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.memory_set, 0,
+    Vk::vkCmdBindPipeline(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.quad_pipeline);
+    Vk::vkCmdBindDescriptorSets(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.memory_set, 0,
                                 nullptr);
     for (u32 n = 0; n < s.indirect_count; ++n) {
         const u64 args = s.indirect_args + static_cast<u64>(n) * s.indirect_stride;
         const u32 constants[6] = {static_cast<u32>((args - s.memory_base) / 4), indexed ? index_bytes : 0,
                                   indexed ? static_cast<u32>(index_address - s.memory_base) : 0, s.quad_args_used,
                                   kQuadArgsWords + s.quad_scratch_indices_used, most};
-        Vk::vkCmdPushConstants(s.commands, s.layout, kAllStages, 0, sizeof(constants), constants);
-        Vk::vkCmdDispatch(s.commands, indexed ? (most + 63) / 64 : 1, 1, 1);
+        Vk::vkCmdPushConstants(Direct(s), s.layout, kAllStages, 0, sizeof(constants), constants);
+        Vk::vkCmdDispatch(Direct(s), indexed ? (most + 63) / 64 : 1, 1, 1);
         s.quad_draw_args.push_back(s.quad_args_used);
         s.quad_args_used += 5;
         if (indexed) {
@@ -2165,7 +2487,7 @@ bool ExpandIndirectQuads(State& s, u64 index_address, u32 index_bytes) {
     VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
-    Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    Vk::vkCmdPipelineBarrier(Direct(s), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &barrier,
                              0, nullptr, 0, nullptr);
     s.quad_draw_indexed = indexed;
@@ -2200,10 +2522,10 @@ void RecordCardTexture(State& s, const Textures::Setup::CardJob& job) {
     VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
     before.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-    Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+    Vk::vkCmdPipelineBarrier(Direct(s), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
                              1, &before, 0, nullptr, 0, nullptr);
-    Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, s.detile_pipeline);
-    Vk::vkCmdBindDescriptorSets(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.memory_set, 0,
+    Vk::vkCmdBindPipeline(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.detile_pipeline);
+    Vk::vkCmdBindDescriptorSets(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.memory_set, 0,
                                 nullptr);
     std::vector<VkBufferImageCopy> regions;
     u64 at = s.detile_used;
@@ -2215,8 +2537,8 @@ void RecordCardTexture(State& s, const Textures::Setup::CardJob& job) {
                 static_cast<u32>((job.address - s.memory_base + level.offset + level.size * layer) / 4),
                 static_cast<u32>(at / 4), level.columns, level.rows, level.stored_columns, job.element_bytes / 4,
                 job.tiled ? 1u : 0u};
-            Vk::vkCmdPushConstants(s.commands, s.layout, kAllStages, 0, sizeof(constants), constants);
-            Vk::vkCmdDispatch(s.commands, (level.columns + 7) / 8, (level.rows + 7) / 8, 1);
+            Vk::vkCmdPushConstants(Direct(s), s.layout, kAllStages, 0, sizeof(constants), constants);
+            Vk::vkCmdDispatch(Direct(s), (level.columns + 7) / 8, (level.rows + 7) / 8, 1);
             VkBufferImageCopy region{};
             region.bufferOffset = at;
             region.bufferRowLength = level.columns * job.block;
@@ -2241,15 +2563,15 @@ void RecordCardTexture(State& s, const Textures::Setup::CardJob& job) {
     image.image = job.image;
     image.subresourceRange =
         VkImageSubresourceRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-    Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
+    Vk::vkCmdPipelineBarrier(Direct(s), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
                              &written, 0, nullptr, 1, &image);
-    Vk::vkCmdCopyBufferToImage(s.commands, s.detile_buffer, job.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    Vk::vkCmdCopyBufferToImage(Direct(s), s.detile_buffer, job.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                static_cast<u32>(regions.size()), regions.data());
     image.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     image.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     image.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     image.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0,
+    Vk::vkCmdPipelineBarrier(Direct(s), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0,
                              nullptr, 0, nullptr, 1, &image);
 }
 
@@ -2976,7 +3298,7 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
 
 void EndScope(State& s) {
     if (s.in_scope) {
-        Vk::vkCmdEndRendering(s.commands);
+        Vk::vkCmdEndRendering(Direct(s));
         s.in_scope = false;
     }
 }
@@ -2996,7 +3318,7 @@ void ComputeBarrier(State& s) {
     barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT |
                             VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT |
                             VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
-    Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
+    Vk::vkCmdPipelineBarrier(Direct(s), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
                              1, &barrier, 0, nullptr, 0, nullptr);
     s.compute_wrote = false;
     s.sync_asked = false;
@@ -3012,7 +3334,7 @@ void MarkTime(State& s, bool compute, bool force = false, u64 program = 0) {
         return;
     }
     EndScope(s); // the clock is read between draws, not inside a scope: the card works tile by tile there
-    Vk::vkCmdWriteTimestamp(s.commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, s.time_pool,
+    Vk::vkCmdWriteTimestamp(Direct(s), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, s.time_pool,
                             static_cast<u32>(s.time_marks.size()));
     s.time_marks.push_back({s.pass_number, compute, program});
 }
@@ -3175,7 +3497,7 @@ bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64
         VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
         before.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-        Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
+        Vk::vkCmdPipelineBarrier(Direct(s), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
                                  &before, 0, nullptr, 0, nullptr);
         s.copy_run = true;
         s.copy_run_written.clear();
@@ -3184,7 +3506,7 @@ bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64
         VkMemoryBarrier between{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         between.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         between.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-        Vk::vkCmdPipelineBarrier(s.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
+        Vk::vkCmdPipelineBarrier(Direct(s), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
                                  &between, 0, nullptr, 0, nullptr);
         s.copy_run_written.clear();
     }
@@ -3195,16 +3517,16 @@ bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64
     const VkBuffer to_buffer = to_store ? s.store_buffer : s.memory;
     const bool to_game_too = !to_store && s.memory != s.host_memory;
     if (fill) {
-        Vk::vkCmdFillBuffer(s.commands, to_buffer, destination, bytes, value);
+        Vk::vkCmdFillBuffer(Direct(s), to_buffer, destination, bytes, value);
         if (to_game_too) {
-            Vk::vkCmdFillBuffer(s.commands, s.host_memory, destination, bytes, value);
+            Vk::vkCmdFillBuffer(Direct(s), s.host_memory, destination, bytes, value);
         }
     } else {
         const VkBuffer from_buffer = from_store ? s.store_buffer : s.memory;
         const VkBufferCopy region{source, destination, bytes};
-        Vk::vkCmdCopyBuffer(s.commands, from_buffer, to_buffer, 1, &region);
+        Vk::vkCmdCopyBuffer(Direct(s), from_buffer, to_buffer, 1, &region);
         if (to_game_too) {
-            Vk::vkCmdCopyBuffer(s.commands, from_buffer, s.host_memory, 1, &region);
+            Vk::vkCmdCopyBuffer(Direct(s), from_buffer, s.host_memory, 1, &region);
         }
     }
     if (!to_store) {
@@ -3339,36 +3661,36 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
                 VkMemoryBarrier memory_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
                 memory_barrier.srcAccessMask = written;
                 memory_barrier.dstAccessMask = used;
-                Vk::vkCmdPipelineBarrier(s.commands, from, to, 0, 1, &memory_barrier, 0, nullptr, 0, nullptr);
+                Vk::vkCmdPipelineBarrier(Direct(s), from, to, 0, 1, &memory_barrier, 0, nullptr, 0, nullptr);
             };
             barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-            Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, s.copy_back_pipeline);
-            Vk::vkCmdBindDescriptorSets(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.memory_set, 0,
+            Vk::vkCmdBindPipeline(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.copy_back_pipeline);
+            Vk::vkCmdBindDescriptorSets(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.memory_set, 0,
                                         nullptr);
             for (const VkBufferCopy& range : flag_ranges) {
                 const u32 pieces[2] = {static_cast<u32>(range.srcOffset / 4), static_cast<u32>(range.size / 4)};
-                Vk::vkCmdPushConstants(s.commands, s.layout, kAllStages, 0, sizeof(pieces), pieces);
-                Vk::vkCmdDispatch(s.commands, pieces[1], 1, 1);
+                Vk::vkCmdPushConstants(Direct(s), s.layout, kAllStages, 0, sizeof(pieces), pieces);
+                Vk::vkCmdDispatch(Direct(s), pieces[1], 1, 1);
             }
             barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                     VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
                     VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT);
             for (const VkBufferCopy& range : flag_ranges) {
-                Vk::vkCmdFillBuffer(s.commands, s.written_flags, range.srcOffset, range.size, 0);
-                Vk::vkCmdFillBuffer(s.commands, s.written_lines, LineBytesAt(range.srcOffset), 64 * range.size, 0);
+                Vk::vkCmdFillBuffer(Direct(s), s.written_flags, range.srcOffset, range.size, 0);
+                Vk::vkCmdFillBuffer(Direct(s), s.written_lines, LineBytesAt(range.srcOffset), 64 * range.size, 0);
             }
             barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                     VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
         } else {
-            Vk::vkCmdCopyBuffer(s.commands, s.written_flags, s.written_flags_read,
+            Vk::vkCmdCopyBuffer(Direct(s), s.written_flags, s.written_flags_read,
                                 static_cast<u32>(flag_ranges.size()), flag_ranges.data());
         }
         s.must_look.insert(s.must_look.end(), s.copy_back.begin(), s.copy_back.end());
         s.copy_back.clear();
     }
     MarkTime(s, false, true);
-    Vk::vkEndCommandBuffer(s.commands);
+    Vk::vkEndCommandBuffer(Direct(s));
     s.recording = false;
     ++s.flush_count;
     ++s.flush_reasons[reason & 7];
@@ -3546,18 +3868,18 @@ void StartOcclusion(State& s) {
     }
     ReadOcclusion(s, s.batch);
     s.occlusion_next = 0;
-    Vk::vkCmdResetQueryPool(s.commands, s.occlusion_pool, s.batch * kOcclusionSlots, kOcclusionSlots);
+    Vk::vkCmdResetQueryPool(Direct(s), s.occlusion_pool, s.batch * kOcclusionSlots, kOcclusionSlots);
 }
 
 void BeginRecording(State& s) {
     s.copy_run = false; // the run of the batch before closed with it
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    Vk::vkResetCommandBuffer(s.commands, 0);
-    Vk::vkBeginCommandBuffer(s.commands, &begin);
+    Vk::vkResetCommandBuffer(Direct(s), 0);
+    Vk::vkBeginCommandBuffer(Direct(s), &begin);
     StartOcclusion(s);
     const VkDescriptorSet sets[2] = {s.memory_set, s.texture_set};
-    Vk::vkCmdBindDescriptorSets(s.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0,
+    Vk::vkCmdBindDescriptorSets(Direct(s), VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0,
                                 nullptr);
     s.recording = true;
     s.in_scope = false;
@@ -3586,7 +3908,7 @@ void BeginRecording(State& s) {
             s.batches[s.batch].time_pool = s.time_pool;
         }
         if (s.time_pool != VK_NULL_HANDLE) {
-            Vk::vkCmdResetQueryPool(s.commands, s.time_pool, 0, kTimeMarks);
+            Vk::vkCmdResetQueryPool(Direct(s), s.time_pool, 0, kTimeMarks);
             s.time_marks.clear();
             MarkTime(s, false, true);
         }
@@ -3613,7 +3935,7 @@ void BeginScope(State& s, const Scope& scope) {
         const VkImageLayout layout = target->layout == VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
                                          ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
                                          : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        MoveTo(s.commands, *target, layout);
+        MoveTo(Direct(s), *target, layout);
         s.scope_feedback = s.scope_feedback || layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         colours[n].imageView = target->layer_views[scope.layers[n]];
         colours[n].imageLayout = layout;
@@ -3627,7 +3949,7 @@ void BeginScope(State& s, const Scope& scope) {
     if (scope.depth != nullptr) {
         const VkImageLayout layout = scope.depth_read_only ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
                                                            : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        MoveTo(s.commands, *scope.depth, layout);
+        MoveTo(Direct(s), *scope.depth, layout);
         depth.imageView = scope.depth->layer_views[scope.depth_layer];
         depth.imageLayout = layout;
         depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -3640,7 +3962,7 @@ void BeginScope(State& s, const Scope& scope) {
     rendering.layerCount = 1;
     rendering.colorAttachmentCount = count;
     rendering.pColorAttachments = colours;
-    Vk::vkCmdBeginRendering(s.commands, &rendering);
+    Vk::vkCmdBeginRendering(Direct(s), &rendering);
     s.in_scope = true;
     s.scope = scope;
     ++s.pass_scopes[s.pass_number];
@@ -5626,13 +5948,13 @@ bool GrowKeeping(State& s, Target& target, u32 layers) {
         if (!s.recording) {
             BeginRecording(s);
         }
-        ClearFresh(s.commands, target); // the new layers start as zero
-        ImageBarrier(s.commands, old_image, AspectOf(target), old_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        ClearFresh(Direct(s), target); // the new layers start as zero
+        ImageBarrier(Direct(s), old_image, AspectOf(target), old_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         VkImageCopy region{};
         region.srcSubresource = VkImageSubresourceLayers{AspectOf(target), 0, 0, old_layers};
         region.dstSubresource = region.srcSubresource;
         region.extent = VkExtent3D{target.width, target.height, 1};
-        Vk::vkCmdCopyImage(s.commands, old_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.image,
+        Vk::vkCmdCopyImage(Direct(s), old_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     }
     for (auto& [key, view] : target.texture_views) {
@@ -6398,7 +6720,7 @@ VkStencilOp StencilOperation(u32 operation) {
 
 // The state of a draw that the pipeline leaves open, from the registers.
 void SetDrawState(State& s, const Scope& scope) {
-    const VkCommandBuffer c = s.commands;
+    const VkCommandBuffer c = s.commands; // the notes below are for it (NoteCommand)
     const u32 control = scope.depth != nullptr ? s.ctx[0x200] : 0;
     const bool writable = !scope.depth_read_only;
     // Everything set below comes from these words: with the same ones as the last draw of the
@@ -6429,16 +6751,16 @@ void SetDrawState(State& s, const Scope& scope) {
     const u32 depth_test = (control >> 1) & 1, depth_write = writable ? (control >> 2) & 1 : 0;
     const u32 depth_compare = (control >> 4) & 7; // same numbering
     if (differs(kSetDepthTest, depth_test)) {
-        Vk::vkCmdSetDepthTestEnable(c, depth_test);
+        NoteCommand(c, kRecDepthTest, depth_test);
     }
     if (differs(kSetDepthWrite, depth_write)) {
-        Vk::vkCmdSetDepthWriteEnable(c, depth_write);
+        NoteCommand(c, kRecDepthWrite, depth_write);
     }
     if (differs(kSetDepthCompare, depth_compare)) {
-        Vk::vkCmdSetDepthCompareOp(c, static_cast<VkCompareOp>(depth_compare));
+        NoteCommand(c, kRecDepthCompare, static_cast<VkCompareOp>(depth_compare));
     }
     if (differs(kSetStencilTest, control & 1)) {
-        Vk::vkCmdSetStencilTestEnable(c, control & 1);
+        NoteCommand(c, kRecStencilTest, control & 1);
     }
     const u32 operations = s.ctx[0x10B];
     const bool two_sided = ((control >> 7) & 1) != 0;
@@ -6452,54 +6774,54 @@ void SetDrawState(State& s, const Scope& scope) {
         const VkStencilFaceFlags which = face == 0 ? VK_STENCIL_FACE_FRONT_BIT : VK_STENCIL_FACE_BACK_BIT;
         const u32 base = face == 0 ? kSetFrontStencil : kSetBackStencil;
         if (differs(base, fail | (pass << 4) | (depth_fail << 8) | (compare << 12))) {
-            Vk::vkCmdSetStencilOp(c, which, StencilOperation(fail), StencilOperation(pass),
-                                  StencilOperation(depth_fail), static_cast<VkCompareOp>(compare));
+            NoteCommand(c, kRecStencilOp, RecStencilOp{which, StencilOperation(fail), StencilOperation(pass),
+                                                     StencilOperation(depth_fail), static_cast<VkCompareOp>(compare)});
         }
         const u32 compare_mask = (values >> 8) & 0xFF, write_mask = writable ? (values >> 16) & 0xFF : 0;
         if (differs(base + 3, compare_mask)) {
-            Vk::vkCmdSetStencilCompareMask(c, which, compare_mask);
+            NoteCommand(c, kRecStencilCompareMask, RecStencilValue{which, compare_mask});
         }
         if (differs(base + 6, write_mask)) {
-            Vk::vkCmdSetStencilWriteMask(c, which, write_mask);
+            NoteCommand(c, kRecStencilWriteMask, RecStencilValue{which, write_mask});
         }
         // The GPU has one value for the test and one for "replace"; Vulkan has one for both.
         const bool writes_other = fail == 4 || pass == 4 || depth_fail == 4;
         const u32 reference = writes_other ? values >> 24 : values & 0xFF;
         if (differs(base + 9, reference)) {
-            Vk::vkCmdSetStencilReference(c, which, reference);
+            NoteCommand(c, kRecStencilReference, RecStencilValue{which, reference});
         }
     }
     const u32 polygon = s.ctx[0x205];
     if (differs(kSetCull, polygon & 3)) {
-        Vk::vkCmdSetCullMode(c, polygon & 3); // same bits: front, back
+        NoteCommand(c, kRecCull, polygon & 3); // same bits: front, back
     }
     if (differs(kSetFrontFace, (polygon >> 2) & 1)) {
-        Vk::vkCmdSetFrontFace(c, ((polygon >> 2) & 1) != 0 ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
+        NoteCommand(c, kRecFrontFace, ((polygon >> 2) & 1) != 0 ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
     }
     const u32 bias_on = ((polygon >> 11) & 3) != 0 ? 1 : 0;
     if (differs(kSetDepthBiasOn, bias_on)) {
-        Vk::vkCmdSetDepthBiasEnable(c, bias_on != 0 ? VK_TRUE : VK_FALSE);
+        NoteCommand(c, kRecDepthBiasOn, bias_on != 0 ? 1u : 0u);
     }
     if (differs(kSetDepthBias, s.ctx[0x2E1], s.ctx[0x2DF], s.ctx[0x2E0])) {
-        Vk::vkCmdSetDepthBias(c, F(s.ctx[0x2E1]), F(s.ctx[0x2DF]), F(s.ctx[0x2E0]) / 16.0f);
+        NoteCommand(c, kRecDepthBias, std::array<float, 3>{F(s.ctx[0x2E1]), F(s.ctx[0x2DF]), F(s.ctx[0x2E0]) / 16.0f});
     }
     const bool blend_first = differs(kSetBlendConstants, s.ctx[0x105], s.ctx[0x106], s.ctx[0x107]);
     const bool blend_last = differs(kSetBlendConstants + 3, s.ctx[0x108]); // both keep what they see
     if (blend_first || blend_last) {
         const float constant[4] = {F(s.ctx[0x105]), F(s.ctx[0x106]), F(s.ctx[0x107]), F(s.ctx[0x108])};
-        Vk::vkCmdSetBlendConstants(c, constant);
+        NoteCommand(c, kRecBlendConstants, std::array<float, 4>{constant[0], constant[1], constant[2], constant[3]});
     }
     if (s.g->feedback_loop && differs(kSetFeedback, s.scope_feedback ? 1 : 0)) {
-        Vk::vkCmdSetAttachmentFeedbackLoopEnableEXT(c, s.scope_feedback ? VK_IMAGE_ASPECT_COLOR_BIT
-                                                                         : VK_IMAGE_ASPECT_NONE);
+        NoteCommand(c, kRecFeedback, static_cast<VkImageAspectFlags>(s.scope_feedback ? VK_IMAGE_ASPECT_COLOR_BIT
+                                                                                       : VK_IMAGE_ASPECT_NONE));
     }
     if (s.g->depth_bounds) {
         if (differs(kSetDepthBoundsOn, (control >> 3) & 1)) {
-            Vk::vkCmdSetDepthBoundsTestEnable(c, (control >> 3) & 1);
+            NoteCommand(c, kRecDepthBoundsOn, (control >> 3) & 1);
         }
         if (differs(kSetDepthBounds, s.ctx[0x008], s.ctx[0x009])) {
             const auto unit = [](float value) { return !(value > 0.0f) ? 0.0f : value > 1.0f ? 1.0f : value; };
-            Vk::vkCmdSetDepthBounds(c, unit(F(s.ctx[0x008])), unit(F(s.ctx[0x009])));
+            NoteCommand(c, kRecDepthBounds, std::array<float, 2>{unit(F(s.ctx[0x008])), unit(F(s.ctx[0x009]))});
         }
     }
 }
@@ -6519,17 +6841,17 @@ void CopyForReading(State& s, Target& from, Target& to) {
                  static_cast<int>(from.format));
     }
     EndScope(s);
-    ClearFresh(s.commands, from);
+    ClearFresh(Direct(s), from);
     to.fresh = false;
-    MoveTo(s.commands, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    MoveTo(s.commands, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+    MoveTo(Direct(s), from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    MoveTo(Direct(s), to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
     VkImageCopy region{};
     region.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, from.layers};
     region.dstSubresource = region.srcSubresource;
     region.extent = VkExtent3D{from.width, from.height, 1};
-    Vk::vkCmdCopyImage(s.commands, from.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to.image,
+    Vk::vkCmdCopyImage(Direct(s), from.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to.image,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    MoveTo(s.commands, to, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    MoveTo(Direct(s), to, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
 void DrawOne(State& s, u64 index_address, u32 index_count);
@@ -6575,8 +6897,8 @@ void ProbePass(State& s, u32 draw) {
             BeginRecording(s);
         }
         EndScope(s);
-        ClearFresh(s.commands, *picture);
-        MoveTo(s.commands, *picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        ClearFresh(Direct(s), *picture);
+        MoveTo(Direct(s), *picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         const u32 x = static_cast<u32>(static_cast<u64>(Config::Get().gpu_probe_x) * picture->width / kWidth);
         const u32 y = static_cast<u32>(static_cast<u64>(Config::Get().gpu_probe_y) * picture->height / kHeight);
         VkBufferImageCopy region{};
@@ -6586,7 +6908,7 @@ void ProbePass(State& s, u32 draw) {
         region.imageOffset = VkOffset3D{static_cast<s32>(x < picture->width ? x : picture->width - 1),
                                         static_cast<s32>(y < picture->height ? y : picture->height - 1), 0};
         region.imageExtent = VkExtent3D{1, 1, 1};
-        Vk::vkCmdCopyImageToBuffer(s.commands, picture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        Vk::vkCmdCopyImageToBuffer(Direct(s), picture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                    s.probe_buffer, 1, &region);
         s.probes.push_back({s.pass_number, draw, picture->address, picture->format, x, y, picture->swap});
     }
@@ -6653,7 +6975,7 @@ void ProbeMemory(State& s, u32 draw) {
             region.srcOffset = base - s.memory_base;
             region.dstOffset = 16 * s.probes.size();
             region.size = kBytes;
-            Vk::vkCmdCopyBuffer(s.commands, s.memory, s.probe_buffer, 1, &region);
+            Vk::vkCmdCopyBuffer(Direct(s), s.memory, s.probe_buffer, 1, &region);
             for (u32 part = 0; part < kBytes / 16; ++part) {
                 s.probes.push_back({s.pass_number, draw, base, VK_FORMAT_UNDEFINED, stage * 16 + reg, part, 0});
             }
@@ -6713,7 +7035,7 @@ void ProbeTable(State& s, u32 draw) {
     region.srcOffset = record - s.memory_base;
     region.dstOffset = 16 * s.probes.size();
     region.size = kBytes;
-    Vk::vkCmdCopyBuffer(s.commands, s.memory, s.probe_buffer, 1, &region);
+    Vk::vkCmdCopyBuffer(Direct(s), s.memory, s.probe_buffer, 1, &region);
     for (u32 part = 0; part < kBytes / 16; ++part) {
         s.probes.push_back({s.pass_number, draw, record, VK_FORMAT_UNDEFINED, 32, part, 0});
     }
@@ -6749,12 +7071,12 @@ void EndPass(State& s) {
                 BeginRecording(s);
             }
             EndScope(s);
-            ClearFresh(s.commands, depth);
-            MoveTo(s.commands, depth, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            ClearFresh(Direct(s), depth);
+            MoveTo(Direct(s), depth, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             VkBufferImageCopy region{};
             region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
             region.imageExtent = VkExtent3D{depth.width, depth.height, 1};
-            Vk::vkCmdCopyImageToBuffer(s.commands, depth.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.depth_copy,
+            Vk::vkCmdCopyImageToBuffer(Direct(s), depth.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.depth_copy,
                                        1, &region);
             s.depth_copy_width = depth.width;
             s.depth_copy_height = depth.height;
@@ -6781,11 +7103,11 @@ void EndPass(State& s) {
         region.dstSubresource = region.srcSubresource;
         region.extent = VkExtent3D{wanted->width, wanted->height, 1};
         EndScope(s);
-        ClearFresh(s.commands, *wanted);
+        ClearFresh(Direct(s), *wanted);
         s.snapshot->fresh = false;
-        MoveTo(s.commands, *wanted, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        MoveTo(s.commands, *s.snapshot, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
-        Vk::vkCmdCopyImage(s.commands, wanted->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        MoveTo(Direct(s), *wanted, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        MoveTo(Direct(s), *s.snapshot, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+        Vk::vkCmdCopyImage(Direct(s), wanted->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                            s.snapshot->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         s.snapshot_frame = s.frame;
     }
@@ -7151,8 +7473,8 @@ u32 BeginOcclusion(State& s, u64 vertex, u64 pixel, u64 target) {
     const u32 slot = s.batch * kOcclusionSlots + s.occlusion_next++;
     s.batches[s.batch].occlusion.push_back({slot, s.occlusion_run});
     ++run.waiting;
-    Vk::vkCmdBeginQuery(s.commands, s.occlusion_pool, slot,
-                        s.g->occlusion_precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+    NoteCommand(s.commands, kRecBeginQuery,
+                RecQuery{s.occlusion_pool, slot, s.g->occlusion_precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0u});
     ++s.occlusion_draws;
     return slot;
 }
@@ -7244,7 +7566,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         }
         if (scope.depth->fresh) {
             EndScope(s);
-            ClearFresh(s.commands, *scope.depth);
+            ClearFresh(Direct(s), *scope.depth);
         }
         Scope only_depth;
         only_depth.depth = scope.depth;
@@ -7258,7 +7580,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         clear.clearValue.depthStencil = VkClearDepthStencilValue{F(s.ctx[0x00B]), s.ctx[0x00A] & 0xFF};
         const VkClearRect area{ScissorOf(s, scope.depth->width, scope.depth->height), 0, 1};
         if (area.rect.extent.width != 0 && area.rect.extent.height != 0) {
-            Vk::vkCmdClearAttachments(s.commands, 1, &clear, 1, &area);
+            Vk::vkCmdClearAttachments(Direct(s), 1, &clear, 1, &area);
         }
         scope.depth->written = ++s.draw_counter;
         s.pass_depth = scope.depth;
@@ -7523,8 +7845,8 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
             // Read in place: the picture goes into the layout for that before the scope starts.
             if (target.layout != VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT) {
                 EndScope(s);
-                ClearFresh(s.commands, target);
-                MoveTo(s.commands, target, VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT);
+                ClearFresh(Direct(s), target);
+                MoveTo(Direct(s), target, VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT);
             }
         } else if (use.while_drawn) {
             if (target.copied_in_pass != s.pass) {
@@ -7535,8 +7857,8 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
             scope.depth_read_only = true;
         } else if (target.fresh || target.layout != ReadLayout(target)) {
             EndScope(s);
-            ClearFresh(s.commands, target);
-            MoveTo(s.commands, target, ReadLayout(target));
+            ClearFresh(Direct(s), target);
+            MoveTo(Direct(s), target, ReadLayout(target));
         }
     }
     ComputeBarrier(s); // what the dispatches before it wrote
@@ -7544,7 +7866,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         Target* target = n < kMaxTargets ? scope.colours[n] : scope.depth;
         if (target != nullptr && target->fresh) {
             EndScope(s);
-            ClearFresh(s.commands, *target);
+            ClearFresh(Direct(s), *target);
         }
     }
     if (!s.in_scope || !(scope == s.scope)) {
@@ -7580,19 +7902,19 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     viewport.minDepth = unit(z_minus_w_to_w ? z_offset - z_scale : z_offset);
     viewport.maxDepth = unit(z_offset + z_scale);
     if (!s.view_is_set || std::memcmp(&viewport, &s.set_viewport, sizeof(viewport)) != 0) {
-        Vk::vkCmdSetViewport(s.commands, 0, 1, &viewport);
+        NoteCommand(s.commands, kRecViewport, viewport);
         s.set_viewport = viewport;
     }
     const VkRect2D scissor = ScissorOf(s, width, height);
     if (!s.view_is_set || std::memcmp(&scissor, &s.set_scissor, sizeof(scissor)) != 0) {
-        Vk::vkCmdSetScissor(s.commands, 0, 1, &scissor);
+        NoteCommand(s.commands, kRecScissor, scissor);
         s.set_scissor = scissor;
     }
     s.view_is_set = true;
-    Vk::vkCmdPushConstants(s.commands, s.layout, kAllStages, 0, sizeof(constants), &constants);
+    NotePush(s.commands, s.layout, &constants, sizeof(constants));
     ++s.pace_recorded;
     if (pipeline != s.set_pipeline) {
-        Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        NoteCommand(s.commands, kRecPipeline, pipeline);
         const PipelineKey& was = s.set_key;
         const u32 reason = s.set_pipeline == VK_NULL_HANDLE                                  ? 4
                            : key.vertex != was.vertex && key.pixel != was.pixel             ? 0
@@ -7616,10 +7938,9 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     const u32 occlusion_slot = BeginOcclusion(s, draw.program, pixel_program, target_address);
     if (expanded_quads) {
         // The triangles BuildQuadProgram made: from its indices, or from the fixed pattern.
-        Vk::vkCmdBindIndexBuffer(s.commands, s.quad_draw_indexed ? s.quad_scratch : s.quad_pattern, 0,
-                                 VK_INDEX_TYPE_UINT32);
+        NoteCommand(s.commands, kRecIndex, RecIndex{s.quad_draw_indexed ? s.quad_scratch : s.quad_pattern, 0, VK_INDEX_TYPE_UINT32});
         for (const u32 word : s.quad_draw_args) {
-            Vk::vkCmdDrawIndexedIndirect(s.commands, s.quad_scratch, 4ull * word, 1, 20);
+            NoteCommand(s.commands, kRecDrawIndexedIndirect, RecIndirect{s.quad_scratch, 4ull * word, 1, 20});
         }
         ++s.frame_indirect;
     } else if (s.indirect_args != 0) {
@@ -7628,15 +7949,15 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         const u32 calls = s.g->multi_draw_indirect ? 1 : s.indirect_count;
         const u32 per_call = s.g->multi_draw_indirect ? s.indirect_count : 1;
         if (s.indirect_indexed) {
-            Vk::vkCmdBindIndexBuffer(s.commands, s.memory, index_address - s.memory_base,
-                                     draw.index_bytes == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+            NoteCommand(s.commands, kRecIndex, RecIndex{s.memory, index_address - s.memory_base,
+                                                        draw.index_bytes == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16});
         }
         for (u32 n = 0; n < calls; ++n) {
             const VkDeviceSize from = at + static_cast<VkDeviceSize>(n) * s.indirect_stride;
             if (s.indirect_indexed) {
-                Vk::vkCmdDrawIndexedIndirect(s.commands, s.memory, from, per_call, s.indirect_stride);
+                NoteCommand(s.commands, kRecDrawIndexedIndirect, RecIndirect{s.memory, from, per_call, s.indirect_stride});
             } else {
-                Vk::vkCmdDrawIndirect(s.commands, s.memory, from, per_call, s.indirect_stride);
+                NoteCommand(s.commands, kRecDrawIndirect, RecIndirect{s.memory, from, per_call, s.indirect_stride});
             }
         }
         ++s.frame_indirect;
@@ -7662,19 +7983,20 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
             const u32 list[6] = {corner[0], corner[1], corner[2], corner[0], corner[2], corner[3]};
             std::memcpy(out + 6ull * q, list, sizeof(list));
         }
-        Vk::vkCmdBindIndexBuffer(s.commands, s.quad_indices, 4ull * s.quad_index_used, VK_INDEX_TYPE_UINT32);
-        Vk::vkCmdDrawIndexed(s.commands, count, instances, 0, draw.index_offset, 0);
+        NoteCommand(s.commands, kRecIndex, RecIndex{s.quad_indices, 4ull * s.quad_index_used, VK_INDEX_TYPE_UINT32});
+        NoteCommand(s.commands, kRecDrawIndexed, RecDrawIndexed{count, instances, 0, draw.index_offset});
         s.quad_index_used += count;
     } else if (index_address != 0) {
-        Vk::vkCmdBindIndexBuffer(s.commands, s.memory, index_address - s.memory_base,
-                                 draw.index_bytes == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
-        Vk::vkCmdDrawIndexed(s.commands, index_count, instances, 0, draw.index_offset, 0);
+        NoteCommand(s.commands, kRecIndex, RecIndex{s.memory, index_address - s.memory_base,
+                                                    draw.index_bytes == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16});
+        NoteCommand(s.commands, kRecDrawIndexed, RecDrawIndexed{index_count, instances, 0, draw.index_offset});
     } else {
-        Vk::vkCmdDraw(s.commands, index_count, instances, static_cast<u32>(draw.index_offset), 0);
+        NoteCommand(s.commands, kRecDraw, RecDraw{index_count, instances, static_cast<u32>(draw.index_offset)});
     }
     if (occlusion_slot != ~0u) {
-        Vk::vkCmdEndQuery(s.commands, s.occlusion_pool, occlusion_slot);
+        NoteCommand(s.commands, kRecEndQuery, RecQuery{s.occlusion_pool, occlusion_slot, 0});
     }
+    CloseRecordSlot(); // the draw's notes are complete: replayed now, or by the helper
     ++s.recorded_draws;
     ++s.frame_draws;
     s.frame_stand_in += stand_in ? 1 : 0;
@@ -8653,7 +8975,7 @@ void CheckBarrier(State& s, VkPipelineStageFlags from, VkAccessFlags written, Vk
     VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     barrier.srcAccessMask = written;
     barrier.dstAccessMask = used;
-    Vk::vkCmdPipelineBarrier(s.commands, from, to, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+    Vk::vkCmdPipelineBarrier(Direct(s), from, to, 0, 1, &barrier, 0, nullptr, 0, nullptr);
 }
 
 // In the dispatch's batch, right before it: what the card's copy of the memory holds of the pages
@@ -8673,7 +8995,7 @@ void RecordCheckInputs(State& s, const ComputeCheck& check) {
             at += to - from;
         }
     }
-    Vk::vkCmdCopyBuffer(s.commands, s.memory, s.check_buffer, static_cast<u32>(regions.size()), regions.data());
+    Vk::vkCmdCopyBuffer(Direct(s), s.memory, s.check_buffer, static_cast<u32>(regions.size()), regions.data());
     // The dispatch writes what was just read: it waits for the copies.
     CheckBarrier(s, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0);
 }
@@ -8691,7 +9013,7 @@ void RecordCheckOutputs(State& s, const ComputeCheck& check) {
         regions.push_back(VkBufferCopy{from, at, to - from});
         at += to - from;
     }
-    Vk::vkCmdCopyBuffer(s.commands, s.memory, s.check_buffer, static_cast<u32>(regions.size()), regions.data());
+    Vk::vkCmdCopyBuffer(Direct(s), s.memory, s.check_buffer, static_cast<u32>(regions.size()), regions.data());
     CheckBarrier(s, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
                  VK_ACCESS_HOST_READ_BIT);
 }
@@ -9567,13 +9889,13 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         s.copy_back.insert(s.copy_back.end(), back.begin(), back.end()); // back to the game afterwards
     }
     if (s.written_stand_in.layout != VK_IMAGE_LAYOUT_GENERAL) {
-        MoveTo(s.commands, s.written_stand_in, VK_IMAGE_LAYOUT_GENERAL, false);
+        MoveTo(Direct(s), s.written_stand_in, VK_IMAGE_LAYOUT_GENERAL, false);
     }
     for (size_t i = 0; i < textures.size(); ++i) {
         const Found& f = found_targets[i];
         if (f.target != nullptr) {
-            ClearFresh(s.commands, *f.target);
-            MoveTo(s.commands, *f.target, ReadLayout(*f.target));
+            ClearFresh(Direct(s), *f.target);
+            MoveTo(Direct(s), *f.target, ReadLayout(*f.target));
             if (f.written) {
                 f.target->written = ++s.draw_counter;
                 f.target->written_in_frame = s.frame;
@@ -9588,15 +9910,15 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         s.program_names[address] = program.info.hash;
     }
     const VkDescriptorSet sets[3] = {s.memory_set, s.texture_set, written_set};
-    Vk::vkCmdBindDescriptorSets(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 3, sets, 0, nullptr);
-    Vk::vkCmdPushConstants(s.commands, s.layout, kAllStages, 0, sizeof(constants), &constants);
-    Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, variant.pipeline);
+    Vk::vkCmdBindDescriptorSets(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 3, sets, 0, nullptr);
+    Vk::vkCmdPushConstants(Direct(s), s.layout, kAllStages, 0, sizeof(constants), &constants);
+    Vk::vkCmdBindPipeline(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, variant.pipeline);
     if (indirect) {
         AskRange(s, indirect_args, 12); // counts the game wrote itself reach the card's copy in time
-        Vk::vkCmdDispatchIndirect(s.commands, s.memory, indirect_args - s.memory_base);
+        Vk::vkCmdDispatchIndirect(Direct(s), s.memory, indirect_args - s.memory_base);
         ++s.frame_indirect;
     } else {
-        Vk::vkCmdDispatch(s.commands, groups_x, groups_y, groups_z);
+        Vk::vkCmdDispatch(Direct(s), groups_x, groups_y, groups_z);
     }
     if (timed_alone) {
         MarkTime(s, true, true);
@@ -9646,7 +9968,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                 continue;
             }
             Target& picture = *f.target;
-            MoveTo(s.commands, picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            MoveTo(Direct(s), picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             const u32 x = static_cast<u32>(static_cast<u64>(Config::Get().gpu_probe_x) * picture.width / kWidth);
             const u32 y = static_cast<u32>(static_cast<u64>(Config::Get().gpu_probe_y) * picture.height / kHeight);
             VkBufferImageCopy region{};
@@ -9655,7 +9977,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             region.imageOffset = VkOffset3D{static_cast<s32>(x < picture.width ? x : picture.width - 1),
                                             static_cast<s32>(y < picture.height ? y : picture.height - 1), 0};
             region.imageExtent = VkExtent3D{1, 1, 1};
-            Vk::vkCmdCopyImageToBuffer(s.commands, picture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            Vk::vkCmdCopyImageToBuffer(Direct(s), picture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                        s.probe_buffer, 1, &region);
             s.probes.push_back({s.pass_number, 9999, picture.address, picture.format, x, y, picture.swap});
         }
@@ -9836,31 +10158,31 @@ void PresentAhead(State& s) {
         if (picture == nullptr || picture->depth) { // nothing drawn in this frame: a dark picture
             picture = &s.blank;
             s.blank.fresh = false;
-            MoveTo(s.commands, s.blank, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+            MoveTo(Direct(s), s.blank, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
             const VkClearColorValue dark{{0.10f, 0.11f, 0.14f, 1.0f}};
             const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            Vk::vkCmdClearColorImage(s.commands, s.blank.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dark, 1, &whole);
+            Vk::vkCmdClearColorImage(Direct(s), s.blank.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dark, 1, &whole);
         }
-        ClearFresh(s.commands, *picture);
-        MoveTo(s.commands, *picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        ClearFresh(Direct(s), *picture);
+        MoveTo(Direct(s), *picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         if (show) {
-            ImageBarrier(s.commands, window.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+            ImageBarrier(Direct(s), window.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-            Blit(s.commands, picture->image, VkExtent2D{picture->width, picture->height}, window.image,
+            Blit(Direct(s), picture->image, VkExtent2D{picture->width, picture->height}, window.image,
                  window.extent);
-            ImageBarrier(s.commands, window.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            ImageBarrier(Direct(s), window.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                          VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
             s.present_target = &window; // the batch waits for the window's picture and says when it is filled
         }
         if (watch && s.watch_data[slot] != nullptr) {
-            MoveTo(s.commands, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
-            Blit(s.commands, picture->image, VkExtent2D{picture->width, picture->height}, s.capture_picture.image,
+            MoveTo(Direct(s), s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+            Blit(Direct(s), picture->image, VkExtent2D{picture->width, picture->height}, s.capture_picture.image,
                  VkExtent2D{kWidth, kHeight});
-            MoveTo(s.commands, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            MoveTo(Direct(s), s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             VkBufferImageCopy region{};
             region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             region.imageExtent = VkExtent3D{kWidth, kHeight, 1};
-            Vk::vkCmdCopyImageToBuffer(s.commands, s.capture_picture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            Vk::vkCmdCopyImageToBuffer(Direct(s), s.capture_picture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                        s.watch_buffer[slot], 1, &region);
         }
     }

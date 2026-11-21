@@ -168,6 +168,9 @@ struct Settings {
     bool gpu_touch_thread = true;    // with gpu_touch_analysed: what draws and dispatches read is worked out by a
                                      // helper thread; the walker only leaves notes, all worked out before each
                                      // look at the memory (0: on the walker, as before 21/11/2026)
+    bool gpu_record_thread = true;   // a draw's own commands (state, constants, pipeline, the draw) are recorded
+                                     // into the batch by a helper thread from notes the walker leaves; 0: the
+                                     // walker replays its notes itself, at once (one thread, as before 21/11/2026)
     bool gpu_touch_audit = false;    // test: both ways for every draw and dispatch, one of them only counted; the
                                      // pace line says how many parts only one of them would ask about
     bool gpu_sync_gap_audit = false; // test, with gpu_sync_gap under 16: log the pages written in the gaps only
