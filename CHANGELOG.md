@@ -4,6 +4,10 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Controle: botões separados para de lado e chacoalhar; dedo no touchpad
+- A pedido do dono, de lado e chacoalhar têm botões próprios (no tutorial é preciso fazer os dois juntos). Controle de Xbox, no modo sensor (L3+R3): A segurado = de lado, X segurado = chacoalhar, analógico direito mira, e o analógico esquerdo vira um dedo no touchpad onde é empurrado. Teclado, no modo sensor (F6): Espaço = de lado, C = chacoalhar, o mouse mira. O Z saiu.
+- Teclado: T segurado põe um dedo no touchpad (sem apertar), no meio, e o mouse o move enquanto T está segurado (sugar fumaça, neon, dados). R, G e Tab continuam apertando o touchpad à esquerda, à direita e no meio; no controle de Xbox, o Back aperta no meio.
+
 ### 21/11/2026 — Controle: a luz, e duas correções do sensor
 - A cor que o jogo pede para a luz do controle vai para o DualSense e o DualShock 4 (com fio ou Bluetooth). No DualSense por Bluetooth, a animação de luz do próprio controle é encerrada antes, como o Linux faz.
 - Correção: o PS4 entrega a aceleração ao jogo em g, não em m/s² (o shadPS4 faz o mesmo; o teste de chacoalhar do jogo é 2,5 g). Em m/s², o controle virado de lado contaria como chacoalhando o tempo todo.
