@@ -58,4 +58,10 @@ void HeldBySystem(bool held);
 // For a read of the game's: whether it gets `now` or the controller at rest.
 bool AtRestForGame(const State& now);
 
+// Whether the keyboard and mouse were used last (a key Read maps, or a mouse button while the window
+// holds the mouse) rather than a controller (a button, or a stick or trigger past half way). It
+// starts as the controller; the test inputs (pad_* settings) do not count. The texture cache shows
+// keyboard and mouse pictures over the game's button glyphs while it is true (button_icons).
+bool KeyboardMouseLast();
+
 } // namespace Host::Gamepad

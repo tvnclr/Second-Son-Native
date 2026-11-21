@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Ícones de teclado e mouse no lugar dos botões do PS4
+- Como no build antigo do dono: enquanto o teclado e o mouse são o último controle usado, os botões do PS4 que o jogo desenha (avisos, menus, tutoriais) aparecem como figuras de teclas e do mouse. Um botão do controle, ou um analógico ou gatilho empurrado além da metade, traz de volta os desenhos do jogo, e a troca vale para os dois lados a qualquer momento.
+- Conta como teclado qualquer tecla que o porte usa, ou um clique com o mouse preso na janela. Só mover o mouse não troca nada, para um mouse parado não brigar com o controle. Os botões simulados dos testes (`pad_*`) não contam. O porte começa mostrando os desenhos do jogo.
+- Todos os botões do PS4 ficam numa textura só do jogo (a de símbolos da interface, 512x512, igual em todos os idiomas). Só os retângulos da lista são trocados; o resto continua o do jogo. A cada troca de controle, essa textura vai de novo para a placa de vídeo, com as figuras ou com os bytes do próprio jogo. O log ganha uma linha quando a lista é lida e uma a cada troca.
+- As figuras são PNG numa pasta, por padrão `local\button-icons` (`--button_icons_dir=` muda; `--button_icons=0` desliga), com a lista `replacements.txt`. Uma figura por linha: `<chave> <largura> <altura> <x> <y> <arquivo.png> [noflip]`, e `#` começa um comentário. A chave tem 16 dígitos hexadecimais; largura e altura são as da textura; x e y são o canto de cima à esquerda da figura na textura em pé. O jogo guarda essa textura de cabeça para baixo, e o porte vira a figura sozinho; `noflip` deixa as linhas como estão. O nome do arquivo não pode ter espaços.
+- Para achar a chave, rode com `--button_icons_find=1`: cada textura candidata (512x512, um nível, uma camada, 32 bits) vai para o log uma vez, com a chave, o endereço e o tamanho, e é salva em `local\captures\button-icons\<chave>.png` com as linhas na ordem em que o jogo guarda (a textura dos botões aparece de cabeça para baixo; a transparência não é salva). A chave agora é o FNV-1a de 64 bits dos bytes da textura, e não o XXH3 do build antigo: a lista antiga precisa ser reescrita com as chaves do porte.
+- Os PNG são lidos pelo Windows (Windows Imaging Component), em `src\base\png_read.cpp`. Ainda não conferido com o jogo rodando.
+
 ### 21/11/2026 — Alt em tela cheia não tira mais o jogador do jogo
 - Em tela cheia, apertar Alt soltava o mouse e tirava o dono do jogo. Agora, em tela cheia, o Alt não faz nada; Alt+Tab e a tecla do Windows continuam saindo. Na janela comum, o Alt continua soltando o mouse.
 

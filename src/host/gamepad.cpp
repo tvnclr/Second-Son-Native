@@ -28,6 +28,9 @@ constexpr u32 kL2 = 0x100, kR2 = 0x200, kL1 = 0x400, kR1 = 0x800, kTriangle = 0x
 constexpr u32 kCross = 0x4000, kSquare = 0x8000, kTouchPad = 0x100000;
 constexpr u8 kTriggerPressed = 30; // of 255: below it a trigger counts as released
 
+// The hands used last (Read): true the keyboard and mouse, false a controller (KeyboardMouseLast).
+std::atomic<bool> g_keyboard_mouse_last{false};
+
 using GetStateFunction = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 using SetStateFunction = DWORD(WINAPI*)(DWORD, XINPUT_VIBRATION*);
 
@@ -158,13 +161,22 @@ void ReadController(Devices& d, State* out) {
     out->r2 = g.bRightTrigger;
 }
 
+// Whether a controller is in use, for the hands used last (Read): a button, or a stick or trigger
+// pushed past half way (a stick resting a little off centre does not count).
+bool PadUsed(const State& s) {
+    const auto pushed = [](u8 axis) { return axis < 0x40 || axis > 0xC0; };
+    return (s.buttons & ~(kL2 | kR2)) != 0 || pushed(s.left_x) || pushed(s.left_y) || pushed(s.right_x) ||
+           pushed(s.right_y) || s.l2 >= 0x80 || s.r2 >= 0x80;
+}
+
 bool Down(int key) {
     return (GetAsyncKeyState(key) & 0x8000) != 0;
 }
 
-void ReadKeyboard(State* out) {
+// True when one of the keys it reads is down (the hands used last).
+bool ReadKeyboard(State* out) {
     if (!Window::Focused()) {
-        return;
+        return false;
     }
     const struct {
         int key;
@@ -174,9 +186,11 @@ void ReadKeyboard(State* out) {
                  {VK_RETURN, kOptions},    {VK_ESCAPE, kOptions},  {VK_UP, kUp},           {VK_RIGHT, kRight},
                  {VK_DOWN, kDown},         {VK_LEFT, kLeft},       {VK_NUMPAD8, kTriangle}, {VK_NUMPAD6, kCircle},
                  {VK_NUMPAD2, kCross},     {VK_NUMPAD4, kSquare},  {'M', kOptions}};
+    bool any = false;
     for (const auto& k : kKeys) {
         if (Down(k.key)) {
             out->buttons |= k.ps4;
+            any = true;
         }
     }
     // The touch pad: the game wants a finger on it (where it presses), not only the click (in the
@@ -208,13 +222,18 @@ void ReadKeyboard(State* out) {
     }
     out->right_x = axis(Down('J'), Down('L'), out->right_x);
     out->right_y = axis(Down('I'), Down('K'), out->right_y);
+    static constexpr int kMoreKeys[] = {'W', 'A', 'S', 'D', 'I', 'J', 'K', 'L', 'R', 'G', VK_TAB};
+    for (const int key : kMoreKeys) {
+        any = any || Down(key);
+    }
+    return any;
 }
 
 // The mouse held by the window: while playing, its movement since the last read turns the game's
 // camera directly (MouseCamera); in menus and scenes it tilts the right stick (the game turns at a
 // speed set by the tilt). Its left button is R2 (fire), its right one L2 (aim). Its wheel zooms the
-// pause menu's map, held or not (below).
-void ReadMouse(State* out, bool aim_pose, s32* pose_dx, s32* pose_dy) {
+// pause menu's map, held or not (below). True while one of its buttons is down (the window holding it).
+bool ReadMouse(State* out, bool aim_pose, s32* pose_dx, s32* pose_dy) {
     s32 dx = 0, dy = 0;
     u32 buttons = 0;
     Window::TakeMouse(&dx, &dy, &buttons);
@@ -291,6 +310,7 @@ void ReadMouse(State* out, bool aim_pose, s32* pose_dx, s32* pose_dy) {
     if ((buttons & 2) != 0) {
         out->l2 = 0xFF;
     }
+    return buttons != 0;
 }
 
 // ---- The motion sensor without one (an Xbox-style controller, the keyboard and mouse) ----
@@ -526,6 +546,10 @@ bool AtRestForGame(const State& now) {
     return held != 0;
 }
 
+bool KeyboardMouseLast() {
+    return g_keyboard_mouse_last.load(std::memory_order_relaxed);
+}
+
 // The game's two motors (0..0xFF): to a Sony controller, and to the Xbox-style controller in use
 // (XInput: the left motor is the strong low one, the right the light high one, 0..65535).
 void Rumble(u8 large, u8 small) {
@@ -550,7 +574,8 @@ void Read(State* out) {
     std::lock_guard guard(d.lock);
     DualSense::Reading pad;
     bool sensor = false;
-    if (DualSense::Read(&pad)) { // a Sony controller first; an Xbox-style controller adds its buttons
+    const bool sony = DualSense::Read(&pad);
+    if (sony) { // a Sony controller first; an Xbox-style controller adds its buttons
         out->buttons = pad.buttons;
         if (pad.motion) {
             sensor = true;
@@ -574,7 +599,17 @@ void Read(State* out) {
     } else {
         ReadController(d, out);
     }
-    ReadKeyboard(out);
+    const bool pad_used = PadUsed(*out);
+    // At the first read: with no controller at all (no Sony controller read, no Xbox-style one in a
+    // slot), the keys are what the player has, so their pictures show from the start.
+    static bool first_read = true;
+    if (first_read) {
+        first_read = false;
+        if (!sony && d.slot < 0) {
+            g_keyboard_mouse_last.store(true, std::memory_order_relaxed);
+        }
+    }
+    const bool keyboard_used = ReadKeyboard(out);
     // Z held: the controller sideways; X held: shaking it (only when no Sony controller has its own
     // sensor). The mouse aims the pose while either is held, and the camera once both are let go.
     const bool key_sideways = !sensor && Window::Focused() && Down('Z');
@@ -584,7 +619,7 @@ void Read(State* out) {
     static bool finger_down = false;
     const bool finger = Window::Focused() && Down('T');
     s32 taken_dx = 0, taken_dy = 0;
-    ReadMouse(out, key_sideways || key_shake || finger, &taken_dx, &taken_dy);
+    const bool clicked = ReadMouse(out, key_sideways || key_shake || finger, &taken_dx, &taken_dy);
     if (finger) {
         if (!finger_down) {
             finger_x = 960.0f;
@@ -600,6 +635,19 @@ void Read(State* out) {
         taken_dx = taken_dy = 0;
     }
     finger_down = finger;
+    // The hands used last, from the real controls only (the test inputs below do not count): a press
+    // that starts on one side switches to it, so something still held on the other does not fight
+    // it. Moving the mouse does not count: a resting mouse would fight the controller.
+    const bool keys_used =
+        keyboard_used || clicked || finger || (Window::Focused() && (Down('Z') || Down('X')));
+    static bool pad_before = false, keys_before = false;
+    if (keys_used && !keys_before) {
+        g_keyboard_mouse_last.store(true, std::memory_order_relaxed);
+    } else if (pad_used && !pad_before) {
+        g_keyboard_mouse_last.store(false, std::memory_order_relaxed);
+    }
+    pad_before = pad_used;
+    keys_before = keys_used;
     if (!sensor) {
         MakePose(out, key_sideways, key_shake, taken_dx, taken_dy);
     }

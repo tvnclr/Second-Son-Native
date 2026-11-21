@@ -513,6 +513,12 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         }
         s.mouse_sensitivity = static_cast<float>(number);
         return SetResult::Ok;
+    } else if (key == L"button_icons") {
+        return ParseBool(value, &s.button_icons) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"button_icons_dir") {
+        s.button_icons_dir = ResolvePath(value);
+    } else if (key == L"button_icons_find") {
+        return ParseBool(value, &s.button_icons_find) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"save_dialog_window") {
         return ParseBool(value, &s.save_dialog_window) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_script") {
@@ -706,6 +712,7 @@ bool Load(int argc, wchar_t** argv, std::string* error) {
     g_settings.user_dir = Join(root, L"local\\user");
     g_settings.log_file = Join(root, L"local\\logs\\ssn.log");
     g_settings.names_file = Join(root, L"local\\names\\nid-names.tsv");
+    g_settings.button_icons_dir = Join(root, L"local\\button-icons");
 
     if (!ReadFile(Join(root, L"local\\ssn.cfg"), error)) {
         return false;

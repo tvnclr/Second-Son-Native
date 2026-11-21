@@ -47,8 +47,10 @@ target_compile_options(ssn PRIVATE /W3 /EHsc /Zi /utf-8)
 target_link_options(ssn PRIVATE /DEBUG /HIGHENTROPYVA:NO)
 # ole32: COM, to make the Windows H.264 decoder; mfuuid and wmcodecdspuuid hold only the GUIDs of
 # Media Foundation and of that decoder (mfplat.dll itself is loaded at run time: src/host/h264_decoder.cpp).
-# hid and setupapi: a DualSense read directly (src/host/dualsense.cpp).
-target_link_libraries(ssn PRIVATE bcrypt synchronization user32 gdi32 ole32 mfuuid wmcodecdspuuid hid setupapi)
+# hid and setupapi: a DualSense read directly (src/host/dualsense.cpp). windowscodecs: the Windows Imaging
+# Component, to read the button icon pictures (src/base/png_read.cpp; ole32 for its COM).
+target_link_libraries(ssn PRIVATE bcrypt synchronization user32 gdi32 ole32 mfuuid wmcodecdspuuid hid setupapi
+                                  windowscodecs)
 
 # save-capture: F7 in the legacy build saves a picture and the game's saves into local	est-saves
 # (tools/save-capture/save_capture.cpp). A small Windows program apart from the port.

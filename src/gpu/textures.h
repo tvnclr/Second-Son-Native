@@ -26,7 +26,8 @@
 // The game may change a texture's pixels later (a movie frame, a texture loaded after its first
 // use, memory handed to another texture of the same shape). The first time a texture is asked for
 // in a frame, samples of its bytes are compared with what was sent, and it is sent again when
-// they differ.
+// they differ. The texture of the PS4 button glyphs is also sent again when the hands used last
+// change: with keyboard and mouse pictures over the glyphs, or as the game's own (button_icons).
 //
 // Not covered yet: a change that misses the samples, and the kinds Kind() turns down (integer
 // formats and the "2D tiled" arrangement), which read as zero.
@@ -171,6 +172,8 @@ private:
         u64 marks[kMarkPhases] = {};    // what those bytes looked like when they were sent
         u64 checked = 0;                // the frame they were last compared in (or asked for)
         std::shared_ptr<Straightened> pending; // its slot is taken, its pixels not sent yet
+        s32 icons = -1;                 // button icons: the manifest's texture its bytes matched (-1: none)
+        bool icons_shown = false;       // sent with the keyboard and mouse pictures
     };
     // Gives back the slots of the textures of one kind that no draw asked for lately, the
     // oldest first: their images are destroyed and their slots used for new textures.
@@ -198,6 +201,7 @@ private:
     u64 fingerprints_ = 0, fingerprint_changes_ = 0, quiet_skips_ = 0; // Changed(): marks made, changes
                                                                          // they found, marks spared
     u32 dumped_ = 0; // gpu_dump_textures: textures read back so far
+    bool icons_keyboard_ = false; // button icons: the keyboard and mouse were used last (taken in NewFrame)
     bool Changed(Entry& entry);
     bool Submit();
 

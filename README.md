@@ -105,6 +105,8 @@ game_patch_dir = D:\jogos\CUSA00004-patch
 - `--mouse_camera_speed=5.12` (graus por 100 pontos do mouse, o padrão do build antigo); `--mouse_camera_flip_x=1` / `--mouse_camera_flip_y=1` invertem; `--mouse_camera_bound=0` tira o limite de inclinação.
 - `--mouse_sensitivity=32` (de 1 a 256) vale quando o mouse inclina o analógico (menus, cenas, ou com `--mouse_camera=0`).
 
+Ícones de teclado e mouse: enquanto o teclado e o mouse são o último controle usado (uma tecla, ou um clique com o mouse preso; mover o mouse não conta), os botões do PS4 que o jogo desenha (avisos, menus, tutoriais) viram figuras de teclas e do mouse; um botão do controle, ou um analógico ou gatilho além da metade, traz de volta os do jogo. As figuras (PNG) ficam em `local\button-icons` (`--button_icons_dir=` muda a pasta, `--button_icons=0` desliga), com a lista `replacements.txt`: uma figura por linha, `<chave> <largura> <altura> <x> <y> <arquivo.png> [noflip]` (`#` começa um comentário). A chave da textura dos botões aparece com `--button_icons_find=1`, no log e em `local\captures\button-icons\<chave>.png` (detalhes no CHANGELOG de 21/11).
+
 **Botões simulados (testes sem mãos)**
 
 - `--pad_turn=22 --pad_turn_ms=1650` gira a câmera no segundo 22 por 1,65 s e para (vista fixa para testes); `--pad_turn_every=4` repete a virada a cada 4 s.
