@@ -99,10 +99,15 @@ void ReadController(Devices& d, State* out) {
                     {XINPUT_GAMEPAD_LEFT_SHOULDER, kL1}, {XINPUT_GAMEPAD_RIGHT_SHOULDER, kR1},
                     {XINPUT_GAMEPAD_LEFT_THUMB, kL3},    {XINPUT_GAMEPAD_RIGHT_THUMB, kR3},
                     {XINPUT_GAMEPAD_START, kOptions},    {XINPUT_GAMEPAD_BACK, kTouchPad},
-                    {XINPUT_GAMEPAD_DPAD_UP, kUp},       {XINPUT_GAMEPAD_DPAD_RIGHT, kRight},
+                    {XINPUT_GAMEPAD_DPAD_UP, kTouchPad}, {XINPUT_GAMEPAD_DPAD_RIGHT, kRight},
                     {XINPUT_GAMEPAD_DPAD_DOWN, kDown},   {XINPUT_GAMEPAD_DPAD_LEFT, kLeft}};
+    // The touch pad, as in the legacy build (the owner liked it): d-pad up presses its left half
+    // (draining smoke, neon, ... at any time), Back its right half. The click comes with a finger.
+    if ((g.wButtons & XINPUT_GAMEPAD_DPAD_UP) != 0 && out->touch == kNoTouch) {
+        out->touch = kTouchLeft;
+    }
     if ((g.wButtons & XINPUT_GAMEPAD_BACK) != 0 && out->touch == kNoTouch) {
-        out->touch = kTouchMiddle; // the touch pad's click comes with a finger on it
+        out->touch = kTouchRight;
     }
     for (const auto& b : kButtons) {
         if ((g.wButtons & b.xbox) != 0) {
