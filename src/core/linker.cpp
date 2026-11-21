@@ -411,9 +411,31 @@ bool PatchSceneSize(Modules::Module* module, u32 height) {
     return true;
 }
 
+// With DLSS the game's own camera jitter goes (docs/dlss.md, from kam0n4ik's port): CameraJitter
+// (eboot.bin+0x472810) works out each frame whether the SMAA T2x runs (a byte at +0xda07f9; the FXAA
+// otherwise) and, when it does, shifts the camera by half a pixel in turns. The last step that
+// forms that byte, `and al, dl`, becomes `xor al, al`: the byte stays 0, the camera is never
+// shifted, and the anti-aliasing pass runs the FXAA. DLSS's own jitter then takes its place.
+void PatchGameJitter(Modules::Module* module) {
+    constexpr u64 kOffset = 0x472905;
+    const u8 was[] = {0xF6, 0xD0, 0x20, 0xD0, 0x88, 0x01}; // not al; and al, dl; mov [rcx], al
+    if (kOffset + sizeof(was) - 2 > module->size ||
+        std::memcmp(reinterpret_cast<const void*>(module->base + kOffset - 2), was, sizeof(was)) != 0) {
+        LOG_WARN("linker", "dlss: eboot.bin+%#llx is not what update 1.07 has there: the game's own camera jitter stays",
+                 kOffset);
+        return;
+    }
+    const u8 now[] = {0x30, 0xC0}; // xor al, al
+    std::memcpy(reinterpret_cast<void*>(module->base + kOffset), now, sizeof(now));
+    LOG_INFO("linker", "dlss: the game's own camera jitter (SMAA T2x) is off; its anti-aliasing pass runs the FXAA");
+}
+
 void PatchRenderSize(Modules::Module* module) {
     if (module->name != "eboot.bin") {
         return;
+    }
+    if (Config::Get().dlss != 0) {
+        PatchGameJitter(module);
     }
     const u32 scene = Config::Get().render_scene_height & ~7u; // a multiple of 8
     const u32 whole = Config::Get().render_height & ~7u;

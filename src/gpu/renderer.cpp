@@ -805,6 +805,14 @@ struct State {
     u64 dlss_frame = 0;
     u64 dlss_frames = 0;
     bool dlss_off = false;
+    // DLSS's jitter: the scene's depth (the one the motion pass draws with; its draws are the ones
+    // shifted), this frame's shift in render pixels, the frame it is for, and the last frame in which
+    // a draw was shifted.
+    u64 dlss_scene_depth = 0;
+    float dlss_jitter[2] = {};
+    u64 dlss_jitter_frame = ~0ull;
+    u64 dlss_jittered_frame = ~0ull;
+    u32 dlss_jittered_draws = 0; // in the frame dlss_jittered_frame
     std::array<Target*, kMaxTargets> pass_colours{};
     Target* pass_depth = nullptr;
     // gpu_probe: one pixel of each picture a pass drew into, copied here when the pass ends.
@@ -7450,6 +7458,47 @@ void KeepDepthForDlss(State& s, Target& motion, Target& depth) {
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     s.dlss_motion = &motion;
     s.dlss_motion_frame = s.frame;
+    s.dlss_scene_depth = depth.address;
+}
+
+// The radical inverse of `index` in `base` (the Halton sequence): 0..1, evenly spread.
+float Halton(u32 index, u32 base) {
+    float value = 0.0f, part = 1.0f;
+    while (index > 0) {
+        part /= static_cast<float>(base);
+        value += part * static_cast<float>(index % base);
+        index /= base;
+    }
+    return value;
+}
+
+// DLSS's jitter (NVIDIA's guide; kam0n4ik's port): the draws of the scene are shifted by part of a
+// pixel, another part each frame (Halton 2,3 minus a half, 8 x (output / render)^2 places, at least 8:
+// 18 at Quality), so that DLSS sees the scene's detail between the pixels. Only draws into the
+// scene's depth with the depth test on, before the motion pass of this frame (its vectors stay
+// without the shift), and not full-screen passes (6 indices or fewer, one instance). True when this
+// draw is shifted; `jitter` gets the shift in render pixels.
+bool DlssJitter(State& s, const Scope& scope, u32 index_count, u32 depth_control, float jitter[2]) {
+    if (s.dlss_scene_depth == 0 || s.dlss_off || scope.depth == nullptr ||
+        scope.depth->address != s.dlss_scene_depth || scope.depth->width >= kWidth ||
+        s.dlss_motion_frame == s.frame || (depth_control & 2) == 0 ||
+        (index_count <= 6 && s.instances <= 1 && !s.indirect_indexed) ||
+        (scope.colours[0] != nullptr && scope.colours[0]->format == VK_FORMAT_R16G16_SFLOAT)) {
+        return false;
+    }
+    if (s.dlss_jitter_frame != s.frame) {
+        const float ratio = static_cast<float>(kWidth) / static_cast<float>(scope.depth->width);
+        const u32 places = std::max<u32>(8, static_cast<u32>(std::ceil(8.0f * ratio * ratio)));
+        const u32 index = static_cast<u32>(s.frame % places) + 1;
+        s.dlss_jitter[0] = Halton(index, 2) - 0.5f;
+        s.dlss_jitter[1] = Halton(index, 3) - 0.5f;
+        s.dlss_jitter_frame = s.frame;
+    }
+    jitter[0] = s.dlss_jitter[0];
+    jitter[1] = s.dlss_jitter[1];
+    s.dlss_jittered_draws = s.dlss_jittered_frame == s.frame ? s.dlss_jittered_draws + 1 : 1;
+    s.dlss_jittered_frame = s.frame;
+    return true;
 }
 
 // A view with the same shape (`key`, as TargetSlot makes it) of another picture, as a texture slot.
@@ -7530,6 +7579,10 @@ u32 RunDlss(State& s, Target& colour, const Target& picture) {
     frame.motion_scale_x = sign * static_cast<float>(motion.width);
     frame.motion_scale_y = sign * static_cast<float>(motion.height);
     frame.depth_inverted = 1; // the game's depth is reversed (D32F, the sky is 0)
+    if (s.dlss_jittered_frame == s.frame) { // the same shift as the scene's draws, sign (+, +) as kam0n4ik measured
+        frame.jitter_x = s.dlss_jitter[0];
+        frame.jitter_y = s.dlss_jitter[1];
+    }
     frame.reset = s.dlss_frame + 1 != s.frame ? 1 : 0;
     const bool ran = Host::Dlss::Evaluate(&frame);
     // What DLSS wrote is seen by what comes next, and the draws' state is set again: NGX's own
@@ -7553,6 +7606,10 @@ u32 RunDlss(State& s, Target& colour, const Target& picture) {
     for (const auto& [key, view] : colour.texture_views) {
         slot = SlotWithKey(s, output, key); // the scene's view, the same shape
         break;
+    }
+    if (s.dlss_frames == 100) {
+        LOG_INFO(kLog, "frame %llu: DLSS's 100th frame; the scene shifted by (%.3f, %.3f) render pixels in %u draws", s.frame,
+                 frame.jitter_x, frame.jitter_y, s.dlss_jittered_frame == s.frame ? s.dlss_jittered_draws : 0);
     }
     if (s.dlss_frames++ == 0) {
         LOG_INFO(kLog, "frame %llu: DLSS completes the scene at %#llx (%ux%u) to %ux%u; the game's last pass reads it",
@@ -8517,6 +8574,11 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     viewport.height = 2.0f * y_scale;
     viewport.minDepth = unit(z_minus_w_to_w ? z_offset - z_scale : z_offset);
     viewport.maxDepth = unit(z_offset + z_scale);
+    float jitter[2];
+    if (Host::Dlss::Ready() && DlssJitter(s, scope, index_count, depth_control, jitter)) {
+        viewport.x += jitter[0];
+        viewport.y += jitter[1];
+    }
     if (!s.view_is_set || std::memcmp(&viewport, &s.set_viewport, sizeof(viewport)) != 0) {
         NoteCommand(s.commands, kRecViewport, viewport);
         s.set_viewport = viewport;

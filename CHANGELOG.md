@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — DLSS: o balanço da câmera próprio
+- Com `--dlss`, o carregador troca uma instrução da função do jogo que balança a câmera para o SMAA T2x (`CameraJitter`, executável + `0x472905`: `and al, dl` vira `xor al, al`; os bytes são conferidos antes). A câmera do jogo não balança mais e o passo do anti-serrilhado roda o FXAA (fato do porte de kam0n4ik).
+- O porte desloca o viewport dos desenhos da cena por uma fração de pixel diferente a cada quadro (Halton 2,3 menos meio; 8·(saída/desenho)² posições, pelo menos 8: 18 em Qualidade) e passa o mesmo valor ao DLSS. Só os desenhos na profundidade da cena, com teste de profundidade, antes do passo dos vetores do quadro, e que não são de tela cheia.
+- Conferido no túnel com combate: o passo dos vetores continua rodando; uns 4.170 desenhos deslocados por quadro; validação sem mensagens; foto certa; a placa sem mudança (7,93 ms).
+
 ### 21/11/2026 — DLSS no jogo
 - Com `--dlss=quality` (ou `balanced`, `performance`, `ultra_performance`) a cena 3D é desenhada menor (720, 626, 540 ou 360 linhas, salvo `render_scene_height`) e o DLSS a completa para 1920x1080; a interface continua nítida, em 1080p.
 - Como: quando termina o passo dos vetores de movimento, o porte guarda uma cópia da profundidade da cena (o jogo a apaga antes do último passo). No último passo, o DLSS recebe a cena, essa profundidade e os vetores (escala −largura, −altura; profundidade invertida) e escreve uma imagem própria de 1920x1080, que o último passo do jogo lê no lugar da cena. A ponte cria o DLSS de novo quando o tamanho, o modo ou as opções mudam.
