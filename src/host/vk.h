@@ -85,6 +85,8 @@
     X(vkAllocateDescriptorSets)                                                                    \
     X(vkUpdateDescriptorSets)                                                                      \
     X(vkCreatePipelineLayout)                                                                      \
+    X(vkCreatePipelineCache)                                                                       \
+    X(vkGetPipelineCacheData)                                                                      \
     X(vkCreateGraphicsPipelines)                                                                   \
     X(vkDestroyPipeline)                                                                           \
     X(vkCmdBindPipeline)                                                                           \

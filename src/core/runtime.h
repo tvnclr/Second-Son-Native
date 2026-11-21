@@ -259,6 +259,12 @@ struct Settings {
                                               // programs (test runs: another name starts empty)
     bool gpu_pack_programs = true;  // the compute programs of the game's files are put into the cache
                                     // once (gpu/shader_packs.h), so that the start prepares them all
+    bool gpu_prepare_at_start = true; // before the game's first frame, every compute program of the cache and
+                                      // every pipeline of the lists (gpu/pipeline_list.h) is translated and made
+                                      // on all processors, with a progress window (0: by the helper threads while
+                                      // the game runs, as before 21/11/2026; for quick test runs)
+    std::wstring pipeline_list_out; // a tool: the player's list of pipelines (<user_dir>\gpu\pipelines.bin) is
+                                    // merged into this file (assets\pipelines.bin, shipped), then the program ends
     bool gpu_draw_hold = true;      // a frame with many draws left out (their pipelines are being made:
                                     // a scene's first frames) is not shown, and the game waits until
                                     // they are made (renderer.cpp, HoldForDraws)

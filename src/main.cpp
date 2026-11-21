@@ -11,6 +11,7 @@
 
 #include <windows.h>
 
+#include "gpu/pipeline_list.h"
 #include "gpu/renderer.h"
 #include "gpu/shader_packs.h"
 #include "base/log.h"
@@ -109,6 +110,11 @@ int wmain(int argc, wchar_t** argv) {
     Log::Init(config.log_file.empty() ? nullptr : config.log_file.c_str(),
               ParseLevel(config.log_level));
 
+    if (!config.pipeline_list_out.empty()) { // a tool: the player's list of pipelines into the shipped one
+        const int code = Gpu::PipelineList::Merge(config.pipeline_list_out);
+        Log::Flush();
+        return code;
+    }
     if (config.scan_packs) { // a look at the game's shader packs, nothing else
         SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS); // hours of reading: stay out of the way
         std::map<std::array<u32, 3>, u64> shapes;

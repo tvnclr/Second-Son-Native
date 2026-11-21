@@ -40,9 +40,11 @@
 #include "core/sampler.h"
 #include "gpu/gcn_interp.h"
 #include "gpu/gcn_spirv.h"
+#include "gpu/pipeline_list.h"
 #include "gpu/spirv.h"
 #include "gpu/textures.h"
 #include "host/presenter.h"
+#include "host/progress_window.h"
 #include "kernel/memory.h"
 #include "libs/gnm_pm4.h"
 #if __has_include("translator_stamp.h")
@@ -140,6 +142,10 @@ struct VertexVariant {
     std::string error, flow_fallback; // set by whoever translated it
     bool noted = false;
     mutable u64 spirv_hash = 0; // of `spirv`, once translated (PipelineContentHash; the game's thread)
+    // What it is translated from, for the lists of pipelines (NoteVertexPart, the game's thread);
+    // `recorded` false: its pipelines are not kept in the lists.
+    PipelineList::VertexPart part;
+    bool recorded = false;
 };
 
 // The tables of programs (by address: a multiple of 256) and of their variants (by a key that is
@@ -172,6 +178,8 @@ struct PixelVariant {
     u32 instructions = 0, blocks = 0;
     bool noted = false;
     mutable u64 spirv_hash = 0; // of `spirv`, once translated (PipelineContentHash; the game's thread)
+    PipelineList::PixelPart part; // as VertexVariant::part (NotePixelPart)
+    bool recorded = false;
 };
 
 struct PixelProgram {
@@ -577,6 +585,18 @@ struct State {
     std::unordered_map<u64, VkPipeline> premade;
     std::deque<std::wstring> premade_jobs;
     std::atomic<u32> premade_made{0}, premade_taken{0}, premade_listed{0}, premade_kept{0};
+    // The driver's pipeline cache, kept in <user_dir>\gpu between runs (OpenDriverCache), and how
+    // many pipelines had been made when it was last written (SaveDriverCache).
+    VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
+    u32 cache_saved_made = 0;
+    std::atomic<bool> cache_saving{false};
+    // The lists of pipelines (gpu/pipeline_list.h): the names of the recipes they held at the start
+    // and of those added since (NoteRecipe), and the code the store holds (StoreCode; the kind's
+    // letter mixed in). Both on the game's thread.
+    std::unordered_set<u64> listed_recipes;
+    std::unordered_set<u64> stored_code;
+    bool prepared_at_start = false; // gpu_prepare_at_start ran (PrepareAtStart)
+    u32 recipes_new = 0, recipes_missed = 0; // met in this run: in no list; listed but not made at the start
     // The cache of compute programs (Prepared), by RecordHash: the records of earlier runs, added
     // when the card gets the memory, and the programs made since (the game's thread adds them;
     // the helpers only hold pointers to entries). Its jobs wait behind the pipelines of draws.
@@ -4386,7 +4406,7 @@ VkPipeline CreatePipeline(State& s, VkShaderModule vertex, VkShaderModule fragme
     }
     VkPipeline pipeline = VK_NULL_HANDLE;
     const VkResult result =
-        Vk::vkCreateGraphicsPipelines(g.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+        Vk::vkCreateGraphicsPipelines(g.device, s.pipeline_cache, 1, &info, nullptr, &pipeline);
     if (result != VK_SUCCESS) {
         LOG_WARN(kLog, "vkCreateGraphicsPipelines: %s", Vk::ResultName(result));
         return VK_NULL_HANDLE;
@@ -4758,71 +4778,208 @@ VkPipeline TakePremade(State& s, u64 content) {
     return pipeline;
 }
 
-// Translates a record and makes its pipeline, on whichever thread took it (TakePrepared or a
-// helper).
+// The translations used by the start's preparation (PrepareAtStart: compute, vertex and pixel
+// programs), in one file per translator (local\cache\<name>\translations\prepared_<stamp>.bin):
+// the next start reads them all at once, instead of translating each one or opening a file for
+// it. Taken from and added to only while the preparation runs (`collecting`). The records are
+// those of the translations' own files (SSNV, SSNT; compute programs: ComputeRecordOf).
+//   0 "SSNB", version   8 TranslatorStamp   16 a hash of the game's folders and gpu_spirv_salt
+//   24: entries: kind (4 bytes: 0 vertex, 1 pixel, 2 compute, 3 a recipe's two translation keys,
+//   by the recipe's name), the record's bytes (4), its key (8), the record
+struct TranslationBundle {
+    std::mutex mutex;
+    bool collecting = false;
+    std::unordered_map<u64, std::vector<u8>> have[4]; // read from the file
+    std::unordered_map<u64, std::vector<u8>> used[4]; // used by this preparation: the next file
+    u32 added = 0;                                    // of those, the ones that were not in the file
+};
+
+TranslationBundle& Bundle() {
+    static TranslationBundle bundle;
+    return bundle;
+}
+
+// A record of the bundle (it goes into the next one too). False: not there, or not collecting.
+bool TakeBundled(u32 kind, u64 key, std::vector<u8>* record) {
+    TranslationBundle& b = Bundle();
+    std::lock_guard guard(b.mutex);
+    if (!b.collecting || key == 0) {
+        return false;
+    }
+    if (const auto found = b.used[kind].find(key); found != b.used[kind].end()) {
+        *record = found->second;
+        return true;
+    }
+    const auto found = b.have[kind].find(key);
+    if (found == b.have[kind].end()) {
+        return false;
+    }
+    *record = found->second;
+    b.used[kind].emplace(key, std::move(found->second));
+    b.have[kind].erase(found);
+    return true;
+}
+
+void AddBundled(u32 kind, u64 key, const std::vector<u8>& record) {
+    TranslationBundle& b = Bundle();
+    std::lock_guard guard(b.mutex);
+    if (b.collecting && key != 0 && b.used[kind].emplace(key, record).second) {
+        ++b.added;
+    }
+}
+
+u64 TranslatorStamp();
+
+// The name of a compute program's translation in the bundle: its record's name (Prepared::hash)
+// with what else the translation depends on (the translator, gpu_spirv_salt, SetLineFlags). 0
+// (not kept) with gpu_spirv_override, whose SPIR-V may not come from the translator.
+u64 ComputeBundleKey(const State& s, u64 record_hash) {
+    if (TranslatorStamp() == 0 || Config::Get().gpu_spirv_override) {
+        return 0;
+    }
+    const u64 key = Mix(Mix(Mix(Mix(0xCBF29CE484222325ull ^ 0x43, TranslatorStamp()), Config::Get().gpu_spirv_salt),
+                            s.copy_back_pipeline != VK_NULL_HANDLE ? 1 : 0),
+                        record_hash);
+    return key != 0 ? key : 1;
+}
+
+// A compute program's translation as the bundle keeps it:
+//   0 "SSNK", version   8 address (8 bytes)   16 flags (1 reads its own address, 2 stores through
+//   formats)   20 instructions   24 blocks   28 textures written   32 flow-fallback bytes
+//   36 SPIR-V words   40: the textures written, the text, the SPIR-V
+constexpr u32 kComputeTranslationMagic = 0x4B4E5353; // "SSNK"
+constexpr size_t kComputeTranslationHeader = 40;
+
+std::vector<u8> ComputeRecordOf(u64 address, const Gcn::Translation& t) {
+    std::vector<u8> record(kComputeTranslationHeader + t.stored.size() + t.flow_fallback.size() + 4 * t.spirv.size());
+    const auto put = [&record](size_t at, u32 value) { std::memcpy(record.data() + at, &value, 4); };
+    put(0, kComputeTranslationMagic);
+    put(4, 1);
+    std::memcpy(record.data() + 8, &address, 8);
+    put(16, (t.uses_address ? 1 : 0) | (t.stores_formatted ? 2 : 0));
+    put(20, t.instructions);
+    put(24, t.blocks);
+    put(28, static_cast<u32>(t.stored.size()));
+    put(32, static_cast<u32>(t.flow_fallback.size()));
+    put(36, static_cast<u32>(t.spirv.size()));
+    u8* at = record.data() + kComputeTranslationHeader;
+    if (!t.stored.empty()) {
+        std::memcpy(at, t.stored.data(), t.stored.size());
+    }
+    at += t.stored.size();
+    if (!t.flow_fallback.empty()) {
+        std::memcpy(at, t.flow_fallback.data(), t.flow_fallback.size());
+    }
+    at += t.flow_fallback.size();
+    std::memcpy(at, t.spirv.data(), 4 * t.spirv.size());
+    return record;
+}
+
+bool ParseComputeRecord(const std::vector<u8>& record, u64* address, Gcn::Translation* t) {
+    if (record.size() < kComputeTranslationHeader) {
+        return false;
+    }
+    const auto get = [&record](size_t at) {
+        u32 value;
+        std::memcpy(&value, record.data() + at, 4);
+        return value;
+    };
+    const u64 stored = get(28), text = get(32), words = get(36);
+    if (get(0) != kComputeTranslationMagic || get(4) != 1 || words == 0 ||
+        record.size() != kComputeTranslationHeader + stored + text + 4 * words) {
+        return false;
+    }
+    std::memcpy(address, record.data() + 8, 8);
+    t->uses_address = (get(16) & 1) != 0;
+    t->stores_formatted = (get(16) & 2) != 0;
+    t->instructions = get(20);
+    t->blocks = get(24);
+    const u8* at = record.data() + kComputeTranslationHeader;
+    t->stored.assign(at, at + stored);
+    at += stored;
+    t->flow_fallback.assign(reinterpret_cast<const char*>(at), text);
+    at += text;
+    t->spirv.resize(words);
+    std::memcpy(t->spirv.data(), at, 4 * words);
+    t->ok = true;
+    return true;
+}
+
+// Translates a record (or takes its translation from the start's bundle) and makes its pipeline,
+// on whichever thread took it (TakePrepared, a helper, or the start's preparation).
 void RunPrepared(State& s, Prepared& p) {
     LARGE_INTEGER start, end, frequency;
     QueryPerformanceCounter(&start);
-    std::vector<u8> record = p.record; // seen ahead; else in its file
-    const HANDLE file = record.empty() ? CreateFileW(p.file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)
-                                       : INVALID_HANDLE_VALUE;
-    if (file != INVALID_HANDLE_VALUE) {
-        LARGE_INTEGER size{};
-        if (GetFileSizeEx(file, &size) && size.QuadPart >= static_cast<LONGLONG>(kRecordHeader) &&
-            size.QuadPart < (16 << 20)) {
-            record.resize(static_cast<size_t>(size.QuadPart));
-            DWORD read = 0;
-            if (!ReadFile(file, record.data(), static_cast<DWORD>(record.size()), &read, nullptr) ||
-                read != record.size()) {
-                record.clear();
-            }
-        }
-        CloseHandle(file);
-    }
     u64 address = 0;
-    Gcn::ComputeSetup setup{};
-    VkPipeline pipeline = VK_NULL_HANDLE;
-    if (ParseRecord(record, &address, &setup) && (RecordHash(record) == p.hash || RecordHashAt(record) == p.hash)) {
-        const Gcn::CodeImage image{address, record.data() + kRecordHeader, record.size() - kRecordHeader};
-        Gcn::SetCodeImage(&image);
-        Gcn::Translation translation = Gcn::TranslateComputeProgram(address, setup);
-        Gcn::SetCodeImage(nullptr);
-        if (translation.ok) {
-            OverrideSpirv(address, &translation.spirv);
-            const VkShaderModule module = CreateModule(s, translation.spirv);
-            if (module != VK_NULL_HANDLE) {
-                VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-                info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-                info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-                info.stage.module = module;
-                info.stage.pName = "main";
-                info.layout = s.layout;
-                info.flags = s.g->pipeline_stats ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0;
-                LARGE_INTEGER made_from, made_to;
-                QueryPerformanceCounter(&made_from);
-                if (Vk::vkCreateComputePipelines(s.g->device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline) !=
-                    VK_SUCCESS) {
-                    pipeline = VK_NULL_HANDLE;
+    Gcn::Translation translation;
+    const u64 bundle_key = ComputeBundleKey(s, p.hash);
+    std::vector<u8> bundled;
+    if (!TakeBundled(2, bundle_key, &bundled) || !ParseComputeRecord(bundled, &address, &translation)) {
+        translation = Gcn::Translation{};
+        std::vector<u8> record = p.record; // seen ahead; else in its file
+        const HANDLE file = record.empty() ? CreateFileW(p.file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)
+                                           : INVALID_HANDLE_VALUE;
+        if (file != INVALID_HANDLE_VALUE) {
+            LARGE_INTEGER size{};
+            if (GetFileSizeEx(file, &size) && size.QuadPart >= static_cast<LONGLONG>(kRecordHeader) &&
+                size.QuadPart < (16 << 20)) {
+                record.resize(static_cast<size_t>(size.QuadPart));
+                DWORD read = 0;
+                if (!ReadFile(file, record.data(), static_cast<DWORD>(record.size()), &read, nullptr) ||
+                    read != record.size()) {
+                    record.clear();
                 }
-                if (s.g->pipeline_stats) {
-                    LogPipelineStats(s.g->device, pipeline, address);
-                }
-                QueryPerformanceCounter(&made_to);
-                LARGE_INTEGER ticks;
-                QueryPerformanceFrequency(&ticks);
-                p.driver_ms = static_cast<double>(made_to.QuadPart - made_from.QuadPart) * 1000.0 / ticks.QuadPart;
-                Vk::vkDestroyShaderModule(s.g->device, module, nullptr);
             }
-            p.address = address;
-            p.uses_address = translation.uses_address;
-            p.stores_formatted = translation.stores_formatted;
-            p.stored = std::move(translation.stored);
-            p.instructions = translation.instructions;
-            p.blocks = translation.blocks;
-            p.words = translation.spirv.size();
-            p.flow_fallback = std::move(translation.flow_fallback);
+            CloseHandle(file);
         }
+        Gcn::ComputeSetup setup{};
+        if (ParseRecord(record, &address, &setup) &&
+            (RecordHash(record) == p.hash || RecordHashAt(record) == p.hash)) {
+            const Gcn::CodeImage image{address, record.data() + kRecordHeader, record.size() - kRecordHeader};
+            Gcn::SetCodeImage(&image);
+            translation = Gcn::TranslateComputeProgram(address, setup);
+            Gcn::SetCodeImage(nullptr);
+            if (translation.ok) {
+                OverrideSpirv(address, &translation.spirv);
+                AddBundled(2, bundle_key, ComputeRecordOf(address, translation));
+            }
+        }
+    }
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    if (translation.ok) {
+        const VkShaderModule module = CreateModule(s, translation.spirv);
+        if (module != VK_NULL_HANDLE) {
+            VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            info.stage.module = module;
+            info.stage.pName = "main";
+            info.layout = s.layout;
+            info.flags = s.g->pipeline_stats ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0;
+            LARGE_INTEGER made_from, made_to;
+            QueryPerformanceCounter(&made_from);
+            if (Vk::vkCreateComputePipelines(s.g->device, s.pipeline_cache, 1, &info, nullptr, &pipeline) !=
+                VK_SUCCESS) {
+                pipeline = VK_NULL_HANDLE;
+            }
+            if (s.g->pipeline_stats) {
+                LogPipelineStats(s.g->device, pipeline, address);
+            }
+            QueryPerformanceCounter(&made_to);
+            LARGE_INTEGER ticks;
+            QueryPerformanceFrequency(&ticks);
+            p.driver_ms = static_cast<double>(made_to.QuadPart - made_from.QuadPart) * 1000.0 / ticks.QuadPart;
+            Vk::vkDestroyShaderModule(s.g->device, module, nullptr);
+        }
+        p.address = address;
+        p.uses_address = translation.uses_address;
+        p.stores_formatted = translation.stores_formatted;
+        p.stored = std::move(translation.stored);
+        p.instructions = translation.instructions;
+        p.blocks = translation.blocks;
+        p.words = translation.spirv.size();
+        p.flow_fallback = std::move(translation.flow_fallback);
     }
     p.pipeline = pipeline;
     (pipeline != VK_NULL_HANDLE ? s.prepared_made : s.prepared_failed).fetch_add(1, std::memory_order_relaxed);
@@ -5126,6 +5283,9 @@ bool KeepPackProgramsNow() {
                           L"Second Son Native — lendo os arquivos do jogo: %u de %u (só na primeira vez)", done,
                           packs);
             Host::Window::SetTitle(title);
+            std::swprintf(title, std::size(title), L"Lendo os arquivos do jogo: %u de %u pacotes (só na primeira vez)",
+                          done, packs);
+            Host::ProgressWindow::Set(title, packs != 0 ? static_cast<double>(done) / packs : -1.0);
         });
     LOG_INFO(kLog, "the game's shader packs: %u read (%llu MiB) in %.1f s, %u with compute programs (%u left alone: "
                    "headers and code do not pair up); %zu different programs, %u read textures (taken to be "
@@ -5366,15 +5526,28 @@ void CheckPackProgramsNow() {
 }
 
 void StartTranslationPreload();
+bool PrepareOn();
+void OpenDriverCache(State& s);
+std::vector<std::vector<u8>> LoadListed(State& s);
+void PrepareAtStart(State& s, const std::vector<Prepared*>& compute, const std::vector<std::vector<u8>>& recipes);
 
 void StartPrepare(State& s) {
     StartTranslationPreload(); // gpu_translation_preload: before any draw asks for a kept translation
     if (!Config::Get().gpu_shader_cache || Config::Get().shader_dump) {
         return;
     }
-    {
+    OpenDriverCache(s);                                   // for every pipeline made from here on
+    const std::vector<std::vector<u8>> recipes = LoadListed(s); // the lists of pipelines
+    const bool at_start = PrepareOn();
+    if (at_start) {
+        // gpu_prepare_at_start: everything below is made now, before the game's first frame, in
+        // the open (the window's title is hidden in fullscreen).
+        Host::ProgressWindow::Open(L"Second Son Native");
+        Host::ProgressWindow::Set(L"Preparando os efeitos visuais do jogo...", -1.0);
+    } else {
         // The graphics pipelines kept by earlier runs, the newest first (the scenes played last),
-        // behind every other job of the helpers (RunPremadeJob).
+        // behind every other job of the helpers (RunPremadeJob). With gpu_prepare_at_start the
+        // lists of pipelines take their place.
         std::vector<std::pair<std::filesystem::file_time_type, std::wstring>> records;
         std::error_code error;
         for (const auto& entry : std::filesystem::directory_iterator(GraphicsFolder(), error)) {
@@ -5426,10 +5599,14 @@ void StartPrepare(State& s) {
         }
     }
     s.prepared_listed = static_cast<u32>(queued.size());
+    s.scan_queued += static_cast<u32>(queued.size());
+    if (at_start) {
+        PrepareAtStart(s, queued, recipes);
+        return;
+    }
     if (queued.empty()) {
         return;
     }
-    s.scan_queued += static_cast<u32>(queued.size());
     StartHelpers(s);
     AcquireSRWLockExclusive(&s.jobs_lock);
     s.prepare_jobs.insert(s.prepare_jobs.end(), queued.begin(), queued.end());
@@ -5693,33 +5870,20 @@ constexpr u32 kVertexTranslationMagic = 0x564E5353; // "SSNV"
 constexpr size_t kVertexTranslationHeader = 24;
 u64 TranslatorStamp();
 
-u64 VertexTranslationKey(u64 program, u64 subroutine, const std::vector<Gcn::BufferWords>* words) {
-    const u32 bytes = CodeBytes(program);
+// The same from copies of the code (the start's preparation): `routine` holds the fetch routine's
+// words up to and with the one that returns (RoutineWords).
+u64 VertexTranslationKeyOf(const u8* code, u32 bytes, u64 subroutine, const u32* routine, u32 routine_words,
+                           const std::vector<Gcn::BufferWords>* words) {
     if (bytes == 0 || TranslatorStamp() == 0) {
         return 0;
     }
-    const auto readable = [](u64 address) {
-        Kernel::Memory::Mapping mapping;
-        return Kernel::Memory::Find(address, &mapping) && !mapping.reserved_only && address + 4 <= mapping.address + mapping.size;
-    };
     u64 hash = Mix(Mix(0xCBF29CE484222325ull ^ 0x56, TranslatorStamp()), Config::Get().gpu_spirv_salt);
-    const u8* code = reinterpret_cast<const u8*>(program);
     for (u32 i = 0; i < bytes; ++i) {
         hash = (hash ^ code[i]) * 0x100000001B3ull;
     }
     hash = Mix(hash, subroutine);
-    if (subroutine != 0) {
-        u32 n = 0;
-        for (; n < 1024 && readable(subroutine + 4ull * n); ++n) {
-            const u32 word = reinterpret_cast<const u32*>(subroutine)[n];
-            hash = Mix(hash, word);
-            if ((word & 0xFF80FF00u) == 0xBE802000u) { // s_setpc_b64: the routine returns
-                break;
-            }
-        }
-        if (n >= 1024 || !readable(subroutine + 4ull * n)) {
-            return 0; // no end found: not kept
-        }
+    for (u32 n = 0; n < routine_words; ++n) {
+        hash = Mix(hash, routine[n]);
     }
     hash = Mix(hash, words != nullptr ? words->size() : ~0ull);
     if (words != nullptr) {
@@ -5730,6 +5894,37 @@ u64 VertexTranslationKey(u64 program, u64 subroutine, const std::vector<Gcn::Buf
         }
     }
     return hash != 0 ? hash : 1;
+}
+
+// The words of the fetch routine at `subroutine`, up to and with its s_setpc_b64 (the routine
+// returns); false when no end is found in its first 1024 words.
+bool RoutineWords(u64 subroutine, std::vector<u32>* out) {
+    const auto readable = [](u64 address) {
+        Kernel::Memory::Mapping mapping;
+        return Kernel::Memory::Find(address, &mapping) && !mapping.reserved_only && address + 4 <= mapping.address + mapping.size;
+    };
+    out->clear();
+    for (u32 n = 0; n < 1024 && readable(subroutine + 4ull * n); ++n) {
+        const u32 word = reinterpret_cast<const u32*>(subroutine)[n];
+        out->push_back(word);
+        if ((word & 0xFF80FF00u) == 0xBE802000u) { // s_setpc_b64: the routine returns
+            return true;
+        }
+    }
+    return false;
+}
+
+u64 VertexTranslationKey(u64 program, u64 subroutine, const std::vector<Gcn::BufferWords>* words) {
+    const u32 bytes = CodeBytes(program);
+    if (bytes == 0 || TranslatorStamp() == 0) {
+        return 0;
+    }
+    std::vector<u32> routine;
+    if (subroutine != 0 && !RoutineWords(subroutine, &routine)) {
+        return 0; // no end found: not kept
+    }
+    return VertexTranslationKeyOf(reinterpret_cast<const u8*>(program), bytes, subroutine, routine.data(),
+                                  static_cast<u32>(routine.size()), words);
 }
 
 std::wstring VertexTranslationPath(u64 key) {
@@ -5887,11 +6082,9 @@ void WriteKeptUses() {
     }).detach();
 }
 
-bool LoadVertexTranslation(u64 key, VertexVariant& variant) {
-    std::vector<u8> record;
-    if (key == 0 ||
-        (!TakeKept(0, key, &record) && !ReadWhole(VertexTranslationPath(key), &record, 64ull << 20)) ||
-        record.size() < kVertexTranslationHeader) {
+// A kept vertex translation (SSNV) into a variant; false when it does not add up.
+bool ParseVertexRecord(const std::vector<u8>& record, VertexVariant& variant) {
+    if (record.size() < kVertexTranslationHeader) {
         return false;
     }
     const auto get = [&record](size_t at) {
@@ -5909,6 +6102,31 @@ bool LoadVertexTranslation(u64 key, VertexVariant& variant) {
     variant.flow_fallback.assign(reinterpret_cast<const char*>(record.data() + kVertexTranslationHeader), text);
     variant.spirv.resize(words);
     std::memcpy(variant.spirv.data(), record.data() + kVertexTranslationHeader + text, 4 * words);
+    return true;
+}
+
+std::vector<u8> VertexRecordOf(const VertexVariant& variant) {
+    std::vector<u8> record(kVertexTranslationHeader + variant.flow_fallback.size() + 4 * variant.spirv.size());
+    const auto put = [&record](size_t at, u32 value) { std::memcpy(record.data() + at, &value, 4); };
+    put(0, kVertexTranslationMagic);
+    put(4, 1);
+    put(8, variant.parameters);
+    put(12, static_cast<u32>(variant.call_register));
+    put(16, static_cast<u32>(variant.flow_fallback.size()));
+    put(20, static_cast<u32>(variant.spirv.size()));
+    std::memcpy(record.data() + kVertexTranslationHeader, variant.flow_fallback.data(), variant.flow_fallback.size());
+    std::memcpy(record.data() + kVertexTranslationHeader + variant.flow_fallback.size(), variant.spirv.data(),
+                4 * variant.spirv.size());
+    return record;
+}
+
+bool LoadVertexTranslation(u64 key, VertexVariant& variant) {
+    std::vector<u8> record;
+    if (key == 0 ||
+        (!TakeKept(0, key, &record) && !ReadWhole(VertexTranslationPath(key), &record, 64ull << 20)) ||
+        !ParseVertexRecord(record, variant)) {
+        return false;
+    }
     variant.state.store(kTranslated, std::memory_order_release);
     NoteKeptUse(0, key);
     return true;
@@ -5925,21 +6143,90 @@ void KeepVertexTranslation(u64 key, const VertexVariant& variant) {
     }
     std::error_code ignored;
     std::filesystem::create_directories(CacheFolder() + L"\\translations", ignored);
-    std::vector<u8> record(kVertexTranslationHeader + variant.flow_fallback.size() + 4 * variant.spirv.size());
-    const auto put = [&record](size_t at, u32 value) { std::memcpy(record.data() + at, &value, 4); };
-    put(0, kVertexTranslationMagic);
-    put(4, 1);
-    put(8, variant.parameters);
-    put(12, static_cast<u32>(variant.call_register));
-    put(16, static_cast<u32>(variant.flow_fallback.size()));
-    put(20, static_cast<u32>(variant.spirv.size()));
-    std::memcpy(record.data() + kVertexTranslationHeader, variant.flow_fallback.data(), variant.flow_fallback.size());
-    std::memcpy(record.data() + kVertexTranslationHeader + variant.flow_fallback.size(), variant.spirv.data(),
-                4 * variant.spirv.size());
+    const std::vector<u8> record = VertexRecordOf(variant);
     WriteWhole(path, record.data(), record.size());
 }
 
-Target* FindTarget(State& s, Textures::Shape& shape, u32* aspect);
+// ---- The lists of pipelines (gpu/pipeline_list.h): what the game's thread notes ----
+// Every vertex and pixel variant notes what it is translated from (its part of a recipe), and its
+// code goes to the store of code in <user_dir>\gpu\code (vs_, fr_ for fetch routines, ps_, named
+// by PipelineList::CodeHash) when the store does not have it: the start translates the lists'
+// programs from there. A pipeline key met for the first time in a run is turned into a recipe
+// (NoteRecipe); one that neither list holds is added to the player's list at the frame's end
+// (WriteListed) and said in the log.
+bool ListsOn() {
+    const Config::Settings& config = Config::Get();
+    return config.gpu_shader_cache && !config.shader_dump && !config.translator_check && !config.user_dir.empty() &&
+           TranslatorStamp() != 0;
+}
+
+bool PrepareOn() { return ListsOn() && Config::Get().gpu_prepare_at_start; }
+
+// What waits to be written by WriteListed: recipes for the player's list, and code for the store.
+struct ListedWrites {
+    std::mutex mutex;
+    std::vector<std::vector<u8>> recipes;
+    std::vector<std::pair<std::wstring, std::vector<u8>>> code;
+    std::mutex file; // one writer at a time
+};
+
+ListedWrites& Listed() {
+    static ListedWrites listed;
+    return listed;
+}
+
+std::wstring CodePath(const wchar_t* kind, u64 hash) {
+    wchar_t name[48];
+    std::swprintf(name, std::size(name), L"\\code\\%ls_%016llx.bin", kind, static_cast<unsigned long long>(hash));
+    return PipelineList::PlayerFolder() + name;
+}
+
+void StoreCode(State& s, const wchar_t* kind, u64 hash, const u8* bytes, size_t count) {
+    if (!s.stored_code.insert(Mix(hash, static_cast<u64>(kind[0]))).second) {
+        return;
+    }
+    ListedWrites& listed = Listed();
+    std::lock_guard guard(listed.mutex);
+    listed.code.emplace_back(CodePath(kind, hash), std::vector<u8>(bytes, bytes + count));
+}
+
+// A new vertex variant: what it is translated from (the call register is the translation's, taken
+// when its recipe is made).
+void NoteVertexPart(State& s, VertexVariant& variant, u64 program, u64 subroutine,
+                    const std::vector<Gcn::BufferWords>* words, const u8* kinds, u32 kind_count) {
+    if (!ListsOn()) {
+        return;
+    }
+    const u32 bytes = CodeBytes(program);
+    std::vector<u32> routine;
+    if (bytes == 0 || (subroutine != 0 && !RoutineWords(subroutine, &routine))) {
+        return;
+    }
+    PipelineList::VertexPart& part = variant.part;
+    const u8* code = reinterpret_cast<const u8*>(program);
+    part.address = program;
+    part.code = PipelineList::CodeHash(code, bytes);
+    part.bytes = bytes;
+    part.routine_address = subroutine;
+    if (subroutine != 0) {
+        const u8* routine_bytes = reinterpret_cast<const u8*>(routine.data());
+        part.routine_code = PipelineList::CodeHash(routine_bytes, 4 * routine.size());
+        part.routine_words = static_cast<u32>(routine.size());
+        StoreCode(s, L"fr", part.routine_code, routine_bytes, 4 * routine.size());
+    }
+    part.formats_known = words != nullptr;
+    if (words != nullptr) {
+        for (const Gcn::BufferWords& w : *words) {
+            part.buffers.push_back(w[0]);
+            part.buffers.push_back(w[1]);
+        }
+    }
+    part.kinds.assign(kinds, kinds + kind_count);
+    StoreCode(s, L"vs", part.code, code, bytes);
+    variant.recorded = true;
+}
+
+Target* FindTarget(State& s, Textures::Shape& shape, u32* aspect);Target* FindTarget(State& s, Textures::Shape& shape, u32* aspect);
 
 const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scope, bool z_minus_w_to_w) {
     VertexProgram& program = s.vertex_programs[draw.program];
@@ -6045,6 +6332,8 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
         return note(found->second);
     }
     VertexVariant& variant = program.variants[key];
+    NoteVertexPart(s, variant, draw.program, subroutine, formats_known ? &words : nullptr,
+                   reads_textures ? kinds.data() : nullptr, reads_textures ? s.vertex_texture_count : 0);
     // A translation kept by an earlier run of this same build (VertexTranslationKey) is taken as
     // it is; shader_dump and translator_check always translate.
     u64 record_key = Config::Get().gpu_shader_cache && !Config::Get().shader_dump && !Config::Get().translator_check
@@ -6562,14 +6851,12 @@ u64 TranslatorStamp() {
     return stamp;
 }
 
-// 0 when the program's code cannot be had.
-u64 PixelTranslationKey(u64 address, const Gcn::PixelSetup& setup) {
-    const u32 bytes = CodeBytes(address);
+// The same from a copy of the code (the start's preparation).
+u64 PixelTranslationKeyOf(const u8* code, u32 bytes, const Gcn::PixelSetup& setup) {
     if (bytes == 0 || TranslatorStamp() == 0) {
         return 0;
     }
     u64 hash = Mix(Mix(0xCBF29CE484222325ull ^ 0x50, TranslatorStamp()), Config::Get().gpu_spirv_salt);
-    const u8* code = reinterpret_cast<const u8*>(address);
     for (u32 i = 0; i < bytes; ++i) {
         hash = (hash ^ code[i]) * 0x100000001B3ull;
     }
@@ -6585,17 +6872,20 @@ u64 PixelTranslationKey(u64 address, const Gcn::PixelSetup& setup) {
     return hash != 0 ? hash : 1;
 }
 
+// 0 when the program's code cannot be had.
+u64 PixelTranslationKey(u64 address, const Gcn::PixelSetup& setup) {
+    return PixelTranslationKeyOf(reinterpret_cast<const u8*>(address), CodeBytes(address), setup);
+}
+
 std::wstring TranslationPath(u64 key) {
     wchar_t name[48];
     std::swprintf(name, std::size(name), L"\\translations\\ps_%016llx.bin", static_cast<unsigned long long>(key));
     return CacheFolder() + name;
 }
 
-// A kept translation into a fresh variant (the game's thread): true when it was there and whole.
-bool LoadPixelTranslation(u64 key, PixelVariant& variant) {
-    std::vector<u8> record;
-    if (key == 0 || (!TakeKept(1, key, &record) && !ReadWhole(TranslationPath(key), &record, 64ull << 20)) ||
-        record.size() < kTranslationHeader) {
+// A kept pixel translation (SSNT) into a variant; false when it does not add up.
+bool ParsePixelRecord(const std::vector<u8>& record, PixelVariant& variant) {
+    if (record.size() < kTranslationHeader) {
         return false;
     }
     const auto get = [&record](size_t at) {
@@ -6615,6 +6905,33 @@ bool LoadPixelTranslation(u64 key, PixelVariant& variant) {
     variant.flow_fallback.assign(reinterpret_cast<const char*>(record.data() + kTranslationHeader), text);
     variant.spirv.resize(words);
     std::memcpy(variant.spirv.data(), record.data() + kTranslationHeader + text, 4 * words);
+    return true;
+}
+
+std::vector<u8> PixelRecordOf(const PixelVariant& variant) {
+    std::vector<u8> record(kTranslationHeader + variant.flow_fallback.size() + 4 * variant.spirv.size());
+    const auto put = [&record](size_t at, u32 value) { std::memcpy(record.data() + at, &value, 4); };
+    put(0, kTranslationMagic);
+    put(4, kTranslationVersion);
+    put(8, variant.targets);
+    put(12, variant.reads_textures ? 1 : 0);
+    put(16, variant.instructions);
+    put(20, variant.blocks);
+    put(24, static_cast<u32>(variant.flow_fallback.size()));
+    put(28, static_cast<u32>(variant.spirv.size()));
+    std::memcpy(record.data() + kTranslationHeader, variant.flow_fallback.data(), variant.flow_fallback.size());
+    std::memcpy(record.data() + kTranslationHeader + variant.flow_fallback.size(), variant.spirv.data(),
+                4 * variant.spirv.size());
+    return record;
+}
+
+// A kept translation into a fresh variant (the game's thread): true when it was there and whole.
+bool LoadPixelTranslation(u64 key, PixelVariant& variant) {
+    std::vector<u8> record;
+    if (key == 0 || (!TakeKept(1, key, &record) && !ReadWhole(TranslationPath(key), &record, 64ull << 20)) ||
+        !ParsePixelRecord(record, variant)) {
+        return false;
+    }
     variant.state.store(kTranslated, std::memory_order_release);
     NoteKeptUse(1, key);
     return true;
@@ -6632,20 +6949,836 @@ void KeepPixelTranslation(u64 key, const PixelVariant& variant) {
     }
     std::error_code ignored;
     std::filesystem::create_directories(CacheFolder() + L"\\translations", ignored);
-    std::vector<u8> record(kTranslationHeader + variant.flow_fallback.size() + 4 * variant.spirv.size());
-    const auto put = [&record](size_t at, u32 value) { std::memcpy(record.data() + at, &value, 4); };
-    put(0, kTranslationMagic);
-    put(4, kTranslationVersion);
-    put(8, variant.targets);
-    put(12, variant.reads_textures ? 1 : 0);
-    put(16, variant.instructions);
-    put(20, variant.blocks);
-    put(24, static_cast<u32>(variant.flow_fallback.size()));
-    put(28, static_cast<u32>(variant.spirv.size()));
-    std::memcpy(record.data() + kTranslationHeader, variant.flow_fallback.data(), variant.flow_fallback.size());
-    std::memcpy(record.data() + kTranslationHeader + variant.flow_fallback.size(), variant.spirv.data(),
-                4 * variant.spirv.size());
+    const std::vector<u8> record = PixelRecordOf(variant);
     WriteWhole(path, record.data(), record.size());
+}
+
+Gcn::PixelSetup SetupOf(const PipelineList::PixelPart& part) {
+    Gcn::PixelSetup setup{};
+    std::memcpy(setup.input_control, part.input_control, sizeof(setup.input_control));
+    setup.input_layout = part.input_layout;
+    setup.export_formats = part.export_formats;
+    setup.targets = part.targets;
+    setup.sampler_degamma = part.sampler_degamma;
+    setup.early_tests = part.early_tests;
+    setup.dual_source = part.dual_source;
+    setup.linear_attributes = part.linear_attributes;
+    setup.whole_attributes = part.whole_attributes;
+    std::memcpy(setup.texture_kind, part.texture_kind, sizeof(setup.texture_kind));
+    return setup;
+}
+
+// A new pixel variant (not a test one: PixelFor leaves those out): what it is translated from.
+void NotePixelPart(State& s, PixelVariant& variant, u64 address, const Gcn::PixelSetup& setup) {
+    const u32 bytes = ListsOn() ? CodeBytes(address) : 0;
+    if (bytes == 0) {
+        return;
+    }
+    PipelineList::PixelPart& part = variant.part;
+    const u8* code = reinterpret_cast<const u8*>(address);
+    part.address = address;
+    part.code = PipelineList::CodeHash(code, bytes);
+    part.bytes = bytes;
+    std::memcpy(part.input_control, setup.input_control, sizeof(part.input_control));
+    part.input_layout = setup.input_layout;
+    part.export_formats = setup.export_formats;
+    part.targets = setup.targets;
+    part.sampler_degamma = setup.sampler_degamma;
+    part.early_tests = setup.early_tests;
+    part.dual_source = setup.dual_source;
+    part.linear_attributes = setup.linear_attributes;
+    part.whole_attributes = setup.whole_attributes;
+    std::memcpy(part.texture_kind, setup.texture_kind, sizeof(part.texture_kind));
+    StoreCode(s, L"ps", part.code, code, bytes);
+    variant.recorded = true;
+}
+
+// ---- The lists of pipelines: recipes met in play, the driver's cache ----
+PipelineList::Recipe RecipeOf(const PipelineKey& key) {
+    PipelineList::Recipe recipe;
+    recipe.vertex = key.vertex->part;
+    recipe.vertex.call_register = key.vertex->call_register; // the translation's
+    recipe.has_pixel = key.pixel != nullptr;
+    if (recipe.has_pixel) {
+        recipe.pixel = key.pixel->part;
+    }
+    recipe.flags = (key.depth ? 1 : 0) | (key.depth_clamp ? 2 : 0) | (key.stand_in ? 4 : 0) | (key.z_minus_w_to_w ? 8 : 0);
+    recipe.topology = static_cast<u32>(key.topology);
+    recipe.write_mask = key.write_mask;
+    for (u32 n = 0; n < kMaxTargets; ++n) {
+        recipe.formats[n] = static_cast<u32>(key.formats[n]);
+        recipe.blend[n] = key.blend[n];
+    }
+    return recipe;
+}
+
+// A pipeline key met for the first time in this run (the game's thread). With gpu_prepare_at_start
+// every pipeline of the lists was made before the first frame, so one that is not there is said:
+// one line per key, which is what the lists miss.
+void NoteRecipe(State& s, const PipelineKey& key, bool ready) {
+    if (!ListsOn() || key.capture || key.vertex == nullptr || !key.vertex->recorded ||
+        (key.pixel != nullptr && !key.pixel->recorded)) {
+        return;
+    }
+    std::vector<u8> recipe = PipelineList::Encode(RecipeOf(key));
+    const u64 id = PipelineList::Id(recipe);
+    const unsigned long long pixel = key.pixel != nullptr ? key.pixel->part.address : 0;
+    if (!s.listed_recipes.insert(id).second) {
+        if (!ready && s.prepared_at_start) {
+            ++s.recipes_missed;
+            LOG_INFO(kLog, "frame %llu: pipeline %016llx is listed but was not made at the start (vertex program %#llx, "
+                           "pixel program %#llx): made now, its draws are left out until it is ready",
+                     s.frame, static_cast<unsigned long long>(id), key.vertex->part.address, pixel);
+        }
+        return;
+    }
+    ++s.recipes_new;
+    LOG_INFO(kLog, "frame %llu: pipeline %016llx is in no list (vertex program %#llx, pixel program %#llx)%s; added to "
+                   "the player's list",
+             s.frame, static_cast<unsigned long long>(id), key.vertex->part.address, pixel,
+             ready ? ", made from an earlier run's record" : ": made now, its draws are left out until it is ready");
+    ListedWrites& listed = Listed();
+    std::lock_guard guard(listed.mutex);
+    listed.recipes.push_back(std::move(recipe));
+}
+
+// At a frame's end: the recipes and code noted since are written by a helper (no file work on this thread).
+void WriteListed() {
+    ListedWrites& listed = Listed();
+    std::vector<std::vector<u8>> recipes;
+    std::vector<std::pair<std::wstring, std::vector<u8>>> code;
+    {
+        std::lock_guard guard(listed.mutex);
+        if (listed.recipes.empty() && listed.code.empty()) {
+            return;
+        }
+        recipes.swap(listed.recipes);
+        code.swap(listed.code);
+    }
+    std::thread([recipes = std::move(recipes), code = std::move(code)] {
+        ListedWrites& listed = Listed();
+        std::lock_guard guard(listed.file);
+        if (!code.empty()) { // first: a recipe on the list has its code in the store
+            std::error_code ignored;
+            std::filesystem::create_directories(PipelineList::PlayerFolder() + L"\\code", ignored);
+            for (const auto& [path, bytes] : code) {
+                if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                    WriteWhole(path, bytes.data(), bytes.size());
+                }
+            }
+        }
+        if (!recipes.empty() && !PipelineList::Append(PipelineList::PlayerListPath(), recipes)) {
+            LOG_WARN(kLog, "%zu recipes of pipelines could not be added to %ls", recipes.size(),
+                     PipelineList::PlayerListPath().c_str());
+        }
+    }).detach();
+}
+
+// The driver's pipeline cache (VkPipelineCache), kept in <user_dir>\gpu\driver_cache.bin: what the
+// driver made in earlier runs is found there, so a start after the first makes its pipelines
+// quickly (the drivers also keep caches of their own; this one works the same on every card).
+// The kept data are handed over only when their header names this card, its driver's cache
+// version (VkPipelineCacheHeaderVersionOne: size, version, vendor, device, the cache's UUID).
+std::wstring DriverCachePath() { return PipelineList::PlayerFolder() + L"\\driver_cache.bin"; }
+
+void OpenDriverCache(State& s) {
+    if (s.pipeline_cache != VK_NULL_HANDLE || Config::Get().user_dir.empty()) {
+        return;
+    }
+    VkPhysicalDeviceProperties properties{};
+    Vk::vkGetPhysicalDeviceProperties(s.g->physical, &properties);
+    std::vector<u8> data;
+    const bool read = ReadWhole(DriverCachePath(), &data, (2ull << 30) - 1);
+    bool fits = false;
+    if (read && data.size() >= 16 + VK_UUID_SIZE) {
+        u32 head[4];
+        std::memcpy(head, data.data(), sizeof(head));
+        fits = head[0] >= 16 + VK_UUID_SIZE && head[0] <= data.size() && head[1] == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+               head[2] == properties.vendorID && head[3] == properties.deviceID &&
+               std::memcmp(data.data() + 16, properties.pipelineCacheUUID, VK_UUID_SIZE) == 0;
+    }
+    VkPipelineCacheCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    info.initialDataSize = fits ? data.size() : 0;
+    info.pInitialData = fits ? data.data() : nullptr;
+    VkResult result = Vk::vkCreatePipelineCache(s.g->device, &info, nullptr, &s.pipeline_cache);
+    if (result != VK_SUCCESS && fits) {
+        fits = false;
+        info.initialDataSize = 0;
+        info.pInitialData = nullptr;
+        result = Vk::vkCreatePipelineCache(s.g->device, &info, nullptr, &s.pipeline_cache);
+    }
+    if (result != VK_SUCCESS) {
+        s.pipeline_cache = VK_NULL_HANDLE;
+        LOG_WARN(kLog, "vkCreatePipelineCache: %s; pipelines are made without a cache of our own",
+                 Vk::ResultName(result));
+        return;
+    }
+    if (fits) {
+        LOG_INFO(kLog, "the driver's pipeline cache of earlier runs: %llu KiB", static_cast<unsigned long long>(data.size() >> 10));
+    } else {
+        LOG_INFO(kLog, "the driver's pipeline cache starts empty%s",
+                 read ? " (the kept one is of another card or driver)" : "");
+    }
+}
+
+u32 PipelinesMade(const State& s) {
+    return s.made.load(std::memory_order_relaxed) + s.prepared_made.load(std::memory_order_relaxed) +
+           s.premade_made.load(std::memory_order_relaxed) + s.compute_translated;
+}
+
+void SaveDriverCache(State& s) {
+    if (s.pipeline_cache == VK_NULL_HANDLE) {
+        return;
+    }
+    std::vector<u8> data;
+    VkResult result = VK_INCOMPLETE;
+    for (u32 attempt = 0; attempt < 3 && result == VK_INCOMPLETE; ++attempt) { // it may grow meanwhile
+        size_t size = 0;
+        if (Vk::vkGetPipelineCacheData(s.g->device, s.pipeline_cache, &size, nullptr) != VK_SUCCESS || size == 0) {
+            return;
+        }
+        data.resize(size);
+        result = Vk::vkGetPipelineCacheData(s.g->device, s.pipeline_cache, &size, data.data());
+        data.resize(size);
+    }
+    if (result != VK_SUCCESS) {
+        return;
+    }
+    std::error_code ignored;
+    std::filesystem::create_directories(PipelineList::PlayerFolder(), ignored);
+    if (!WriteWhole(DriverCachePath(), data.data(), data.size())) {
+        LOG_WARN(kLog, "the driver's pipeline cache could not be written to %ls", DriverCachePath().c_str());
+    }
+}
+
+// Now and then (OnFlip): written again by a helper when pipelines were made since.
+void SaveDriverCacheLater(State& s) {
+    const u32 made = PipelinesMade(s);
+    if (s.pipeline_cache == VK_NULL_HANDLE || made == s.cache_saved_made || s.cache_saving.exchange(true)) {
+        return;
+    }
+    s.cache_saved_made = made;
+    std::thread([&s] {
+        SaveDriverCache(s);
+        s.cache_saving.store(false);
+    }).detach();
+}
+
+// The recipes of both lists, each once (the shipped list first), and the names of the code in the
+// store. A player's list of another version is put aside, and a new one started.
+std::vector<std::vector<u8>> LoadListed(State& s) {
+    std::vector<std::vector<u8>> recipes;
+    if (!ListsOn()) {
+        return recipes;
+    }
+    std::vector<std::vector<u8>> lists[2];
+    std::string why;
+    const std::wstring shipped = PipelineList::ShippedListPath();
+    if (shipped.empty()) {
+        LOG_INFO(kLog, "lists of pipelines: none shipped with the port (assets\\pipelines.bin)");
+    } else if (!PipelineList::Read(shipped, &lists[0], &why)) {
+        LOG_WARN(kLog, "lists of pipelines: %ls is not read: %s", shipped.c_str(), why.c_str());
+    }
+    const std::wstring mine = PipelineList::PlayerListPath();
+    if (!PipelineList::Read(mine, &lists[1], &why) && GetFileAttributesW(mine.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        LOG_WARN(kLog, "lists of pipelines: %ls is not read (%s): put aside as pipelines.old.bin, a new one is started",
+                 mine.c_str(), why.c_str());
+        MoveFileExW(mine.c_str(), (PipelineList::PlayerFolder() + L"\\pipelines.old.bin").c_str(),
+                    MOVEFILE_REPLACE_EXISTING);
+    }
+    const size_t from_shipped = lists[0].size(), from_player = lists[1].size();
+    for (std::vector<std::vector<u8>>& list : lists) {
+        for (std::vector<u8>& record : list) {
+            if (s.listed_recipes.insert(PipelineList::Id(record)).second) {
+                recipes.push_back(std::move(record));
+            }
+        }
+    }
+    std::error_code error;
+    for (const auto& entry : std::filesystem::directory_iterator(PipelineList::PlayerFolder() + L"\\code", error)) {
+        const std::wstring name = entry.path().stem().native();
+        if (name.size() == 19 && name[2] == L'_') {
+            s.stored_code.insert(Mix(std::wcstoull(name.c_str() + 3, nullptr, 16), static_cast<u64>(name[0])));
+        }
+    }
+    LOG_INFO(kLog, "lists of pipelines: %zu recipes (%zu shipped, %zu in %ls); the code of %zu programs kept",
+             recipes.size(), from_shipped, from_player, mine.c_str(), s.stored_code.size());
+    return recipes;
+}
+
+// ---- Everything made before the game's first frame (gpu_prepare_at_start) ----
+// The game's thread stops at its first draw or dispatch (StartPrepare, when the card gets the
+// game's memory) until every compute program of the cache and every pipeline of the lists is
+// translated and made, on every processor, with a progress window (the window's title is hidden
+// in fullscreen). Translations come from the bundle of the last preparation (TranslationBundle),
+// else from their files, else from the translator; the driver makes the pipelines, with its
+// cache (OpenDriverCache). From then on, a draw takes its pipeline ready (TakePremade) and a
+// dispatch its compute pipeline (Prepared); only what no list holds is made during play.
+
+// Runs work(0) .. work(count - 1) on every processor and waits, saying how far it is in the
+// progress window (`what`: a text with two %u, done and count) ten times a second.
+void OnAllCores(size_t count, const std::function<void(size_t)>& work, const wchar_t* what) {
+    if (count == 0) {
+        return;
+    }
+    std::atomic<size_t> next{0}, done{0};
+    const u32 cores = std::max(1u, std::thread::hardware_concurrency());
+    const u32 threads = count < cores ? static_cast<u32>(count) : cores;
+    std::vector<std::thread> pool;
+    for (u32 i = 0; i < threads; ++i) {
+        pool.emplace_back([&] {
+            for (size_t n = next.fetch_add(1); n < count; n = next.fetch_add(1)) {
+                work(n);
+                done.fetch_add(1, std::memory_order_release);
+            }
+        });
+    }
+    wchar_t text[200];
+    for (size_t finished = done.load(std::memory_order_acquire); finished < count;
+         finished = done.load(std::memory_order_acquire)) {
+        std::swprintf(text, std::size(text), what, static_cast<u32>(finished), static_cast<u32>(count));
+        Host::ProgressWindow::Set(text, static_cast<double>(finished) / static_cast<double>(count));
+        Sleep(100);
+    }
+    for (std::thread& thread : pool) {
+        thread.join();
+    }
+}
+
+std::wstring BundlePath() {
+    wchar_t name[64];
+    std::swprintf(name, std::size(name), L"\\translations\\prepared_%016llx.bin",
+                  static_cast<unsigned long long>(TranslatorStamp()));
+    return CacheFolder() + name;
+}
+
+constexpr u32 kBundleMagic = 0x424E5353; // "SSNB"
+constexpr size_t kBundleHeader = 24;
+
+// The game's folders and gpu_spirv_salt: a bundle made for others is not read.
+u64 BundleMark() {
+    const Config::Settings& config = Config::Get();
+    const std::wstring folders = config.game_base_dir + L"|" + config.game_patch_dir;
+    return Mix(PipelineList::CodeHash(reinterpret_cast<const u8*>(folders.data()), folders.size() * sizeof(wchar_t)),
+               config.gpu_spirv_salt);
+}
+
+// Reads the last preparation's bundle and starts collecting (TakeBundled, AddBundled).
+void LoadBundle() {
+    TranslationBundle& b = Bundle();
+    std::vector<u8> file;
+    u32 entries = 0;
+    if (ReadWhole(BundlePath(), &file, (2ull << 30) - 1) && file.size() >= kBundleHeader) {
+        u32 head[2];
+        u64 stamp = 0, mark = 0;
+        std::memcpy(head, file.data(), 8);
+        std::memcpy(&stamp, file.data() + 8, 8);
+        std::memcpy(&mark, file.data() + 16, 8);
+        if (head[0] == kBundleMagic && head[1] == 1 && stamp == TranslatorStamp() && mark == BundleMark()) {
+            std::lock_guard guard(b.mutex);
+            size_t at = kBundleHeader;
+            while (file.size() - at >= 16) {
+                u32 kind = 0, bytes = 0;
+                u64 key = 0;
+                std::memcpy(&kind, file.data() + at, 4);
+                std::memcpy(&bytes, file.data() + at + 4, 4);
+                std::memcpy(&key, file.data() + at + 8, 8);
+                if (kind >= std::size(b.have) || file.size() - at - 16 < bytes) {
+                    break;
+                }
+                const auto from = file.begin() + static_cast<std::ptrdiff_t>(at + 16);
+                b.have[kind].emplace(key, std::vector<u8>(from, from + bytes));
+                at += 16 + static_cast<size_t>(bytes);
+                ++entries;
+            }
+        }
+    }
+    std::lock_guard guard(b.mutex);
+    b.collecting = true;
+    b.added = 0;
+    LOG_INFO(kLog, "start: %u translations of the last preparation read (%llu MiB)", entries,
+             static_cast<unsigned long long>(file.size() >> 20));
+}
+
+// Whether the bundle holds this record (not taken: the preparation takes it later).
+bool InBundle(u32 kind, u64 key) {
+    TranslationBundle& b = Bundle();
+    std::lock_guard guard(b.mutex);
+    return b.have[kind].count(key) != 0 || b.used[kind].count(key) != 0;
+}
+
+// Stops collecting; the bundle is written again when this preparation used something it did not
+// hold, or left some of it unused. Returns how many records were new.
+u32 WriteBundle() {
+    TranslationBundle& b = Bundle();
+    std::lock_guard guard(b.mutex);
+    b.collecting = false;
+    size_t left = 0;
+    for (const auto& have : b.have) {
+        left += have.size();
+    }
+    const u32 added = b.added;
+    if (added != 0 || left != 0) {
+        std::error_code ignored;
+        std::filesystem::create_directories(CacheFolder() + L"\\translations", ignored);
+        const std::wstring path = BundlePath(), partial = path + L".part";
+        const HANDLE file = CreateFileW(partial.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        bool whole = file != INVALID_HANDLE_VALUE;
+        const auto write = [&](const void* data, size_t bytes) {
+            DWORD written = 0;
+            whole = whole && WriteFile(file, data, static_cast<DWORD>(bytes), &written, nullptr) && written == bytes;
+        };
+        const u32 head[2] = {kBundleMagic, 1};
+        const u64 stamp = TranslatorStamp(), mark = BundleMark();
+        write(head, sizeof(head));
+        write(&stamp, 8);
+        write(&mark, 8);
+        for (u32 kind = 0; kind < std::size(b.used); ++kind) {
+            for (const auto& [key, record] : b.used[kind]) {
+                const u32 entry[2] = {kind, static_cast<u32>(record.size())};
+                write(entry, sizeof(entry));
+                write(&key, 8);
+                write(record.data(), record.size());
+            }
+        }
+        if (file != INVALID_HANDLE_VALUE) {
+            CloseHandle(file);
+        }
+        if (whole && MoveFileExW(partial.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            // The bundles of other translators are of no more use.
+            std::error_code error;
+            for (const auto& entry : std::filesystem::directory_iterator(CacheFolder() + L"\\translations", error)) {
+                const std::wstring name = entry.path().filename().native();
+                if (name.rfind(L"prepared_", 0) == 0 && entry.path().native() != path) {
+                    std::filesystem::remove(entry.path(), error);
+                }
+            }
+        } else {
+            LOG_WARN(kLog, "start: the bundle of translations could not be written to %ls", path.c_str());
+        }
+    }
+    for (u32 kind = 0; kind < std::size(b.used); ++kind) {
+        b.have[kind].clear();
+        b.used[kind].clear();
+    }
+    return added;
+}
+
+// The code of programs the store lacks, from the game's shader packs (by CodeHash): for a new
+// player, whose store is empty, the shipped list's programs. A fetch routine is not in the packs
+// (the game makes it while it runs): a recipe that needs one the store lacks waits for a run that
+// meets it. The packs are read once per set of missing programs and game folders (a marker in the
+// store says which), so a program that is in no pack does not make every start read them.
+void FindPackCode(State& s, const std::unordered_set<u64>& missing, std::unordered_map<u64, std::vector<u8>> (&code)[3]) {
+    const Config::Settings& config = Config::Get();
+    if (missing.empty() || config.game_base_dir.empty()) {
+        return;
+    }
+    std::vector<u64> sorted(missing.begin(), missing.end());
+    std::sort(sorted.begin(), sorted.end());
+    u64 mark = BundleMark();
+    for (const u64 hash : sorted) {
+        mark = Mix(mark, hash);
+    }
+    char text[24];
+    std::snprintf(text, sizeof(text), "%016llx\n", static_cast<unsigned long long>(mark));
+    const std::wstring marker = PipelineList::PlayerFolder() + L"\\code\\searched.txt";
+    std::vector<u8> before;
+    if (ReadWhole(marker, &before, 64) && std::string(before.begin(), before.end()) == text) {
+        LOG_INFO(kLog, "start: the code of %zu programs of the lists is neither kept nor in the game's packs (looked "
+                       "for before)",
+                 missing.size());
+        return;
+    }
+    LOG_INFO(kLog, "start: looking for the code of %zu programs of the lists in the game's shader packs", missing.size());
+    std::error_code ignored;
+    std::filesystem::create_directories(PipelineList::PlayerFolder() + L"\\code", ignored);
+    size_t found = 0;
+    Gpu::ShaderPacks::Scan(
+        config.game_base_dir, config.game_patch_dir, [](const Gpu::ShaderPacks::ComputeProgram&) {},
+        [](u32 done, u32 packs) {
+            wchar_t line[160];
+            std::swprintf(line, std::size(line), L"Procurando os programas nos arquivos do jogo: %u de %u pacotes",
+                          done, packs);
+            Host::ProgressWindow::Set(line, packs != 0 ? static_cast<double>(done) / packs : -1.0);
+        },
+        [&](const Gpu::ShaderPacks::OtherProgram& program) { // one call at a time
+            if (program.kind > 1) {
+                return;
+            }
+            const u64 hash = PipelineList::CodeHash(program.code, program.bytes);
+            const u32 kind = program.kind == 1 ? 0 : 2;
+            if (missing.count(hash) == 0 ||
+                !code[kind].emplace(hash, std::vector<u8>(program.code, program.code + program.bytes)).second) {
+                return;
+            }
+            ++found;
+            const wchar_t* letters = kind == 0 ? L"vs" : L"ps";
+            WriteWhole(CodePath(letters, hash), program.code, program.bytes);
+            s.stored_code.insert(Mix(hash, static_cast<u64>(letters[0])));
+        });
+    LOG_INFO(kLog, "start: the code of %zu of the %zu programs found in the game's packs", found, missing.size());
+    if (found < missing.size()) {
+        WriteWhole(marker, text, std::strlen(text));
+    }
+}
+
+// A program the start translates for the lists' pipelines (one per translation key).
+struct StartProgram {
+    bool is_pixel = false;
+    u64 key = 0;
+    const PipelineList::Recipe* recipe = nullptr; // the first recipe that needs it
+    std::vector<u8> record;                       // its translation as kept (SSNV, SSNT)
+    VertexVariant vertex;
+    PixelVariant pixel;
+    bool ok = false, translated = false;
+    std::string error;
+    u64 spirv_hash = 0;
+};
+
+// Its translation: from the bundle, else from its file, else from the translator (which keeps it
+// in its file too). A vertex program's fetch routine is put right after the program's copy (a
+// code image is one piece), and the user-data pair of its call names that place: the translation
+// takes the routine in wherever it lies, and the draws know it by the routine's own address and
+// words (VertexTranslationKey), which this key holds.
+void TranslateForStart(StartProgram& p, const std::unordered_map<u64, std::vector<u8>> (&code)[3]) {
+    const u32 kind = p.is_pixel ? 1 : 0;
+    if (TakeBundled(kind, p.key, &p.record) ||
+        ReadWhole(p.is_pixel ? TranslationPath(p.key) : VertexTranslationPath(p.key), &p.record, 64ull << 20)) {
+        if (p.is_pixel ? ParsePixelRecord(p.record, p.pixel) : ParseVertexRecord(p.record, p.vertex)) {
+            AddBundled(kind, p.key, p.record);
+            p.ok = true;
+            return;
+        }
+    }
+    const PipelineList::Recipe& r = *p.recipe;
+    p.translated = true;
+    const auto program = code[p.is_pixel ? 2 : 0].find(p.is_pixel ? r.pixel.code : r.vertex.code);
+    if (program == code[p.is_pixel ? 2 : 0].end()) {
+        p.error = "its code is not kept";
+        return;
+    }
+    std::vector<u8> bytes = program->second;
+    if (p.is_pixel) {
+        bytes.resize(bytes.size() + 16); // the decoder reads up to three words at an instruction
+        const Gcn::CodeImage image{r.pixel.address, bytes.data(), bytes.size()};
+        Gcn::SetCodeImage(&image);
+        Gcn::Translation t = Gcn::TranslatePixelProgram(r.pixel.address, SetupOf(r.pixel));
+        Gcn::SetCodeImage(nullptr);
+        if (!t.ok) {
+            p.error = std::move(t.error);
+            return;
+        }
+        p.pixel.spirv = std::move(t.spirv);
+        p.pixel.targets = t.targets;
+        p.pixel.reads_textures = t.reads_textures;
+        p.pixel.instructions = t.instructions;
+        p.pixel.blocks = t.blocks;
+        p.pixel.flow_fallback = std::move(t.flow_fallback);
+        KeepPixelTranslation(p.key, p.pixel);
+        p.record = PixelRecordOf(p.pixel);
+    } else {
+        u32 user_data[16] = {};
+        if (r.vertex.routine_address != 0) {
+            const auto routine = code[1].find(r.vertex.routine_code);
+            const s32 call = r.vertex.call_register;
+            if (routine == code[1].end() || call < 0 || call > 14) {
+                p.error = "its fetch routine is not kept";
+                return;
+            }
+            const u64 routine_at = (r.vertex.address + bytes.size() + 255) & ~255ull;
+            bytes.resize(static_cast<size_t>(routine_at - r.vertex.address));
+            bytes.insert(bytes.end(), routine->second.begin(), routine->second.end());
+            user_data[call] = static_cast<u32>(routine_at);
+            user_data[call + 1] = static_cast<u32>(routine_at >> 32);
+        }
+        bytes.resize(bytes.size() + 16);
+        std::vector<Gcn::BufferWords> words;
+        for (size_t i = 0; i + 1 < r.vertex.buffers.size(); i += 2) {
+            words.push_back(Gcn::BufferWords{r.vertex.buffers[i], r.vertex.buffers[i + 1]});
+        }
+        std::array<u8, Gcn::kMaxProgramTextures> kinds{};
+        std::copy(r.vertex.kinds.begin(), r.vertex.kinds.end(), kinds.begin());
+        const Gcn::CodeImage image{r.vertex.address, bytes.data(), bytes.size()};
+        Gcn::SetCodeImage(&image);
+        Gcn::Translation t =
+            Gcn::TranslateVertexProgram(r.vertex.address, user_data, false, r.vertex.formats_known ? &words : nullptr,
+                                        r.vertex.kinds.empty() ? nullptr : kinds.data());
+        Gcn::SetCodeImage(nullptr);
+        if (!t.ok) {
+            p.error = std::move(t.error);
+            return;
+        }
+        p.vertex.spirv = std::move(t.spirv);
+        p.vertex.parameters = t.parameters;
+        p.vertex.call_register = t.call_register;
+        p.vertex.flow_fallback = std::move(t.flow_fallback);
+        KeepVertexTranslation(p.key, p.vertex);
+        p.record = VertexRecordOf(p.vertex);
+    }
+    AddBundled(kind, p.key, p.record);
+    p.ok = true;
+}
+
+struct StartCounts {
+    size_t recipes = 0, unreadable = 0, without_code = 0, programs = 0, translated = 0, refused = 0;
+    size_t pipelines = 0, there = 0;
+    u32 made = 0, failed = 0;
+};
+
+// The lists' pipelines: their programs translated (or taken as translated), then the pipelines
+// made, each kept for the first draw that asks for it (TakePremade), and the translations put in
+// memory for the draws (TakeKept).
+void PrepareGraphics(State& s, const std::vector<std::vector<u8>>& listed, StartCounts* counts) {
+    std::vector<PipelineList::Recipe> recipes;
+    std::vector<u64> ids;
+    recipes.reserve(listed.size());
+    for (const std::vector<u8>& bytes : listed) {
+        PipelineList::Recipe recipe;
+        if (PipelineList::Decode(bytes.data(), bytes.size(), &recipe)) {
+            recipes.push_back(std::move(recipe));
+            ids.push_back(PipelineList::Id(bytes));
+        } else {
+            ++counts->unreadable;
+        }
+    }
+    counts->recipes = recipes.size();
+    if (recipes.empty()) {
+        return;
+    }
+    // The translation keys of each recipe (bundle records of kind 3: vertex key, pixel key), so that
+    // a recipe whose translations the bundle holds needs no code; the others need their code.
+    std::vector<std::array<u64, 2>> keys(recipes.size());
+    std::vector<bool> known(recipes.size());
+    for (size_t i = 0; i < recipes.size(); ++i) {
+        std::vector<u8> pair;
+        if (TakeBundled(3, ids[i], &pair) && pair.size() == 16) {
+            std::memcpy(keys[i].data(), pair.data(), 16);
+            known[i] = InBundle(0, keys[i][0]) && (!recipes[i].has_pixel || InBundle(1, keys[i][1]));
+        }
+    }
+    std::unordered_map<u64, std::vector<u8>> code[3];
+    const wchar_t* const kLetters[3] = {L"vs", L"fr", L"ps"};
+    const auto load = [&](u32 kind, u64 hash, size_t bytes) {
+        if (code[kind].count(hash) != 0) {
+            return true;
+        }
+        std::vector<u8> read;
+        if (!ReadWhole(CodePath(kLetters[kind], hash), &read, 16ull << 20) || read.size() != bytes ||
+            PipelineList::CodeHash(read.data(), read.size()) != hash) {
+            return false;
+        }
+        code[kind].emplace(hash, std::move(read));
+        return true;
+    };
+    std::unordered_set<u64> missing;
+    for (size_t i = 0; i < recipes.size(); ++i) {
+        const PipelineList::Recipe& r = recipes[i];
+        if (known[i]) {
+            continue;
+        }
+        if (!load(0, r.vertex.code, r.vertex.bytes)) {
+            missing.insert(r.vertex.code);
+        }
+        if (r.vertex.routine_address != 0) {
+            load(1, r.vertex.routine_code, 4ull * r.vertex.routine_words);
+        }
+        if (r.has_pixel && !load(2, r.pixel.code, r.pixel.bytes)) {
+            missing.insert(r.pixel.code);
+        }
+    }
+    FindPackCode(s, missing, code);
+    std::deque<StartProgram> programs; // a deque: its programs never move (their variants hold atomics)
+    std::unordered_map<u64, size_t> program_at[2];
+    struct StartPipeline {
+        const PipelineList::Recipe* recipe;
+        size_t vertex, pixel;
+    };
+    constexpr size_t kNone = ~size_t{0};
+    std::vector<StartPipeline> pipelines;
+    for (size_t i = 0; i < recipes.size(); ++i) {
+        const PipelineList::Recipe& r = recipes[i];
+        if (!known[i]) {
+            const auto vs = code[0].find(r.vertex.code);
+            const auto fr = r.vertex.routine_address != 0 ? code[1].find(r.vertex.routine_code) : code[1].end();
+            const auto ps = r.has_pixel ? code[2].find(r.pixel.code) : code[2].end();
+            if (vs == code[0].end() || (r.vertex.routine_address != 0 && fr == code[1].end()) ||
+                (r.has_pixel && ps == code[2].end())) {
+                ++counts->without_code;
+                continue;
+            }
+            std::vector<u32> routine;
+            if (fr != code[1].end()) {
+                routine.resize(fr->second.size() / 4);
+                std::memcpy(routine.data(), fr->second.data(), 4 * routine.size());
+            }
+            std::vector<Gcn::BufferWords> words;
+            for (size_t k = 0; k + 1 < r.vertex.buffers.size(); k += 2) {
+                words.push_back(Gcn::BufferWords{r.vertex.buffers[k], r.vertex.buffers[k + 1]});
+            }
+            // As VertexFor and PixelFor make them.
+            u64 vertex_key = VertexTranslationKeyOf(vs->second.data(), static_cast<u32>(vs->second.size()),
+                                                    r.vertex.routine_address, routine.data(),
+                                                    static_cast<u32>(routine.size()),
+                                                    r.vertex.formats_known ? &words : nullptr);
+            if (vertex_key != 0 && !r.vertex.kinds.empty()) {
+                u64 kinds_key = 0;
+                for (const u8 kind : r.vertex.kinds) {
+                    kinds_key = Mix(kinds_key, kind + 1u);
+                }
+                vertex_key = Mix(vertex_key, kinds_key);
+            }
+            const u64 pixel_key =
+                r.has_pixel ? PixelTranslationKeyOf(ps->second.data(), static_cast<u32>(ps->second.size()), SetupOf(r.pixel))
+                            : 0;
+            if (vertex_key == 0 || (r.has_pixel && pixel_key == 0)) {
+                ++counts->without_code;
+                continue;
+            }
+            keys[i] = {vertex_key, pixel_key};
+        }
+        std::vector<u8> pair(16);
+        std::memcpy(pair.data(), keys[i].data(), 16);
+        AddBundled(3, ids[i], pair);
+        const auto index = [&](u32 stage, u64 key) {
+            const auto [at, added] = program_at[stage].emplace(key, programs.size());
+            if (added) {
+                StartProgram& p = programs.emplace_back();
+                p.is_pixel = stage == 1;
+                p.key = key;
+                p.recipe = &r;
+                p.pixel.dual_source = stage == 1 && r.pixel.dual_source != 0;
+            }
+            return at->second;
+        };
+        const size_t vertex = index(0, keys[i][0]);
+        pipelines.push_back(StartPipeline{&r, vertex, r.has_pixel ? index(1, keys[i][1]) : kNone});
+    }
+    counts->programs = programs.size();
+    OnAllCores(programs.size(), [&](size_t n) { TranslateForStart(programs[n], code); },
+               L"Preparando os efeitos visuais (2 de 3): %u de %u programas de desenho");
+    u32 refusals_said = 0;
+    for (StartProgram& p : programs) {
+        counts->translated += p.translated && p.ok ? 1 : 0;
+        if (p.ok) {
+            p.spirv_hash = SpirvHash(p.is_pixel ? p.pixel.spirv : p.vertex.spirv);
+        } else {
+            ++counts->refused;
+            if (refusals_said++ < 20) {
+                LOG_WARN(kLog, "start: the %s program at %#llx of a listed pipeline is not translated: %s",
+                         p.is_pixel ? "pixel" : "vertex",
+                         static_cast<unsigned long long>(p.is_pixel ? p.recipe->pixel.address : p.recipe->vertex.address),
+                         p.error.c_str());
+            }
+        }
+    }
+    std::vector<std::pair<PipelineKey, u64>> to_make;
+    std::unordered_set<u64> contents;
+    for (const StartPipeline& made : pipelines) {
+        const StartProgram& vertex = programs[made.vertex];
+        const StartProgram* pixel = made.pixel != kNone ? &programs[made.pixel] : nullptr;
+        if (!vertex.ok || (pixel != nullptr && !pixel->ok)) {
+            continue;
+        }
+        const PipelineList::Recipe& r = *made.recipe;
+        PipelineKey key;
+        key.vertex = &vertex.vertex;
+        key.pixel = pixel != nullptr ? &pixel->pixel : nullptr;
+        for (u32 n = 0; n < kMaxTargets; ++n) {
+            key.formats[n] = static_cast<VkFormat>(r.formats[n]);
+            key.blend[n] = r.blend[n];
+        }
+        key.write_mask = r.write_mask;
+        key.topology = static_cast<VkPrimitiveTopology>(r.topology);
+        key.depth = (r.flags & 1) != 0;
+        key.depth_clamp = (r.flags & 2) != 0;
+        key.stand_in = (r.flags & 4) != 0;
+        key.z_minus_w_to_w = (r.flags & 8) != 0;
+        const u64 content = PipelineContentHash(key, vertex.spirv_hash, pixel != nullptr ? pixel->spirv_hash : 0);
+        if (!contents.insert(content).second) {
+            continue;
+        }
+        AcquireSRWLockShared(&s.premade_lock);
+        const bool have = s.premade.count(content) != 0;
+        ReleaseSRWLockShared(&s.premade_lock);
+        if (have) {
+            ++counts->there;
+            continue;
+        }
+        to_make.emplace_back(key, content);
+    }
+    counts->pipelines = to_make.size();
+    std::atomic<u32> made{0}, failed{0};
+    OnAllCores(
+        to_make.size(),
+        [&](size_t n) {
+            const VkPipeline pipeline = MakePipeline(s, to_make[n].first);
+            if (pipeline == VK_NULL_HANDLE) {
+                failed.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            AcquireSRWLockExclusive(&s.premade_lock);
+            const bool added = s.premade.emplace(to_make[n].second, pipeline).second;
+            ReleaseSRWLockExclusive(&s.premade_lock);
+            if (!added) {
+                Vk::vkDestroyPipeline(s.g->device, pipeline, nullptr);
+                return;
+            }
+            made.fetch_add(1, std::memory_order_relaxed);
+        },
+        L"Preparando os efeitos visuais (3 de 3): %u de %u pipelines");
+    counts->made = made.load();
+    counts->failed = failed.load();
+    s.premade_made.fetch_add(counts->made, std::memory_order_relaxed);
+    // The translations go to memory for the draws that will ask for them (TakeKept): no file is
+    // opened in the middle of a frame.
+    if (PreloadOn()) {
+        KeptTranslations& kept = Kept();
+        std::lock_guard guard(kept.mutex);
+        for (StartProgram& p : programs) {
+            if (p.ok) {
+                const u32 kind = p.is_pixel ? 1 : 0;
+                kept.listed[kind].insert(p.key);
+                kept.records[kind].emplace(p.key, std::move(p.record));
+            }
+        }
+    }
+}
+
+void PrepareAtStart(State& s, const std::vector<Prepared*>& compute, const std::vector<std::vector<u8>>& recipes) {
+    LARGE_INTEGER from;
+    QueryPerformanceCounter(&from);
+    s.prepared_at_start = true;
+    LOG_INFO(kLog, "start: preparing %zu compute programs and %zu recipes of pipelines before the game's first "
+                   "frame, on %u threads (gpu_prepare_at_start)",
+             compute.size(), recipes.size(), std::max(1u, std::thread::hardware_concurrency()));
+    LoadBundle();
+    const u32 compute_made_before = s.prepared_made.load(), compute_failed_before = s.prepared_failed.load();
+    OnAllCores(
+        compute.size(),
+        [&](size_t n) {
+            Prepared& p = *compute[n];
+            u8 queued = Prepared::kQueued;
+            if (p.state.compare_exchange_strong(queued, Prepared::kRunning, std::memory_order_acq_rel)) {
+                RunPrepared(s, p);
+            }
+        },
+        L"Preparando os efeitos visuais (1 de 3): %u de %u programas de computação");
+    const double compute_ms = MillisecondsSince(from);
+    StartCounts counts;
+    PrepareGraphics(s, recipes, &counts);
+    const u32 added = WriteBundle();
+    SaveDriverCache(s);
+    s.cache_saved_made = PipelinesMade(s);
+    Host::ProgressWindow::Close();
+    LOG_INFO(kLog, "start: prepared in %.1f s (compute programs %.1f s): %u compute pipelines made, %u failed; %zu "
+                   "recipes of pipelines (%zu not read, %zu without their programs' code): %zu programs, %zu "
+                   "translated now, %zu refused; %u pipelines made (%zu were there), %u refused; %u translations "
+                   "new to the bundle",
+             MillisecondsSince(from) / 1000.0, compute_ms / 1000.0, s.prepared_made.load() - compute_made_before,
+             s.prepared_failed.load() - compute_failed_before, counts.recipes, counts.unreadable, counts.without_code,
+             counts.programs, counts.translated, counts.refused, counts.made, counts.there, counts.failed, added);
 }
 
 // The translation of the pixel program the registers name, for the state they hold, with the
@@ -6867,6 +8000,9 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         PixelVariant& fresh = found->second;
         fresh.dual_source = setup.dual_source != 0;
         fresh.debug = setup.debug_attribute != 0 || setup.debug_register != 0;
+        if (!fresh.debug) {
+            NotePixelPart(s, fresh, address, setup);
+        }
         // A translation kept by an earlier run of this same build (PixelTranslationKey) is taken as
         // it is; shader_dump and translator tests always translate.
         const u64 record_key = Config::Get().gpu_shader_cache && !Config::Get().shader_dump
@@ -8625,12 +9761,14 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
             // Made at the start from an earlier run's record (TakePremade): ready now. Else the helpers
             // make it, and keep its record for the next runs.
             const u64 content = PipelineContentHash(key);
-            if (const VkPipeline premade = TakePremade(s, content); premade != VK_NULL_HANDLE) {
+            const VkPipeline premade = TakePremade(s, content);
+            if (premade != VK_NULL_HANDLE) {
                 at->second.pipeline.store(premade, std::memory_order_relaxed);
                 at->second.state.store(Pipeline::kReady, std::memory_order_release);
             } else {
                 QueuePipeline(s, Job{&at->second, key, content});
             }
+            NoteRecipe(s, key, premade != VK_NULL_HANDLE); // the lists of pipelines
         }
         found = &at->second;
         s.last_pipeline = found;
@@ -10596,7 +11734,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                 info.flags = s.g->pipeline_stats ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0;
                 LARGE_INTEGER made_from;
                 QueryPerformanceCounter(&made_from);
-                const VkResult result = Vk::vkCreateComputePipelines(s.g->device, VK_NULL_HANDLE, 1, &info,
+                const VkResult result = Vk::vkCreateComputePipelines(s.g->device, s.pipeline_cache, 1, &info,
                                                                      nullptr, &variant.pipeline);
                 driver_ms = MillisecondsSince(made_from);
                 if (s.g->pipeline_stats && result == VK_SUCCESS) {
@@ -12476,6 +13614,10 @@ void OnFlip() {
     s.record_load_ticks = 0;
     s.record_loads = 0;
     WriteKeptUses(); // gpu_translation_preload: the translations first used in the frame, on the list
+    WriteListed();   // the pipelines first met in the frame that no list held, on the player's list
+    if (s.frame % 1800 == 0) {
+        SaveDriverCacheLater(s); // the driver's pipeline cache, when pipelines were made since it was written
+    }
     g_frame_layout_changes = g_frame_read_copies = 0;
     s.frame_submits = 0;
     s.frame_submit_ms = 0;

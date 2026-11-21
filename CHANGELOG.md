@@ -4,6 +4,15 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Efeitos prontos antes de jogar
+- Agora tudo o que a placa de vídeo precisa é preparado antes do primeiro quadro do jogo, usando todos os núcleos do processador: os programas de computação, os programas de vértice e de pixel e os pipelines que eles formam. Uma janelinha por cima do jogo mostra o andamento (o título da janela some em tela cheia), e o log também. Quem baixar o porte não deve mais ver chão e objetos faltando na primeira visita a um lugar, nem travadas para montar um efeito.
+- Cada pipeline é guardado como uma "receita": quais programas (pelo hash do código), o estado de que a tradução depende e o estado fixo do pipeline, sem a tradução. Assim uma mudança no tradutor não joga mais a lista fora: a partida seguinte traduz tudo de novo antes de começar, e só essa partida demora.
+- Duas listas: a do jogador, em `<user_dir>\gpu\pipelines.bin`, que ganha na hora cada pipeline novo (com uma linha no log, para sabermos o que faltava), e a distribuída com o porte, `assets\pipelines.bin`, gerada pelas nossas rodadas de teste com `--pipeline_list_out` (o passo a passo está no README). A lista distribuída ainda não foi gerada.
+- As traduções da última preparação ficam num arquivo só por versão do tradutor, e o cache de pipelines do driver é guardado em `<user_dir>\gpu\driver_cache.bin` (refeito quando é de outra placa ou driver): da segunda partida em diante o preparo leva poucos segundos.
+- Se ainda aparecer um pipeline que nenhuma lista tinha, ele continua sendo feito sem parar o jogo (os desenhos dele ficam de fora por alguns quadros, como antes) e entra na lista do jogador.
+- `--gpu_prepare_at_start=0` volta ao jeito antigo, para testes rápidos.
+- Ainda não rodado com o jogo: falta medir o tempo da primeira partida e conferir a validação do Vulkan. As rotinas de leitura de vértices que o jogo monta enquanto roda não vão para o repositório; num computador novo, as receitas que dependem delas só ficam prontas a partir da segunda partida.
+
 ### 21/11/2026 — Ícones próprios das teclas, nítidos (4x), seguindo a tecla de cada botão
 - As figuras emprestadas de `local\button-icons` não são mais usadas, nem a lista `replacements.txt` e a opção `--button_icons_dir`. No lugar delas entram os ícones desenhados do zero no projeto, em `assets\button-icons` (ou em `assets\button-icons` ao lado do programa). Cada ícone é lido uma vez, quando aparece pela primeira vez.
 - O ícone de cada botão do PS4 é o da tecla ou do botão do mouse ligado a ele hoje: Espaço no X, Shift esquerdo no círculo, C no quadrado, F no triângulo, Q e E em L1 e R1, botão direito e esquerdo do mouse em L2 e R2, U e O em L3 e R3, Enter no Options, as setas no direcional, WASD no analógico esquerdo e o mouse no direito. As teclas agora ficam numa tabela que o resto do porte lê; ela ainda é fixa, mas a janela para trocar as teclas dentro do jogo vai usar essa tabela, e os ícones mudam junto.
