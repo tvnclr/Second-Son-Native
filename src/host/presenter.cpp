@@ -737,8 +737,14 @@ DWORD WINAPI PresentThread(void*) {
             AcquireSRWLockShared(&c.status_lock);
             std::memcpy(status, c.status, sizeof(status));
             ReleaseSRWLockShared(&c.status_lock);
+            // The game's frames a second since the last title (its flips), first, where the owner
+            // looks: a frame-rate counter without drawing anything over the game's picture.
+            const double fps = last_title_flips != ~0ull && now > last_title_time
+                                   ? static_cast<double>(flips - last_title_flips) * 1000.0 /
+                                         static_cast<double>(now - last_title_time)
+                                   : 0.0;
             std::swprintf(title, std::size(title),
-                          L"Second Son Native \u2014 %ls \u2014 quadro %llu do jogo",
+                          L"Second Son Native \u2014 %.0f FPS \u2014 %ls \u2014 quadro %llu do jogo", fps,
                           renderer_draws    ? status
                           : c.have_picture ? L"geometria do jogo (sem texturas)"
                                            : L"carregando",

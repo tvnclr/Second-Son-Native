@@ -162,4 +162,6 @@ O plano aprovado em 16/11 (vindo da conferência do que nunca tinha sido checado
 
 Depois (marco 6): ordenação das partículas, passar de 60 quadros por segundo, idioma e DLC.
 
+Por último, depois de tudo (pedido do dono em 20/11): um contador de FPS desenhado num canto da imagem, no estilo do contador da Steam (pequeno, com cor de fundo, posição escolhível), escrito do zero neste projeto. Até lá, o FPS aparece no título da janela.
+
 Histórico: [CHANGELOG.md](CHANGELOG.md). Instruções pra agentes: [AGENTS.md](AGENTS.md).

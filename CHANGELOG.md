@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — FPS no título da janela; espera parcial pela placa conferida e descartada
+- **FPS no título:** o título da janela agora mostra os quadros por segundo do jogo logo depois do nome ("Second Son Native — 78 FPS — ..."), contados pelas trocas de imagem do jogo e atualizados a cada meio segundo. Pedido do dono, que quer ver o FPS jogando. Um contador desenhado num canto da imagem, no estilo do da Steam, fica para o fim do projeto.
+- **Amostragem da thread do porte na cidade** (`--cpu_samples=1000`, 40 s): as maiores partes próprias foram o código do jogo (2,5 ms por quadro), o driver da placa (1,5 ms), as perguntas ao Windows sobre memória escrita (1,1 ms), a procura das partes da memória que cada desenho usa (`TouchFrom`, 1,0 ms) e a escolha dos programas de pixel (0,6 ms). Por pilha: 0,4 ms por quadro esperando a placa terminar tudo, quando uma página que o jogo escreveu cai num buffer que um lote a caminho também escreve (de 7 a 13 vezes a cada 50 quadros), e 0,3 ms esperando a olhada na memória inteira que corre no ajudante.
+- **Esperar só o lote que escreve aquela página, não todos:** testado (cidade, 2 rodadas de cada). Em todas as esperas o lote que escreve a página era o último enviado (por exemplo, 205 de 205 lotes), então não sobra nada para pular: quadro de 13,62 e 13,70 ms com a mudança, contra 13,64 e 13,76 sem. Desfeito.
+
 ### 20/11/2026 — Alarme nas gavetas da memória: engavetado; engasgo ao virar a câmera conferido
 - A contagem ganhou uma segunda medida (com `--gpu_track_census=1`): das perguntas ao Windows sobre as partes que os programas de cada lote apontam, quantas são só sobre gavetas paradas há 300 quadros ou mais (o alarme não as faria) e quanto custam.
 - Medido: cidade virando a câmera, 0,56 ms por quadro nessas perguntas, das quais 0,22 ms só sobre gavetas paradas e 0,34 ms em perguntas mistas (83% das gavetas perguntadas estavam paradas); túnel com combate, 0,38 ms, 0,15 e 0,23. O alarme tiraria de 0,3 a 0,45 ms por quadro na cidade (uns 3%) e nada que encurte o quadro no túnel, onde o limite é a placa (9,9 ms contra 9,3 do leitor).
