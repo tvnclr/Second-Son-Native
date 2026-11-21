@@ -4,6 +4,9 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — DLSS: histórico recomeça depois de uma pausa
+- O histórico do DLSS recomeça também quando passa mais de um quarto de segundo sem ele rodar (um menu, uma carga), como no porte de kam0n4ik; antes, só quando um quadro ficava sem DLSS. Conferido no túnel com combate.
+
 ### 21/11/2026 — DLSS: texturas mais nítidas nos desenhos da cena
 - Os desenhos que o DLSS desloca leem as texturas log2(desenho/saída) − 1 níveis de detalhe acima (o valor do guia da NVIDIA; −1,58 em Qualidade), para a cena menor não sair com texturas borradas. Cada sampler com esse viés é um sampler próprio (no túnel, de 36 para 57; o limite é 128); a resposta guardada do desenho anterior (`gpu_pixel_memo`) leva o viés em conta.
 - Conferido no túnel com combate: validação sem mensagens, foto certa.

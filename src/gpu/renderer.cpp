@@ -804,6 +804,7 @@ struct State {
     VkImageView dlss_depth_view = VK_NULL_HANDLE;
     u64 dlss_frame = 0;
     u64 dlss_frames = 0;
+    u64 dlss_time = 0; // GetTickCount64 at the last frame DLSS ran
     bool dlss_off = false;
     // DLSS's jitter: the scene's depth (the one the motion pass draws with; its draws are the ones
     // shifted), this frame's shift in render pixels, the frame it is for, and the last frame in which
@@ -7590,7 +7591,10 @@ u32 RunDlss(State& s, Target& colour, const Target& picture) {
         frame.jitter_x = s.dlss_jitter[0];
         frame.jitter_y = s.dlss_jitter[1];
     }
-    frame.reset = s.dlss_frame + 1 != s.frame ? 1 : 0;
+    // History starts again after a frame without DLSS, or a pause of over a quarter of a second (a
+    // menu, a load: kam0n4ik's port does the same).
+    const u64 now = GetTickCount64();
+    frame.reset = s.dlss_frame + 1 != s.frame || now - s.dlss_time > 250 ? 1 : 0;
     const bool ran = Host::Dlss::Evaluate(&frame);
     // What DLSS wrote is seen by what comes next, and the draws' state is set again: NGX's own
     // commands change the command buffer's state (NVIDIA's guide).
@@ -7623,6 +7627,7 @@ u32 RunDlss(State& s, Target& colour, const Target& picture) {
                  s.frame, colour.address, colour.width, colour.height, output.width, output.height);
     }
     s.dlss_frame = s.frame;
+    s.dlss_time = now;
     return slot;
 }
 

@@ -63,7 +63,8 @@ Relatório completo em `C:\Claude folder\cloud-research\relatorios\2026-11-21_04
 - **Jitter (21/11, feito):** com o DLSS ligado, o carregador troca uma instrução de `CameraJitter` (em + `0x472905`, `and al, dl` vira `xor al, al`): o byte do SMAA T2x fica sempre 0, a câmera do jogo não balança mais e o passo do anti-serrilhado roda o FXAA. O porte desloca o viewport dos desenhos da cena (Halton 2,3 menos meio, 18 posições em Qualidade) e passa o mesmo valor ao DLSS. Deslocados: os desenhos na profundidade da cena, com teste de profundidade, antes do passo dos vetores deste quadro, e com mais de 6 índices, ou indiretos, ou com mais de uma instância. Conferido no túnel: o passo dos vetores continua rodando sem o T2x; uns 4.170 desenhos deslocados por quadro; validação sem mensagens; foto certa; a placa igual (7,93 ms).
 - **Viés das texturas (21/11, feito):** os desenhos deslocados leem as texturas log2(desenho/saída) − 1 níveis mais nítidas (o guia da NVIDIA; −1,58 em Qualidade), com samplers próprios (de 36 para 57 no túnel, o limite é 128). Validação sem mensagens.
 - **Os modos (21/11, túnel com combate, tempo da placa por quadro):** Qualidade 7,93 ms, Equilíbrio 7,22 ms, Desempenho 6,97 ms (normal, a 1080 linhas: uns 10,2 ms). Com o DLSS a placa já fica abaixo do leitor dos comandos (uns 8,2 ms, número inflado pela trava de 100 quadros por segundo): daqui em diante o que segura o quadro é o porte, e o passo "o jogo e o porte ao mesmo tempo" volta a valer.
-- **Falta:** o histórico zerado em menus e cargas (hoje: quando um quadro fica sem DLSS); os outros modos medidos; a imagem final no tamanho da tela.
+- **Histórico (21/11):** recomeça quando um quadro fica sem DLSS ou quando passa mais de um quarto de segundo sem ele (menu, carga).
+- **Falta:** os outros modos medidos; a imagem final no tamanho da tela.
 
 ## Fatos do porte de kam0n4ik (pesquisa na nuvem de 21/11, US$ 2,36)
 
