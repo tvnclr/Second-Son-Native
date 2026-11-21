@@ -556,7 +556,6 @@ struct State {
     // (every texture of every draw): a hash map, not a tree.
     std::unordered_map<u64, std::vector<Target*>> by_address;
     u64 target_changes = 0; // pictures added, listed at another address or grown (gpu_target_memo)
-    u64 last_pass_frame = ~0ull; // the frame in which the game's last pass was last found (docs/dlss.md)
 
     // Work for the helper threads that make pipelines.
     SRWLOCK jobs_lock = SRWLOCK_INIT;
@@ -3731,7 +3730,11 @@ void ReadOcclusion(State& s, u32 batch_index);
 void FinishAll(State& s) {
     DrainSender(s); // gpu_submit_thread: no fence below is still in the sender's hands
     if (!s.flying.empty() && SenderFailed()) {
-        // A submission failed (s.broken is set): its fence never comes, nothing more is drawn.
+        // A submission failed (s.broken is set): its fence never comes, nothing more is drawn. The
+        // batches handed over before it may still be on the card (reading staged pages and quad
+        // indices, writing the game's pages): the queue is waited for first (final review of
+        // 21/11/2026). The failed one was never queued, and after the drain the queue is ours.
+        Vk::vkQueueWaitIdle(s.g->queue);
         for (u32 n : s.flying) {
             s.batches[n].marks.clear();
             s.batch_busy[n] = false;
@@ -8157,15 +8160,16 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     // The game's last pass (docs/dlss.md): one triangle over a 1920x1080 picture that reads one
     // smaller picture, the scene, which it scales up (render_scene_height; the PS4 Pro's path). Only
     // found and noted for now: DLSS takes its place later. Noted once per run and per size.
-    if (pixel != nullptr && index_count == 3 && index_address == 0 && uses.size() == 1 &&
+    // The scene's width is the linker's (render_scene_height): 16:9 rounded up to a multiple of 8.
+    static const bool scene_smaller = Config::Get().render_scene_height != 0;
+    if (scene_smaller && pixel != nullptr && index_count == 3 && index_address == 0 && uses.size() == 1 &&
         scope.colours[0] != nullptr && scope.colours[1] == nullptr && scope.colours[0]->width == kWidth &&
         scope.colours[0]->height == kHeight && uses[0].target != nullptr && uses[0].target->width < kWidth &&
-        uses[0].target->height < kHeight && uses[0].target->width * 9 == uses[0].target->height * 16) {
-        s.last_pass_frame = s.frame;
-        static u64 noted_size = 0;
+        uses[0].target->height < kHeight &&
+        uses[0].target->width == ((uses[0].target->height * 16 / 9 + 7) & ~7u)) {
+        static std::set<u64> noted;
         const u64 size = (static_cast<u64>(uses[0].target->width) << 32) | uses[0].target->height;
-        if (noted_size != size) {
-            noted_size = size;
+        if (noted.insert(size).second) {
             LOG_INFO(kLog, "frame %llu: the game's last pass (pixel program %#llx) scales the scene at %#llx (%ux%u) "
                            "up to the picture at %#llx (%ux%u): where DLSS goes",
                      s.frame, (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
@@ -10918,8 +10922,8 @@ void Present(State& s) {
         return;
     }
     if (show) {
-        DrainSender(s); // gpu_submit_thread: the batch with the picture is on the queue first
-        if (!s.broken) { // a failed submission: its picture's semaphore is never signaled
+        DrainSender(s); // the batch with the picture was sent and waited for (SubmitAndWait drained before it)
+        if (!s.broken) {
             Host::Presenter::PresentTarget(window);
         }
     }
@@ -11105,6 +11109,9 @@ void LogStall() {
     // The first batch on its way the card has not finished, and what is in it.
     for (size_t i = 0; i < s.flying.size(); ++i) {
         const State::Batch& batch = s.batches[s.flying[i]];
+        if (SendOnHelper() && GetSender().sent != GetSender().posted) {
+            break; // the batch sender may hold these fences in vkQueueSubmit: not looked at
+        }
         if (Vk::vkGetFenceStatus(s.g->device, batch.fence) != VK_NOT_READY) {
             continue;
         }

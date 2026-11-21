@@ -176,7 +176,7 @@ struct Settings {
                                      // with the executable of update 1.07 (docs/dlss.md)
     u32 render_scene_height = 0;     // test: only the 3D scene draws at this height (16:9); the game's own last pass
                                      // scales it to the 1920x1080 picture and the HUD stays at 1080 (the path the
-                                     // PS4 Pro takes, and where DLSS goes, docs/dlss.md). 0: off; render_height wins
+                                     // PS4 Pro takes, and where DLSS goes, docs/dlss.md). 0: off; a render_height other than 0 or 1080 wins
     bool gpu_foresee_always = false; // walk every command buffer ahead for new compute programs even when the game's
                                      // files gave them all (gpu_pack_programs): then it finds nothing new and cost
                                      // ~0.3 ms a frame in the market (1: as before 21/11/2026)

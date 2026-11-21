@@ -384,13 +384,11 @@ bool PatchSceneSize(Modules::Module* module, u32 height) {
         return std::vector<u8>{opcode, static_cast<u8>(value), static_cast<u8>(value >> 8),
                                static_cast<u8>(value >> 16), static_cast<u8>(value >> 24)};
     };
-    const auto imm = [](u32 value) {
-        return std::vector<u8>{static_cast<u8>(value), static_cast<u8>(value >> 8), static_cast<u8>(value >> 16),
-                               static_cast<u8>(value >> 24)};
-    };
     const std::vector<Bytes> sites = {
-        {0x1eff4a, imm(1920), imm(width)},                 // size setup: render width
-        {0x1eff51, imm(1080), imm(height)},                // size setup: render height
+        {0x1eff47, {0xC7, 0x43, 0x0C, 0x80, 0x07, 0x00, 0x00}, {0xC7, 0x43, 0x0C, static_cast<u8>(width),
+                                                                static_cast<u8>(width >> 8), 0x00, 0x00}}, // render width
+        {0x1eff4e, {0xC7, 0x43, 0x10, 0x38, 0x04, 0x00, 0x00}, {0xC7, 0x43, 0x10, static_cast<u8>(height),
+                                                                static_cast<u8>(height >> 8), 0x00, 0x00}}, // render height
         {0x1f0d42, le(0xB8, 3200), le(0xB8, width)},       // toggle: mov eax, Pro render width
         {0x1f0d51, le(0xBA, 1800), le(0xBA, height)},      // toggle: mov edx, Pro render height
         {0x1f0d59, {0x0F, 0x44, 0xC6}, {0x0F, 0x1F, 0x00}}, // toggle: cmove eax, esi -> nop
@@ -459,8 +457,8 @@ void PatchRenderSize(Modules::Module* module) {
         if (!inside || found != (site.width ? 1920u : 1080u) ||
             std::memcmp(reinterpret_cast<const void*>(module->base + site.offset - site.opcode_bytes), site.opcode,
                         site.opcode_bytes) != 0) {
-            LOG_WARN("linker", "render_height: eboot.bin+%#llx holds %#x, not the size of update 1.07: the game "
-                               "draws at its own size", site.offset, found);
+            LOG_WARN("linker", "render_height: eboot.bin+%#llx holds %#x (or other instruction bytes before it), not "
+                               "what update 1.07 has there: the game draws at its own size", site.offset, found);
             return;
         }
     }

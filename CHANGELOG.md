@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Revisão final na nuvem da noite
+- Revisão dos commits de `ea6907a` a `b81060d` (US\$ 2,47). Nada de corrida nem de trava na thread que entrega os lotes; as tabelas de espalhamento estão certas. Corrigido:
+  - se uma entrega à placa falhar (caso raro), os lotes que já estavam na placa eram soltos sem esperar, e eles ainda podiam estar lendo dados que o porte reaproveita. Agora a fila da placa é esperada antes;
+  - o reconhecimento do último passo não achava a cena de 960 linhas (1712x960 não é 16:9 exato: o tamanho é arredondado para múltiplo de 8). Agora usa a mesma conta do tamanho, e só procura com `--render_scene_height`;
+  - o tamanho só da cena confere também os bytes das instruções antes dos valores; mensagens mais claras; um comentário errado; um diagnóstico de travamento que olhava cercas que a ajudante podia estar usando.
+- Conferido no túnel com combate: a cena a 720 e a 960 linhas (8,20 e 10,34 ms por quadro), o último passo achado nos dois tamanhos.
+
 ### 21/11/2026 — O porte reconhece o último passo do jogo (o lugar do DLSS)
 - Com a cena menor (`--render_scene_height`), o porte acha sozinho o último passo do jogo: um triângulo sobre uma imagem de 1920x1080 que lê uma só imagem menor, de proporção 16:9, a cena. Por enquanto só anota no log, uma vez por tamanho; nada muda na imagem. É o gancho onde o DLSS vai entrar. Achado igual na cidade, no telhado, no mercado e no túnel.
 - De quebra, a cena a 720p nos outros lugares: cidade parada 8,77 ms (uns 114 quadros por segundo, contra 88), telhado 10,93 ms (91, contra 80), mercado 12,21 ms (82, contra 77).
