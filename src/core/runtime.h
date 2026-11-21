@@ -277,8 +277,11 @@ struct Settings {
     u64 gpu_trace_dispatch = 0;     // with gpu_trace: list the textures this compute program reads
     u32 gpu_copy_trace = 0;         // from this second on: the next 60 copies of the command streams that
                                     // make the walker wait for the card, one log line each
-    u32 vblank_hz = 60;             // vertical blanks a second: 60 is the PS4's 59.94; more lets the game
-                                    // show more frames a second (libs/videoout.cpp)
+    u32 vblank_hz = 240;            // vertical blanks a second (60 is the PS4's 59.94); 240 lets the game
+                                    // show more frames a second (libs/videoout.cpp), as the legacy build
+                                    // runs it. At 60 the game's motion blur came out far stronger than
+                                    // the legacy build's, lights turning into long streaks when the
+                                    // camera turned (owner, 21/11/2026; outlur-vb60/240 shots)
     u32 pad_attack_every = 0;       // test runs: from this second on, every that many seconds one of the
                                     // attack buttons is held for 0.4 s, in turn: R2, square, circle,
                                     // triangle, R1, L1 + R2, d-pad down (powers and their effects)

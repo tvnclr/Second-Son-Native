@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Desfoque de movimento como no build antigo
+- O dono viu as luzes virando rastros longos ao girar a câmera, bem mais do que no build antigo. A causa: o porte marcava o ritmo da tela em 60 por segundo, e o build antigo roda este jogo com 240. O jogo usa esse ritmo na conta do desfoque.
+- Comparado no mercado à noite, com a câmera girando: com 60, as lanternas e as vitrines viram manchas compridas; com 240, ficam nítidas, com um desfoque leve.
+- O padrão de `vblank_hz` passou de 60 para 240. Isso também tira a trava de 60 quadros por segundo de quem abre o jogo sem a opção.
+- A exposição automática foi conferida no caminho e está certa: o jogo mede a cena escura do mercado e sobe a exposição como deve.
+
 ### 21/11/2026 — Mouse: a rodinha dá o zoom do mapa
 - A pedido do dono, a rodinha do mouse dá o zoom do mapa do menu de pausa, como nos jogos de PC: para a frente aproxima, para trás afasta (cada clique da rodinha empurra o analógico direito para cima ou para baixo por 120 ms). Vale com a janela em primeiro plano, com o mouse preso ou não. Durante o jogo a rodinha não faz nada.
 - Nos menus, mover o mouse para cima e para baixo não mexe mais no analógico direito (era isso que dava o zoom sem querer); para os lados continua como antes. Ainda não conferido com o mouse na mão.
