@@ -300,15 +300,41 @@ bool Read(const std::wstring& path, std::vector<std::vector<u8>>* records, std::
 bool Append(const std::wstring& path, const std::vector<std::vector<u8>>& records) {
     std::error_code ignored;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ignored);
-    const HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
                                     FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         return false;
     }
     LARGE_INTEGER size{};
     std::vector<u8> bytes;
-    if (GetFileSizeEx(file, &size) && size.QuadPart == 0) {
+    if (!GetFileSizeEx(file, &size) || size.QuadPart == 0) {
         bytes = Header();
+        size.QuadPart = 0;
+    } else {
+        // A record cut short (a run that ended while writing) is cut off before more go after it:
+        // otherwise Read stops there and every later record would be lost at each start, added
+        // again and the file would grow (review of 21/11/2026).
+        std::vector<u8> old(static_cast<size_t>(size.QuadPart));
+        DWORD got = 0;
+        u64 whole_end = static_cast<u64>(size.QuadPart);
+        if (ReadFile(file, old.data(), static_cast<DWORD>(old.size()), &got, nullptr) && got == old.size() &&
+            old.size() >= kHeader) {
+            size_t at = kHeader;
+            while (old.size() - at >= 2) {
+                const size_t length = old[at] | (static_cast<size_t>(old[at + 1]) << 8);
+                if (old.size() - at - 2 < length) {
+                    break;
+                }
+                at += 2 + length;
+            }
+            whole_end = at;
+        }
+        LARGE_INTEGER end{};
+        end.QuadPart = static_cast<LONGLONG>(whole_end);
+        if (!SetFilePointerEx(file, end, nullptr, FILE_BEGIN) || !SetEndOfFile(file)) {
+            CloseHandle(file);
+            return false;
+        }
     }
     for (const std::vector<u8>& record : records) {
         if (record.size() <= kMostRecord) {

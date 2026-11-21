@@ -1305,12 +1305,13 @@ u64 Cache::Reserve(u64 bytes) {
 void Cache::NewFrame() {
     ++frame_;
     new_this_frame_ = 0;
-    // button_icons_find_all: F9 (looked at once a frame, so a short press counts) arms the picture
-    // search for 15 s (Send).
+    // button_icons_find_all: F10 (looked at once a frame, so a short press counts) arms the picture
+    // search for 15 s (Send). Not F9: saving every texture of 3 frames takes a minute or more, and
+    // F9 is the quick frame signature (renderer.cpp).
     if (Config::Get().button_icons_find && Config::Get().button_icons_find_all &&
-        (GetAsyncKeyState(VK_F9) & 0x8000) != 0) {
+        (GetAsyncKeyState(VK_F10) & 0x8000) != 0) {
         if (GetTickCount64() >= g_find_until.load(std::memory_order_relaxed)) {
-            LOG_INFO(kLog, "button icons: F9, the pictures of the next 3 frames and the new ones of 15 s are saved");
+            LOG_INFO(kLog, "button icons: F10, the pictures of the next 3 frames and the new ones of 15 s are saved");
             g_find_frames_until = frame_ + 3;
         }
         g_find_until.store(GetTickCount64() + 15000, std::memory_order_relaxed);

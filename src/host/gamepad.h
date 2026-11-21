@@ -70,6 +70,9 @@ bool AtRestForGame(const State& now);
 // starts as the controller; the test inputs (pad_* settings) do not count. The texture cache shows
 // keyboard and mouse pictures over the game's button glyphs while it is true (button_icons).
 bool KeyboardMouseLast();
+// The renderer saw the game draw its OPTIONS page (the controller picture's programs) this frame:
+// the pause menu's F1 hint shows only while that page is on the screen. Any thread.
+void NoteOptionsPageDrawn();
 
 // ---- Bindings: the keys and mouse buttons that stand for each PS4 control ----
 // Read() reads the keyboard and the mouse buttons through this table. A control may have several

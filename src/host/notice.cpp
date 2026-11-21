@@ -17,10 +17,10 @@ constexpr UINT kMessageHide = WM_APP + 2;
 constexpr UINT_PTR kHideTimer = 1;
 
 std::mutex g_lock;
-std::wstring g_text;
+std::wstring g_text; // waiting to be shown when the window is made (g_pending)
+bool g_pending = false;
 unsigned g_milliseconds = 2500; // 0: a hint (no time limit, near the bottom)
-HWND g_hwnd = nullptr;
-HANDLE g_ready = nullptr;
+HWND g_hwnd = nullptr; // set once by the window thread, under g_lock
 
 // Lays the box out for the text and puts it near the top of the game's window, in the middle.
 void Place(HWND hwnd, const std::wstring& text, bool hint) {
@@ -36,8 +36,11 @@ void Place(HWND hwnd, const std::wstring& text, bool hint) {
     if (const HWND owner = static_cast<HWND>(Window::Handle()); owner != nullptr) {
         GetWindowRect(owner, &game);
     }
-    const int x = game.left + ((game.right - game.left) - width) / 2;
-    const int y = hint ? game.bottom - (game.bottom - game.top) / 6 - height : game.top + (game.bottom - game.top) / 8;
+    // A hint sits at the bottom left, on the line of the game's own button prompts ("Back" sits at
+    // the bottom right of the OPTIONS page); a notice near the top, in the middle.
+    const int game_width = game.right - game.left, game_height = game.bottom - game.top;
+    const int x = hint ? game.left + game_width * 68 / 1000 : game.left + (game_width - width) / 2;
+    const int y = hint ? game.top + game_height * 873 / 1000 : game.top + game_height / 8;
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     HRGN round = CreateRoundRectRgn(0, 0, width + 1, height + 1, 14, 14);
     SetWindowRgn(hwnd, round, TRUE); // the window owns the region from here
@@ -114,9 +117,15 @@ DWORD WINAPI NoticeThread(void*) {
     window_class.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     window_class.lpszClassName = kClassName;
     RegisterClassExW(&window_class);
-    // Never activated, not in the taskbar, over everything (also a fullscreen game window).
-    const HWND hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kClassName, L"", WS_POPUP, 0,
-                                      0, 10, 10, nullptr, nullptr, instance, nullptr);
+    // Never activated, not in the taskbar, over everything (also a fullscreen game window), and
+    // clicks go through it to whatever is below (layered + transparent: HTTRANSPARENT alone only
+    // passes them to windows of the same thread).
+    const HWND hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED |
+                                          WS_EX_TRANSPARENT,
+                                      kClassName, L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, instance, nullptr);
+    if (hwnd != nullptr) {
+        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+    }
     if (hwnd != nullptr) {
         LOGFONTW look{};
         look.lfHeight = -24;
@@ -125,8 +134,14 @@ DWORD WINAPI NoticeThread(void*) {
         wcscpy_s(look.lfFaceName, L"Bahnschrift SemiBold");
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(CreateFontIndirectW(&look)));
     }
-    g_hwnd = hwnd;
-    SetEvent(g_ready);
+    {
+        std::lock_guard guard(g_lock);
+        g_hwnd = hwnd;
+        if (hwnd != nullptr && g_pending) { // asked for before the window was there
+            PostMessageW(hwnd, kMessageShow, 0, 0);
+        }
+        g_pending = false;
+    }
     if (hwnd == nullptr) {
         return 1;
     }
@@ -138,12 +153,12 @@ DWORD WINAPI NoticeThread(void*) {
     return 0;
 }
 
+// The window's thread, started once; nobody waits for it (the first notice comes from the game's
+// controller read, which holds the device lock: review of 21/11/2026).
 void Start() {
     static std::once_flag started;
     std::call_once(started, [] {
-        g_ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (const HANDLE thread = CreateThread(nullptr, 0, &NoticeThread, nullptr, 0, nullptr); thread != nullptr) {
-            WaitForSingleObject(g_ready, 2000);
             CloseHandle(thread);
         }
     });
@@ -152,14 +167,17 @@ void Start() {
 } // namespace
 
 void Show(const wchar_t* text, unsigned milliseconds) {
-    Start();
-    if (g_hwnd == nullptr || text == nullptr) {
+    // Only over the game: not while another program is in front.
+    if (text == nullptr || !Window::Focused()) {
         return;
     }
-    {
-        std::lock_guard guard(g_lock);
-        g_text = text;
-        g_milliseconds = milliseconds;
+    Start();
+    std::lock_guard guard(g_lock);
+    g_text = text;
+    g_milliseconds = milliseconds;
+    if (g_hwnd == nullptr) {
+        g_pending = true; // the window thread shows it once its window is there
+        return;
     }
     // Posted: the caller (a game thread reading the controller) never waits for the window.
     PostMessageW(g_hwnd, kMessageShow, 0, 0);
@@ -170,6 +188,8 @@ void ShowHint(const wchar_t* text) {
 }
 
 void HideHint() {
+    std::lock_guard guard(g_lock);
+    g_pending = false;
     if (g_hwnd != nullptr) {
         PostMessageW(g_hwnd, kMessageHide, 0, 0);
     }

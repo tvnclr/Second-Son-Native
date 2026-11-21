@@ -33,6 +33,7 @@
 #include "core/addrspace.h"
 #include "gpu/shader_packs.h"
 #include "host/dlss.h"
+#include "host/gamepad.h"
 #include "libs/videodec.h"
 #include "host/window.h"
 #include "kernel/time.h"
@@ -184,6 +185,7 @@ struct PixelVariant {
 
 struct PixelProgram {
     bool analysed = false;
+    bool options_page = false; // one of the programs only the game's OPTIONS page draws with (PixelFor)
     Gcn::ProgramInfo info;
     std::unordered_map<u64, PixelVariant, KeyHash> variants; // by the GPU state the translation depends on
 };
@@ -342,6 +344,9 @@ struct State {
     u32* quad_index_data = nullptr;
     u32 quad_index_used = 0;
     u64 frame = 1;
+    // button_icons_find_all: what this frame drew with, as (pixel program, texture address) pairs;
+    // F9 writes it to local\capturesrame-sig-<frame>.txt (to recognise a screen by its draws).
+    std::vector<std::pair<u64, u64>> frame_signature;
 
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandPool batch_pool = VK_NULL_HANDLE; // the batches' command buffers alone (gpu_record_thread)
@@ -7809,6 +7814,32 @@ struct PixelMemo {
     std::vector<Gcn::SamplerWords> samplers;
 };
 
+// The programs only the game's OPTIONS page draws with (its controller picture), found by
+// comparing what a frame of the pause map and a frame of the OPTIONS page draw with (F9 in
+// button_icons_find_all, 21/11/2026): known by their code and description, so wherever the game
+// loads them. The first two were seen at 0x10d809ef00 and 0x10d80a9300; their hashes are logged
+// once, to be listed in kOptionsPageCode (the addresses are a stopgap: the game loaded its
+// programs at the same places in two runs).
+constexpr u64 kOptionsPageCode[] = {0};
+constexpr u64 kOptionsPageSeenAt[] = {0x10d809ef00ull, 0x10d80a9300ull};
+
+bool IsOptionsPageProgram(u64 address) {
+    const u32 bytes = CodeBytes(address);
+    u64 hash = 0xCBF29CE484222325ull;
+    for (u32 i = 0; i < bytes; ++i) {
+        hash = (hash ^ reinterpret_cast<const u8*>(address)[i]) * 0x100000001B3ull;
+    }
+    const bool by_code = bytes != 0 && std::find(std::begin(kOptionsPageCode), std::end(kOptionsPageCode), hash) !=
+                                           std::end(kOptionsPageCode);
+    const bool by_place = std::find(std::begin(kOptionsPageSeenAt), std::end(kOptionsPageSeenAt), address) !=
+                          std::end(kOptionsPageSeenAt);
+    if (by_place) {
+        LOG_INFO(kLog, "pixel program %#llx of the OPTIONS page: code hash %016llx (%u bytes)%s", address,
+                 static_cast<unsigned long long>(hash), bytes, by_code ? "" : ", not yet in kOptionsPageCode");
+    }
+    return by_code || by_place;
+}
+
 const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope& scope,
                              Gcn::ShaderConstants* constants, std::vector<TextureUse>* uses,
                              bool* textures_waiting) {
@@ -7852,6 +7883,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     PixelProgram& program = s.pixel_programs[address];
     if (!program.analysed) {
         program.analysed = true;
+        program.options_page = IsOptionsPageProgram(address);
         program.info = Gcn::AnalyzeProgram(address);
         if (!program.info.ok) {
             LOG_WARN(kLog, "pixel program at %#llx is not translated: %s", address,
@@ -7859,6 +7891,9 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             DumpRefused("ps", address);
             ++s.pixel_failed;
         }
+    }
+    if (program.options_page) {
+        Host::Gamepad::NoteOptionsPageDrawn(); // the pause menu's OPTIONS page is on the screen
     }
     if (!program.info.ok) {
         return nullptr;
@@ -8069,8 +8104,21 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     }
     part(2);
     std::memcpy(constants->pixel_user_data, user_data, sizeof(constants->pixel_user_data));
+    const bool signature = Config::Get().button_icons_find && Config::Get().button_icons_find_all;
+    if (signature && textures.empty()) {
+        s.frame_signature.emplace_back(address, 0);
+    }
     for (size_t i = 0; i < textures.size(); ++i) {
         const Found& f = found_targets[i];
+        if (signature) {
+            u64 at = 0, bytes = 0;
+            if (f.target != nullptr) {
+                at = f.target->address;
+            } else {
+                s.textures.Where(textures[i], &at, &bytes);
+            }
+            s.frame_signature.emplace_back(address, at);
+        }
         u32 slot = 0;
         if (f.target != nullptr) {
             bool drawn = false;
@@ -12560,12 +12608,16 @@ void Present(State& s) {
     // that this frame did not draw into: pictures the game copied in by the card, such as the
     // interface's sheets with the prompt pictures, which the texture search never sees (they are
     // pictures, not textures). As local\captures\gpu-find-<address>-<w>x<h>-f<format>.png, stretched.
-    static bool f9_before = false;
-    const bool f9 = Config::Get().button_icons_find && Config::Get().button_icons_find_all &&
-                    (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
-    const bool f9_pressed = f9 && !f9_before;
+    // F10: the pictures (slow in a menu, where nothing of the scene is drawn again); F9: only the
+    // frame's signature below (quick).
+    static bool f9_before = false, f10_before = false;
+    const bool finding = Config::Get().button_icons_find && Config::Get().button_icons_find_all;
+    const bool f9 = finding && (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+    const bool f10 = finding && (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
+    const bool f9_pressed = f9 && !f9_before, f10_pressed = f10 && !f10_before;
     f9_before = f9;
-    if (f9_pressed) {
+    f10_before = f10;
+    if (f10_pressed) {
         if (s.readback == VK_NULL_HANDLE) {
             void* data = nullptr;
             if (CreateHostBuffer(s, 4ull * kWidth * kHeight, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.readback, &data,
@@ -12603,8 +12655,25 @@ void Present(State& s) {
             SavePicture(s, name);
             ++found;
         }
-        LOG_INFO(kLog, "button icons: F9, %u pictures this frame did not draw into saved (gpu-find-*)", found);
+        LOG_INFO(kLog, "button icons: F10, %u pictures this frame did not draw into saved (gpu-find-*)", found);
     }
+    if (f9_pressed) {
+        std::vector<std::pair<u64, u64>> pairs = s.frame_signature;
+        std::sort(pairs.begin(), pairs.end());
+        pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
+        wchar_t file_name[96];
+        std::swprintf(file_name, std::size(file_name), L"\\local\\captures\\frame-sig-%llu.txt", s.frame);
+        if (FILE* file = _wfopen((Config::Get().root_dir + file_name).c_str(), L"w"); file != nullptr) {
+            for (const auto& [program, texture] : pairs) {
+                std::fprintf(file, "%llx %llx\n", static_cast<unsigned long long>(program),
+                             static_cast<unsigned long long>(texture));
+            }
+            std::fclose(file);
+        }
+        LOG_INFO(kLog, "button icons: F9, frame %llu drew with %zu (pixel program, texture) pairs: frame-sig-%llu.txt",
+                 s.frame, pairs.size(), s.frame);
+    }
+    s.frame_signature.clear();
 }
 
 void LogReport() {

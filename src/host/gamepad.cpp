@@ -34,6 +34,8 @@ constexpr u8 kTriggerPressed = 30; // of 255: below it a trigger counts as relea
 
 // The hands used last (Read): true the keyboard and mouse, false a controller (KeyboardMouseLast).
 std::atomic<bool> g_keyboard_mouse_last{false};
+// When the game last drew its OPTIONS page (GetTickCount64; NoteOptionsPageDrawn).
+std::atomic<ULONGLONG> g_options_page_drawn{0};
 
 using GetStateFunction = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 using SetStateFunction = DWORD(WINAPI*)(DWORD, XINPUT_VIBRATION*);
@@ -889,6 +891,10 @@ bool AtRestForGame(const State& now) {
     return held != 0;
 }
 
+void NoteOptionsPageDrawn() {
+    g_options_page_drawn.store(GetTickCount64(), std::memory_order_relaxed);
+}
+
 bool KeyboardMouseLast() {
     return g_keyboard_mouse_last.load(std::memory_order_relaxed);
 }
@@ -1065,24 +1071,15 @@ void Read(State* out) {
     }
     pad_before = pad_used;
     keys_before = keys_used;
-    // The pause menu (owner, 21/11/2026: the key rebinding belongs where the game's own options
-    // are): Options pressed while playing opens it, and the camera moving again for a second means
-    // the game is back. While it is open and the keyboard and mouse were used last, a hint near the
-    // bottom names F1 (the controls window).
+    // The pause menu's OPTIONS page (owner, 21/11/2026: the key rebinding belongs where the game's
+    // own options are, and only there). The renderer tells when the game draws that page (the
+    // programs of its controller picture, NoteOptionsPageDrawn), so the hint follows the screen
+    // itself, whatever led there. While it is on the screen and the keyboard and mouse were used
+    // last, a hint at the bottom left names F1 (the controls window).
     {
-        static bool menu = false, options_before = false, hint_shown = false;
-        static ULONGLONG menu_since = 0;
-        const bool options = (out->buttons & kOptions) != 0;
-        const bool playing = MouseCamera::Active();
-        if (options && !options_before && playing) {
-            menu = true;
-            menu_since = GetTickCount64();
-        }
-        if (menu && playing && GetTickCount64() - menu_since > 1000) {
-            menu = false;
-        }
-        options_before = options;
-        const bool want = menu && g_keyboard_mouse_last.load(std::memory_order_relaxed);
+        static bool hint_shown = false;
+        const bool options_page = GetTickCount64() - g_options_page_drawn.load(std::memory_order_relaxed) < 250;
+        const bool want = options_page && g_keyboard_mouse_last.load(std::memory_order_relaxed);
         if (want != hint_shown) {
             if (want) {
                 Notice::ShowHint(L"F1   Keyboard controls");
