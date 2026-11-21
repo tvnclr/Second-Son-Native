@@ -805,6 +805,8 @@ struct State {
     u64 dlss_frame = 0;
     u64 dlss_frames = 0;
     u64 dlss_time = 0; // GetTickCount64 at the last frame DLSS ran
+    u32 dlss_failures = 0; // NGX refused in a row (30: given up)
+    u32 dlss_returns = 0;  // times DLSS ran again after frames without it (logged, the first 100)
     bool dlss_off = false;
     // DLSS's jitter: the scene's depth (the one the motion pass draws with; its draws are the ones
     // shifted), this frame's shift in render pixels, the frame it is for, and the last frame in which
@@ -7613,12 +7615,19 @@ bool RunDlss(State& s, Target& colour, const Target& picture) {
     Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
     s.state_is_set = s.view_is_set = false;
     s.set_pipeline = VK_NULL_HANDLE;
-    if (!ran) {
-        LOG_WARN(kLog, "DLSS did not run: the game's own last pass from now on");
-        s.dlss_off = true;
+    if (!ran) { // this frame gets the game's own last pass; DLSS is tried again in the next one
+        if (++s.dlss_failures == 30) {
+            LOG_WARN(kLog, "DLSS did not run in 30 frames in a row: the game's own last pass from now on");
+            s.dlss_off = true;
+        }
         return false;
     }
+    s.dlss_failures = 0;
     MoveTo(commands, output, ReadLayout(output));
+    if (s.dlss_frames > 0 && s.dlss_frame + 1 != s.frame && s.dlss_returns++ < 100) {
+        LOG_INFO(kLog, "frame %llu: DLSS runs again after %llu frames without it (the scene at %ux%u)", s.frame,
+                 s.frame - s.dlss_frame - 1, colour.width, colour.height);
+    }
     if (s.dlss_frames == 100) {
         LOG_INFO(kLog, "frame %llu: DLSS's 100th frame; the scene shifted by (%.3f, %.3f) render pixels in %u draws", s.frame,
                  frame.jitter_x, frame.jitter_y, s.dlss_jittered_frame == s.frame ? s.dlss_jittered_draws : 0);

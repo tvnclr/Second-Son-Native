@@ -430,12 +430,32 @@ void PatchGameJitter(Modules::Module* module) {
     LOG_INFO("linker", "dlss: the game's own camera jitter (SMAA T2x) is off; its anti-aliasing pass runs the FXAA");
 }
 
+// With DLSS the game's motion pass runs every frame. The pass (eboot.bin+0x193d00) runs when the
+// SMAA T2x byte (or another flag) is set; otherwise only while motion blur is on and a skip flag
+// is clear. With the T2x byte held at 0 (PatchGameJitter), the cut-scenes, which have no motion
+// blur, lost their motion vectors and DLSS with them (21/11/2026, save 04). The first test's jump,
+// `jne`, becomes `jmp`: the pass always runs.
+void PatchMotionPass(Modules::Module* module) {
+    constexpr u64 kOffset = 0x193d58;
+    const u8 was[] = {0x0A, 0x08, 0x75, 0x2D}; // or cl, [rax]; jne +0x2d
+    if (kOffset + 2 > module->size ||
+        std::memcmp(reinterpret_cast<const void*>(module->base + kOffset - 2), was, sizeof(was)) != 0) {
+        LOG_WARN("linker", "dlss: eboot.bin+%#llx is not what update 1.07 has there: the motion pass keeps its own "
+                           "rule (no DLSS in cut-scenes)", kOffset);
+        return;
+    }
+    const u8 now = 0xEB; // jmp +0x2d
+    std::memcpy(reinterpret_cast<void*>(module->base + kOffset), &now, 1);
+    LOG_INFO("linker", "dlss: the game's motion pass runs every frame (cut-scenes too)");
+}
+
 void PatchRenderSize(Modules::Module* module) {
     if (module->name != "eboot.bin") {
         return;
     }
     if (Config::Get().dlss >= 2 && Config::Get().dlss_files) {
         PatchGameJitter(module);
+        PatchMotionPass(module);
     }
     const u32 scene = Config::Get().render_scene_height & ~7u; // a multiple of 8
     const u32 whole = Config::Get().render_height & ~7u;

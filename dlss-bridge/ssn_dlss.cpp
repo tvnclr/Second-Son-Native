@@ -269,9 +269,14 @@ int Evaluate(const SsnDlssFrame* frame) {
         g.out_width != frame->output.width || g.out_height != frame->output.height || g.mode != frame->mode ||
         g.flags != flags) {
         if (g.feature != nullptr) {
+            // At most one is replaced a frame: the oldest kept was replaced at least 8 frames ago, so
+            // the card has finished with it (the port keeps far fewer frames on their way).
             if (g.replaced_count == sizeof(g.replaced) / sizeof(g.replaced[0])) {
-                Say("DLSS was made again too many times; it stays as it was");
-                return 0;
+                NVSDK_NGX_VULKAN_ReleaseFeature(g.replaced[0]);
+                for (uint32_t i = 1; i < g.replaced_count; ++i) {
+                    g.replaced[i - 1] = g.replaced[i];
+                }
+                --g.replaced_count;
             }
             g.replaced[g.replaced_count++] = g.feature;
             g.feature = nullptr;

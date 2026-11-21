@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — DLSS nas cutscenes
+- Testado em cutscenes. Nas desenhadas pelo jogo (save 17, os desenhos do Fetch) o DLSS roda a cena inteira. Nas que são vídeo pré-gravado (save 04, o carro com o Reggie) o jogo só desenha o vídeo e não há passo de movimento: ali o DLSS não roda, e volta sozinho quando o jogo volta.
+- Com o DLSS, o carregador também faz o passo de movimento do jogo rodar em todo quadro (executável + `0x193d58`: `jne` vira `jmp`). Sem o SMAA T2x, o jogo só rodava esse passo com o desfoque de movimento ligado (fato do porte de kam0n4ik).
+- O DLSS não se desliga mais de vez numa falha: o quadro fica com o último passo do jogo e ele tenta de novo no seguinte (desiste só depois de 30 falhas seguidas). A ponte não tem mais limite de recriações: a mais antiga das trocadas é solta. O log conta quando o DLSS volta depois de quadros sem ele.
+- Achado: o jogo desenha os vídeos pré-gravados (1920x1080) dentro da imagem da cena; com a cena menor eles passam por 1280x720 e ficam mais moles que no tamanho normal (1920x1080, conferido com o rastreio). A corrigir.
+
 ### 21/11/2026 — DLSS: correções da revisão na nuvem
 - Revisão dos commits do DLSS (US\$ 2,51). Corrigido: `dlss=dlaa` desligava o balanço do jogo sem rodar o DLSS (agora avisa e deixa tudo como sem DLSS); sem `ssn_dlss.dll` ou `nvngx_dlss.dll` a cena ficava menor (agora o porte confere os arquivos no começo e, sem eles, nada muda); faltava barreira se a cena ou os vetores vieram de um programa de computação; o DLSS podia rodar duas vezes no mesmo quadro; a troca de textura no último passo agora usa a visão de mesmo formato de cada uma; as barreiras de imagem incluem as escritas de shaders; desenhos indiretos reconhecidos pelo endereço dos argumentos; textos velhos.
 - Os tamanhos reais (múltiplos de 8): Equilíbrio 1112x624, Desempenho 952x536.
