@@ -4,6 +4,10 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Mouse: a rodinha dá o zoom do mapa
+- A pedido do dono, a rodinha do mouse dá o zoom do mapa do menu de pausa, como nos jogos de PC: para a frente aproxima, para trás afasta (cada clique da rodinha empurra o analógico direito para cima ou para baixo por 120 ms). Vale com a janela em primeiro plano, com o mouse preso ou não. Durante o jogo a rodinha não faz nada.
+- Nos menus, mover o mouse para cima e para baixo não mexe mais no analógico direito (era isso que dava o zoom sem querer); para os lados continua como antes. Ainda não conferido com o mouse na mão.
+
 ### 21/11/2026 — Correções do primeiro teste do dono
 - Mapa branco no menu de pausa com o DLSS: o menu era tratado como quadro sem cena 3D e o desenho do mapa ia para a imagem errada. Agora só um filme tocando de verdade (um quadro do decodificador de vídeo nos últimos 250 ms) conta como quadro sem cena 3D. Conferido pelo dono.
 - Controle de Xbox: o analógico corta a zona morta do próprio controle e começa logo depois da zona morta do jogo (as duas somadas deixavam a câmera lenta); a vibração ganhou uma curva que fortalece as vibrações leves.

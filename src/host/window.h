@@ -28,5 +28,8 @@ void* Handle();
 // The mouse's movement since the last call, in its own counts, and its buttons (bit 0 left, bit 1
 // right), while the window holds it (a click in the window takes it, Alt gives it back).
 void TakeMouse(s32* dx, s32* dy, u32* buttons);
+// The wheel's turn since the last call, in Windows' units (120 = one notch, forward positive),
+// whenever the window has the focus, the mouse held or not.
+s32 TakeWheel();
 
 } // namespace Host::Window

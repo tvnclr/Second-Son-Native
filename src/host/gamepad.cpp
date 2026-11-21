@@ -212,7 +212,8 @@ void ReadKeyboard(State* out) {
 
 // The mouse held by the window: while playing, its movement since the last read turns the game's
 // camera directly (MouseCamera); in menus and scenes it tilts the right stick (the game turns at a
-// speed set by the tilt). Its left button is R2 (fire), its right one L2 (aim).
+// speed set by the tilt). Its left button is R2 (fire), its right one L2 (aim). Its wheel zooms the
+// pause menu's map, held or not (below).
 void ReadMouse(State* out, bool aim_pose, s32* pose_dx, s32* pose_dy) {
     s32 dx = 0, dy = 0;
     u32 buttons = 0;
@@ -242,9 +243,38 @@ void ReadMouse(State* out, bool aim_pose, s32* pose_dx, s32* pose_dy) {
     }
     slower_held = slower;
     faster_held = faster;
-    if (MouseCamera::Active() && !aim_pose) { // gameplay: the motion goes to the camera's angles, not the stick
+    const bool camera = MouseCamera::Active();
+    if (camera && !aim_pose) { // gameplay: the motion goes to the camera's angles, not the stick
         MouseCamera::AddMotion(dx, dy);
         dx = dy = 0;
+    }
+    // The wheel: the pause menu's map zooms with the right stick's vertical axis, so in menus and
+    // scenes a notch tilts that axis all the way for kWheelNotchMs (forward = up = zoom in, back =
+    // down = zoom out), as PC games zoom a map; more notches make it longer, and turning the other
+    // way starts anew. While playing, or while the mouse aims the pose or moves the T finger, the
+    // wheel does nothing. It is taken at every read, so nothing piles up while it is unused.
+    constexpr ULONGLONG kWheelNotchMs = 120;
+    constexpr ULONGLONG kWheelMostMs = 1000; // a free-spinning wheel does not zoom on for seconds
+    static ULONGLONG wheel_until = 0;
+    static u8 wheel_y = 0x80;
+    const s32 wheel = Window::TakeWheel();
+    const ULONGLONG now = GetTickCount64();
+    if (camera || aim_pose) {
+        wheel_until = 0;
+    } else if (wheel != 0) {
+        const u8 y = wheel > 0 ? 0x00 : 0xFF; // the PS4's sticks: up is 0
+        const ULONGLONG from = y == wheel_y && wheel_until > now ? wheel_until : now;
+        const ULONGLONG turned = static_cast<ULONGLONG>(wheel > 0 ? wheel : -wheel);
+        wheel_until = std::min(from + turned * kWheelNotchMs / WHEEL_DELTA, now + kWheelMostMs);
+        wheel_y = y;
+    }
+    const bool wheel_zoom = now < wheel_until;
+    // In menus and scenes, moving the mouse up and down zoomed the map by accident: it no longer
+    // tilts the stick's vertical axis there (sideways still does). With mouse_camera=0 the mouse
+    // tilts the stick while playing too, so there it still looks up and down, except while the
+    // wheel zooms.
+    if (!camera && (wheel_zoom || Config::Get().mouse_camera)) {
+        dy = 0;
     }
     const auto tilt = [](s32 counts, u8 now) -> u8 {
         if (counts == 0) {
@@ -254,7 +284,7 @@ void ReadMouse(State* out, bool aim_pose, s32* pose_dx, s32* pose_dy) {
         return static_cast<u8>(value < 0 ? 0 : value > 0xFF ? 0xFF : value);
     };
     out->right_x = tilt(dx, out->right_x);
-    out->right_y = tilt(dy, out->right_y);
+    out->right_y = wheel_zoom ? wheel_y : tilt(dy, out->right_y);
     if ((buttons & 1) != 0) {
         out->r2 = 0xFF;
     }

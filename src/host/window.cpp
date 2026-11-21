@@ -63,6 +63,9 @@ RECT DisplayArea(u32 display, bool whole = false) {
 // The mouse, for looking around: a click in the window takes it (hidden, kept inside the
 // window, its movement read raw); Alt, or the window losing the focus, gives it back.
 std::atomic<s32> g_mouse_dx{0}, g_mouse_dy{0};
+// The wheel, in Windows' units (WHEEL_DELTA = one notch, forward positive): it counts whenever the
+// window has the focus, held or not (it zooms the map in the pause menu).
+std::atomic<s32> g_mouse_wheel{0};
 std::atomic<u32> g_mouse_buttons{0}; // bit 0 left, bit 1 right
 std::atomic<bool> g_mouse_held{false};
 
@@ -107,22 +110,29 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         HoldMouse(hwnd, false);
         break;
     case WM_INPUT: {
+        // Raw input reaches the window only while it is in front (it is registered without
+        // RIDEV_INPUTSINK), so the wheel read here is the focused window's, held or not.
         RAWINPUT input;
         UINT size = sizeof(input);
-        if (g_mouse_held && GetRawInputData(reinterpret_cast<HRAWINPUT>(lparam), RID_INPUT, &input, &size,
-                                            sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1) &&
+        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lparam), RID_INPUT, &input, &size,
+                            sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1) &&
             input.header.dwType == RIM_TYPEMOUSE) {
             const RAWMOUSE& mouse = input.data.mouse;
-            if ((mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) {
-                g_mouse_dx += mouse.lLastX;
-                g_mouse_dy += mouse.lLastY;
+            if ((mouse.usButtonFlags & RI_MOUSE_WHEEL) != 0) {
+                g_mouse_wheel += static_cast<SHORT>(mouse.usButtonData); // signed: forward is positive
             }
-            u32 buttons = g_mouse_buttons;
-            buttons |= (mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_DOWN) ? 1u : 0u;
-            buttons &= (mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_UP) ? ~1u : ~0u;
-            buttons |= (mouse.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_DOWN) ? 2u : 0u;
-            buttons &= (mouse.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_UP) ? ~2u : ~0u;
-            g_mouse_buttons = buttons;
+            if (g_mouse_held) {
+                if ((mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) {
+                    g_mouse_dx += mouse.lLastX;
+                    g_mouse_dy += mouse.lLastY;
+                }
+                u32 buttons = g_mouse_buttons;
+                buttons |= (mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_DOWN) ? 1u : 0u;
+                buttons &= (mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_UP) ? ~1u : ~0u;
+                buttons |= (mouse.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_DOWN) ? 2u : 0u;
+                buttons &= (mouse.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_UP) ? ~2u : ~0u;
+                g_mouse_buttons = buttons;
+            }
         }
         return DefWindowProcW(hwnd, message, wparam, lparam);
     }
@@ -260,6 +270,10 @@ void TakeMouse(s32* dx, s32* dy, u32* buttons) {
     *dx = g_mouse_dx.exchange(0);
     *dy = g_mouse_dy.exchange(0);
     *buttons = g_mouse_held ? g_mouse_buttons.load() : 0;
+}
+
+s32 TakeWheel() {
+    return g_mouse_wheel.exchange(0);
 }
 
 } // namespace Host::Window

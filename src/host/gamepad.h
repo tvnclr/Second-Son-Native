@@ -16,7 +16,10 @@
 // shaking it, both = shaking it sideways; the mouse aims the pose while Z or X is held. Mouse (a
 // click in the window takes it, Alt gives it back): movement turns the game's camera directly
 // while playing (host/mouse_camera.h; in menus and scenes, and with mouse_camera=0, it tilts the
-// right stick), left button = R2, right button = L2; - and = make it slower or faster.
+// right stick: in menus and scenes only sideways), left button = R2, right button = L2; - and =
+// make it slower or faster. The wheel (owner, 21/11/2026), in menus and scenes and with or without
+// the click: a notch pushes the right stick up (forward) or down for a moment, which zooms the
+// pause menu's map; while playing it does nothing.
 namespace Host::Gamepad {
 
 enum Touch : u8 { kNoTouch = 0, kTouchLeft = 1, kTouchRight = 2, kTouchMiddle = 3 };
