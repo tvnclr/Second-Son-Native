@@ -72,3 +72,7 @@ A olhada inteira custa 2,15 ms por quadro para achar umas 15 páginas que os ped
 ## Primeira medida (21/11, `gpu_reader_thread`)
 
 Mercado, ligada junto com `gpu_look_read_only`, contra o padrão: 15,2 e 14,8 ms contra 16,1 e 15,4 ms. O jogo passa a correr junto (o trabalho dele no caminho cai de 3,0 para 1,8 ms), mas o leitor fica uns 2 ms mais lento. As partes quentes vão de 0,4 para 2,0 ms, porque a olhada só de leitura deixa mais partes quentes. Os desenhos vão de 6,3 para 7,7 ms, porque o jogo e o leitor disputam o processador. Próximos: medir sem `gpu_look_read_only`; deixar as partes quentes mais baratas (olhar só as que os lotes não pedem); pôr o leitor e a thread do jogo em núcleos físicos diferentes.
+
+## Conclusão (21/11)
+
+Sozinha, a thread própria também perde: 14,7 e 14,8 ms contra 15,5 e 15,5 ms no mercado, com a espera pela olhada inteira subindo para 1,6 ms. Mais importante: o trabalho do jogo no caminho só cai de 3,0 para 1,8 ms. Depois de esperar a placa terminar a computação, o jogo faz mais um trecho que depende desse resultado e não pode correr junto. O teto deste passo é de uns 1,2 ms, não 3 ms. Ele sai da frente do plano: as opções `gpu_reader_thread` e `gpu_look_read_only` ficam prontas e desligadas, para quando o resto ficar barato o bastante para esse 1 ms fazer diferença.

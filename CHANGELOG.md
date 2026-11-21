@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — A leitura numa thread própria tem teto baixo (cerca de 1 ms)
+- Medido no mercado, `gpu_reader_thread` sozinha contra o padrão, duas vezes cada: 14,7 e 14,8 ms (desligada) contra 15,5 e 15,5 ms (ligada). A espera pela olhada na memória inteira sobe de 0,2 a 0,4 para 1,6 ms, como previsto.
+- O achado principal: com a thread própria, o trabalho do jogo no caminho cai só de 3,0 para 1,8 ms. Depois de esperar a placa terminar a computação, o jogo faz mais um trecho do seu trabalho que depende desse resultado, e esse trecho não pode correr junto com o leitor. O ganho máximo deste passo é de uns 1,2 ms, menos o que a thread própria custa, e não os 3 ms estimados.
+- Decisão: a opção fica desligada e o passo 1 do plano dos 144 sai da frente. O próximo foco é o que ainda pesa na leitura dos comandos (11,7 ms no mercado: os desenhos 6,2, a procura de páginas escritas 1,8, a computação 0,7 e a leitura dos pacotes) e o trabalho da placa (10,2 ms).
+
 ### 21/11/2026 — A leitura dos comandos numa thread própria (pronta, desligada)
 - Nova opção `gpu_reader_thread` (desligada por padrão). As chamadas do jogo só deixam bilhetes numa fila, e uma thread própria ("command reader") roda os comandos na mesma ordem. O ponteiro de leitura do anel de computação é escrito pelo leitor depois do trecho (`Gpu::ReadPointerAfter`).
 - Medido no mercado, ligada junto com `gpu_look_read_only`, contra o padrão, duas vezes cada: 15,2 e 14,8 ms (desligada) contra 16,1 e 15,4 ms (ligada). O trabalho do próprio jogo no caminho caiu de 3,0 para 1,8 ms (ele passa a correr ao mesmo tempo), mas o leitor ficou uns 2 ms mais lento:
