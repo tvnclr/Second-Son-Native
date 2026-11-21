@@ -4,6 +4,10 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — O teste da cena menor em outros tamanhos; o programa de iluminação
+- `--render_scene_height` em outros tamanhos (quadros por segundo, túnel com combate / mercado): 1080 (normal) 86 / 77; 960 linhas 97 / 82; 864 linhas 107 / 82; 720 linhas 122 / 81. No mercado, abaixo de 960 não ganha mais: ali o leitor segura o quadro. Anotado em `docs/dlss.md` e para o dono.
+- O programa de iluminação (CE1675E0) desmontado: dos uns 418 comandos de vetor, só uns 136 (um terço) rodam com todas as pistas ligadas; o resto fica dentro de trechos com pistas desligadas, onde estão os laços. Uma análise por trecho no tradutor ganharia pouco nesse programa; fica de lado.
+
 ### 21/11/2026 — Os quatro lugares de teste com tudo da noite: a placa já segura o quadro
 - Medido sem a trava de 60, com tudo da noite ligado (uma rodada cada): cidade parada (save 10) 11,41 ms por quadro (uns 88 por segundo; era 13,3 em 20/11); telhado ao pôr do sol (save 32) 12,43 ms (80); túnel com combate (save 06) 11,65 ms (86); mercado à noite (save 34) 13,06 ms (77).
 - Nos quatro, a placa (9,2 a 10,2 ms) já trabalha mais que o leitor dos comandos (6,6 a 9,5 ms), e boa parte do trabalho do jogo no caminho é ele esperando a placa. Daqui em diante, o que mais rende é a placa: o DLSS ou desenhar com menos pixels (`--render_scene_height`), e depois os programas da placa (`docs/dlss.md`, README "Próximo passo").
