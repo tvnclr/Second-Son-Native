@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Controle: o sensor de movimento e o DualShock 4
+- O jogo lê do controle onde ele aponta (um quaternion), a aceleração e a velocidade de giro: é assim que ele mira a lata de spray e pede o controle "de lado" (o tutorial do grafite). Antes o porte entregava o controle sempre parado, e um jogo novo travava ali.
+- DualSense e DualShock 4, com fio ou Bluetooth: o porte lê o giroscópio e o acelerômetro do relatório do controle e calcula para onde ele aponta (o giroscópio gira a estimativa; a gravidade, medida pelo acelerômetro, a puxa devagar de volta para o nível; o desvio do giroscópio é aprendido enquanto o controle está parado).
+- O DualShock 4 passa a ser reconhecido (antes só o DualSense): botões, analógicos, gatilhos, sensor e vibração, por USB e por Bluetooth.
+- Sem sensor, uma pose feita por teclas (fatos do estudo do jogo feito no build antigo): Z segurado no teclado deixa o controle de lado (depois de um quarto de segundo, um quarto de volta em 0,4 s), um toque rápido chacoalha, e o mouse mira enquanto Z está segurado; no controle de Xbox, L3+R3 juntos ligam o modo sensor, em que A faz o mesmo e o analógico direito mira.
+- Parado, o controle agora é entregue deitado (a gravidade no eixo y), como um controle de verdade numa mesa; antes a aceleração era zero.
+- Ainda não conferido no tutorial do grafite: precisa do dono com o controle na mão.
+
 ### 21/11/2026 — DLSS: filmes, legendas e desenhos por cima da cena em 1920x1080
 - Com a cena menor, o jogo desenhava os filmes das cutscenes (1920x1080) e as legendas deles dentro da imagem da cena (1280x720), e eles saíam moles. Agora, com o DLSS, o que o jogo desenha na imagem da cena depois do anti-serrilhado vai direto para a imagem do DLSS em 1920x1080, e nos quadros sem cena 3D (filme, menu) todos esses desenhos vão para lá. Conferido no recorte 1:1 da legenda do save 04: igual à do jogo no tamanho normal.
 - Conferido no túnel com combate: imagem certa, validação sem mensagens.

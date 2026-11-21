@@ -1,16 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A DualSense read directly as the HID device it is (USB or Bluetooth), on a thread of its own
-// that waits for its reports. Facts used (the controller's public report format):
-//   - USB input report 0x01, Bluetooth full report 0x31 (one more byte in front); over Bluetooth
-//     the controller sends a short report until feature report 0x05 has been read once.
-//   - From the first data byte: left x, left y, right x, right y, L2, R2, a counter, then three
-//     bytes of buttons: d-pad direction in the low 4 bits (0 up, clockwise, 8 none), square 0x10,
-//     cross 0x20, circle 0x40, triangle 0x80; L1 0x01, R1 0x02, L2 0x04, R2 0x08, create 0x10,
-//     options 0x20, L3 0x40, R3 0x80; PS 0x01, touch pad click 0x02.
-//   - Motors: USB output report 0x02 of 48 bytes, Bluetooth report 0x31 of 78 bytes (then a
+// A Sony controller read directly as the HID device it is (USB or Bluetooth), on a thread of its
+// own that waits for its reports. Facts used (the controllers' public report formats):
+//   - DualSense: USB input report 0x01, Bluetooth full report 0x31 (one more byte in front); over
+//     Bluetooth the controller sends a short report until feature report 0x05 has been read once.
+//     From the first data byte: left x, left y, right x, right y, L2, R2, a counter, three bytes of
+//     buttons, four more, then the gyro (3 x int16) at 15 and the accelerometer (3 x int16) at 21.
+//   - DualShock 4: USB input report 0x01 (64 bytes), Bluetooth 0x11 (two more bytes in front; it
+//     comes once a calibration feature report has been read). From the first data byte: the
+//     sticks, three bytes of buttons, L2, R2, a timestamp, the temperature, then the gyro at 12
+//     and the accelerometer at 18.
+//   - Buttons, the same bits on both: d-pad direction in the low 4 bits (0 up, clockwise, 8 none),
+//     square 0x10, cross 0x20, circle 0x40, triangle 0x80; L1 0x01, R1 0x02, L2 0x04, R2 0x08,
+//     create/share 0x10, options 0x20, L3 0x40, R3 0x80; PS 0x01, touch pad click 0x02.
+//   - Sensors (both): about 16.4 counts per degree a second (±2000) and 8192 per g (±4 g); x to
+//     the right, y up, z towards the player; flat on a table the accelerometer reads +1 g on y.
+//   - Motors: DualSense USB output report 0x02 of 48 bytes, Bluetooth 0x31 of 78 bytes (then a
 //     sequence byte, a tag 0x10, and a CRC-32 at the end over the byte 0xA2 and the report); in
 //     the part common to both, flags 0x03 (motors as a classic rumble), then the right (light)
-//     and the left (strong) motor.
+//     and the left (strong) motor. DualShock 4: USB report 0x05 of 32 bytes, Bluetooth 0x11 of 78
+//     (then 0xC0, 0x00 and the same CRC); in the common part, flag 0x01 (motors), two bytes, then
+//     the right and the left motor.
 #include "host/dualsense.h"
 
 #include <windows.h>
@@ -19,6 +28,7 @@
 #include <setupapi.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -32,6 +42,13 @@ namespace {
 constexpr char kChannel[] = "host.dualsense";
 constexpr USHORT kSony = 0x054C;
 constexpr USHORT kDualSense = 0x0CE6, kDualSenseEdge = 0x0DF2;
+constexpr USHORT kDualShock4 = 0x05C4, kDualShock4v2 = 0x09CC, kDualShock4Adapter = 0x0BA0;
+constexpr float kRadiansPerCount = 3.14159265f / 180.0f / 16.384f; // ±2000 degrees a second
+constexpr float kMetresPerCount = 9.81f / 8192.0f;                  // ±4 g
+
+bool IsDualShock4(USHORT product) {
+    return product == kDualShock4 || product == kDualShock4v2 || product == kDualShock4Adapter;
+}
 
 struct Shared {
     std::mutex lock;
@@ -42,6 +59,7 @@ struct Shared {
     HANDLE motors = INVALID_HANDLE_VALUE; // a second handle, for writing (see Rumble)
     std::wstring path;
     bool bluetooth = false;
+    bool dualshock4 = false;
     u8 sequence = 0;
     u8 large = 0, small = 0; // what the motors were last told
 };
@@ -66,7 +84,7 @@ Shared& GetShared() {
     return shared;
 }
 
-// The first DualSense among the HID devices, opened for reading; INVALID_HANDLE_VALUE if none.
+// The first Sony controller among the HID devices, opened for reading; INVALID_HANDLE_VALUE if none.
 HANDLE Find(USHORT* product, std::wstring* path) {
     GUID hid;
     HidD_GetHidGuid(&hid);
@@ -92,7 +110,8 @@ HANDLE Find(USHORT* product, std::wstring* path) {
         }
         HIDD_ATTRIBUTES attributes{sizeof(attributes)};
         if (HidD_GetAttributes(device, &attributes) && attributes.VendorID == kSony &&
-            (attributes.ProductID == kDualSense || attributes.ProductID == kDualSenseEdge)) {
+            (attributes.ProductID == kDualSense || attributes.ProductID == kDualSenseEdge ||
+             IsDualShock4(attributes.ProductID))) {
             *product = attributes.ProductID;
             *path = detail->DevicePath;
             found = device;
@@ -104,23 +123,46 @@ HANDLE Find(USHORT* product, std::wstring* path) {
     return found;
 }
 
-bool Parse(const u8* report, DWORD length, Reading* out) {
+float Signed16(const u8* at) {
+    return static_cast<float>(static_cast<s16>(static_cast<u16>(at[0] | (at[1] << 8))));
+}
+
+// One report: the buttons, sticks and triggers into `out`, the raw sensors into `gyro` (radians a
+// second) and `accel` (m/s²). False for a report that is not a full input report.
+bool Parse(bool dualshock4, const u8* report, DWORD length, Reading* out, float gyro[3], float accel[3]) {
     const u8* d = nullptr;
-    if (report[0] == 0x01 && length >= 11 + 1 && length >= 64) {
-        d = report + 1; // USB
-    } else if (report[0] == 0x31 && length >= 12) {
-        d = report + 2; // Bluetooth, full report
+    u32 buttons_at = 0, triggers_at = 0, gyro_at = 0;
+    if (dualshock4) {
+        if (report[0] == 0x01 && length >= 64) {
+            d = report + 1; // USB
+        } else if (report[0] == 0x11 && length >= 78) {
+            d = report + 3; // Bluetooth, full report
+        } else {
+            return false; // the short Bluetooth report, until the full ones start
+        }
+        buttons_at = 4;
+        triggers_at = 7;
+        gyro_at = 12;
     } else {
-        return false; // the short Bluetooth report, until the full ones start
+        if (report[0] == 0x01 && length >= 64) {
+            d = report + 1; // USB
+        } else if (report[0] == 0x31 && length >= 33) {
+            d = report + 2; // Bluetooth, full report
+        } else {
+            return false;
+        }
+        buttons_at = 7;
+        triggers_at = 4;
+        gyro_at = 15;
     }
     Reading r;
     r.left_x = d[0];
     r.left_y = d[1];
     r.right_x = d[2];
     r.right_y = d[3];
-    r.l2 = d[4];
-    r.r2 = d[5];
-    const u8 b0 = d[7], b1 = d[8], b2 = d[9];
+    r.l2 = d[triggers_at];
+    r.r2 = d[triggers_at + 1];
+    const u8 b0 = d[buttons_at], b1 = d[buttons_at + 1], b2 = d[buttons_at + 2];
     constexpr u32 kHat[8] = {0x10, 0x10 | 0x20, 0x20, 0x20 | 0x40, 0x40, 0x40 | 0x80, 0x80, 0x80 | 0x10};
     if ((b0 & 0xF) < 8) {
         r.buttons |= kHat[b0 & 0xF];
@@ -130,13 +172,88 @@ bool Parse(const u8* report, DWORD length, Reading* out) {
     r.buttons |= (b1 & 0x01 ? 0x400u : 0) | (b1 & 0x02 ? 0x800u : 0) | (b1 & 0x04 ? 0x100u : 0) |
                  (b1 & 0x08 ? 0x200u : 0) | (b1 & 0x20 ? 0x8u : 0) | (b1 & 0x40 ? 0x2u : 0) | (b1 & 0x80 ? 0x4u : 0);
     r.buttons |= b2 & 0x02 ? 0x100000u : 0;
+    for (u32 i = 0; i < 3; ++i) {
+        gyro[i] = Signed16(d + gyro_at + 2 * i) * kRadiansPerCount;
+        accel[i] = Signed16(d + gyro_at + 6 + 2 * i) * kMetresPerCount;
+    }
     *out = r;
     return true;
+}
+
+// Where the controller points, from its sensors: the gyro turns the estimate, the accelerometer
+// pulls it slowly back towards what gravity says is up (while the controller feels about 1 g), and
+// the gyro's own drift is learned while the controller is still. The quaternion (x, y, z, w) turns
+// the controller's frame into the world's; the identity is lying flat.
+struct Fusion {
+    float q[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    float bias[3] = {};
+    bool started = false;
+};
+
+void Normalize(float q[4]) {
+    const float n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (n > 0.0f) {
+        for (u32 i = 0; i < 4; ++i) {
+            q[i] /= n;
+        }
+    }
+}
+
+void Fuse(Fusion& f, const float gyro[3], const float accel[3], float dt, float rate[3]) {
+    const float a = std::sqrt(accel[0] * accel[0] + accel[1] * accel[1] + accel[2] * accel[2]);
+    if (!f.started) {
+        f.started = true;
+        if (a > 1.0f) { // the turn that brings the measured up onto the world's up, no yaw
+            const float u[3] = {accel[0] / a, accel[1] / a, accel[2] / a};
+            f.q[0] = -u[2]; // axis u x (0, 1, 0) = (-u.z, 0, u.x), and 1 + u . (0, 1, 0)
+            f.q[1] = 0.0f;
+            f.q[2] = u[0];
+            f.q[3] = 1.0f + u[1];
+            if (f.q[3] < 1e-4f) {
+                f.q[0] = 1.0f; // upside down: half a turn about x
+                f.q[2] = 0.0f;
+                f.q[3] = 0.0f;
+            }
+            Normalize(f.q);
+        }
+    }
+    float w[3] = {gyro[0] - f.bias[0], gyro[1] - f.bias[1], gyro[2] - f.bias[2]};
+    const float spin = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+    const bool steady = std::fabs(a - 9.81f) < 0.6f;
+    if (steady && spin < 0.05f) { // still: what the gyro reads now is its drift
+        for (u32 i = 0; i < 3; ++i) {
+            f.bias[i] += 0.01f * (gyro[i] - f.bias[i]);
+        }
+    }
+    for (u32 i = 0; i < 3; ++i) {
+        rate[i] = w[i];
+    }
+    if (steady) { // gravity's direction corrects the tilt (not the heading)
+        const float* q = f.q;
+        const float v[3] = {2.0f * (q[0] * q[1] + q[3] * q[2]), 1.0f - 2.0f * (q[0] * q[0] + q[2] * q[2]),
+                            2.0f * (q[1] * q[2] - q[3] * q[0])}; // up, as the estimate sees it from the controller
+        const float u[3] = {accel[0] / a, accel[1] / a, accel[2] / a};
+        constexpr float kPull = 1.0f;
+        w[0] += kPull * (u[1] * v[2] - u[2] * v[1]);
+        w[1] += kPull * (u[2] * v[0] - u[0] * v[2]);
+        w[2] += kPull * (u[0] * v[1] - u[1] * v[0]);
+    }
+    // q <- q * (1, w dt / 2): the turn in the controller's own frame.
+    const float h[3] = {0.5f * w[0] * dt, 0.5f * w[1] * dt, 0.5f * w[2] * dt};
+    float* q = f.q;
+    const float x = q[0], y = q[1], z = q[2], s = q[3];
+    q[0] = x + s * h[0] + y * h[2] - z * h[1];
+    q[1] = y + s * h[1] + z * h[0] - x * h[2];
+    q[2] = z + s * h[2] + x * h[1] - y * h[0];
+    q[3] = s - x * h[0] - y * h[1] - z * h[2];
+    Normalize(q);
 }
 
 DWORD WINAPI Reader(void*) {
     SetThreadDescription(GetCurrentThread(), L"dualsense");
     Shared& shared = GetShared();
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
     for (;;) {
         USHORT product = 0;
         std::wstring path;
@@ -145,35 +262,62 @@ DWORD WINAPI Reader(void*) {
             Sleep(3000);
             continue;
         }
-        // Over Bluetooth, reading the calibration feature report turns the full reports on.
+        const bool dualshock4 = IsDualShock4(product);
+        // Over Bluetooth, reading a calibration feature report turns the full reports on
+        // (DualSense and DualShock 4: 0x05; a DualShock 4 by USB has its own, 0x02).
         u8 feature[64] = {0x05};
         HidD_GetFeature(device, feature, 41);
+        if (dualshock4) {
+            u8 usb_feature[64] = {0x02};
+            HidD_GetFeature(device, usb_feature, 37);
+        }
         PHIDP_PREPARSED_DATA parsed = nullptr;
         HIDP_CAPS caps{};
         if (HidD_GetPreparsedData(device, &parsed)) {
             HidP_GetCaps(parsed, &caps);
             HidD_FreePreparsedData(parsed);
         }
-        LOG_INFO(kChannel, "a DualSense%s is used as the PS4 controller (reports of %u bytes)",
-                 product == kDualSenseEdge ? " Edge" : "", caps.InputReportByteLength);
+        const bool bluetooth = caps.InputReportByteLength > 64;
+        LOG_INFO(kChannel, "a %s (%s) is used as the PS4 controller, its motion sensor too (reports of %u bytes)",
+                 dualshock4 ? "DualShock 4" : product == kDualSenseEdge ? "DualSense Edge" : "DualSense",
+                 bluetooth ? "Bluetooth" : "USB", caps.InputReportByteLength);
         std::vector<u8> report(caps.InputReportByteLength > 0 ? caps.InputReportByteLength : 128);
         {
             std::lock_guard guard(shared.lock);
             shared.device = device;
             shared.path = path;
-            shared.bluetooth = caps.InputReportByteLength > 64;
+            shared.bluetooth = bluetooth;
+            shared.dualshock4 = dualshock4;
+            shared.large = shared.small = 0;
         }
+        Fusion fusion;
+        LARGE_INTEGER last{};
         for (;;) {
             DWORD length = 0;
             if (!ReadFile(device, report.data(), static_cast<DWORD>(report.size()), &length, nullptr)) {
                 break;
             }
             Reading reading;
-            if (Parse(report.data(), length, &reading)) {
-                std::lock_guard guard(shared.lock);
-                shared.latest = reading;
-                shared.connected = true;
+            float gyro[3], accel[3];
+            if (!Parse(dualshock4, report.data(), length, &reading, gyro, accel)) {
+                continue;
             }
+            LARGE_INTEGER now;
+            QueryPerformanceCounter(&now);
+            float dt = last.QuadPart != 0 ? static_cast<float>(now.QuadPart - last.QuadPart) /
+                                                static_cast<float>(frequency.QuadPart)
+                                          : 0.0f;
+            dt = dt > 0.05f ? 0.05f : dt;
+            last = now;
+            float rate[3];
+            Fuse(fusion, gyro, accel, dt, rate);
+            reading.motion = true;
+            std::memcpy(reading.orientation, fusion.q, sizeof(fusion.q));
+            std::memcpy(reading.acceleration, accel, sizeof(reading.acceleration));
+            std::memcpy(reading.angular_velocity, rate, sizeof(reading.angular_velocity));
+            std::lock_guard guard(shared.lock);
+            shared.latest = reading;
+            shared.connected = true;
         }
         {
             std::lock_guard guard(shared.lock);
@@ -184,7 +328,7 @@ DWORD WINAPI Reader(void*) {
                 shared.motors = INVALID_HANDLE_VALUE;
             }
         }
-        LOG_INFO(kChannel, "the DualSense went away");
+        LOG_INFO(kChannel, "the controller went away");
         CloseHandle(device);
         Sleep(1000);
     }
@@ -201,21 +345,38 @@ void Rumble(u8 large, u8 small) {
     shared.large = large;
     shared.small = small;
     u8 report[78] = {};
-    DWORD size = 48;
-    u8* common = report + 1;
-    if (shared.bluetooth) {
-        report[0] = 0x31;
-        report[1] = static_cast<u8>(shared.sequence << 4);
-        shared.sequence = static_cast<u8>((shared.sequence + 1) & 0xF);
-        report[2] = 0x10;
-        common = report + 3;
-        size = 78;
+    DWORD size = 0;
+    if (shared.dualshock4) {
+        u8* common = report + 1;
+        if (shared.bluetooth) {
+            report[0] = 0x11;
+            report[1] = 0xC0; // the report is HID and carries a CRC
+            common = report + 3;
+            size = 78;
+        } else {
+            report[0] = 0x05;
+            size = 32;
+        }
+        common[0] = 0x01; // the motors only (the light bar stays as it is)
+        common[3] = small;
+        common[4] = large;
     } else {
-        report[0] = 0x02;
+        u8* common = report + 1;
+        size = 48;
+        if (shared.bluetooth) {
+            report[0] = 0x31;
+            report[1] = static_cast<u8>(shared.sequence << 4);
+            shared.sequence = static_cast<u8>((shared.sequence + 1) & 0xF);
+            report[2] = 0x10;
+            common = report + 3;
+            size = 78;
+        } else {
+            report[0] = 0x02;
+        }
+        common[0] = 0x03; // the motors, as a classic rumble
+        common[2] = small;
+        common[3] = large;
     }
-    common[0] = 0x03; // the motors, as a classic rumble
-    common[2] = small;
-    common[3] = large;
     if (shared.bluetooth) {
         const u32 crc = Crc32(0xA2, report, 74);
         std::memcpy(report + 74, &crc, 4);

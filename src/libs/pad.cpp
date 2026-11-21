@@ -2,8 +2,9 @@
 // libScePad: the controllers.
 //
 // This implementation describes one DualShock 4 connected by cable, belonging to the local user.
-// Its buttons, sticks, triggers and touch pad finger are what the player does with a DualSense,
-// an Xbox-style controller or the keyboard and mouse (host/gamepad.h); motion stays neutral.
+// Its buttons, sticks, triggers, touch pad finger and motion sensor are what the player does with a
+// DualSense or DualShock 4 (its own sensor), an Xbox-style controller or the keyboard and mouse
+// (a pose made from keys: host/gamepad.cpp).
 // Light bar colours are accepted and logged; vibration goes to a DualSense when one is connected.
 #include <cstring>
 
@@ -232,6 +233,11 @@ PS4_ABI s32 scePadReadState(s32 handle, PadData* data) {
         data->right_stick = {hands.right_x, hands.right_y};
         data->l2 = hands.l2;
         data->r2 = hands.r2;
+        // The motion sensor: a Sony controller's own, or the pose made from keys (host/gamepad.h);
+        // at rest, lying flat and still.
+        std::memcpy(data->orientation, hands.orientation, sizeof(data->orientation));
+        std::memcpy(data->acceleration, hands.acceleration, sizeof(data->acceleration));
+        std::memcpy(data->angular_velocity, hands.angular_velocity, sizeof(data->angular_velocity));
         // A finger on the touch pad (a key or the Xbox controller's Back): one point, the same id
         // while it stays, a new one for the next press (as the pad numbers its touches).
         static u8 touch_id = 0;

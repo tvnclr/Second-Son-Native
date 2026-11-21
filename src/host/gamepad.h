@@ -24,6 +24,12 @@ struct State {
     u8 left_x = 0x80, left_y = 0x80, right_x = 0x80, right_y = 0x80;
     u8 l2 = 0, r2 = 0;
     u8 touch = kNoTouch; // a finger pressing the touch pad (with its click), and where
+    // The motion sensor, with the frame, units and meaning of Host::DualSense::Reading: a Sony
+    // controller's own, or a pose made from keys and sticks (held sideways, aimed: the spray can).
+    // At rest: lying flat and still.
+    float orientation[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    float acceleration[3] = {0.0f, 9.81f, 0.0f};
+    float angular_velocity[3] = {};
 };
 
 void Read(State* out);

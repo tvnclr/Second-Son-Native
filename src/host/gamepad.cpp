@@ -6,7 +6,9 @@
 #include <Xinput.h>
 
 #include <atomic>
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -163,10 +165,15 @@ void ReadKeyboard(State* out) {
 // The mouse held by the window: while playing, its movement since the last read turns the game's
 // camera directly (MouseCamera); in menus and scenes it tilts the right stick (the game turns at a
 // speed set by the tilt). Its left button is R2 (fire), its right one L2 (aim).
-void ReadMouse(State* out) {
+void ReadMouse(State* out, bool aim_pose, s32* pose_dx, s32* pose_dy) {
     s32 dx = 0, dy = 0;
     u32 buttons = 0;
     Window::TakeMouse(&dx, &dy, &buttons);
+    if (aim_pose) { // the mouse aims the motion sensor's pose (MakePose), not the camera
+        *pose_dx = dx;
+        *pose_dy = dy;
+        dx = dy = 0;
+    }
     // - and = make the mouse slower or faster while playing (a quarter a press), as in the legacy
     // build: the camera's speed, or the stick's sensitivity when the mouse tilts the stick; the
     // value to keep goes in the log (mouse_camera_speed or mouse_sensitivity in ssn.cfg).
@@ -187,7 +194,7 @@ void ReadMouse(State* out) {
     }
     slower_held = slower;
     faster_held = faster;
-    if (MouseCamera::Active()) { // gameplay: the motion goes to the camera's angles, not the stick
+    if (MouseCamera::Active() && !aim_pose) { // gameplay: the motion goes to the camera's angles, not the stick
         MouseCamera::AddMotion(dx, dy);
         dx = dy = 0;
     }
@@ -206,6 +213,139 @@ void ReadMouse(State* out) {
     if ((buttons & 2) != 0) {
         out->l2 = 0xFF;
     }
+}
+
+// ---- The motion sensor without one (an Xbox-style controller, the keyboard and mouse) ----
+// The game aims its spray can by where the controller points and asks for it to be held
+// sideways and shaken (facts from the legacy build's study of the game, 14/10/2026: about 0.35
+// radians of turn and 0.25 of tilt cover the whole cursor; sideways is the controller rolled a
+// quarter turn; a shake is an acceleration over 2.5 g while rolled more than 30 degrees). Without
+// a sensor, a pose is made: Z on the keyboard (the window having the focus), or A on an Xbox-style
+// controller once L3 and R3 pressed together have turned the sensor mode on, held = turn the
+// controller sideways (after a quarter of a second, so that a tap is not a hold; a quarter turn in
+// 0.4 s); a quick tap = shake it for a while (tipped 45 degrees). While Z is held the mouse aims;
+// in the sensor mode the right stick does (both are kept from the game meanwhile, as is A).
+struct Pose {
+    float yaw = 0.0f, pitch = 0.0f, roll = 0.0f; // radians
+    bool held = false;
+    ULONGLONG held_since = 0, shake_until = 0, shake_from = 0;
+    bool mode = false, both_clicks = false; // the sensor mode of an Xbox-style controller
+    float last_q[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    LARGE_INTEGER last{};
+    bool told = false;
+};
+
+Pose& GetPose() {
+    static Pose pose;
+    return pose;
+}
+
+void QuatMul(const float a[4], const float b[4], float out[4]) {
+    out[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+    out[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+    out[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+    out[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+}
+
+// The pose for this read, into `out` (only while it is used: otherwise the controller rests flat).
+// `mouse_dx` / `mouse_dy`: the mouse's counts taken for aiming (Z held).
+void MakePose(State* out, bool keyboard_held, s32 mouse_dx, s32 mouse_dy) {
+    Pose& p = GetPose();
+    constexpr float kPi = 3.14159265f;
+    LARGE_INTEGER now, frequency;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&frequency);
+    float dt = p.last.QuadPart != 0 ? static_cast<float>(now.QuadPart - p.last.QuadPart) /
+                                          static_cast<float>(frequency.QuadPart)
+                                    : 0.0f;
+    dt = dt > 0.1f ? 0.1f : dt;
+    p.last = now;
+    const ULONGLONG ms = GetTickCount64();
+    // An Xbox-style controller's sensor mode: L3 and R3 pressed together turn it on and off.
+    const bool both = (out->buttons & (kL3 | kR3)) == (kL3 | kR3);
+    if (both && !p.both_clicks) {
+        p.mode = !p.mode;
+        LOG_INFO("host.gamepad", "sensor mode %s: A held = the controller sideways, a tap of A = a shake, the right "
+                                 "stick aims", p.mode ? "on" : "off");
+    }
+    p.both_clicks = both;
+    bool pad_held = false;
+    float aim_x = 0.0f, aim_y = 0.0f;
+    if (p.mode) {
+        pad_held = (out->buttons & kCross) != 0;
+        out->buttons &= ~kCross;
+        const auto rate = [](u8 axis) {
+            const float v = (static_cast<float>(axis) - 128.0f) / 127.0f;
+            return std::fabs(v) < 0.15f ? 0.0f : v;
+        };
+        aim_x = rate(out->right_x);
+        aim_y = rate(out->right_y);
+        out->right_x = out->right_y = 0x80;
+    }
+    const bool held = keyboard_held || pad_held;
+    if (held && !p.held) {
+        p.held_since = ms;
+    } else if (!held && p.held && ms - p.held_since < 250) {
+        p.shake_until = ms + 600; // a tap: a shake
+        p.shake_from = ms;
+    }
+    p.held = held;
+    const bool shaking = ms < p.shake_until;
+    if (!held && !shaking && p.roll < 0.01f && !p.mode) {
+        p.yaw = p.pitch = p.roll = 0.0f; // back at rest: the next pose starts flat and straight
+        p.last_q[0] = p.last_q[1] = p.last_q[2] = 0.0f;
+        p.last_q[3] = 1.0f;
+        return;
+    }
+    if (!p.told) {
+        p.told = true;
+        LOG_INFO("host.gamepad", "a motion sensor made from keys (Z held: sideways, a tap: a shake, the mouse aims) "
+                                 "or from the Xbox controller's sensor mode");
+    }
+    constexpr float kRadiansPerCount = 2.5f * kPi / 180.0f / 100.0f; // the mouse: 2.5 degrees per 100 counts
+    constexpr float kRadiansPerSecond = 35.0f * kPi / 180.0f;        // the stick, pushed all the way
+    p.yaw -= kRadiansPerCount * static_cast<float>(mouse_dx) + kRadiansPerSecond * aim_x * dt;
+    p.pitch -= kRadiansPerCount * static_cast<float>(mouse_dy) + kRadiansPerSecond * aim_y * dt;
+    p.pitch = p.pitch < -1.4f ? -1.4f : p.pitch > 1.4f ? 1.4f : p.pitch;
+    if (p.yaw > kPi) {
+        p.yaw -= 2.0f * kPi;
+    } else if (p.yaw < -kPi) {
+        p.yaw += 2.0f * kPi;
+    }
+    const bool turning = held && ms - p.held_since >= 250;
+    const float target = turning ? kPi * 0.5f : shaking ? kPi * 0.25f : 0.0f;
+    if (turning && p.roll < target) {
+        p.roll = std::min(target, p.roll + dt * (kPi * 0.5f) / 0.4f);
+    } else {
+        p.roll += (target - p.roll) * (1.0f - std::exp(-dt / 0.08f));
+    }
+    // Turned by yaw about y, then tilted by pitch about x, then rolled about z.
+    const float qy[4] = {0.0f, std::sin(p.yaw * 0.5f), 0.0f, std::cos(p.yaw * 0.5f)};
+    const float qx[4] = {std::sin(p.pitch * 0.5f), 0.0f, 0.0f, std::cos(p.pitch * 0.5f)};
+    const float qz[4] = {0.0f, 0.0f, std::sin(p.roll * 0.5f), std::cos(p.roll * 0.5f)};
+    float yp[4], q[4];
+    QuatMul(qy, qx, yp);
+    QuatMul(yp, qz, q);
+    // What the accelerometer would feel: gravity's reaction, seen from the controller.
+    float g = 9.81f;
+    if (shaking) {
+        g *= 1.0f + 2.5f * std::sin(2.0f * kPi * 5.0f * static_cast<float>(ms - p.shake_from) / 1000.0f);
+    }
+    out->acceleration[0] = g * 2.0f * (q[0] * q[1] + q[3] * q[2]);
+    out->acceleration[1] = g * (1.0f - 2.0f * (q[0] * q[0] + q[2] * q[2]));
+    out->acceleration[2] = g * 2.0f * (q[1] * q[2] - q[3] * q[0]);
+    // The turning speed, from the change since the last read.
+    if (dt > 0.0f) {
+        const float back[4] = {-p.last_q[0], -p.last_q[1], -p.last_q[2], p.last_q[3]};
+        float dq[4];
+        QuatMul(back, q, dq);
+        const float sign = dq[3] < 0.0f ? -1.0f : 1.0f;
+        for (u32 i = 0; i < 3; ++i) {
+            out->angular_velocity[i] = 2.0f * sign * dq[i] / dt;
+        }
+    }
+    std::memcpy(out->orientation, q, sizeof(q));
+    std::memcpy(p.last_q, q, sizeof(q));
 }
 
 } // namespace
@@ -289,8 +429,15 @@ void Read(State* out) {
     Devices& d = GetDevices();
     std::lock_guard guard(d.lock);
     DualSense::Reading pad;
-    if (DualSense::Read(&pad)) { // a DualSense first; an Xbox-style controller adds its buttons
+    bool sensor = false;
+    if (DualSense::Read(&pad)) { // a Sony controller first; an Xbox-style controller adds its buttons
         out->buttons = pad.buttons;
+        if (pad.motion) {
+            sensor = true;
+            std::memcpy(out->orientation, pad.orientation, sizeof(pad.orientation));
+            std::memcpy(out->acceleration, pad.acceleration, sizeof(pad.acceleration));
+            std::memcpy(out->angular_velocity, pad.angular_velocity, sizeof(pad.angular_velocity));
+        }
         out->left_x = pad.left_x;
         out->left_y = pad.left_y;
         out->right_x = pad.right_x;
@@ -304,7 +451,12 @@ void Read(State* out) {
         ReadController(d, out);
     }
     ReadKeyboard(out);
-    ReadMouse(out);
+    const bool z_held = !sensor && Window::Focused() && Down('Z');
+    s32 pose_dx = 0, pose_dy = 0;
+    ReadMouse(out, z_held, &pose_dx, &pose_dy);
+    if (!sensor) {
+        MakePose(out, z_held, pose_dx, pose_dy);
+    }
     const u32 walk = Config::Get().pad_walk; // test runs without hands: walk and look around
     if (walk != 0 && Log::Milliseconds() >= 1000ull * walk) {
         out->left_y = 0x00;
