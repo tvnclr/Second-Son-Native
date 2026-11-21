@@ -8,6 +8,7 @@
 #include <cmath>
 #include <compare>
 #include <cstring>
+#include <condition_variable>
 #include <deque>
 #include <filesystem>
 #include <functional>
@@ -1775,8 +1776,120 @@ void ClearFresh(VkCommandBuffer commands, Target& target) {
 // Sends a finished command buffer to the card and waits until the card is done with it.
 // Sends a batch of commands to the card and waits for it; `first`, when given, is a batch that
 // runs before it (the copies that bring the card's copy of the game's memory up to date).
+// gpu_submit_thread: the batches that go ahead are handed to the driver (vkQueueSubmit) by a thread
+// of their own, the "batch sender", in the order they were posted; the walker goes on recording.
+// The walker still takes the bytes of the game's pages into the staging buffer itself (SyncMemory),
+// before the game may see that the card got this far. Every other use of the queue (a batch that
+// is waited for, the textures' submissions, the window's picture) first waits until the sender has
+// handed over everything posted (DrainSender): the queue keeps the walker's order and is used by
+// one thread at a time. Fences are reset and timeline values counted by the walker before posting;
+// waiting on a fence or a value the sender has not handed over yet just waits a little longer.
+struct SendNote {
+    VkCommandBuffer commands[2] = {};
+    u32 command_count = 0;
+    VkSemaphore signals[2] = {};
+    u64 signal_values[2] = {};
+    u32 signal_count = 0;
+    bool timeline = false;            // signal_values go with a timeline semaphore
+    VkSemaphore wait = VK_NULL_HANDLE; // the window's picture (PresentAhead), at every stage
+    VkFence fence = VK_NULL_HANDLE;
+};
+struct Sender {
+    std::mutex lock;
+    std::condition_variable wake, drained;
+    std::deque<SendNote> notes;
+    u64 posted = 0, sent = 0;
+    bool started = false;
+    std::atomic<bool> failed{false};
+    std::atomic<u64> send_us{0}; // time in vkQueueSubmit, for the pace line
+};
+Sender& GetSender() {
+    static Sender sender;
+    return sender;
+}
+bool SendOnHelper() {
+    static const bool on = Config::Get().gpu_submit_thread;
+    return on;
+}
+
+double MillisecondsSince(const LARGE_INTEGER& start);
+
+void SenderThread(VkQueue queue) {
+    SetThreadDescription(GetCurrentThread(), L"batch sender");
+    Sender& d = GetSender();
+    for (;;) {
+        SendNote note;
+        {
+            std::unique_lock guard(d.lock);
+            d.wake.wait(guard, [&d] { return !d.notes.empty(); });
+            note = d.notes.front();
+        }
+        const VkPipelineStageFlags window_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.commandBufferCount = note.command_count;
+        submit.pCommandBuffers = note.commands;
+        VkTimelineSemaphoreSubmitInfo raise{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+        if (note.timeline) {
+            raise.signalSemaphoreValueCount = note.signal_count;
+            raise.pSignalSemaphoreValues = note.signal_values;
+            submit.pNext = &raise;
+        }
+        submit.signalSemaphoreCount = note.signal_count;
+        submit.pSignalSemaphores = note.signals;
+        if (note.wait != VK_NULL_HANDLE) {
+            submit.waitSemaphoreCount = 1;
+            submit.pWaitSemaphores = &note.wait;
+            submit.pWaitDstStageMask = &window_stage;
+        }
+        LARGE_INTEGER start;
+        QueryPerformanceCounter(&start);
+        const VkResult result = Vk::vkQueueSubmit(queue, 1, &submit, note.fence);
+        d.send_us.fetch_add(static_cast<u64>(MillisecondsSince(start) * 1000.0), std::memory_order_relaxed);
+        if (result != VK_SUCCESS) {
+            LOG_ERROR(kLog, "vkQueueSubmit (batch sender): %s", Vk::ResultName(result));
+            d.failed.store(true);
+        }
+        {
+            std::lock_guard guard(d.lock);
+            d.notes.pop_front();
+            ++d.sent;
+        }
+        d.drained.notify_all();
+    }
+}
+
+void PostSend(State& s, const SendNote& note) {
+    Sender& d = GetSender();
+    {
+        std::lock_guard guard(d.lock);
+        if (!d.started) {
+            d.started = true;
+            std::thread(SenderThread, s.g->queue).detach();
+        }
+        d.notes.push_back(note);
+        ++d.posted;
+    }
+    d.wake.notify_one();
+}
+
+// Before any other use of the queue: everything posted has been handed to the driver.
+void DrainSender(State& s) {
+    if (!SendOnHelper()) {
+        return;
+    }
+    Sender& d = GetSender();
+    {
+        std::unique_lock guard(d.lock);
+        d.drained.wait(guard, [&d] { return d.sent == d.posted; });
+    }
+    if (d.failed.load() && !s.broken) {
+        s.broken = true; // as Check does for a submission that failed on this thread
+    }
+}
+
 bool SubmitAndWait(State& s, VkCommandBuffer commands, const Host::Presenter::Target* target,
                    VkCommandBuffer first = VK_NULL_HANDLE) {
+    DrainSender(s); // gpu_submit_thread: the batches posted before this one go first
     const Graphics& g = *s.g;
     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     const VkCommandBuffer both[2] = {first, commands};
@@ -2040,6 +2153,7 @@ bool Init(State& s) {
     if (Config::Get().gpu_textures_ahead) { // new textures' pixels put in order by the helpers
         setup.later = [&s](std::function<void()> job) { QueueTranslation(s, std::move(job)); };
     }
+    setup.before_queue = [&s] { DrainSender(s); }; // gpu_submit_thread: the posted batches go first
     if (Config::Get().gpu_quiet_textures) {
         // chunk_written: per part of the memory, the frame of the last write known there (StampWritten).
         setup.quiet = [&s](u64 address, u64 bytes, u64 frames) {
@@ -3804,13 +3918,31 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
         submit.signalSemaphoreCount = signal_count;
         submit.pSignalSemaphores = signals;
         Vk::vkResetFences(s.g->device, 1, &batch.fence);
-        LARGE_INTEGER send_start, send_end, send_frequency;
-        QueryPerformanceCounter(&send_start);
-        const bool handed = Check(s, Vk::vkQueueSubmit(s.g->queue, 1, &submit, batch.fence), "vkQueueSubmit");
-        QueryPerformanceCounter(&send_end);
-        QueryPerformanceFrequency(&send_frequency);
-        s.pace_send_ms += static_cast<double>(send_end.QuadPart - send_start.QuadPart) * 1000.0 /
-                          static_cast<double>(send_frequency.QuadPart);
+        bool handed = true;
+        if (SendOnHelper()) { // gpu_submit_thread: handed over by the batch sender, in order
+            SendNote note;
+            note.command_count = submit.commandBufferCount;
+            for (u32 n = 0; n < note.command_count; ++n) {
+                note.commands[n] = submit.pCommandBuffers[n];
+            }
+            note.signal_count = signal_count;
+            for (u32 n = 0; n < signal_count; ++n) {
+                note.signals[n] = signals[n];
+                note.signal_values[n] = signal_values[n];
+            }
+            note.timeline = submit.pNext != nullptr;
+            note.wait = submit.waitSemaphoreCount != 0 ? s.present_target->acquired : VK_NULL_HANDLE;
+            note.fence = batch.fence;
+            PostSend(s, note);
+        } else {
+            LARGE_INTEGER send_start, send_end, send_frequency;
+            QueryPerformanceCounter(&send_start);
+            handed = Check(s, Vk::vkQueueSubmit(s.g->queue, 1, &submit, batch.fence), "vkQueueSubmit");
+            QueryPerformanceCounter(&send_end);
+            QueryPerformanceFrequency(&send_frequency);
+            s.pace_send_ms += static_cast<double>(send_end.QuadPart - send_start.QuadPart) * 1000.0 /
+                              static_cast<double>(send_frequency.QuadPart);
+        }
         if (handed) {
             if (s.timeline != VK_NULL_HANDLE) {
                 s.timeline_sent = next_mark;
@@ -10493,6 +10625,7 @@ void PresentAhead(State& s) {
     s.sync_whole_due = !EarlyWholeLook(s);
     s.present_target = nullptr;
     if (show && !s.broken) {
+        DrainSender(s); // gpu_submit_thread: the batch with the picture is on the queue first
         Host::Presenter::PresentTarget(window);
     }
     ReleasePrevious(s);
@@ -10728,6 +10861,7 @@ void Present(State& s) {
         return;
     }
     if (show) {
+        DrainSender(s); // gpu_submit_thread: the batch with the picture is on the queue first
         Host::Presenter::PresentTarget(window);
     }
     if (watch && s.readback_data != nullptr) {
@@ -11658,6 +11792,7 @@ void OnFlip() {
                      s.pace_sync_ms / 50, s.pace_inside_ms / 50, (s.pace_ms - s.pace_inside_ms) / 50);
             {
                 static const u64 tsc_rate = Kernel::Time::TscFrequency();
+                s.pace_send_ms += static_cast<double>(GetSender().send_us.exchange(0, std::memory_order_relaxed)) / 1000.0;
                 LOG_INFO(kLog, "pace, the processor's time the walker's thread got in here: %.1f ms a frame; sending "
                                "batches ahead (the calls that hand them to the driver): %.1f ms a frame",
                          tsc_rate != 0 ? static_cast<double>(s.pace_inside_cycles) * 1000.0 /

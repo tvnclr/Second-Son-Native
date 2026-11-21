@@ -1010,6 +1010,9 @@ bool Cache::Submit() {
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &commands_;
     Vk::vkResetFences(g.device, 1, &fence_);
+    if (setup_.before_queue) {
+        setup_.before_queue();
+    }
     return Vk::vkQueueSubmit(g.queue, 1, &submit, fence_) == VK_SUCCESS &&
            Vk::vkWaitForFences(g.device, 1, &fence_, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
 }
@@ -1302,6 +1305,9 @@ void Cache::Evict(bool volume) {
     // Nothing on the card may still read them. The renderer sends and waits for everything it
     // recorded before a texture is sent (Known), and none of these was used for a while; the
     // queue is waited for all the same.
+    if (setup_.before_queue) {
+        setup_.before_queue();
+    }
     Vk::vkQueueWaitIdle(g.queue);
     std::vector<u32>& free = volume ? free_volume_slots_ : free_slots_;
     for (size_t i = 0; i < count; ++i) {
@@ -1742,6 +1748,9 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &flight.commands;
     Vk::vkResetFences(g.device, 1, &flight.fence);
+    if (setup_.before_queue) {
+        setup_.before_queue();
+    }
     flight.busy = Vk::vkQueueSubmit(g.queue, 1, &submit, flight.fence) == VK_SUCCESS;
     if (flight.staging != VK_NULL_HANDLE) { // its own staging buffer counts against kMostFlyingBytes
         flight.bytes = staging_bytes;
@@ -1775,6 +1784,9 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
         // (gpu_dump_layer and the five after it: the six faces of a cube).
         for (u32 layer = Config::Get().gpu_dump_layer;
              layer < Config::Get().gpu_dump_layer + 6 && layer < d.stored_layers; ++layer) {
+            if (setup_.before_queue) { // a test tool: it submits and waits
+                setup_.before_queue();
+            }
             DumpLevels(g, commands_, fence_, entry->image, layout.format, pixels[0].width, pixels[0].height,
                        static_cast<u32>(pixels.size()), d, layer);
         }
@@ -1807,6 +1819,9 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     if (dumped_ < Config::Get().gpu_dump_textures && !volume && pixels.size() >= 3 && pixels[0].width >= 64 &&
         pixels[0].height >= 64) {
         ++dumped_;
+        if (setup_.before_queue) { // a test tool: it submits and waits
+            setup_.before_queue();
+        }
         DumpLevels(g, commands_, fence_, entry->image, layout.format, pixels[0].width, pixels[0].height,
                    static_cast<u32>(pixels.size()), d, d.type == kTypeTwoDimensional ? 0 : d.stored_layers - 1);
     }

@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Os lotes entregues à placa por uma thread ajudante (−0,5 ms)
+- Nova opção `gpu_submit_thread` (ligada por padrão). Entregar cada lote ao driver da placa (`vkQueueSubmit`) custava ao leitor uns 0,5 ms por quadro, em uns 53 lotes. Agora uma terceira thread ajudante, a "batch sender", entrega os lotes na ordem em que o leitor os deixa, e o leitor segue lendo os comandos. Os bytes das páginas do jogo continuam sendo tirados pelo próprio leitor antes de o jogo poder ver que a placa passou daquele ponto.
+- Toda outra entrega para a fila da placa (um lote que é esperado, as texturas, a imagem da janela) espera antes a ajudante entregar tudo o que já tinha recebido. Assim a fila mantém a ordem do leitor e só uma thread a usa por vez.
+- Medido no mercado (desligada e ligada duas vezes): 13,42 e 14,02 ms contra 13,17 e 13,25 ms por quadro; a parte do leitor de 10,1 a 10,8 para 9,7 a 9,9 ms. Validação sem mensagens no túnel com combate (a camada de validação também acusa duas threads usando a fila ao mesmo tempo); foto certa; túnel com combate e `--gpu_sync_gap=2` até o fim, sem quadro acima de 25 ms.
+
 ### 21/11/2026 — Escolha do programa de pixel: as mesmas texturas do desenho anterior (−0,15 ms)
 - Nova opção `gpu_pixel_memo_textures` (ligada por padrão), uma segunda chance da resposta guardada do desenho anterior (`gpu_pixel_memo`). Quando os dados do desenho mudam (muitas vezes só o endereço das constantes de cada objeto), o porte lê as texturas e os samplers como antes. Se eles forem os mesmos do desenho anterior, com os mesmos registradores, imagens e passada, o resto da escolha (achar as imagens lidas, os lugares das texturas, a variante) é o mesmo e é pulado. No mercado, uns 1.200 desenhos por quadro (28% dos que não repetiam o anterior).
 - Medido no mercado (desligada e ligada duas vezes): 13,75 e 13,60 ms contra 13,53 e 13,52 ms por quadro; o leitor de 10,55 para 10,34 ms. Validação sem mensagens no túnel com combate; fotos do mercado e do túnel certas.

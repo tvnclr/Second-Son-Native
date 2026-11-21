@@ -47,6 +47,9 @@ struct Setup {
     VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
     // Runs a job on another thread (the renderer's helpers); empty: everything on the caller's.
     std::function<void(std::function<void()>)> later;
+    // Called before every use of the graphics queue (the renderer's batch sender hands over what it
+    // holds first, gpu_submit_thread). Empty: nothing to do.
+    std::function<void()> before_queue;
     // Whether nothing has reached these bytes of the game's memory in the last `frames` frames
     // (what the renderer's looks at the memory found written, and what the card writes back
     // there). A texture looked at since then is not read again for its marks (Changed). Empty:
