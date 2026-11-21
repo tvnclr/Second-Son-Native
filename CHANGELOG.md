@@ -4,6 +4,10 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Os quatro lugares de teste com tudo da noite: a placa já segura o quadro
+- Medido sem a trava de 60, com tudo da noite ligado (uma rodada cada): cidade parada (save 10) 11,41 ms por quadro (uns 88 por segundo; era 13,3 em 20/11); telhado ao pôr do sol (save 32) 12,43 ms (80); túnel com combate (save 06) 11,65 ms (86); mercado à noite (save 34) 13,06 ms (77).
+- Nos quatro, a placa (9,2 a 10,2 ms) já trabalha mais que o leitor dos comandos (6,6 a 9,5 ms), e boa parte do trabalho do jogo no caminho é ele esperando a placa. Daqui em diante, o que mais rende é a placa: o DLSS ou desenhar com menos pixels (`--render_scene_height`), e depois os programas da placa (`docs/dlss.md`, README "Próximo passo").
+
 ### 21/11/2026 — As tabelas de programas como tabelas de espalhamento (−0,2 ms)
 - As tabelas que acham os programas de vértice, de pixel e de computação pelo endereço, e as variantes de cada um, eram árvores de busca (`std::map`): cada desenho fazia de 2 a 4 buscas de umas 10 etapas. Agora são tabelas de espalhamento (`std::unordered_map`) com uma conta curta de espalhamento (uma multiplicação). Os elementos não mudam de lugar na memória, então os ponteiros que o porte guarda para programas e variantes continuam valendo.
 - Medido no mercado (o build anterior contra o novo, duas vezes cada): 13,26 e 13,17 ms contra 13,05 e 12,99 ms por quadro; o leitor de 9,77 para 9,37 ms. O trabalho do jogo subiu um pouco (3,47 para 3,64 ms): com o leitor mais rápido, o jogo espera mais a placa, que está perto de segurar o quadro no mercado também. Validação sem mensagens no túnel com combate.
