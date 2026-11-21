@@ -1976,8 +1976,8 @@ bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
 // tiles, that the renderer has room for in the batch being recorded. The rest go the usual way.
 bool Cache::CardUpload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
     if (!setup_.card_upload || !setup_.card_fits || Config::Get().gpu_dump_textures != 0 ||
-        Config::Get().gpu_dump_texture != 0) {
-        return false;
+        Config::Get().gpu_dump_texture != 0 || (Config::Get().button_icons_find && Config::Get().button_icons_find_all)) {
+        return false; // the test tools read textures back from what Send made
     }
     const Description d = Describe(texture);
     if ((d.type != kTypeTwoDimensional && d.type != kTypeLayers) ||
@@ -2245,6 +2245,20 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     write.pImageInfo = &image;
     Vk::vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
+    // button_icons_find_all: every small one-level picture (any format, compressed too) read back from
+    // the card as local\captures\tex-*.png, to find the prompt pictures outside the glyph atlas.
+    if (Config::Get().button_icons_find && Config::Get().button_icons_find_all && !volume &&
+        d.type == kTypeTwoDimensional && pixels.size() == 1 && pixels[0].width >= 32 && pixels[0].height >= 32 &&
+        pixels[0].width <= 1024 && pixels[0].height <= 1024) {
+        static u32 found_dumped = 0;
+        if (found_dumped < 800) {
+            ++found_dumped;
+            if (setup_.before_queue) {
+                setup_.before_queue();
+            }
+            DumpLevels(g, commands_, fence_, entry->image, layout.format, pixels[0].width, pixels[0].height, 1, d);
+        }
+    }
     // Cubes and stacks too (their last layer: the one a wrong count of stored layers shifts most).
     if (dumped_ < Config::Get().gpu_dump_textures && !volume && pixels.size() >= 3 && pixels[0].width >= 64 &&
         pixels[0].height >= 64) {
