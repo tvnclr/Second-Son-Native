@@ -5,7 +5,8 @@ Passo 3 da ordem combinada com o dono para chegar a 144 quadros por segundo (6,9
 ## Por que e quando
 
 - O DLSS desenha a cena com menos pixels e completa a imagem final. Ele corta o trabalho da **placa de vídeo** (no mercado à noite, uns 10,2 ms por quadro em 21/11).
-- Hoje o quadro não é segurado pela placa. É segurado pelo **leitor** dos comandos (uns 11,2 ms) mais o trabalho próprio do jogo (uns 3 ms), um depois do outro, enquanto a placa trabalha ao mesmo tempo e espera ~0 ms. Então o DLSS só dá quadros a mais **depois** que o leitor cair abaixo do tempo da placa. Por isso ele vem depois do passo 2 (mais threads ajudantes).
+- No mercado (o lugar mais pesado) o quadro é segurado pelo **leitor** dos comandos (uns 9,8 ms) mais o trabalho próprio do jogo (uns 3 ms), um depois do outro, enquanto a placa trabalha ao mesmo tempo. Ali o DLSS dá pouco por enquanto (a 720p, uns 0,45 ms).
+- Mas nos lugares mais leves a placa já segura o quadro: no túnel com combate, a 720p, de 86 para 122 quadros por segundo (21/11). Ali o jogo espera a placa terminar a computação que acabou de mandar (`docs/jogo-e-porte-juntos.md`, "O jogo esperando a placa").
 - Para os 144: o leitor e o jogo juntos abaixo de 6,9 ms, e a placa também. O DLSS é a parte da placa.
 
 ## Fatos do build antigo (trabalho anterior deste projeto)
@@ -50,6 +51,7 @@ Relatório completo em `C:\Claude folder\cloud-research\relatorios\2026-11-21_04
 1. **Ler, sem mudar nada:** os oito valores do tamanho no executável 1.07 (e o caminho de dois tamanhos); capturar um quadro para confirmar a passada de velocidade, a profundidade invertida, o SMAA T2x e o desenho que escala a cena.
 2. **Tamanho de desenho menor, sem DLSS:** trocar os valores na carga (por exemplo 1280x720) e deixar o desenho final do jogo escalar. Medir quanto a placa ganha: é o teto do que o DLSS pode dar. Conferir fotos (interface, partículas, chuva, reflexos).
    - **Medido em 21/11** com o teste `--render_height=720` (o jogo inteiro a 1280x720, interface incluída, do jeito do build antigo; os oito valores conferidos antes da troca). Mercado, duas vezes cada: a placa cai de 10,16 para 6,72 ms por quadro (34% a menos); o trabalho do jogo no caminho, de 3,13 para 2,79 ms (ele espera menos a computação na placa); o quadro, de 13,81 e 13,65 para 13,21 e 13,34 ms, porque o leitor (uns 10,5 ms) ainda segura o quadro. A foto do mercado sai certa, só menor.
+   - **No túnel com combate (21/11)** a conta é outra: a 720p o quadro cai de 11,62 para 8,22 ms (de 86 para 122 quadros por segundo); a placa de 10,15 para 6,73 ms e o trabalho do jogo de 4,74 para 2,51 ms (ele esperava a placa). Nos lugares mais leves que o mercado, a placa já segura o quadro: o DLSS dá quadros a mais já agora.
    - Falta: o tamanho de desenho menor só para a cena, com a interface e a imagem final em 1080p (o caminho do outro porte de Second Son). No modo do PS4 comum o mesmo par de valores serve aos dois tamanhos na função de troca de modo, então ali é preciso trocar duas instruções, não só valores.
 3. **DLSS** no desenho que escala a cena (ou no resolve do T2x), com a profundidade e os vetores copiados antes da interface; a interface em 1080p por cima.
 4. **Jitter próprio** só nos desenhos da cena, jitter do T2x desligado, viés de nível de detalhe das texturas; histórico zerado em menus, cargas e cortes de câmera; cenas de vídeo do motor.

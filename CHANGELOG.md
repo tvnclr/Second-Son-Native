@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — No túnel, a placa já segura o quadro: a 720p, 122 quadros por segundo
+- Rodada de 5 minutos no túnel com combate com as três threads ajudantes ligadas: até o fim, 11,64 ms por quadro, nenhum quadro acima de 25 ms.
+- Nela, o leitor leva só 6,9 ms, e o jogo 4,7 ms: a maior parte é o jogo esperando a placa (10,0 ms por quadro) terminar a computação.
+- O mesmo túnel a 720p (`--render_height=720`): o quadro cai de 11,62 para **8,22 ms (de 86 para 122 quadros por segundo)**. A placa vai de 10,15 para 6,73 ms, o trabalho do jogo de 4,74 para 2,51 ms e o leitor de 6,89 para 5,71 ms. Nos lugares mais leves que o mercado, a placa já é quem segura o quadro, e desenhar menos pixels (o DLSS) dá muito já agora. Anotado em `docs/dlss.md`.
+
 ### 21/11/2026 — Os lotes entregues à placa por uma thread ajudante (−0,5 ms)
 - Nova opção `gpu_submit_thread` (ligada por padrão). Entregar cada lote ao driver da placa (`vkQueueSubmit`) custava ao leitor uns 0,5 ms por quadro, em uns 53 lotes. Agora uma terceira thread ajudante, a "batch sender", entrega os lotes na ordem em que o leitor os deixa, e o leitor segue lendo os comandos. Os bytes das páginas do jogo continuam sendo tirados pelo próprio leitor antes de o jogo poder ver que a placa passou daquele ponto.
 - Toda outra entrega para a fila da placa (um lote que é esperado, as texturas, a imagem da janela) espera antes a ajudante entregar tudo o que já tinha recebido. Assim a fila mantém a ordem do leitor e só uma thread a usa por vez.
