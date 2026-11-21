@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Revisão na nuvem dos commits da noite e README novo
+- A pedido do dono, cada revisão em lote na nuvem passa a pedir também versões novas dos documentos. Eu confiro de leve (só os defeitos apontados e o que mudou nos documentos), guardo as versões antigas em `local\docs-antigos\<data>\` e troco. Desta vez (US\$ 8,20, o teto de US\$ 8) a sessão gastou o orçamento lendo o código e escrevendo o README: o relatório dos commits e os outros documentos não chegaram a sair.
+- **README novo:** as opções úteis organizadas em grupos e o "Próximo passo" reescrito na ordem combinada com o dono (o jogo e o porte ao mesmo tempo, mais threads ajudantes, DLSS, medir; depois programas da placa, esperas e o desenho no nível do motor), com o que está em aberto fora da ordem de velocidade e o que já foi feito. Versão anterior em `local\docs-antigos\2026-11-21\`.
+- **Dois defeitos que a revisão achou, conferidos e corrigidos:**
+  - num quadro sem nenhum lote, a olhada na memória inteira do quadro seguinte começava por cima da anterior ainda não usada: as páginas que a anterior achou se perdiam e a thread principal esperava ela terminar. Agora, enquanto houver uma olhada não usada, outra não começa;
+  - a análise dos programas não esquecia o registrador escalar escrito por `v_readlane_b32` (nem pelas formas longas de `v_readlane_b32` e `v_readfirstlane_b32`), e podia seguir uma leitura até o lugar errado. Nenhum defeito visto por causa disso.
+
 ### 21/11/2026 — A olhada na memória inteira só lendo as marcas (pronta, desligada)
 - Nova opção `gpu_look_read_only` (desligada por padrão). A olhada na memória inteira, uma vez por quadro, passa a só ler as marcas de página escrita, sem apagar nenhuma, e nada espera por ela. As marcas de "quente" e "quieta" são atualizadas quando ela chega. Quem leva as páginas para a placa são só as olhadas de cada lote (as partes que os programas pedem e as partes quentes). Nova função `AddrSpace::PeekWrittenPages` (pergunta ao Windows sem apagar as marcas).
 - Conferido ligada: validação sem mensagens (túnel com combate), foto do mercado certa, túnel com combate e `--gpu_sync_gap=2` até o fim, sem quadro acima de 25 ms.

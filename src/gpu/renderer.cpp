@@ -10143,9 +10143,11 @@ bool EarlyWholeLook(State& s) {
     State* const state = &s;
     // gpu_look_read_only: the look only reads the marks of written pages and leaves them to the
     // batches' own looks, which take them (and the pages to the card); it may then run beside those
-    // looks, and nothing waits for it. A look still on its way is not started again.
+    // looks, and nothing waits for it.
     static const bool read_only = Config::Get().gpu_look_read_only;
-    if (read_only && s.whole_pending) {
+    if (s.whole_pending) {
+        // A look not taken yet (a frame with no batch) is not started again: a new one would drop
+        // the pages it found, and its future's end would wait for it (review of 21/11/2026).
         return true;
     }
     s.whole_pages = std::async(std::launch::async, [base, size, state] {

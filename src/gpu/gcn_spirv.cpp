@@ -396,11 +396,20 @@ void FindResources(Program* out) {
                     forget((in.w0 >> 17) & 0x7F, 1);
                 }
                 break;
-            case Format::Vop3:
-                if (((in.w0 >> 17) & 0x1FF) < 256) {
-                    forget(in.w0 & 0x7F, 2);
+            case Format::Vop2: // the vector instructions that write a scalar register (review of 21/11/2026)
+                if (((in.w0 >> 25) & 0x3F) == Vop2::kVReadlaneB32) {
+                    forget((in.w0 >> 17) & 0x7F, 1);
                 }
                 break;
+            case Format::Vop3: {
+                const u32 op = (in.w0 >> 17) & 0x1FF;
+                if (op < 256) { // compares: a pair of scalar registers
+                    forget(in.w0 & 0x7F, 2);
+                } else if (op == 256 + Vop2::kVReadlaneB32 || op == 384 + Vop1::kVReadfirstlaneB32) {
+                    forget(in.w0 & 0x7F, 1); // the long forms of the two above
+                }
+                break;
+            }
             case Format::Mimg: {
                 ImageSite site;
                 ProgramResources::Ref ref;
