@@ -4,6 +4,9 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Meta de 144 quadros por segundo no plano
+- O dono quer o jogo fluido a pelo menos 144 quadros por segundo. Entrou no "Próximo passo" do README, com a ordem combinada: o jogo e o porte trabalhando ao mesmo tempo, mais threads ajudantes, DLSS e, depois de medir o que sobra, traduzir melhor os programas da placa e estudar trocar o jeito de desenhar no nível do motor do jogo. Recompilar o código do jogo não entra: ele já roda direto no processador do PC.
+
 ### 21/11/2026 — A gravação dos comandos de cada desenho vai para uma thread ajudante
 - **O que era:** no mercado à noite, a thread que lê os comandos do jogo é quem segura o quadro (uns 14,5 ms dos 17,4; a placa faz os seus 10 ms ao mesmo tempo, sem esperar). Dessa thread, 2,5 a 3 ms por quadro iam para gravar no Vulkan os comandos de cada desenho, quase 9.900 por quadro, e boa parte desse tempo era do driver da placa.
 - **Agora** (`gpu_record_thread`, ligado por padrão): a gravação de cada desenho vira bilhetes num anel de vagas de 1 KB, com o estado (profundidade, stencil, cull, bias, constantes de mistura), viewport e tesoura, as constantes, o pipeline, o buffer de índices, o desenho e a consulta de oclusão. Uma thread ajudante ("draw recorder") grava os bilhetes no lote, na mesma ordem. Tudo o mais que vai para o lote (troca de etapa, barreiras, cópias, programas de computação, o começo e o fim do lote) passa por `Direct()`, que antes espera a ajudante gravar todos os bilhetes deixados. Cada vaga diz para qual lista de comandos é. Com a ajudante desligada, a própria thread principal grava os bilhetes logo que o desenho termina (os mesmos bilhetes, o mesmo código de gravação).
