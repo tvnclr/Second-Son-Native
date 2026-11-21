@@ -300,6 +300,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_touch_table_words) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_touch_analysed") {
         return ParseBool(value, &s.gpu_touch_analysed) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_touch_thread") {
+        return ParseBool(value, &s.gpu_touch_thread) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_touch_audit") {
         return ParseBool(value, &s.gpu_touch_audit) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_sync_gap_audit") {

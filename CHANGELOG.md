@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — A conferência da memória de cada desenho vai para uma thread ajudante
+- **O que era:** a conferência nova (o que cada desenho lê, pela análise dos programas) custava 1,9 ms por quadro da thread que lê os comandos, e no mercado essa thread é quem segura o quadro (15,7 ms dos 18,7; a placa faz os seus 10 ms ao mesmo tempo).
+- **Agora** (`gpu_touch_thread`, ligado por padrão): a thread que lê os comandos só deixa um bilhete com o programa e os seus 16 dados, ou com o trecho de memória dos índices, e segue. Uma thread ajudante ("memory asker") faz a mesma conta de antes, na mesma ordem, e marca as partes a perguntar ao Windows. Antes de cada olhada na memória (`SyncMemory`) e antes da linha de ritmo que lê os contadores, a thread principal espera a ajudante terminar os bilhetes. Se a ajudante estiver dormindo nessa hora, é acordada, então ninguém espera para sempre. Entre um quadro e outro a ajudante dorme.
+- **Medido no mercado** (desligado e ligado duas vezes, na mesma sessão): 18,8 e 18,6 ms por quadro contra 17,5 e 17,3 ms. A parte "perguntar pela memória" da thread principal caiu de 1,9 para 0,6 ms (só o bilhete), e os quadros acima de 25 ms de 15 e 4 para 2 e 2.
+- **Conferido com a ajudante ligada:** camada de validação sem mensagens (túnel com combate); teste do pisca-pisca 3 de 3; túnel com combate e `--gpu_sync_gap=2` (o teste que travava em 19/11) até o fim, com 1 quadro acima de 25 ms (26 ms). `--gpu_touch_thread=0` volta ao jeito anterior.
+
 ### 21/11/2026 — Notas revistas com as respostas do dono
 - **Carro do túnel:** o dono disse que não sai diferente do PS5; tirado da lista.
 - **Cor geral:** deixada para depois. O dono prefere que eu foque em defeitos de imagem concretos.

@@ -2371,6 +2371,136 @@ void TouchProgram(State& s, const Gcn::ProgramResources* resources, const u32* d
     }
 }
 
+// gpu_touch_thread: what draws and dispatches read is worked out by a helper thread of its own
+// (TouchProgram, Touch); the walker only leaves a note of what to look at and goes on. Every note
+// left is worked out before the next look at the memory (SyncMemory waits for them) and before the
+// pace line reads the counters: in between, asked_chunks, chunk_asked, the memos, `places` and the
+// counters belong to the helper. The notes are read in the order they were left.
+constexpr u64 kAskNotes = 1ull << 14;
+struct AskNote {
+    bool program;                           // a program's reads (TouchProgram), else a range (Touch)
+    const Gcn::ProgramResources* resources; // the program's analysis (nullptr: none, guessed)
+    u64 start, bytes;                       // the range
+    u32 data[16];                           // the program's user data as it was
+};
+struct Asker {
+    std::vector<AskNote> notes = std::vector<AskNote>(kAskNotes);
+    std::atomic<u64> written{0}; // notes left so far (the walker's count)
+    std::atomic<u64> done{0};    // notes worked out (the helper's count)
+    std::atomic<bool> asleep{false};
+    bool started = false;
+};
+
+Asker& GetAsker() {
+    static Asker asker;
+    return asker;
+}
+
+bool AskOnHelper() {
+    static const bool on = Config::Get().gpu_touch_thread && Config::Get().gpu_touch_analysed &&
+                           !Config::Get().gpu_touch_audit;
+    return on;
+}
+
+void AskerThread(State* s) {
+    SetThreadDescription(GetCurrentThread(), L"memory asker");
+    Asker& a = GetAsker();
+    for (;;) {
+        const u64 from = a.done.load(std::memory_order_relaxed);
+        u64 until = a.written.load(std::memory_order_acquire);
+        for (u32 spin = 0; until == from && spin < 4000; ++spin) { // notes come every microsecond or so
+            _mm_pause();
+            until = a.written.load(std::memory_order_acquire);
+        }
+        if (until == from) { // nothing for a while (between frames): sleep until a note comes
+            a.asleep.store(true);
+            if (a.written.load() == from) {
+                a.written.wait(from);
+            }
+            a.asleep.store(false, std::memory_order_relaxed);
+            continue;
+        }
+        for (u64 n = from; n < until; ++n) {
+            const AskNote& note = a.notes[n & (kAskNotes - 1)];
+            if (note.program) {
+                TouchProgram(*s, note.resources, note.data, kSideReal);
+            } else {
+                Touch(*s, note.start, note.bytes);
+            }
+        }
+        a.done.store(until, std::memory_order_release);
+    }
+}
+
+// The next free note (waits while all are taken; the helper is woken if it sleeps).
+AskNote& NextNote(State& s) {
+    Asker& a = GetAsker();
+    if (!a.started) {
+        a.started = true;
+        std::thread(AskerThread, &s).detach();
+    }
+    const u64 at = a.written.load(std::memory_order_relaxed);
+    while (at - a.done.load(std::memory_order_acquire) >= kAskNotes) {
+        if (a.asleep.load()) {
+            a.written.notify_one();
+        }
+        _mm_pause();
+    }
+    return a.notes[at & (kAskNotes - 1)];
+}
+
+void LeaveNote() {
+    Asker& a = GetAsker();
+    a.written.store(a.written.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+    if (a.asleep.load(std::memory_order_relaxed)) {
+        a.written.notify_one();
+    }
+}
+
+// Before anything reads or changes what the helper works on. A note left just as the helper fell
+// asleep is not lost: it is woken here while notes are left.
+void WaitForAsker() {
+    if (!AskOnHelper()) {
+        return;
+    }
+    Asker& a = GetAsker();
+    const u64 until = a.written.load(std::memory_order_relaxed);
+    while (a.done.load(std::memory_order_acquire) != until) {
+        if (a.asleep.load()) {
+            a.written.notify_one();
+        }
+        _mm_pause();
+    }
+}
+
+// What programs about to run read, worked out here or by the helper (gpu_touch_thread).
+void AskRange(State& s, u64 start, u64 bytes) {
+    if (!AskOnHelper()) {
+        Touch(s, start, bytes);
+        return;
+    }
+    AskNote& note = NextNote(s);
+    note.program = false;
+    note.start = start;
+    note.bytes = bytes;
+    LeaveNote();
+}
+
+void AskProgram(State& s, const Gcn::ProgramResources* resources, const u32* data, u8 side) {
+    if (!AskOnHelper()) {
+        TouchProgram(s, resources, data, side);
+        return;
+    }
+    if (s.memory == s.host_memory || s.chunk_heat.empty()) {
+        return;
+    }
+    AskNote& note = NextNote(s);
+    note.program = true;
+    note.resources = resources;
+    std::memcpy(note.data, data, sizeof(note.data));
+    LeaveNote();
+}
+
 void FinishAll(State& s);
 void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions);
 
@@ -2455,6 +2585,7 @@ void CensusWake(State& s, u64 chunk) {
 // Returns 0: nothing to copy; 1: copies from the staging buffer; 2: too much for the staging
 // buffer, the copies read the game's own pages: they have to have run before the game goes on.
 u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
+    WaitForAsker(); // what the programs of this batch read is all noted (gpu_touch_thread)
     if (s.memory == s.host_memory || s.memory == VK_NULL_HANDLE) {
         return 0;
     }
@@ -3022,7 +3153,7 @@ bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64
         return false; // the two ends overlap
     }
     if (!fill && !from_store) {
-        Touch(s, from, bytes); // what the game wrote there itself reaches the card's copy first
+        AskRange(s, from, bytes); // what the game wrote there itself reaches the card's copy first
     }
     if (!s.recording) {
         BeginRecording(s);
@@ -4804,7 +4935,7 @@ void CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w,
     // With gpu_touch_analysed a draw's reads are asked about once both its programs are known, after
     // this (DrawOne); the capture runs now, so the vertex program's are asked about here.
     if (Config::Get().gpu_touch_analysed) {
-        TouchProgram(s, s.vertex_resources, draw.user_data, kSideReal);
+        AskProgram(s, s.vertex_resources, draw.user_data, kSideReal);
     }
     if (SyncMemory(s, s.sync) != 0) { // and it reads the card's copy of the game's memory
         SubmitAndWait(s, s.sync, nullptr);
@@ -7234,10 +7365,10 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         TouchFrom(s, &s.sh[Pm4::kShPgmLoPs + 4], touch_analysed ? kSideOther : kSideReal);
     }
     if (index_address != 0) {
-        Touch(s, index_address, static_cast<u64>(index_count) * draw.index_bytes);
+        AskRange(s, index_address, static_cast<u64>(index_count) * draw.index_bytes);
     }
     if (s.indirect_args != 0) {
-        Touch(s, s.indirect_args, indirect_bytes);
+        AskRange(s, s.indirect_args, indirect_bytes);
     }
     part(1);
     const u32 clip_control = s.ctx[0x204];
@@ -7298,9 +7429,9 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         return;
     }
     if (touch_analysed || touch_audit) { // the programs are known now: what they read
-        TouchProgram(s, s.vertex_resources, draw.user_data, touch_analysed ? kSideReal : kSideOther);
+        AskProgram(s, s.vertex_resources, draw.user_data, touch_analysed ? kSideReal : kSideOther);
         if (pixel != nullptr) {
-            TouchProgram(s, s.pixel_resources, &s.sh[Pm4::kShPgmLoPs + 4], touch_analysed ? kSideReal : kSideOther);
+            AskProgram(s, s.pixel_resources, &s.sh[Pm4::kShPgmLoPs + 4], touch_analysed ? kSideReal : kSideOther);
         }
         part(1); // "asking for memory", as the guess above
     }
@@ -9109,7 +9240,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         TouchFrom(s, user_data, touch_analysed ? kSideOther : kSideReal);
     }
     if (touch_analysed || touch_audit) {
-        TouchProgram(s, &program.info.resources, user_data, touch_analysed ? kSideReal : kSideOther);
+        AskProgram(s, &program.info.resources, user_data, touch_analysed ? kSideReal : kSideOther);
     }
     Gcn::ComputeSetup setup = ComputeSetupOf(sh, program);
     u64 key = 0xCBF29CE484222325ull;
@@ -9461,7 +9592,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     Vk::vkCmdPushConstants(s.commands, s.layout, kAllStages, 0, sizeof(constants), &constants);
     Vk::vkCmdBindPipeline(s.commands, VK_PIPELINE_BIND_POINT_COMPUTE, variant.pipeline);
     if (indirect) {
-        Touch(s, indirect_args, 12); // counts the game wrote itself reach the card's copy in time
+        AskRange(s, indirect_args, 12); // counts the game wrote itself reach the card's copy in time
         Vk::vkCmdDispatchIndirect(s.commands, s.memory, indirect_args - s.memory_base);
         ++s.frame_indirect;
     } else {
@@ -10927,6 +11058,7 @@ void OnFlip() {
                      static_cast<double>(s.pace_looks) / 50, static_cast<double>(s.pace_looked_pages) / 50);
             LOG_INFO(kLog, "pace, full waits inside the looks in 50 frames: %u for a page in a buffer a batch on its way "
                            "writes, %u for room to stage pages", s.pace_late_met, s.pace_stage_waits);
+            WaitForAsker(); // the counters are the helper's while it has notes (gpu_touch_thread)
             if (s.touch_programs != 0) { // gpu_touch_analysed, gpu_touch_audit
                 LOG_INFO(kLog, "pace, a draw's reads from its programs' analysis (a frame): %.0f programs, %.0f of them "
                                "guessed from their user data; parts asked only by the way in use %.0f, only by the "
