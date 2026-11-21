@@ -459,6 +459,7 @@ struct State {
     u64 vertex_texture_draws = 0; // draws whose vertex program read a texture
     u64 pixel_ticks[5] = {}; // inside PixelFor: resources, setup and targets, variant, texture slots, samplers
     double pace_pixel_ms[5] = {};
+    u64 pace_pixel_asks = 0, pace_pixel_reused = 0; // PixelFor calls, and those answered as the draw before (gpu_pixel_memo)
     u64 frame_ticks_start = 0;
     double pace_part_ms[8] = {};
     double pace_sync_part_ms[3] = {}; // of finding written pages: the whole look, hot parts, parts asked for
@@ -6362,6 +6363,29 @@ void KeepPixelTranslation(u64 key, const PixelVariant& variant) {
 
 // The translation of the pixel program the registers name, for the state they hold, with the
 // textures and samplers it uses put on the card. Null when it cannot be had.
+// gpu_pixel_memo: what PixelFor answered for the draw before, and everything the answer came from.
+// A draw with the same pixel program, user data, registers (the ones PixelFor reads), pictures drawn
+// into and vertex outputs, in the same frame, call of the game's and pass, with no picture added
+// since, gets the same answer without looking anything up: the variant, the texture and sampler
+// slots and the pictures read. Kept only when no texture of that draw was waited for. About 4 in 5
+// draws keep the pipeline of the draw before (the "pace, recording" line).
+struct PixelMemo {
+    static constexpr u32 kRegisters[] = {0x1B3, 0x1B4, 0x1C5, 0x203, 0x2DC, 0x1E0}; // and 0x191..0x1B0
+    bool valid = false;
+    u64 address = 0, frame = 0, submission = 0, pass = 0;
+    size_t targets = 0;
+    u32 parameters = 0;
+    u32 user_data[16] = {};
+    u32 inputs[32] = {};
+    u32 registers[std::size(kRegisters)] = {};
+    std::array<Target*, kMaxTargets> colours{};
+    const PixelVariant* variant = nullptr;
+    const Gcn::ProgramResources* resources = nullptr;
+    u16 texture_slot[Gcn::kMaxProgramTextures] = {};
+    u8 sampler_slot[Gcn::kMaxProgramSamplers] = {};
+    std::vector<TextureUse> uses;
+};
+
 const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope& scope,
                              Gcn::ShaderConstants* constants, std::vector<TextureUse>* uses,
                              bool* textures_waiting) {
@@ -6370,6 +6394,31 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     if (address == 0) {
         return nullptr;
     }
+    static PixelMemo memo;
+    static const bool memo_on = Config::Get().gpu_pixel_memo;
+    ++s.pace_pixel_asks;
+    if (memo_on) {
+        const u32* data = &s.sh[Pm4::kShPgmLoPs + 4];
+        bool same = memo.valid && memo.address == address && memo.frame == s.frame &&
+                    memo.submission == s.submission && memo.pass == s.pass && memo.targets == s.targets.size() &&
+                    memo.parameters == vertex.parameters && memo.colours == scope.colours &&
+                    std::memcmp(memo.user_data, data, sizeof(memo.user_data)) == 0 &&
+                    std::memcmp(memo.inputs, &s.ctx[0x191], sizeof(memo.inputs)) == 0;
+        for (size_t i = 0; same && i < std::size(PixelMemo::kRegisters); ++i) {
+            same = memo.registers[i] == s.ctx[PixelMemo::kRegisters[i]];
+        }
+        if (same && memo.variant->state.load(std::memory_order_acquire) == kTranslated) {
+            s.pixel_resources = memo.resources;
+            std::memcpy(constants->pixel_user_data, data, sizeof(constants->pixel_user_data));
+            std::memcpy(constants->texture_slot, memo.texture_slot, sizeof(memo.texture_slot));
+            std::memcpy(constants->sampler_slot, memo.sampler_slot, sizeof(memo.sampler_slot));
+            uses->insert(uses->end(), memo.uses.begin(), memo.uses.end());
+            ++s.pace_pixel_reused;
+            return memo.variant;
+        }
+        memo.valid = false;
+    }
+    const size_t uses_before = uses->size();
     u64 mark = __rdtsc();
     const auto part = [&](u32 n) { // gpu_times: the time since the last call goes to part n
         const u64 now = __rdtsc();
@@ -6613,6 +6662,26 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         constants->sampler_slot[i] = static_cast<u8>(slot);
     }
     part(4);
+    if (memo_on && !*textures_waiting) { // the answer, for a draw after this one that asks the same
+        memo.valid = true;
+        memo.address = address;
+        memo.frame = s.frame;
+        memo.submission = s.submission;
+        memo.pass = s.pass;
+        memo.targets = s.targets.size();
+        memo.parameters = vertex.parameters;
+        memo.colours = scope.colours;
+        std::memcpy(memo.user_data, user_data, sizeof(memo.user_data));
+        std::memcpy(memo.inputs, &s.ctx[0x191], sizeof(memo.inputs));
+        for (size_t i = 0; i < std::size(PixelMemo::kRegisters); ++i) {
+            memo.registers[i] = s.ctx[PixelMemo::kRegisters[i]];
+        }
+        memo.variant = &found->second;
+        memo.resources = &program.info.resources;
+        std::memcpy(memo.texture_slot, constants->texture_slot, sizeof(memo.texture_slot));
+        std::memcpy(memo.sampler_slot, constants->sampler_slot, sizeof(memo.sampler_slot));
+        memo.uses.assign(uses->begin() + static_cast<std::ptrdiff_t>(uses_before), uses->end());
+    }
     return &found->second;
 }
 
@@ -11416,9 +11485,12 @@ void OnFlip() {
             LOG_INFO(kLog, "pace, waiting for the card by reason (ms a frame): %s", sites.c_str());
             std::memset(s.pace_wait_site_ms, 0, sizeof(s.pace_wait_site_ms));
             LOG_INFO(kLog, "pace, choosing pixel programs: reading resources %.1f ms, setup and pictures %.1f, "
-                           "variant %.1f, texture slots %.1f, samplers %.1f",
+                           "variant %.1f, texture slots %.1f, samplers %.1f; %.0f a frame, %.0f of them as the draw "
+                           "before (gpu_pixel_memo)",
                      s.pace_pixel_ms[0] / 50, s.pace_pixel_ms[1] / 50, s.pace_pixel_ms[2] / 50, s.pace_pixel_ms[3] / 50,
-                     s.pace_pixel_ms[4] / 50);
+                     s.pace_pixel_ms[4] / 50, static_cast<double>(s.pace_pixel_asks) / 50,
+                     static_cast<double>(s.pace_pixel_reused) / 50);
+            s.pace_pixel_asks = s.pace_pixel_reused = 0;
             std::memset(s.pace_pixel_ms, 0, sizeof(s.pace_pixel_ms));
             if (Config::Get().gpu_track_census) {
                 LOG_INFO(kLog, "pace, census for tracking by protection (parts of 256 KiB, a frame): after %llu quiet "

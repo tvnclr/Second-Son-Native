@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Um desenho igual ao anterior recebe a mesma resposta do programa de pixel
+- **O que era:** para cada desenho, o porte relia na memória do jogo as tabelas de texturas e samplers do programa de pixel, montava o estado de que a tradução depende, procurava as imagens desenhadas que ele lê e o lugar de cada textura e sampler. No mercado isso custava 3,1 ms por quadro da thread principal. Mais da metade dos desenhos repete exatamente o que o desenho anterior pediu (o mesmo material em vários objetos).
+- **Agora** (`gpu_pixel_memo`, ligado por padrão): o porte guarda a resposta do desenho anterior e tudo de que ela saiu (o programa, as 16 palavras de dados, os 38 registros que a escolha lê, as imagens em que o desenho pinta e as saídas do programa de vértice). Se o desenho seguinte pede o mesmo, no mesmo quadro, na mesma chamada do jogo e na mesma etapa, sem imagem nova criada no meio, recebe a mesma resposta: o mesmo programa traduzido, os mesmos lugares de texturas e samplers e as mesmas imagens lidas. Não se guarda nada quando alguma textura do desenho ainda estava sendo preparada.
+- **Medido no mercado** (desligado e ligado duas vezes, na mesma sessão): 16,1 e 16,0 ms por quadro contra 15,6 e 15,6 ms. 57% dos desenhos reaproveitaram (5.698 de 9.965 por quadro), e a escolha dos programas de pixel caiu de 3,1 para 2,5 ms. No túnel com combate, 73% reaproveitam.
+- **Conferido com o reaproveitamento ligado:** camada de validação sem mensagens no túnel com combate e no mercado. Teste do pisca-pisca: numa primeira série, 1 de 3 rodadas teve um salto pequeno (−4 níveis num quadro só, aos 37,7 s); a série seguinte de 6 rodadas passou inteira. O dono achou que não volta e pediu para seguir. `--gpu_pixel_memo=0` desliga.
+
 ### 21/11/2026 — Meta de 144 quadros por segundo no plano
 - O dono quer o jogo fluido a pelo menos 144 quadros por segundo. Entrou no "Próximo passo" do README, com a ordem combinada: o jogo e o porte trabalhando ao mesmo tempo, mais threads ajudantes, DLSS e, depois de medir o que sobra, traduzir melhor os programas da placa e estudar trocar o jeito de desenhar no nível do motor do jogo. Recompilar o código do jogo não entra: ele já roda direto no processador do PC.
 

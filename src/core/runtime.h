@@ -171,6 +171,10 @@ struct Settings {
     bool gpu_record_thread = true;   // a draw's own commands (state, constants, pipeline, the draw) are recorded
                                      // into the batch by a helper thread from notes the walker leaves; 0: the
                                      // walker replays its notes itself, at once (one thread, as before 21/11/2026)
+    bool gpu_pixel_memo = true;      // a draw that asks PixelFor what the draw before it asked (same program, user
+                                     // data, registers, pictures drawn into; same frame, call and pass) gets the
+                                     // same answer without looking anything up (0: always looked up, as before
+                                     // 21/11/2026)
     bool gpu_touch_audit = false;    // test: both ways for every draw and dispatch, one of them only counted; the
                                      // pace line says how many parts only one of them would ask about
     bool gpu_sync_gap_audit = false; // test, with gpu_sync_gap under 16: log the pages written in the gaps only

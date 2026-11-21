@@ -304,6 +304,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_touch_thread) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_record_thread") {
         return ParseBool(value, &s.gpu_record_thread) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_pixel_memo") {
+        return ParseBool(value, &s.gpu_pixel_memo) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_touch_audit") {
         return ParseBool(value, &s.gpu_touch_audit) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_sync_gap_audit") {
