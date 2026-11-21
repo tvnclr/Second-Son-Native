@@ -140,13 +140,23 @@ struct VertexVariant {
     mutable u64 spirv_hash = 0; // of `spirv`, once translated (PipelineContentHash; the game's thread)
 };
 
+// The tables of programs (by address: a multiple of 256) and of their variants (by a key that is
+// already a hash, Mix): one multiply, with the high bits folded down because the table looks at
+// the low ones. Searching std::map's trees, two to four times a draw, showed in the profiles.
+struct KeyHash {
+    size_t operator()(u64 value) const {
+        const u64 h = value * 0x9E3779B97F4A7C15ull;
+        return static_cast<size_t>(h ^ (h >> 29));
+    }
+};
+
 struct VertexProgram {
     bool known = false;
     bool failed = false;
     s32 call_register = -1;
     // By the subroutine it calls and the strides and formats of the buffers it reads through.
-    std::map<u64, VertexVariant> variants;
-    std::map<u64, Gcn::ProgramResources> layouts; // by subroutine: where those buffers' descriptors are
+    std::unordered_map<u64, VertexVariant, KeyHash> variants;
+    std::unordered_map<u64, Gcn::ProgramResources, KeyHash> layouts; // by subroutine: where those buffers' descriptors are
 };
 
 struct PixelVariant {
@@ -165,7 +175,7 @@ struct PixelVariant {
 struct PixelProgram {
     bool analysed = false;
     Gcn::ProgramInfo info;
-    std::map<u64, PixelVariant> variants; // by the GPU state the translation depends on
+    std::unordered_map<u64, PixelVariant, KeyHash> variants; // by the GPU state the translation depends on
 };
 
 struct ComputeVariant {
@@ -179,7 +189,7 @@ struct ComputeProgram {
     bool analysed = false;
     bool format_warned = false; // a buffer it writes through a format the translator does not convert
     Gcn::ProgramInfo info;
-    std::map<u64, ComputeVariant> variants;
+    std::unordered_map<u64, ComputeVariant, KeyHash> variants;
 };
 
 // Everything a pipeline is made from. The graphics driver needs a few tenths of a second to make
@@ -519,9 +529,9 @@ struct State {
     Target* shown = nullptr;       // a picture asked for by a setting
     Target* last_colour = nullptr; // the picture the frame drew into last
 
-    std::map<u64, VertexProgram> vertex_programs;
-    std::map<u64, PixelProgram> pixel_programs;
-    std::map<u64, ComputeProgram> compute_programs;
+    std::unordered_map<u64, VertexProgram, KeyHash> vertex_programs; // by address
+    std::unordered_map<u64, PixelProgram, KeyHash> pixel_programs;
+    std::unordered_map<u64, ComputeProgram, KeyHash> compute_programs;
     std::map<PipelineKey, Pipeline> pipelines;
     Pipeline* last_pipeline = nullptr; // the last draw's (gpu_pipeline_memo), and its key
     PipelineKey last_pipeline_key;

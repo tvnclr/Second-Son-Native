@@ -4,6 +4,11 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — As tabelas de programas como tabelas de espalhamento (−0,2 ms)
+- As tabelas que acham os programas de vértice, de pixel e de computação pelo endereço, e as variantes de cada um, eram árvores de busca (`std::map`): cada desenho fazia de 2 a 4 buscas de umas 10 etapas. Agora são tabelas de espalhamento (`std::unordered_map`) com uma conta curta de espalhamento (uma multiplicação). Os elementos não mudam de lugar na memória, então os ponteiros que o porte guarda para programas e variantes continuam valendo.
+- Medido no mercado (o build anterior contra o novo, duas vezes cada): 13,26 e 13,17 ms contra 13,05 e 12,99 ms por quadro; o leitor de 9,77 para 9,37 ms. O trabalho do jogo subiu um pouco (3,47 para 3,64 ms): com o leitor mais rápido, o jogo espera mais a placa, que está perto de segurar o quadro no mercado também. Validação sem mensagens no túnel com combate.
+- Também conferido depois da segunda revisão: túnel com combate e `--gpu_sync_gap=2` até o fim (11,58 ms, nenhum quadro acima de 25 ms) e o mercado sem mudança de velocidade (13,28 ms).
+
 ### 21/11/2026 — Segunda revisão na nuvem da manhã; 10 minutos andando pela cidade
 - **Revisão na nuvem** dos commits de `130d14e` a `f88aea4` (US\$ 2,83). Dois defeitos reais na thread que entrega os lotes ("batch sender"), conferidos e corrigidos:
   - `FinishAll` e `ReleasePrevious` esperavam a cerca (fence) de um lote que a ajudante podia estar entregando naquele instante, e o Vulkan não deixa duas threads usarem a mesma cerca ao mesmo tempo. Agora as duas esperam antes a ajudante entregar tudo (elas já esperam a placa de qualquer jeito);
