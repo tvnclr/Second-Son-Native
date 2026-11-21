@@ -155,9 +155,11 @@ int wmain(int argc, wchar_t** argv) {
     if (!Linker::LoadGame(&error)) {
         Runtime::Shutdown(1, "the game could not be loaded: %s", error.c_str());
     }
-    Host::MouseCamera::Install(); // before the game's entry: the camera's store gets the mouse's routine
     if (config.load_only) {
         Runtime::Shutdown(0, "load only, as asked");
+    }
+    if (config.window) {
+        Host::MouseCamera::Install(); // before the game's entry: the camera's store gets the mouse's routine
     }
 
     if (config.window && !Host::Presenter::Start(&error)) {

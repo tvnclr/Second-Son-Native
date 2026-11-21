@@ -11,8 +11,10 @@
 // right stick, Space = cross, left Shift = circle, C = square, F = triangle, Q / E = L1 / R1,
 // U / O = L3 / R3, Enter (or Esc) = options, arrow keys = d-pad, numpad 8 / 6 / 2 / 4 = triangle /
 // circle / cross / square, R / G = a finger pressing the touch pad's left / right half, Tab = its
-// middle. Mouse (a click in the window takes it, Alt gives it back): movement = right stick, left
-// button = R2, right button = L2.
+// middle. Mouse (a click in the window takes it, Alt gives it back): movement turns the game's
+// camera directly while playing (host/mouse_camera.h; in menus and scenes, and with
+// mouse_camera=0, it tilts the right stick), left button = R2, right button = L2; - and = make it
+// slower or faster.
 namespace Host::Gamepad {
 
 enum Touch : u8 { kNoTouch = 0, kTouchLeft = 1, kTouchRight = 2, kTouchMiddle = 3 };

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <vector>
 
@@ -23,8 +24,11 @@ constexpr const char* kLog = "host.mouse";
 //   0x14ebc5  vmovups [rsp+0x100], xmm0    (9 bytes)  the two stores around the one replaced:
 //   0x14ebce  vmovups [r13+0x330], xmm0    (9 bytes)  xmm0 = (pan, tilt, 0, 0), r13 = the camera
 //   0x14ebd7  vmovdqu [r13+0x340], xmm1    (9 bytes)  only checked, never changed
-// At 0x14ebce rax, r11 and xmm2..xmm5 hold nothing that is read again; [rsp+0x50] is the context
-// whose +0x1c0 pair, with the camera data's +0x1c0 pair (r12), bounds the tilt.
+// At 0x14ebce rax, r11, xmm2..xmm5 and the flags hold nothing that is read again: up to the call at
+// 0x14ebfa only xmm0 and xmm1 are used (vmovss, vaddss, vmulss: none reads the flags), and a call
+// takes no flags. [rsp+0x50] is the context whose +0x1c0 pair, with the camera data's +0x1c0 pair
+// (r12), bounds the tilt; the function itself reads through it further on, on both of its paths
+// (0x14ecc2, 0x14ed38). Checked in the disassembly, 21/11/2026.
 constexpr u64 kCheckFrom = 0x14ebc5;
 constexpr u64 kStore = 0x14ebce;
 constexpr u8 kExpected[27] = {0xc5, 0xf8, 0x11, 0x84, 0x24, 0x00, 0x01, 0x00, 0x00,  // [rsp+0x100]
@@ -40,6 +44,8 @@ struct alignas(64) Mailbox {
     std::atomic<u64> motion{0};
     std::atomic<u32> updates{0};
 };
+static_assert(offsetof(Mailbox, motion) == 0 && offsetof(Mailbox, updates) == 8, "the routine's offsets");
+static_assert(sizeof(std::atomic<u64>) == 8 && std::atomic<u64>::is_always_lock_free);
 
 Mailbox* g_mailbox = nullptr;
 u64 g_base = 0;
@@ -94,6 +100,9 @@ std::vector<u8> Routine(u64 at, u64 mailbox, u64 back, bool bound_tilt) {
     } else {
         c.Put({0xc5, 0xf8, 0x28, 0xc3}); // vmovaps xmm0, xmm3
     }
+    if (c.bytes.size() - jump_at > 127) {
+        return {}; // too far for the short jump
+    }
     c.bytes[jump_at - 1] = static_cast<u8>(c.bytes.size() - jump_at);
     c.Put({0xc4, 0xc1, 0x78, 0x11, 0x85, 0x30, 0x03, 0x00, 0x00}); // vmovups [r13+0x330], xmm0 (the game's)
     c.Put({0xe9});                                                  // jmp back
@@ -133,6 +142,10 @@ void Install() {
     g_mailbox = new (reinterpret_cast<void*>(page)) Mailbox();
     const u64 routine = page + 64;
     const std::vector<u8> code = Routine(routine, page, base + kStore + 9, config.mouse_camera_bound);
+    if (code.empty() || code.size() > AddrSpace::kPageSize - 64) {
+        LOG_WARN(kLog, "mouse camera: the routine could not be built: the mouse tilts the right stick");
+        return;
+    }
     std::memcpy(reinterpret_cast<void*>(routine), code.data(), code.size());
     // The store becomes a jump to the routine (5 bytes) and a 4-byte no-op.
     u8 jump[9] = {0xe9, 0, 0, 0, 0, 0x0f, 0x1f, 0x40, 0x00};

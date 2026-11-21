@@ -3,11 +3,10 @@
 
 #include "base/types.h"
 
-// The stand-in GPU (src/libs/gnm_gpu.cpp): reads the command buffers the game submits and does,
-// at once, everything in them that a game can observe from the CPU without a picture: writes to
-// memory (labels, fences, copies), end-of-pipe and release-memory interrupts, and flips.
-// Draws and dispatches are counted and skipped. The real command reader of a later milestone
-// replaces this file and keeps the same three entry points.
+// The command reader (src/libs/gnm_gpu.cpp): reads the command buffers the game submits and does
+// everything in them that a game can observe from the CPU: writes to memory (labels, fences,
+// copies), end-of-pipe and release-memory interrupts, and flips. Draws and dispatches go to the
+// renderer (src/gpu/renderer.h) with --gpu_view=1; without it they are only counted.
 namespace Gpu {
 
 // Interrupt identifiers as the game registers them with sceGnmAddEqEvent.

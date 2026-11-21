@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -74,7 +75,10 @@ struct ShaderConstants {
     // the plane is off: nothing is dropped.
     u32 clip_plane[4];
 };
+// The translator's push-constant block has the same layout (its member offsets are written out in
+// gcn_spirv.cpp). Cards may give no more than 256 bytes of push constants: 8 are left.
 static_assert(sizeof(ShaderConstants) == 248);
+static_assert(offsetof(ShaderConstants, clip_plane) == 232);
 
 struct Translation {
     bool ok = false;
@@ -110,6 +114,10 @@ void SetStructuredFlow(bool structured);
 // Programs that write memory also mark the 64-byte lines they write (binding 4, one byte each:
 // needs 8-bit integers in storage buffers). For all later translations.
 void SetLineFlags(bool on);
+// Vertex programs give the card their distance to the user clip plane (ShaderConstants::clip_plane:
+// needs the card's shaderClipDistance; true until told otherwise). For all later translations.
+void SetClipDistance(bool on);
+bool ClipDistance();
 // Test runs: a number that changes nothing but the SPIR-V's bytes (an unused constant), so that
 // the driver has to make every pipeline as if it had never seen it, as after a change of the
 // translator. 0: none. For all later translations.
@@ -144,6 +152,12 @@ struct ProgramResources {
     // The buffer descriptors the program reads through whose place could be followed. Their
     // stride and format rarely change for a program: a translation can have them built in.
     std::vector<Ref> read_buffers;
+    // The buffer descriptors of its scalar buffer loads (s_buffer_load: constants).
+    std::vector<Ref> scalar_buffers;
+    // It also reads memory whose place could not be followed: a scalar load from a pointer that was
+    // computed or with an offset in a register, a buffer read or write through a descriptor that
+    // was computed. Then `loads` and the lists above do not hold all it can read (ReadPlaces).
+    bool read_unknown = false;
 };
 // The words of a buffer descriptor a translation can have built in: word 1 with only the stride
 // (bits 16..29), and word 3 (what each component receives, number format, data format).
@@ -210,6 +224,13 @@ struct SamplerWords {
 bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
                         std::vector<TextureWords>* textures, std::vector<SamplerWords>* samplers,
                         std::vector<std::array<u32, 4>>* written = nullptr);
+// The places in memory the program can read right now, as {address, bytes}: the words of every
+// load, and every buffer it reads or writes through (scalar loads, buffer loads, buffer writes: a
+// write of a part of a line needs the rest of the line current). Textures are not included.
+// False when the program also reads places that cannot be followed (read_unknown): the caller
+// then has to guess from the user data. A pointer that leads nowhere reads as zero (no place).
+bool ReadPlaces(const ProgramResources& resources, const u32 user_data[16],
+                std::vector<std::pair<u64, u64>>* places);
 
 // The GPU state a pixel program's translation depends on.
 // What feeds one attribute of a pixel program, from its register (SPI_PS_INPUT_CNTL_n): bits 0..4

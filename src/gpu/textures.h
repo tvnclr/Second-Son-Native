@@ -115,8 +115,10 @@ public:
     // Without, such a texture is finished here (the caller cannot leave its work out).
     static constexpr u32 kWaiting = ~0u;
     u32 Slot(const Gcn::TextureWords& texture, bool may_wait = false);
-    // Whether SamplerSlot would have to change the descriptor set.
-    bool KnownSampler(const Gcn::SamplerWords& sampler, bool compare) const;
+    // The sampler's slot when it has one already, else kUnknownSampler: then SamplerSlot would have
+    // to change the descriptor set.
+    static constexpr u32 kUnknownSampler = ~0u;
+    u32 KnownSamplerSlot(const Gcn::SamplerWords& sampler, bool compare) const;
     // `compare`: for reads that compare with a reference value (shadow maps).
     u32 SamplerSlot(const Gcn::SamplerWords& sampler, bool compare);
     // A slot for a view made elsewhere (a picture the game draws into), or 0 when none is left.

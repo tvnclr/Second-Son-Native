@@ -2,9 +2,9 @@
 // libScePad: the controllers.
 //
 // This implementation describes one DualShock 4 connected by cable, belonging to the local user.
-// Its buttons, sticks and triggers are what the player does with an Xbox-style controller or the
-// keyboard (host/gamepad.h); motion and touch stay neutral. Light bar colour and vibration
-// requests are accepted and logged; nothing is sent to a real controller yet.
+// Its buttons, sticks, triggers and touch pad finger are what the player does with a DualSense,
+// an Xbox-style controller or the keyboard and mouse (host/gamepad.h); motion stays neutral.
+// Light bar colours are accepted and logged; vibration goes to a DualSense when one is connected.
 #include <cstring>
 
 #include "base/log.h"

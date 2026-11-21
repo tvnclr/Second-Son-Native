@@ -37,6 +37,7 @@ struct Graphics {
     u64 host_pointer_alignment = 0;  // 0 = the card cannot be given memory of this process
     bool transform_feedback = false; // vertex results can be captured into a buffer
     bool depth_clip_control = false; // clip space with z from -w to w can be asked for
+    bool clip_distance = false;      // vertex programs can give a distance to cut at (the game's user clip plane)
     bool feedback_loop = false;      // a picture can be read by a draw that draws into it
                                      // (VK_EXT_attachment_feedback_loop_layout and its dynamic state)
     bool depth_bounds = false;       // pixels can be tested against a depth range

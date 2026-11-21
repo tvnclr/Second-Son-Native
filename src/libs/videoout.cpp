@@ -14,10 +14,10 @@
 #include "kernel/equeue.h"
 #include "kernel/sync_internal.h"
 
-// libSceVideoOut: the PS4's display output. This version has no window: it keeps the books a
-// game can observe (registered buffers, flip counters, the pacing of flips at the display's
-// refresh rate), so the game's frame loop runs as on a console. The presenter of a later
-// milestone takes the registered buffers from here.
+// libSceVideoOut: the PS4's display output. It keeps the books a game can observe (registered
+// buffers, flip counters, the pacing of flips at the display's refresh rate), so the game's frame
+// loop runs as on a console. The window (host/presenter.h) reads the flip count from here; the
+// pictures it shows come from the renderer.
 //
 // Facts this file rests on:
 //

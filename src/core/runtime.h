@@ -161,6 +161,12 @@ struct Settings {
                                       // once per call of the game
     u32 gpu_touch_table_words = 64; // words of each table the user-data registers point at that are read for
                                     // buffer descriptors (what the programs can reach)
+    bool gpu_touch_analysed = true;  // what a draw's programs read is taken from their analysis (the loads and
+                                     // buffers they read: Gcn::ReadPlaces), not guessed from what looks like an
+                                     // address in their user data; a program read_unknown is still guessed for
+                                     // (0: all guessed, as before 21/11/2026)
+    bool gpu_touch_audit = false;    // test: both ways for every draw and dispatch, one of them only counted; the
+                                     // pace line says how many parts only one of them would ask about
     bool gpu_sync_gap_audit = false; // test, with gpu_sync_gap under 16: log the pages written in the gaps only
                                      // a gap of 16 would span
     u32 gpu_sync_gap = 16;          // quiet parts of 256 KiB one question about written pages may span
@@ -243,8 +249,9 @@ struct Settings {
     float mouse_camera_speed = 5.12f; // degrees per 100 mouse counts (- and = change it while playing)
     bool mouse_camera_bound = true;  // the mouse's tilt stays within the game's own limits
     bool mouse_camera_flip_x = false, mouse_camera_flip_y = false; // the mouse's directions reversed
-    float mouse_sensitivity = 32.0f; // right-stick units per mouse count per controller read (16 until 20/11/2026;
-                                     // - and = change it while playing)
+    float mouse_sensitivity = 32.0f; // right-stick units per mouse count per controller read, when the mouse
+                                     // tilts the stick: menus, scenes, mouse_camera=0 (16 until 20/11/2026;
+                                     // there - and = change it while playing, from 1 to 256)
     bool save_dialog_window = true; // the system's save dialogs ask the player in a window (0: they end at once
                                     // with the usual answer, for test runs without hands)
     std::wstring pad_script;        // test runs: buttons pressed at given moments, "second:button[:ms]" separated
@@ -252,11 +259,11 @@ struct Settings {
     u32 pad_walk = 0;               // test runs: from this second on, the left stick is pushed forward
                                     // and the right one turns the camera slowly (0 = never)
     u32 pad_turn = 0;               // test runs: at this second the right stick is pushed fully right
-    u32 pad_turn_ms = 1000;
+    u32 pad_turn_ms = 1000;         // for this long, once: the camera turns and then stays still
     u32 pad_tilt = 0;               // test runs: at this second the right stick is pushed fully down (or up,
     u32 pad_tilt_ms = 500;          // pad_tilt_down=0) for this long, once: the camera tilts and stays
     bool pad_tilt_down = true;
-    u32 pad_turn_every = 0;         // test runs: the turn of pad_turn again every this many seconds (0: once)         // for this long, once: the camera turns and then stays still
+    u32 pad_turn_every = 0;         // test runs: the turn of pad_turn again every this many seconds (0: once)
     bool gpu_early_whole_look = true; // the look at all of the game's memory for the next frame is
                                       // taken at the frame's end, while the card finishes it
     bool gpu_deliver_late = true;  // the end of the game's call does not wait for the card: a helper
@@ -340,7 +347,7 @@ void AddShutdownReport(void (*report)());
 // Called from WatchProgress's thread, after where every game thread is, when the game seems frozen:
 // what a layer can tell about why (it runs beside the game's threads: read only, no locks).
 void AddStallReport(void (*report)());
-// The graphics layer calls this the first time the game submits GPU commands (milestone 1).
+// The graphics layer calls this the first time the game submits GPU commands.
 void OnFirstGpuSubmit(const char* function_name);
 // After `seconds`, logs where every guest thread is and shuts down. 0 = no watchdog.
 void StartWatchdog(u32 seconds);

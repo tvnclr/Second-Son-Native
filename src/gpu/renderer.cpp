@@ -390,12 +390,12 @@ struct State {
     u64 timeline_sent = 0;                 // the value the last of them raises it to
     std::vector<u16> chunk_heat;                // per kSyncChunk of the memory: frames it stays hot
     std::vector<u64> chunk_written;             // per kSyncChunk: the frame of the last write known there
+                                                // (found by a look, or made by the card: StampWritten)
     u64 census_wakes[2] = {}, census_quiet[2] = {}; // gpu_track_census, since the last pace line: parts
                                                     // written again after a long / short quiet, and parts
                                                     // that reached that quiet (would have been locked)
     u64 census_asked_questions[2] = {}, census_asked_parts[2] = {}; // the parts asked for: [0] questions only
     double census_asked_ms[2] = {};                                 // about long-quiet parts, [1] the others
-                                                // (found by a look, or made by the card: StampWritten)
     // gpu_sync_whole_always: pages the usual looks of a batch would have missed, per chunk, for the
     // periodic audit line; and what that line counted over.
     std::map<u64, u32> audit_missed;
@@ -419,6 +419,18 @@ struct State {
         u32 batch = 0;
     };
     std::array<Touched, 8192> touched;
+    // gpu_touch_audit: what the other way of finding a draw's reads would ask about in this batch
+    // (as asked_chunks, chunk_asked and touched), and over the pace window the parts only one way
+    // asks about and the parts both do.
+    std::vector<u32> audit_chunks;
+    std::vector<u32> chunk_audit;
+    std::array<Touched, 8192> touched_audit;
+    u64 audit_only_real = 0, audit_only_other = 0, audit_both = 0;
+    u64 touch_programs = 0, touch_guessed = 0; // programs whose reads were taken from their analysis, and
+                                               // of those the ones guessed from their user data instead
+    const Gcn::ProgramResources* vertex_resources = nullptr; // the draw's programs' analysis (VertexFor,
+    const Gcn::ProgramResources* pixel_resources = nullptr;  // PixelFor), for TouchProgram
+    std::vector<std::pair<u64, u64>> places;                 // Gcn::ReadPlaces, kept from draw to draw
     bool sync_whole_due = true;                 // the next look takes all of the memory (once a frame)
     u32 frame_synced_pages = 0; // pages copied this frame
     double frame_sync_ms = 0;   // time spent asking which pages were written, and recording the copies
@@ -1859,6 +1871,9 @@ bool EnsureMemory(State& s) {
             s.memory = copy;
             s.chunk_heat.assign((size + kSyncChunk - 1) / kSyncChunk, 0);
             s.chunk_asked.assign(s.chunk_heat.size(), 0);
+            if (Config::Get().gpu_touch_audit) {
+                s.chunk_audit.assign(s.chunk_heat.size(), 0);
+            }
             s.chunk_written.assign(s.chunk_heat.size(), 0);
             LOG_INFO(kLog, "programs read a copy of that memory inside the card (%llu MiB, made in %llu ms)",
                      size >> 20, GetTickCount64() - copy_start);
@@ -1958,6 +1973,10 @@ bool EnsureMemory(State& s) {
                                                        : "after each batch");
     }
     Gcn::SetLineFlags(s.copy_back_pipeline != VK_NULL_HANDLE);
+    Gcn::SetClipDistance(s.g->clip_distance);
+    if (!s.g->clip_distance) {
+        LOG_WARN(kLog, "this card cannot cut at a user clip plane: the water's reflections show what is under it");
+    }
     // Indirect draws of quads: the scratch buffer (on the card), the fixed pattern (written once)
     // and the program. Without them such draws are left out.
     VkBufferCreateInfo scratch_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -2234,9 +2253,6 @@ void RecordCardTexture(State& s, const Textures::Setup::CardJob& job) {
                              nullptr, 0, nullptr, 1, &image);
 }
 
-// Notes that programs about to run can read `bytes` of the game's memory at `start`: parts of it
-// that count as quiet are asked about before the next batch goes to the card (SyncMemory), so
-// data the game wrote just now and uses at once is in the card's copy in time.
 // The draws (or dispatches) of a pass this frame: pass numbers are small and dense, so a list by
 // number, not a tree (it was a tree searched once per draw).
 u32& PassWork(State& s, u32 pass, bool compute) {
@@ -2247,7 +2263,14 @@ u32& PassWork(State& s, u32 pass, bool compute) {
     return work[pass];
 }
 
-void Touch(State& s, u64 start, u64 bytes) {
+// Which list a part goes on: the parts asked about (kSideReal), or, with gpu_touch_audit, the
+// parts the other way of finding a draw's reads would ask about (kSideOther), only counted.
+constexpr u8 kSideReal = 1, kSideOther = 2, kSideBoth = 3;
+
+// Notes that programs about to run can read `bytes` of the game's memory at `start`: parts of it
+// that count as quiet are asked about before the next batch goes to the card (SyncMemory), so
+// data the game wrote just now and uses at once is in the card's copy in time.
+void Touch(State& s, u64 start, u64 bytes, u8 sides = kSideBoth) {
     if (start < s.memory_base || start >= s.memory_base + s.memory_size || s.chunk_heat.empty()) {
         return;
     }
@@ -2260,10 +2283,18 @@ void Touch(State& s, u64 start, u64 bytes) {
     // particle data written that way reached the card late, and with narrower questions
     // (gpu_sync_gap=2) the card got stuck on it; the wide questions had only passed over it by chance.
     static const bool hot_too = Config::Get().gpu_ask_hot; // settings do not change while the game runs
+    const bool real = (sides & kSideReal) != 0, other = (sides & kSideOther) != 0 && !s.chunk_audit.empty();
     for (u64 n = first; n <= last; ++n) {
-        if ((s.chunk_heat[n] == 0 || hot_too) && s.chunk_asked[n] != s.sync_batch) {
+        if (s.chunk_heat[n] != 0 && !hot_too) {
+            continue;
+        }
+        if (real && s.chunk_asked[n] != s.sync_batch) {
             s.chunk_asked[n] = s.sync_batch; // once per batch
             s.asked_chunks.push_back(static_cast<u32>(n));
+        }
+        if (other && s.chunk_audit[n] != s.sync_batch) {
+            s.chunk_audit[n] = s.sync_batch;
+            s.audit_chunks.push_back(static_cast<u32>(n));
         }
     }
 }
@@ -2272,14 +2303,15 @@ void Touch(State& s, u64 start, u64 bytes) {
 // descriptors held in the registers, and the tables of descriptors and pointers the registers
 // point at (the vertex buffer table, the extended user data). Whatever looks like an address of
 // the game's memory counts; too much is harmless.
-void TouchFrom(State& s, const u32* data) {
+void TouchFrom(State& s, const u32* data, u8 side = kSideReal) {
     if (s.memory == s.host_memory || s.chunk_heat.empty()) {
         return;
     }
     const u64 low = s.memory_base, high = s.memory_base + s.memory_size;
     // The same buffer or table comes with draw after draw: each is looked at once per batch.
-    const auto seen = [&s](u64 base, u64 bytes) {
-        State::Touched& memo = s.touched[((base >> 6) ^ (bytes * 0x9E3779B1ull)) % s.touched.size()];
+    std::array<State::Touched, 8192>& memos = side == kSideOther ? s.touched_audit : s.touched;
+    const auto seen = [&s, &memos](u64 base, u64 bytes) {
+        State::Touched& memo = memos[((base >> 6) ^ (bytes * 0x9E3779B1ull)) % memos.size()];
         if (memo.base == base && memo.bytes == bytes && memo.batch == s.sync_batch) {
             return true;
         }
@@ -2295,7 +2327,7 @@ void TouchFrom(State& s, const u32* data) {
         u64 bytes = stride != 0 ? static_cast<u64>(stride) * w[2] : w[2];
         bytes = bytes > (256ull << 20) ? 0x10000 : bytes + 64; // not a size: a pointer; some room after it
         if (!seen(base, bytes)) {
-            Touch(s, base, bytes);
+            Touch(s, base, bytes, side);
         }
     };
     for (u32 i = 0; i + 3 < 16; ++i) {
@@ -2307,11 +2339,35 @@ void TouchFrom(State& s, const u32* data) {
         if ((table & 3) != 0 || table < low || table + 4ull * words > high || seen(table, ~0ull)) {
             continue;
         }
-        Touch(s, table, 4ull * words);
+        Touch(s, table, 4ull * words, side);
         const u32* w = reinterpret_cast<const u32*>(table);
         for (u32 n = 0; n + 3 < words; n += 2) {
             descriptor(w + n);
         }
+    }
+}
+
+// The same from a program's analysis (gpu_touch_analysed): the words its loads read and the buffers
+// it reads and writes through (Gcn::ReadPlaces), nothing else. A program that also reads places its
+// analysis could not follow, or one not analysed, is guessed for from its user data (TouchFrom).
+void TouchProgram(State& s, const Gcn::ProgramResources* resources, const u32* data, u8 side) {
+    if (s.memory == s.host_memory || s.chunk_heat.empty()) {
+        return;
+    }
+    ++s.touch_programs;
+    if (resources == nullptr || !Gcn::ReadPlaces(*resources, data, &s.places)) {
+        ++s.touch_guessed;
+        TouchFrom(s, data, side);
+        return;
+    }
+    std::array<State::Touched, 8192>& memos = side == kSideOther ? s.touched_audit : s.touched;
+    for (const auto& [base, bytes] : s.places) {
+        State::Touched& memo = memos[((base >> 6) ^ (bytes * 0x9E3779B1ull)) % memos.size()];
+        if (memo.base == base && memo.bytes == bytes && memo.batch == s.sync_batch) {
+            continue; // the same table or buffer, draw after draw: once per batch
+        }
+        memo = State::Touched{base, bytes, s.sync_batch};
+        Touch(s, base, bytes, side);
     }
 }
 
@@ -2375,10 +2431,6 @@ void LeaveOut(std::vector<VkBufferCopy>& regions, const std::vector<std::pair<u6
     regions.swap(kept);
 }
 
-// Brings the card's copy of the game's memory up to date: records into `into` the copies of the
-// pages the game wrote since the last time; that batch of commands has to run before the one
-// about to be sent. The pages' bytes are taken now, into a staging buffer the card copies from,
-// so the game may write them again at once and nothing has to be waited for.
 // gpu_track_census (the first step of docs/rastreio-por-protecao.md, "M2"): how often memory that
 // tracking by page protection would have locked is written again. A 256 KiB part found written
 // after kCensusLong (or kCensusShort) frames without a write would have been locked by then: one
@@ -2387,7 +2439,8 @@ void LeaveOut(std::vector<VkBufferCopy>& regions, const std::vector<std::pair<u6
 constexpr u64 kCensusLong = 300, kCensusShort = 60;
 
 void CensusWake(State& s, u64 chunk) {
-    if (!Config::Get().gpu_track_census || s.chunk_written[chunk] >= s.frame) {
+    static const bool census = Config::Get().gpu_track_census; // settings do not change while the game runs
+    if (!census || s.chunk_written[chunk] >= s.frame) {
         return; // already counted this frame, or stamped ahead by the card's writes (StampWritten)
     }
     const u64 quiet = s.frame - s.chunk_written[chunk];
@@ -2395,6 +2448,10 @@ void CensusWake(State& s, u64 chunk) {
     s.census_wakes[1] += quiet >= kCensusShort ? 1 : 0;
 }
 
+// Brings the card's copy of the game's memory up to date: records into `into` the copies of the
+// pages the game wrote since the last time; that batch of commands has to run before the one
+// about to be sent. The pages' bytes are taken now, into a staging buffer the card copies from,
+// so the game may write them again at once and nothing has to be waited for.
 // Returns 0: nothing to copy; 1: copies from the staging buffer; 2: too much for the staging
 // buffer, the copies read the game's own pages: they have to have run before the game goes on.
 u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
@@ -2642,6 +2699,15 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
         i = j;
     }
     s.must_look.clear();
+    if (!s.chunk_audit.empty()) { // gpu_touch_audit: what only one way asked about
+        for (const u32 n : s.asked_chunks) {
+            ++(s.chunk_audit[n] == s.sync_batch ? s.audit_both : s.audit_only_real);
+        }
+        for (const u32 n : s.audit_chunks) {
+            s.audit_only_other += s.chunk_asked[n] != s.sync_batch ? 1 : 0;
+        }
+        s.audit_chunks.clear();
+    }
     s.asked_chunks.clear();
     if (!same || Config::Get().gpu_ask_every_batch) { // test option: the memo of what was asked lasts one batch
         ++s.sync_batch;
@@ -4735,6 +4801,11 @@ void CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w,
     constants.memory_last_word = static_cast<u32>(s.memory_size / 4 - 1);
     const bool was_recording = s.recording;
     Flush(s); // the capture uses the queue: what was recorded goes first
+    // With gpu_touch_analysed a draw's reads are asked about once both its programs are known, after
+    // this (DrawOne); the capture runs now, so the vertex program's are asked about here.
+    if (Config::Get().gpu_touch_analysed) {
+        TouchProgram(s, s.vertex_resources, draw.user_data, kSideReal);
+    }
     if (SyncMemory(s, s.sync) != 0) { // and it reads the card's copy of the game's memory
         SubmitAndWait(s, s.sync, nullptr);
         s.stage_used = StageBase(s);
@@ -5172,6 +5243,7 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
             layout = &(program.layouts[subroutine] = std::move(analysed.resources));
         }
     }
+    s.vertex_resources = layout; // what the program reads (TouchProgram)
     std::vector<Gcn::BufferWords>& words = s.vertex_words;
     const bool formats_known = layout != nullptr && Config::Get().gpu_vertex_formats && EnsureMemory(s) &&
                                BufferWordsOf(s, *layout, draw.user_data, &words);
@@ -5729,8 +5801,9 @@ constexpr size_t kTranslationHeader = 32;
 u64 TranslatorStamp() {
     static const u64 stamp = [] {
         if (!Config::Get().gpu_cache_by_build && SSN_TRANSLATOR_SOURCE_HASH != 0) {
-            const u64 hash = Mix(Mix(0xCBF29CE484222325ull ^ 0x7357, SSN_TRANSLATOR_SOURCE_HASH),
-                                 Config::Get().gpu_structured_flow ? 1 : 0);
+            u64 hash = Mix(Mix(0xCBF29CE484222325ull ^ 0x7357, SSN_TRANSLATOR_SOURCE_HASH),
+                           Config::Get().gpu_structured_flow ? 1 : 0);
+            hash = Gcn::ClipDistance() ? hash : Mix(hash, 0xC11B); // translations without the clip distance
             LOG_INFO(kLog, "translations kept between runs belong to the translator's source %#llx",
                      static_cast<unsigned long long>(SSN_TRANSLATOR_SOURCE_HASH));
             return hash;
@@ -5864,6 +5937,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     if (!program.info.ok) {
         return nullptr;
     }
+    s.pixel_resources = &program.info.resources; // what the program reads (TouchProgram)
     const u32* user_data = &s.sh[Pm4::kShPgmLoPs + 4];
     std::vector<Gcn::TextureWords>& textures = s.pixel_textures; // kept from draw to draw: no allocation
     std::vector<Gcn::SamplerWords>& samplers = s.pixel_samplers;
@@ -6078,10 +6152,12 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     part(3);
     for (size_t i = 0; i < samplers.size(); ++i) {
         const bool compare = program.info.resources.samplers[i].compare != 0;
-        if (!s.textures.KnownSampler(samplers[i], compare)) {
+        u32 slot = s.textures.KnownSamplerSlot(samplers[i], compare);
+        if (slot == Textures::Cache::kUnknownSampler) {
             Flush(s, 2);
+            slot = s.textures.SamplerSlot(samplers[i], compare);
         }
-        constants->sampler_slot[i] = static_cast<u8>(s.textures.SamplerSlot(samplers[i], compare));
+        constants->sampler_slot[i] = static_cast<u8>(slot);
     }
     part(4);
     return &found->second;
@@ -6115,10 +6191,12 @@ void VertexTextureSlots(State& s, Gcn::ShaderConstants* constants, std::vector<T
         constants->vertex_texture_slot[i] = static_cast<u16>(slot);
     }
     for (size_t i = 0; i < s.vertex_samplers.size() && i < Gcn::kMaxVertexSamplers; ++i) {
-        if (!s.textures.KnownSampler(s.vertex_samplers[i], false)) {
+        u32 slot = s.textures.KnownSamplerSlot(s.vertex_samplers[i], false);
+        if (slot == Textures::Cache::kUnknownSampler) {
             Flush(s, 2);
+            slot = s.textures.SamplerSlot(s.vertex_samplers[i], false);
         }
-        constants->vertex_sampler_slot[i] = static_cast<u8>(s.textures.SamplerSlot(s.vertex_samplers[i], false));
+        constants->vertex_sampler_slot[i] = static_cast<u8>(slot);
     }
 }
 
@@ -7146,9 +7224,15 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         return;
     }
     part(0);
-    // What the draw's programs can read of the game's memory has to be current in the card's copy.
-    TouchFrom(s, draw.user_data);
-    TouchFrom(s, &s.sh[Pm4::kShPgmLoPs + 4]);
+    // What the draw's programs can read of the game's memory has to be current in the card's copy:
+    // guessed here from their user data, or (gpu_touch_analysed) taken from their analysis once
+    // the programs are known, below. gpu_touch_audit does both and only counts the other one.
+    static const bool touch_analysed = Config::Get().gpu_touch_analysed;
+    static const bool touch_audit = Config::Get().gpu_touch_audit;
+    if (!touch_analysed || touch_audit) {
+        TouchFrom(s, draw.user_data, touch_analysed ? kSideOther : kSideReal);
+        TouchFrom(s, &s.sh[Pm4::kShPgmLoPs + 4], touch_analysed ? kSideOther : kSideReal);
+    }
     if (index_address != 0) {
         Touch(s, index_address, static_cast<u64>(index_count) * draw.index_bytes);
     }
@@ -7180,17 +7264,16 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     // The user clip plane 0 (PA_CL_CLIP_CNTL bit 0, plane in PA_CL_UCP_0_X..W): the game's water
     // reflections cut what lies under the water with it. Planes 1 to 5 are not carried over (noted
     // once); a plane meant only to cull whole triangles (bit 17) clips here.
-    const u32 clip_control_bits = s.ctx[0x204];
-    if ((clip_control_bits & 1) != 0 && Config::Get().gpu_clip_plane) {
+    if ((clip_control & 1) != 0 && Config::Get().gpu_clip_plane) {
         for (u32 i = 0; i < 4; ++i) {
             constants.clip_plane[i] = s.ctx[0x16F + i];
         }
     }
-    if ((clip_control_bits & 0x3E) != 0) {
+    if ((clip_control & 0x3E) != 0) {
         static bool noted = false;
         if (!noted) {
             noted = true;
-            LOG_INFO(kLog, "a draw enables user clip planes %#x; only plane 0 is carried over", clip_control_bits & 0x3F);
+            LOG_INFO(kLog, "a draw enables user clip planes %#x; only plane 0 is carried over", clip_control & 0x3F);
         }
     }
     static thread_local std::vector<TextureUse> uses_room; // kept from draw to draw: no allocation
@@ -7213,6 +7296,13 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     if (pixel == nullptr && any_colour && !stand_in) {
         ++s.frame_no_pixel; // without its pixel program a draw has no colours to write
         return;
+    }
+    if (touch_analysed || touch_audit) { // the programs are known now: what they read
+        TouchProgram(s, s.vertex_resources, draw.user_data, touch_analysed ? kSideReal : kSideOther);
+        if (pixel != nullptr) {
+            TouchProgram(s, s.pixel_resources, &s.sh[Pm4::kShPgmLoPs + 4], touch_analysed ? kSideReal : kSideOther);
+        }
+        part(1); // "asking for memory", as the guess above
     }
 
     key.vertex = vertex;
@@ -9012,7 +9102,15 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             }
         }
     }
-    TouchFrom(s, user_data); // what it can read has to be current in the card's copy of the memory
+    // What it can read has to be current in the card's copy of the memory (as for draws, DrawOne).
+    static const bool touch_analysed = Config::Get().gpu_touch_analysed;
+    static const bool touch_audit = Config::Get().gpu_touch_audit;
+    if (!touch_analysed || touch_audit) {
+        TouchFrom(s, user_data, touch_analysed ? kSideOther : kSideReal);
+    }
+    if (touch_analysed || touch_audit) {
+        TouchProgram(s, &program.info.resources, user_data, touch_analysed ? kSideReal : kSideOther);
+    }
     Gcn::ComputeSetup setup = ComputeSetupOf(sh, program);
     u64 key = 0xCBF29CE484222325ull;
     for (u32 k = 0; k < 3; ++k) {
@@ -9266,10 +9364,12 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     }
     for (size_t i = 0; i < samplers.size(); ++i) {
         const bool compare = program.info.resources.samplers[i].compare != 0;
-        if (!s.textures.KnownSampler(samplers[i], compare)) {
+        u32 slot = s.textures.KnownSamplerSlot(samplers[i], compare);
+        if (slot == Textures::Cache::kUnknownSampler) {
             Flush(s, 2);
+            slot = s.textures.SamplerSlot(samplers[i], compare);
         }
-        constants.sampler_slot[i] = static_cast<u8>(s.textures.SamplerSlot(samplers[i], compare));
+        constants.sampler_slot[i] = static_cast<u8>(slot);
     }
     std::array<VkImageView, Gcn::kStorageSlots> written;
     written.fill(WrittenView(s, s.written_stand_in, 0));
@@ -10827,6 +10927,15 @@ void OnFlip() {
                      static_cast<double>(s.pace_looks) / 50, static_cast<double>(s.pace_looked_pages) / 50);
             LOG_INFO(kLog, "pace, full waits inside the looks in 50 frames: %u for a page in a buffer a batch on its way "
                            "writes, %u for room to stage pages", s.pace_late_met, s.pace_stage_waits);
+            if (s.touch_programs != 0) { // gpu_touch_analysed, gpu_touch_audit
+                LOG_INFO(kLog, "pace, a draw's reads from its programs' analysis (a frame): %.0f programs, %.0f of them "
+                               "guessed from their user data; parts asked only by the way in use %.0f, only by the "
+                               "other way %.0f, by both %.0f",
+                         static_cast<double>(s.touch_programs) / 50, static_cast<double>(s.touch_guessed) / 50,
+                         static_cast<double>(s.audit_only_real) / 50, static_cast<double>(s.audit_only_other) / 50,
+                         static_cast<double>(s.audit_both) / 50);
+                s.touch_programs = s.touch_guessed = s.audit_only_real = s.audit_only_other = s.audit_both = 0;
+            }
             LOG_INFO(kLog, "pace, recording: %.0f draws a frame, their state changed %.0f times (%.0f calls), %.0f "
                            "pipelines bound (because of: both programs %.0f, only the vertex program %.0f, only the pixel "
                            "program %.0f, only blending or the write mask %.0f, only the primitive %.0f, only the formats "

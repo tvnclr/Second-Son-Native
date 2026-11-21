@@ -298,6 +298,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_ask_every_batch) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_touch_table_words") {
         return ParseU32(value, &s.gpu_touch_table_words) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_touch_analysed") {
+        return ParseBool(value, &s.gpu_touch_analysed) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_touch_audit") {
+        return ParseBool(value, &s.gpu_touch_audit) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_sync_gap_audit") {
         return ParseBool(value, &s.gpu_sync_gap_audit) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_sync_gap") {
@@ -462,7 +466,7 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return SetResult::Ok;
     } else if (key == L"mouse_sensitivity") {
         const double number = _wtof(value.c_str());
-        if (!(number > 0.0) || number > 1000.0) {
+        if (number < 1.0 || number > 256.0) { // the range of the - and = keys
             return SetResult::BadValue;
         }
         s.mouse_sensitivity = static_cast<float>(number);

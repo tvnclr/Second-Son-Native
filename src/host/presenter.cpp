@@ -322,6 +322,7 @@ bool CreateDevice(Context& c, std::string* error) {
     features.features.depthBounds = offered.features.depthBounds;
     features.features.depthClamp = offered.features.depthClamp;
     features.features.shaderClipDistance = offered.features.shaderClipDistance; // the game's user clip plane
+    g.clip_distance = offered.features.shaderClipDistance == VK_TRUE;
     features.features.depthBiasClamp = offered.features.depthBiasClamp;
     // Pixel and compute programs that write to memory and to textures.
     features.features.fragmentStoresAndAtomics = offered.features.fragmentStoresAndAtomics;
@@ -414,10 +415,10 @@ bool CreateDevice(Context& c, std::string* error) {
     g.queue_family = c.queue_family;
     Vk::vkGetPhysicalDeviceMemoryProperties(c.physical, &g.memory);
     LOG_INFO(kLog, "device: memory of this process %s (alignment %llu), vertex capture %s, "
-                   "z from -w to w %s",
+                   "z from -w to w %s, user clip plane %s",
              host_memory ? "can be shared with the card" : "cannot be shared with the card",
              g.host_pointer_alignment, g.transform_feedback ? "yes" : "no",
-             g.depth_clip_control ? "yes" : "no");
+             g.depth_clip_control ? "yes" : "no", g.clip_distance ? "yes" : "no");
     return true;
 }
 
@@ -732,7 +733,8 @@ DWORD WINAPI PresentThread(void*) {
             Sleep(15);
         }
         const ULONGLONG now = GetTickCount64();
-        if (now - last_title_time >= 500 && flips != last_title_flips) {
+        // Every half second, new frames or not: a game that stalls shows 0 FPS instead of its last count.
+        if (now - last_title_time >= 500) {
             wchar_t title[260];
             wchar_t status[96];
             AcquireSRWLockShared(&c.status_lock);

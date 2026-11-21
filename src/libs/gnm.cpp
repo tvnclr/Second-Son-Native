@@ -169,9 +169,9 @@ PS4_ABI u32 sceGnmDispatchInitDefaultHardwareState(u32* buffer, u32 size) {
 
 // The driver's built-in shaders live in system memory on the PS4. Here a placeholder block per
 // shader stands at an address the registers can hold (256-byte aligned, below 2^40); its first
-// words say which built-in shader it is, so the shader translator of a later milestone can supply
-// its own equivalent: vertex 0 = full-screen triangle from the vertex number, pixel 0 = constant
-// zero to target 0, pixel 1 = no colour output.
+// words say which built-in shader it is, so a translator can supply its own equivalent: vertex 0 =
+// full-screen triangle from the vertex number, pixel 0 = constant zero to target 0, pixel 1 = no
+// colour output. The renderer does not supply them yet.
 constexpr u32 kEmbeddedMagic = 0x454E5353; // "SSNE"
 enum class Embedded : u32 { Vertex0, Pixel0, Pixel1, Count };
 

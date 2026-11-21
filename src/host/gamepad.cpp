@@ -160,14 +160,16 @@ void ReadKeyboard(State* out) {
     out->right_y = axis(Down('I'), Down('K'), out->right_y);
 }
 
-// The mouse held by the window: its movement since the last read tilts the right stick (the game
-// turns the camera at a speed set by the tilt), its left button is R2 (fire), its right one L2 (aim).
+// The mouse held by the window: while playing, its movement since the last read turns the game's
+// camera directly (MouseCamera); in menus and scenes it tilts the right stick (the game turns at a
+// speed set by the tilt). Its left button is R2 (fire), its right one L2 (aim).
 void ReadMouse(State* out) {
     s32 dx = 0, dy = 0;
     u32 buttons = 0;
     Window::TakeMouse(&dx, &dy, &buttons);
     // - and = make the mouse slower or faster while playing (a quarter a press), as in the legacy
-    // build; the value to keep goes in the log for ssn.cfg's mouse_sensitivity.
+    // build: the camera's speed, or the stick's sensitivity when the mouse tilts the stick; the
+    // value to keep goes in the log (mouse_camera_speed or mouse_sensitivity in ssn.cfg).
     static float sensitivity = Config::Get().mouse_sensitivity;
     static bool slower_held = false, faster_held = false;
     const bool slower = Window::Focused() && Down(VK_OEM_MINUS), faster = Window::Focused() && Down(VK_OEM_PLUS);

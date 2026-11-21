@@ -49,6 +49,7 @@ constexpr u32 kMostTurns = 8192; // blocks a program with a loop may run through
 constexpr u32 kMostLoopTurns = 65536; // turns all loops of a program may make together (EmitStructured)
 bool g_structured_flow = true;        // SetStructuredFlow
 bool g_line_flags = false;            // SetLineFlags
+bool g_clip_distance = true;          // SetClipDistance
 u32 g_salt = 0;                       // SetSalt
 
 enum class Format : u8 {
@@ -335,12 +336,24 @@ void FindResources(Program* out) {
                 const bool plain = op == Smrd::kSLoadDword || op == Smrd::kSLoadDwordx2 ||
                                    op == Smrd::kSLoadDwordx4 || op == Smrd::kSLoadDwordx8 ||
                                    op == Smrd::kSLoadDwordx16;
+                const bool through_descriptor = op == Smrd::kSBufferLoadDword || op == Smrd::kSBufferLoadDwordx2 ||
+                                                op == Smrd::kSBufferLoadDwordx4 || op == Smrd::kSBufferLoadDwordx8 ||
+                                                op == Smrd::kSBufferLoadDwordx16;
                 ProgramResources::Ref base;
                 s16 index = -2;
                 const bool literal_offset = !immediate && (in.w0 & 0xFF) == 255; // Decode
                 if (plain && (immediate || literal_offset) && run(base_reg, 2, &base)) {
                     const u32 bytes = immediate ? 4 * (in.w0 & 0xFF) : 4 * in.literal;
                     index = load_index(ProgramResources::Load{base.load, base.word, bytes, count});
+                }
+                if (plain && index < 0) {
+                    out->resources.read_unknown = true; // a pointer that was computed, or a register offset
+                }
+                if (through_descriptor) { // the whole buffer counts as read: its offset may be in a register
+                    ProgramResources::Ref ref;
+                    if (!run(base_reg, 4, &ref) || index_of(out->resources.scalar_buffers, ref, 64) < 0) {
+                        out->resources.read_unknown = true;
+                    }
                 }
                 if (index >= 0) {
                     for (u32 i = 0; i < count; ++i) {
@@ -423,14 +436,19 @@ void FindResources(Program* out) {
                     if (!run(((in.w1 >> 16) & 0x1F) * 4, 4, &ref) ||
                         index_of(out->resources.written_buffers, ref, 64) < 0) {
                         out->resources.written_unknown = true;
+                        out->resources.read_unknown = true;
                     }
                 } else {
                     ProgramResources::Ref ref;
+                    s16 index = -1;
                     if (run(((in.w1 >> 16) & 0x1F) * 4, 4, &ref)) {
-                        const s16 index = index_of(out->resources.read_buffers, ref, 64);
+                        index = index_of(out->resources.read_buffers, ref, 64);
                         if (index >= 0) {
                             out->load_buffers[in.address] = index;
                         }
+                    }
+                    if (index < 0) {
+                        out->resources.read_unknown = true;
                     }
                 }
                 break;
@@ -500,40 +518,10 @@ void FindResources(Program* out) {
             out->uses.push_back(ImageUse{site.texture, how_used[address]});
         }
     }
-    // Only the loads that lead to a descriptor are kept. A load's parent always comes before it.
-    std::vector<bool> needed(loads.size(), false);
-    for (const auto* list : {&out->resources.textures, &out->resources.samplers,
-                             &out->resources.written_buffers, &out->resources.read_buffers}) {
-        for (const ProgramResources::Ref& ref : *list) {
-            if (ref.load >= 0) {
-                needed[ref.load] = true;
-            }
-        }
-    }
-    for (size_t i = loads.size(); i-- > 0;) {
-        if (needed[i] && loads[i].parent >= 0) {
-            needed[loads[i].parent] = true;
-        }
-    }
-    std::vector<s16> renumbered(loads.size(), -1);
-    for (size_t i = 0; i < loads.size(); ++i) {
-        if (needed[i]) {
-            ProgramResources::Load load = loads[i];
-            if (load.parent >= 0) {
-                load.parent = renumbered[load.parent];
-            }
-            renumbered[i] = static_cast<s16>(out->resources.loads.size());
-            out->resources.loads.push_back(load);
-        }
-    }
-    for (auto* list : {&out->resources.textures, &out->resources.samplers, &out->resources.written_buffers,
-                       &out->resources.read_buffers}) {
-        for (ProgramResources::Ref& ref : *list) {
-            if (ref.load >= 0) {
-                ref.load = renumbered[ref.load];
-            }
-        }
-    }
+    // Every followed load is kept: what it reads has to be current in the card's copy of the
+    // memory (ReadPlaces), whether it leads to a descriptor or not. Until 21/11/2026 only the loads
+    // that lead to a descriptor were kept. A load's parent always comes before it.
+    out->resources.loads = std::move(loads);
 }
 
 bool Discover(u64 entry, const u32 user_data[16], Program* out) {
@@ -861,9 +849,11 @@ private:
         if (stage_ == Stage::Vertex) {
             position_out_ = m.Global(t_vec4_, spv::StorageClassOutput);
             m.Decorate(position_out_, spv::DecorationBuiltIn, {spv::BuiltInPosition});
-            m.Capability(spv::CapabilityClipDistance);
-            clip_out_ = m.Global(m.Array(t_float_, 1), spv::StorageClassOutput);
-            m.Decorate(clip_out_, spv::DecorationBuiltIn, {spv::BuiltInClipDistance});
+            if (g_clip_distance) {
+                m.Capability(spv::CapabilityClipDistance);
+                clip_out_ = m.Global(m.Array(t_float_, 1), spv::StorageClassOutput);
+                m.Decorate(clip_out_, spv::DecorationBuiltIn, {spv::BuiltInClipDistance});
+            }
             if (capture_) {
                 m.Decorate(position_out_, spv::DecorationXfbBuffer, {0});
                 m.Decorate(position_out_, spv::DecorationXfbStride, {16});
@@ -3827,7 +3817,7 @@ private:
     void WriteVertexOutputs() {
         const Id position = Compose(position_);
         m.Store(position_out_, position);
-        { // the user clip plane (ShaderConstants::clip_plane): its distance, in the game's clip space
+        if (clip_out_ != 0) { // the user clip plane (ShaderConstants::clip_plane): its distance, in clip space
             Id plane[4];
             for (u32 i = 0; i < 4; ++i) {
                 plane[i] = AsF(PushedWord(7, i));
@@ -4140,38 +4130,61 @@ ProgramInfo AnalyzeProgram(u64 program) {
     return info;
 }
 
-bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
-                        std::vector<TextureWords>* textures, std::vector<SamplerWords>* samplers,
-                        std::vector<std::array<u32, 4>>* written) {
-    // The loaded words of every load, one after the other (kept from call to call: this runs for
-    // every draw, and allocating each time was a good part of its cost).
-    thread_local std::vector<u32> pool;
-    thread_local std::vector<std::pair<size_t, size_t>> loaded; // per load: first word in pool, count
-    pool.clear();
-    loaded.clear();
+namespace {
+
+// The loaded words of every load of `resources`, one after the other (kept from call to call: this
+// runs for every draw, and allocating each time was a good part of its cost).
+struct LoadedWords {
+    std::vector<u32> pool;
+    std::vector<std::pair<size_t, size_t>> loaded; // per load: first word in pool, count
+    std::vector<u64> addresses;                    // per load: where it reads
+    const u32* user_data = nullptr;
+
     // The words a reference starts in, when `count` of them are there.
-    const auto words = [&](s16 load, u16 word, u32 count) -> const u32* {
+    const u32* Words(s16 load, u16 word, u32 count) const {
         const u32* source = load < 0 ? user_data : pool.data() + loaded[load].first;
         const size_t available = load < 0 ? 16 : loaded[load].second;
         return word + count <= available ? source + word : nullptr;
-    };
-    for (size_t i = 0; i < resources.loads.size(); ++i) {
-        const ProgramResources::Load& load = resources.loads[i];
-        const u32* pointer = words(load.parent, load.word, 2);
-        if (pointer == nullptr) {
-            return false;
-        }
-        const u64 address =
-            ((pointer[0] | (static_cast<u64>(pointer[1]) << 32)) & 0xFFFFFFFFFFFCull) + load.offset;
-        // A pointer that leads nowhere belongs to something this draw does not use: its words
-        // read as zero, and a descriptor of zeros is no texture.
-        const size_t first = pool.size();
-        pool.resize(first + load.words, 0); // may move the pool: `pointer` is not used after this
-        loaded.emplace_back(first, load.words);
-        if (Readable(address, 4ull * load.words)) {
-            std::memcpy(pool.data() + first, reinterpret_cast<const void*>(address), 4ull * load.words);
-        }
     }
+
+    // False when a pointer is not where a load expects it.
+    bool Load(const ProgramResources& resources, const u32 data[16]) {
+        user_data = data;
+        pool.clear();
+        loaded.clear();
+        addresses.clear();
+        for (size_t i = 0; i < resources.loads.size(); ++i) {
+            const ProgramResources::Load& load = resources.loads[i];
+            const u32* pointer = Words(load.parent, load.word, 2);
+            if (pointer == nullptr) {
+                return false;
+            }
+            const u64 address =
+                ((pointer[0] | (static_cast<u64>(pointer[1]) << 32)) & 0xFFFFFFFFFFFCull) + load.offset;
+            // A pointer that leads nowhere belongs to something this draw does not use: its words
+            // read as zero, and a descriptor of zeros is no texture.
+            const size_t first = pool.size();
+            pool.resize(first + load.words, 0); // may move the pool: `pointer` is not used after this
+            loaded.emplace_back(first, load.words);
+            addresses.push_back(address);
+            if (Readable(address, 4ull * load.words)) {
+                std::memcpy(pool.data() + first, reinterpret_cast<const void*>(address), 4ull * load.words);
+            }
+        }
+        return true;
+    }
+};
+
+} // namespace
+
+bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
+                        std::vector<TextureWords>* textures, std::vector<SamplerWords>* samplers,
+                        std::vector<std::array<u32, 4>>* written) {
+    thread_local LoadedWords loaded;
+    if (!loaded.Load(resources, user_data)) {
+        return false;
+    }
+    const auto words = [&](s16 load, u16 word, u32 count) { return loaded.Words(load, word, count); };
     textures->clear();
     samplers->clear();
     for (const ProgramResources::Ref& ref : resources.textures) {
@@ -4201,12 +4214,52 @@ bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
     return true;
 }
 
+bool ReadPlaces(const ProgramResources& resources, const u32 user_data[16],
+                std::vector<std::pair<u64, u64>>* places) {
+    places->clear();
+    thread_local LoadedWords loaded;
+    if (resources.read_unknown || !loaded.Load(resources, user_data)) {
+        return false;
+    }
+    for (size_t i = 0; i < resources.loads.size(); ++i) {
+        places->push_back({loaded.addresses[i], 4ull * resources.loads[i].words});
+    }
+    for (const auto* list : {&resources.read_buffers, &resources.scalar_buffers, &resources.written_buffers}) {
+        for (const ProgramResources::Ref& ref : *list) {
+            const u32* w = loaded.Words(ref.load, ref.word, 4);
+            if (w == nullptr) {
+                return false;
+            }
+            // The GPU checks every access against word 2: the number of elements when there is a
+            // stride, else the size in bytes; a buffer access adds at most a 12-bit offset more.
+            const u64 base = w[0] | (static_cast<u64>(w[1] & 0xFFFF) << 32);
+            const u32 stride = (w[1] >> 16) & 0x3FFF;
+            u64 bytes = stride != 0 ? static_cast<u64>(stride) * w[2] : w[2];
+            // A size beyond 256 MiB says "no limit" rather than how much is read: as the scan of
+            // the user data (TouchFrom), 64 KiB from its start.
+            bytes = bytes > (256ull << 20) ? 0x10000 : bytes + (stride != 0 ? 0x1000 : 0);
+            if (bytes != 0) {
+                places->push_back({base, bytes});
+            }
+        }
+    }
+    return true;
+}
+
 void SetStructuredFlow(bool structured) {
     g_structured_flow = structured;
 }
 
 void SetLineFlags(bool on) {
     g_line_flags = on;
+}
+
+void SetClipDistance(bool on) {
+    g_clip_distance = on;
+}
+
+bool ClipDistance() {
+    return g_clip_distance;
 }
 
 void SetCodeImage(const CodeImage* image) {

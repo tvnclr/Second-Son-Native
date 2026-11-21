@@ -830,11 +830,12 @@ void SubmitsDone() {
 namespace {
 void LogReport() {
     const Counters c = GetCounters();
-    LOG_INFO(kLog, "stand-in GPU: %llu graphics submits, %llu compute submits, %llu draws and "
-                   "%llu dispatches skipped, %llu memory writes, %llu interrupts, %llu flips, "
+    LOG_INFO(kLog, "command reader: %llu graphics submits, %llu compute submits, %llu draws and "
+                   "%llu dispatches %s, %llu memory writes, %llu interrupts, %llu flips, "
                    "%llu packets of unknown kind",
-             c.graphics_submits, c.compute_submits, c.draws, c.dispatches, c.memory_writes,
-             c.interrupts, c.flips, c.unknown_packets);
+             c.graphics_submits, c.compute_submits, c.draws, c.dispatches,
+             Renderer::Enabled() ? "seen" : "skipped (no --gpu_view)", c.memory_writes, c.interrupts, c.flips,
+             c.unknown_packets);
     LOG_INFO(kLog, "occlusion counter dumps answered: %llu", GetState().occlusion_dumps.load());
 }
 const int g_report_registered = (Runtime::AddShutdownReport(&LogReport), 0);

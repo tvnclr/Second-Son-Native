@@ -132,9 +132,7 @@ void OnFirstGpuSubmit(const char* function_name) {
     if (g_first_submit_seen.exchange(true)) {
         return;
     }
-    LOG_INFO("runtime", "==============================================================");
-    LOG_INFO("runtime", "MILESTONE 1: first GPU submit (%s)", function_name);
-    LOG_INFO("runtime", "==============================================================");
+    LOG_INFO("runtime", "first GPU submit (%s)", function_name);
     Log::Flush();
     if (Config::Get().stop_at_first_gpu_submit) {
         Shutdown(0, "stopped at the first GPU submit, as asked");

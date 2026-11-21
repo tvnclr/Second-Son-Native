@@ -1806,36 +1806,28 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     return true;
 }
 
-bool Cache::KnownSampler(const Gcn::SamplerWords& words, bool compare) const {
+u32 Cache::KnownSamplerSlot(const Gcn::SamplerWords& words, bool compare) const {
     const std::array<u32, 5> key{words.w[0], words.w[1], words.w[2], words.w[3], compare ? 1u : 0u};
+    // The table in front of the map, then the map: one hash, at most one search.
     const u32 hash = (words.w[0] * 0x9E3779B1u) ^ (words.w[1] * 0x85EBCA6Bu) ^ (words.w[2] * 0xC2B2AE35u) ^
                      (words.w[3] * 0x27D4EB2Fu) ^ (compare ? 1u : 0u);
     RememberedSampler& memo = remembered_samplers_[(hash ^ (hash >> 15)) % remembered_samplers_.size()];
     if (memo.slot != ~0u && memo.key == key) {
-        return true;
+        return memo.slot;
     }
     const auto found = sampler_slots_.find(key);
     if (found == sampler_slots_.end()) {
-        return false;
+        return kUnknownSampler;
     }
     memo = RememberedSampler{key, found->second};
-    return true;
+    return found->second;
 }
 
 u32 Cache::SamplerSlot(const Gcn::SamplerWords& words, bool compare) {
-    const std::array<u32, 5> key{words.w[0], words.w[1], words.w[2], words.w[3], compare ? 1u : 0u};
-    { // the table in front of the map, then the map (one hash, one search)
-        const u32 hash = (words.w[0] * 0x9E3779B1u) ^ (words.w[1] * 0x85EBCA6Bu) ^ (words.w[2] * 0xC2B2AE35u) ^
-                         (words.w[3] * 0x27D4EB2Fu) ^ (compare ? 1u : 0u);
-        RememberedSampler& memo = remembered_samplers_[(hash ^ (hash >> 15)) % remembered_samplers_.size()];
-        if (memo.slot != ~0u && memo.key == key) {
-            return memo.slot;
-        }
-        if (const auto found = sampler_slots_.find(key); found != sampler_slots_.end()) {
-            memo = RememberedSampler{key, found->second};
-            return found->second;
-        }
+    if (const u32 known = KnownSamplerSlot(words, compare); known != kUnknownSampler) {
+        return known;
     }
+    const std::array<u32, 5> key{words.w[0], words.w[1], words.w[2], words.w[3], compare ? 1u : 0u};
     u32 slot = 0;
     if (next_sampler_slot_ < Gcn::kSamplerSlots) {
         const auto address_mode = [](u32 mode) {
