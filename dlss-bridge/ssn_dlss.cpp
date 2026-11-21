@@ -33,6 +33,15 @@ struct Bridge {
     bool started = false;
     VkDevice device = VK_NULL_HANDLE;
     NVSDK_NGX_Parameter* capabilities = nullptr;
+    // The DLSS feature in use and what it was made for; the ones replaced wait for stop (the card
+    // may still be running commands that use them).
+    NVSDK_NGX_Handle* feature = nullptr;
+    uint32_t in_width = 0, in_height = 0, out_width = 0, out_height = 0;
+    int mode = 0;
+    int flags = 0;
+    NVSDK_NGX_Handle* replaced[8] = {};
+    uint32_t replaced_count = 0;
+    uint32_t failures = 0;
 };
 
 Bridge g;
@@ -149,6 +158,14 @@ int DeviceExtensions(VkInstance instance, VkPhysicalDevice physical, SsnDlssExte
 }
 
 void Stop() {
+    for (uint32_t i = 0; i < g.replaced_count; ++i) {
+        NVSDK_NGX_VULKAN_ReleaseFeature(g.replaced[i]);
+    }
+    g.replaced_count = 0;
+    if (g.feature != nullptr) {
+        NVSDK_NGX_VULKAN_ReleaseFeature(g.feature);
+        g.feature = nullptr;
+    }
     if (g.capabilities != nullptr) {
         NVSDK_NGX_VULKAN_DestroyParameters(g.capabilities);
         g.capabilities = nullptr;
@@ -224,10 +241,97 @@ int RenderSize(uint32_t out_width, uint32_t out_height, int mode, SsnDlssSizes* 
     return 1;
 }
 
+NVSDK_NGX_PerfQuality_Value QualityOf(int mode) {
+    switch (mode) {
+    case SSN_DLSS_DLAA: return NVSDK_NGX_PerfQuality_Value_DLAA;
+    case SSN_DLSS_BALANCED: return NVSDK_NGX_PerfQuality_Value_Balanced;
+    case SSN_DLSS_PERFORMANCE: return NVSDK_NGX_PerfQuality_Value_MaxPerf;
+    case SSN_DLSS_ULTRA_PERFORMANCE: return NVSDK_NGX_PerfQuality_Value_UltraPerformance;
+    default: return NVSDK_NGX_PerfQuality_Value_MaxQuality;
+    }
+}
+
+NVSDK_NGX_Resource_VK ResourceOf(const SsnDlssImage& image, bool written) {
+    const VkImageSubresourceRange range{image.aspect, 0, 1, 0, 1};
+    return NVSDK_NGX_Create_ImageView_Resource_VK(image.view, image.image, range, image.format, image.width,
+                                                  image.height, written);
+}
+
+int Evaluate(const SsnDlssFrame* frame) {
+    if (g.capabilities == nullptr) {
+        return 0;
+    }
+    const int flags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
+                      (frame->depth_inverted != 0 ? NVSDK_NGX_DLSS_Feature_Flags_DepthInverted : 0) |
+                      (frame->motion_jittered != 0 ? NVSDK_NGX_DLSS_Feature_Flags_MVJittered : 0);
+    bool reset = frame->reset != 0;
+    if (g.feature == nullptr || g.in_width != frame->render_width || g.in_height != frame->render_height ||
+        g.out_width != frame->output.width || g.out_height != frame->output.height || g.mode != frame->mode ||
+        g.flags != flags) {
+        if (g.feature != nullptr) {
+            if (g.replaced_count == sizeof(g.replaced) / sizeof(g.replaced[0])) {
+                Say("DLSS was made again too many times; it stays as it was");
+                return 0;
+            }
+            g.replaced[g.replaced_count++] = g.feature;
+            g.feature = nullptr;
+        }
+        NVSDK_NGX_DLSS_Create_Params create{};
+        create.Feature.InWidth = frame->render_width;
+        create.Feature.InHeight = frame->render_height;
+        create.Feature.InTargetWidth = frame->output.width;
+        create.Feature.InTargetHeight = frame->output.height;
+        create.Feature.InPerfQualityValue = QualityOf(frame->mode);
+        create.InFeatureCreateFlags = flags;
+        create.InEnableOutputSubrects = false;
+        const NVSDK_NGX_Result result =
+            NGX_VULKAN_CREATE_DLSS_EXT(frame->commands, 1, 1, &g.feature, g.capabilities, &create);
+        if (NVSDK_NGX_FAILED(result) || g.feature == nullptr) {
+            Say("DLSS could not be made for %ux%u -> %ux%u (NGX result 0x%08x)", frame->render_width,
+                frame->render_height, frame->output.width, frame->output.height, result);
+            g.feature = nullptr;
+            return 0;
+        }
+        g.in_width = frame->render_width;
+        g.in_height = frame->render_height;
+        g.out_width = frame->output.width;
+        g.out_height = frame->output.height;
+        g.mode = frame->mode;
+        g.flags = flags;
+        reset = true;
+        Say("DLSS made: the scene at %ux%u completed to %ux%u (mode %d, flags 0x%x)", g.in_width, g.in_height,
+            g.out_width, g.out_height, g.mode, static_cast<unsigned>(flags));
+    }
+    NVSDK_NGX_Resource_VK colour = ResourceOf(frame->colour, false);
+    NVSDK_NGX_Resource_VK depth = ResourceOf(frame->depth, false);
+    NVSDK_NGX_Resource_VK motion = ResourceOf(frame->motion, false);
+    NVSDK_NGX_Resource_VK output = ResourceOf(frame->output, true);
+    NVSDK_NGX_VK_DLSS_Eval_Params eval{};
+    eval.Feature.pInColor = &colour;
+    eval.Feature.pInOutput = &output;
+    eval.pInDepth = &depth;
+    eval.pInMotionVectors = &motion;
+    eval.InJitterOffsetX = frame->jitter_x;
+    eval.InJitterOffsetY = frame->jitter_y;
+    eval.InRenderSubrectDimensions.Width = frame->render_width;
+    eval.InRenderSubrectDimensions.Height = frame->render_height;
+    eval.InReset = reset ? 1 : 0;
+    eval.InMVScaleX = frame->motion_scale_x;
+    eval.InMVScaleY = frame->motion_scale_y;
+    const NVSDK_NGX_Result result = NGX_VULKAN_EVALUATE_DLSS_EXT(frame->commands, g.feature, g.capabilities, &eval);
+    if (NVSDK_NGX_FAILED(result)) {
+        if (g.failures++ < 5) {
+            Say("DLSS did not run this frame (NGX result 0x%08x)", result);
+        }
+        return 0;
+    }
+    return 1;
+}
+
 } // namespace
 
 extern "C" __declspec(dllexport) const SsnDlssApi* SsnDlssGetApi(uint32_t version) {
-    static const SsnDlssApi api = {SSN_DLSS_INTERFACE_VERSION, &Setup, &InstanceExtensions,
-                                   &DeviceExtensions, &Start, &RenderSize, &Stop};
+    static const SsnDlssApi api = {SSN_DLSS_INTERFACE_VERSION, &Setup, &InstanceExtensions, &DeviceExtensions,
+                                   &Start, &RenderSize, &Evaluate, &Stop};
     return version == SSN_DLSS_INTERFACE_VERSION ? &api : nullptr;
 }

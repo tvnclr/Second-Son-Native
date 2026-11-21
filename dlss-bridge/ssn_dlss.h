@@ -15,7 +15,7 @@
 
 #include <vulkan/vulkan_core.h>
 
-#define SSN_DLSS_INTERFACE_VERSION 1u
+#define SSN_DLSS_INTERFACE_VERSION 2u
 #define SSN_DLSS_MAX_EXTENSIONS 16u
 #define SSN_DLSS_EXPORT_NAME "SsnDlssGetApi"
 
@@ -64,6 +64,32 @@ typedef struct SsnDlssSizes {
     uint32_t max_width, max_height;
 } SsnDlssSizes;
 
+// A picture DLSS reads or writes: the image, a view of its first level and layer (one aspect),
+// its format and size.
+typedef struct SsnDlssImage {
+    VkImage image;
+    VkImageView view;
+    VkFormat format;
+    uint32_t width, height;
+    VkImageAspectFlags aspect;
+} SsnDlssImage;
+
+// One frame for DLSS, recorded into `commands` (outside a render pass). The inputs must be in a
+// layout for reading by shaders, the output in VK_IMAGE_LAYOUT_GENERAL with storage usage. The
+// bridge creates DLSS again when the sizes, the mode or the flags change.
+typedef struct SsnDlssFrame {
+    VkCommandBuffer commands;
+    int mode;                               // enum SsnDlssMode
+    SsnDlssImage colour, depth, motion, output;
+    uint32_t render_width, render_height;   // the part of colour, depth and motion that holds the scene
+    float jitter_x, jitter_y;               // the scene's offset this frame, in render pixels
+    float motion_scale_x, motion_scale_y;   // what turns the motion values into render pixels, from
+                                            // this frame's place to the previous frame's
+    int depth_inverted;                     // 1: near is 1, far is 0
+    int motion_jittered;                    // 1: the motion values include the jitter
+    int reset;                              // 1: the frame before does not lead to this one (a cut)
+} SsnDlssFrame;
+
 typedef struct SsnDlssApi {
     uint32_t version; // SSN_DLSS_INTERFACE_VERSION
     // First, once. Returns 1.
@@ -78,7 +104,9 @@ typedef struct SsnDlssApi {
     int (*start)(const SsnDlssDevice* device);
     // The render size of `mode` for an output of out_width x out_height. Returns 0 before start.
     int (*render_size)(uint32_t out_width, uint32_t out_height, int mode, SsnDlssSizes* out);
-    // Before vkDestroyDevice.
+    // Records DLSS for one frame. Returns 0 (logged) when it could not.
+    int (*evaluate)(const SsnDlssFrame* frame);
+    // Before vkDestroyDevice, with the card idle.
     void (*stop)(void);
 } SsnDlssApi;
 

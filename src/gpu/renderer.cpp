@@ -32,6 +32,7 @@
 #include "base/png.h"
 #include "core/addrspace.h"
 #include "gpu/shader_packs.h"
+#include "host/dlss.h"
 #include "host/window.h"
 #include "kernel/time.h"
 #include "core/runtime.h"
@@ -793,6 +794,17 @@ struct State {
     u64 pass_signature = 0;
     u32 pass_number = 0;
     bool pass_is_scene = false;
+    // DLSS (docs/dlss.md): the motion picture of this frame, a copy of the scene's depth taken when
+    // the motion pass ended (the game clears its depth before the last pass), the last frame DLSS
+    // ran in, how many frames it ran, and whether it was given up.
+    Target* dlss_motion = nullptr;
+    u64 dlss_motion_frame = 0;
+    std::unique_ptr<Target> dlss_depth;
+    std::unique_ptr<Target> dlss_output; // what DLSS makes, read by the game's last pass
+    VkImageView dlss_depth_view = VK_NULL_HANDLE;
+    u64 dlss_frame = 0;
+    u64 dlss_frames = 0;
+    bool dlss_off = false;
     std::array<Target*, kMaxTargets> pass_colours{};
     Target* pass_depth = nullptr;
     // gpu_probe: one pixel of each picture a pass drew into, copied here when the pass ends.
@@ -7394,11 +7406,172 @@ void ProbeTable(State& s, u32 draw) {
     }
 }
 
+// DLSS (docs/dlss.md). The motion pass is over: a picture of two 16-bit floats at the scene's
+// size, drawn with the scene's depth. That depth is kept as it is now in a picture of our own: the
+// game clears it before its last pass, where DLSS runs.
+void KeepDepthForDlss(State& s, Target& motion, Target& depth) {
+    if (s.dlss_depth == nullptr || s.dlss_depth->width != depth.width || s.dlss_depth->height != depth.height ||
+        s.dlss_depth->format != depth.format) {
+        auto copy = std::make_unique<Target>();
+        copy->depth = true;
+        copy->width = depth.width;
+        copy->height = depth.height;
+        copy->format = depth.format;
+        if (!CreateTargetImage(s, copy.get())) {
+            return;
+        }
+        VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        view.image = copy->image;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = copy->format;
+        view.subresourceRange = VkImageSubresourceRange{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        if (!Check(s, Vk::vkCreateImageView(s.g->device, &view, nullptr, &s.dlss_depth_view), "vkCreateImageView")) {
+            return;
+        }
+        s.dlss_depth = std::move(copy); // a picture it replaces stays behind (sizes change only at the start)
+        LOG_INFO(kLog, "DLSS: the motion picture is at %#llx (%ux%u, Vulkan format %d); the scene's depth at %#llx "
+                       "is kept from there on",
+                 motion.address, motion.width, motion.height, static_cast<int>(motion.format), depth.address);
+    }
+    if (!s.recording) {
+        BeginRecording(s);
+    }
+    EndScope(s);
+    VkCommandBuffer commands = Direct(s);
+    ClearFresh(commands, depth);
+    MoveTo(commands, depth, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    MoveTo(commands, *s.dlss_depth, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+    s.dlss_depth->fresh = false;
+    VkImageCopy region{};
+    region.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+    region.dstSubresource = region.srcSubresource;
+    region.extent = VkExtent3D{depth.width, depth.height, 1};
+    Vk::vkCmdCopyImage(commands, depth.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.dlss_depth->image,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    s.dlss_motion = &motion;
+    s.dlss_motion_frame = s.frame;
+}
+
+// A view with the same shape (`key`, as TargetSlot makes it) of another picture, as a texture slot.
+u32 SlotWithKey(State& s, Target& target, u64 key) {
+    key &= ~(1ull << 63); // not read while drawn into
+    const auto found = target.texture_views.find(key);
+    if (found != target.texture_views.end()) {
+        return found->second.slot;
+    }
+    Flush(s, 3); // the descriptor set changes: nothing recorded with it may be waiting
+    TextureView view;
+    view.view = MakeTextureView(s, target, key);
+    view.slot = view.view != VK_NULL_HANDLE ? s.textures.AddView(view.view, ReadLayout(target), false) : 0;
+    target.texture_views[key] = view;
+    return view.slot;
+}
+
+// DLSS at the game's last pass: the scene (`colour`, after the game's anti-aliasing and the draws
+// that follow it), the depth kept when the motion pass ended and the motion picture go in; a
+// picture of our own the size of the game's finished picture (`picture`) comes out. The game's
+// last pass then reads that picture instead of the scene (as in kam0n4ik's port: whatever else the
+// pass does stays). Returns the texture slot to read it through, 0 when DLSS did not run.
+u32 RunDlss(State& s, Target& colour, const Target& picture) {
+    if (s.dlss_off || s.dlss_motion == nullptr || s.dlss_motion_frame != s.frame || s.dlss_depth == nullptr ||
+        colour.layer_views.empty() || s.dlss_motion->layer_views.empty()) {
+        return 0;
+    }
+    if (s.dlss_output == nullptr || s.dlss_output->width != picture.width ||
+        s.dlss_output->height != picture.height || s.dlss_output->format != colour.format) {
+        VkFormatProperties properties{};
+        Vk::vkGetPhysicalDeviceFormatProperties(s.g->physical, colour.format, &properties);
+        if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) == 0) {
+            LOG_WARN(kLog, "DLSS cannot write a picture of Vulkan format %d (it takes no stores): the game's own last "
+                           "pass from now on",
+                     static_cast<int>(colour.format));
+            s.dlss_off = true;
+            return 0;
+        }
+        auto output = std::make_unique<Target>();
+        output->width = picture.width;
+        output->height = picture.height;
+        output->format = colour.format;
+        output->swap = colour.swap;
+        if (!CreateTargetImage(s, output.get())) {
+            s.dlss_off = true;
+            return 0;
+        }
+        s.dlss_output = std::move(output); // a picture it replaces stays behind (sizes change only at the start)
+    }
+    Target& motion = *s.dlss_motion;
+    Target& depth = *s.dlss_depth;
+    Target& output = *s.dlss_output;
+    if (!s.recording) {
+        BeginRecording(s);
+    }
+    EndScope(s);
+    VkCommandBuffer commands = Direct(s);
+    MoveTo(commands, colour, ReadLayout(colour));
+    MoveTo(commands, motion, ReadLayout(motion));
+    MoveTo(commands, depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    MoveTo(commands, output, VK_IMAGE_LAYOUT_GENERAL, false);
+    output.fresh = false;
+    const auto image = [](const Target& target, VkImageView view, VkImageAspectFlags aspect) {
+        return SsnDlssImage{target.image, view, target.format, target.width, target.height, aspect};
+    };
+    SsnDlssFrame frame{};
+    frame.commands = commands;
+    frame.colour = image(colour, colour.layer_views[0], VK_IMAGE_ASPECT_COLOR_BIT);
+    frame.depth = image(depth, s.dlss_depth_view, VK_IMAGE_ASPECT_DEPTH_BIT);
+    frame.motion = image(motion, motion.layer_views[0], VK_IMAGE_ASPECT_COLOR_BIT);
+    frame.output = image(output, output.layer_views[0], VK_IMAGE_ASPECT_COLOR_BIT);
+    frame.render_width = colour.width;
+    frame.render_height = colour.height;
+    // The game's motion values are this frame's place minus the previous frame's, as a part of the
+    // picture (kam0n4ik's port, measured there); DLSS wants render pixels pointing back to the
+    // previous frame.
+    const float sign = Config::Get().dlss_motion_flip ? 1.0f : -1.0f;
+    frame.motion_scale_x = sign * static_cast<float>(motion.width);
+    frame.motion_scale_y = sign * static_cast<float>(motion.height);
+    frame.depth_inverted = 1; // the game's depth is reversed (D32F, the sky is 0)
+    frame.reset = s.dlss_frame + 1 != s.frame ? 1 : 0;
+    const bool ran = Host::Dlss::Evaluate(&frame);
+    // What DLSS wrote is seen by what comes next, and the draws' state is set again: NGX's own
+    // commands change the command buffer's state (NVIDIA's guide).
+    VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    Vk::vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
+                             &barrier, 0, nullptr, 0, nullptr);
+    const VkDescriptorSet sets[2] = {s.memory_set, s.texture_set};
+    Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
+    s.state_is_set = s.view_is_set = false;
+    s.set_pipeline = VK_NULL_HANDLE;
+    if (!ran) {
+        LOG_WARN(kLog, "DLSS did not run: the game's own last pass from now on");
+        s.dlss_off = true;
+        return 0;
+    }
+    MoveTo(commands, output, ReadLayout(output));
+    u32 slot = 0;
+    for (const auto& [key, view] : colour.texture_views) {
+        slot = SlotWithKey(s, output, key); // the scene's view, the same shape
+        break;
+    }
+    if (s.dlss_frames++ == 0) {
+        LOG_INFO(kLog, "frame %llu: DLSS completes the scene at %#llx (%ux%u) to %ux%u; the game's last pass reads it",
+                 s.frame, colour.address, colour.width, colour.height, output.width, output.height);
+    }
+    s.dlss_frame = s.frame;
+    return slot;
+}
+
 // A pass is over. Keeps a copy of one of its pictures when a setting asks to see it as it is now
 // (later passes of the frame may draw over it), and writes the trace line.
 void EndPass(State& s) {
     if (s.pass_number == 0) {
         return;
+    }
+    if (Host::Dlss::Ready() && !s.dlss_off && !s.broken && s.pass_colours[0] != nullptr &&
+        s.pass_colours[0]->format == VK_FORMAT_R16G16_SFLOAT && s.pass_colours[0]->width < kWidth &&
+        s.pass_depth != nullptr && s.pass_depth->width == s.pass_colours[0]->width) {
+        KeepDepthForDlss(s, *s.pass_colours[0], *s.pass_depth);
     }
     Target* wanted = nullptr;
     if (Config::Get().gpu_show_pass == s.pass_number) {
@@ -8169,6 +8342,17 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         uses[0].target->width == ((uses[0].target->height * 16 / 9 + 7) & ~7u)) {
         static std::set<u64> noted;
         const u64 size = (static_cast<u64>(uses[0].target->width) << 32) | uses[0].target->height;
+        if (Host::Dlss::Ready()) {
+            Target& scene = *uses[0].target;
+            const u32 slot = RunDlss(s, scene, *scope.colours[0]);
+            for (u32 i = 0; slot != 0 && i < Gcn::kMaxProgramTextures; ++i) {
+                for (const auto& [key, view] : scene.texture_views) {
+                    if (constants.texture_slot[i] == view.slot) {
+                        constants.texture_slot[i] = static_cast<u16>(slot); // DLSS's picture instead of the scene
+                    }
+                }
+            }
+        }
         if (noted.insert(size).second) {
             LOG_INFO(kLog, "frame %llu: the game's last pass (pixel program %#llx) scales the scene at %#llx (%ux%u) "
                            "up to the picture at %#llx (%ux%u): where DLSS goes",

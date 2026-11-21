@@ -316,6 +316,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.dlss) && s.dlss <= 5 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_dir") {
         s.dlss_dir = ResolvePath(value);
+    } else if (key == L"dlss_motion_flip") {
+        return ParseBool(value, &s.dlss_motion_flip) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_verbose") {
         return ParseBool(value, &s.dlss_verbose) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"render_scene_height") {
@@ -727,6 +729,12 @@ bool Load(int argc, wchar_t** argv, std::string* error) {
             *error = "bad value for \"--" + Narrow(key) + "\"";
             return false;
         }
+    }
+    // DLSS completes a smaller scene: unless render_scene_height says otherwise, the scene's height
+    // follows the mode (NVIDIA's ratios for a picture of 1080 lines; DLAA keeps the full size).
+    if (g_settings.dlss >= 2 && g_settings.dlss <= 5 && g_settings.render_scene_height == 0) {
+        static const u32 kHeights[] = {0, 0, 720, 626, 540, 360};
+        g_settings.render_scene_height = kHeights[g_settings.dlss];
     }
     return true;
 }

@@ -201,6 +201,15 @@ bool Ready() {
     return g_state.ready;
 }
 
+bool Evaluate(SsnDlssFrame* frame) {
+    State& s = g_state;
+    if (!s.ready) {
+        return false;
+    }
+    frame->mode = static_cast<int>(Config::Get().dlss);
+    return s.api->evaluate(frame) != 0;
+}
+
 bool RenderSize(u32 out_width, u32 out_height, u32* width, u32* height) {
     State& s = g_state;
     SsnDlssSizes size{};

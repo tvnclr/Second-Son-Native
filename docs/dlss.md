@@ -54,6 +54,24 @@ Relatório completo em `C:\Claude folder\cloud-research\relatorios\2026-11-21_04
 - O identificador: um GUID próprio do projeto com o tipo de motor "custom" (sem um número dado pela NVIDIA, é o caminho que o guia manda).
 - Ainda não muda a imagem.
 
+## O DLSS no jogo (21/11)
+
+- **Como entra:** quando termina o passo dos vetores de movimento (uma imagem RG16F do tamanho da cena, desenhada com a profundidade da cena), o porte guarda uma cópia dessa profundidade numa imagem própria: o jogo a apaga antes do último passo. No último passo, o DLSS recebe a cena (a imagem que o último passo leria, já com o anti-serrilhado do jogo e os desenhos que vêm depois dele), a profundidade guardada e os vetores, e escreve uma imagem própria do tamanho da imagem final (1920x1080). O último passo do jogo roda normal, mas lendo a imagem do DLSS no lugar da cena (o jeito do porte de kam0n4ik: o que mais esse passo fizer continua). A interface vem por cima, em 1080p.
+- **Valores:** vetores com escala (−largura, −altura) da cena (o jogo grava "atual − anterior" em fração da imagem, y para baixo; o DLSS quer pixels apontando para o quadro anterior); profundidade invertida; `MVLowRes`; cor depois do ajuste de tons (`IsHDR` desligado); jitter 0 por enquanto. O histórico recomeça quando um quadro fica sem DLSS. `--dlss_motion_flip=1` troca o sinal dos vetores, para testar.
+- **Tamanho da cena:** com `--dlss=<modo>` e sem `render_scene_height`, a cena segue o modo: Qualidade 720 linhas, Equilíbrio 626, Desempenho 540, Ultra desempenho 360.
+- **Conferido (túnel com combate, Qualidade):** a validação do Vulkan sem nenhuma mensagem; a imagem certa (cena, personagem, carro, luzes, legenda). Custo na placa: 6,49 ms por quadro com o aumento do próprio jogo a 720 linhas, 7,98 ms com o DLSS (uns 1,5 ms do DLSS, modelo K, o transformer). O quadro inteiro ficou em 10,00 ms nos dois: desde a manhã de 21/11 alguma coisa trava o ritmo em 100 quadros por segundo no monitor 2 (a cidade a 720 linhas também dá 10,00 ms, contra 8,77 de manhã), então por ora só os tempos da placa servem para comparar.
+- **Falta:** o jitter próprio (Halton, 18 posições em Qualidade) só nos desenhos da cena, com o jitter do SMAA T2x do jogo desligado; o viés das texturas; o histórico zerado em menus e cargas; os outros modos medidos; a imagem final no tamanho da tela.
+
+## Fatos do porte de kam0n4ik (pesquisa na nuvem de 21/11, US$ 2,36)
+
+Relatório completo em `C:\Claude folder\cloud-research\relatorios\2026-11-21_1209-dlss-kam0n4ik-second-son\relatorio.md` (o mesmo jogo, a mesma atualização 1.07).
+
+- **O jitter do jogo:** a função `CameraJitter` (executável + `0x472810`) escolhe a cada quadro entre o SMAA T2x (um byte em + `0xda07f9`), enquanto a placa fica abaixo de um quadro de 30 por segundo, e o FXAA; com o T2x ela desloca a janela da câmera em ±0,5/largura e ∓0,5/altura (`SetFrustumWindow`, + `0x581a50`). Eles chamam a função original e depois zeram o byte e voltam a janela ao normal (`ResetFrustumWindow`, + `0x581a10`). Sem o byte, o passo do anti-serrilhado roda o FXAA (+ `0x1a71f0`) no lugar do resolve do T2x (+ `0x472010`). Com o T2x ligado junto com o jitter deles, o jitter efetivo caía para um quarto e a imagem borrava.
+- **O jitter deles:** Halton(2,3) menos 0,5, `max(8, 8·(saída/desenho)²)` posições (18 em Qualidade), avança a cada troca de tela; um deslocamento do viewport em pixels do desenho; só nos desenhos com teste de profundidade na profundidade da cena, antes da cópia dos vetores, e com mais de 6 índices, ou indiretos, ou com mais de uma instância; o passo dos vetores fica sem. Ao DLSS vai o mesmo valor com sinal (+, +).
+- **Viés das texturas:** log2(desenho/saída), sem o −1 do guia, só nos desenhos com jitter.
+- **Histórico zerado:** no começo, quando o tamanho ou o modo mudam, quando passam mais de 250 ms sem DLSS (pausa, carga, menu) e num quadro sem o passo dos vetores.
+- **Saída:** uma imagem própria (RGBA8, uso de armazenamento) que o último passo do jogo lê; o passo do jogo não é pulado.
+
 ## Fatos do guia da NVIDIA (pesquisa na nuvem de 21/11, US$ 3,72)
 
 Relatório completo em `C:\Claude folder\cloud-research\relatorios\2026-11-21_1156-dlss-vulkan-fatos\relatorio.md` (guia `DLSS_Programming_Guide_Release.pdf` e cabeçalhos do kit 310.9.16).
@@ -101,5 +119,6 @@ Desde 21/11 o porte reconhece o último passo sozinho (um triângulo numa imagem
    - Era a pendência: o tamanho de desenho menor só para a cena, com a interface e a imagem final em 1080p (o caminho do outro porte de Second Son). No modo do PS4 comum o mesmo par de valores serve aos dois tamanhos na função de troca de modo, então ali é preciso trocar duas instruções, não só valores.
 3. **DLSS** no desenho que escala a cena (ou no resolve do T2x), com a profundidade e os vetores copiados antes da interface; a interface em 1080p por cima.
    - Feito em 21/11: a ponte, o teste da memória e os tamanhos (seção "A ponte").
+   - Feito em 21/11: o DLSS no lugar do aumento do último passo (seção "O DLSS no jogo").
 4. **Jitter próprio** só nos desenhos da cena, jitter do T2x desligado, viés de nível de detalhe das texturas; histórico zerado em menus, cargas e cortes de câmera; cenas de vídeo do motor.
 5. Medir o custo do DLSS na RTX 4060 e o quadro inteiro; fotos lado a lado com o build antigo e com a foto do PS5 do dono.

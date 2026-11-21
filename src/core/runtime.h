@@ -181,6 +181,7 @@ struct Settings {
                                      // 2 or quality, 3 or balanced, 4 or performance, 5 or ultra_performance. For now it
                                      // only starts NVIDIA's NGX and logs the render sizes (the first step)
     std::wstring dlss_dir;           // a folder with nvngx_dlss.dll, searched before the program's own (may be empty)
+    bool dlss_motion_flip = false;   // test: the game's motion values taken with the other sign
     bool dlss_verbose = false;       // NVIDIA's NGX logs everything it does (into the log and local\logs\ngx)
     bool gpu_foresee_always = false; // walk every command buffer ahead for new compute programs even when the game's
                                      // files gave them all (gpu_pack_programs): then it finds nothing new and cost

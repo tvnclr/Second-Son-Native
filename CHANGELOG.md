@@ -4,6 +4,13 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — DLSS no jogo
+- Com `--dlss=quality` (ou `balanced`, `performance`, `ultra_performance`) a cena 3D é desenhada menor (720, 626, 540 ou 360 linhas, salvo `render_scene_height`) e o DLSS a completa para 1920x1080; a interface continua nítida, em 1080p.
+- Como: quando termina o passo dos vetores de movimento, o porte guarda uma cópia da profundidade da cena (o jogo a apaga antes do último passo). No último passo, o DLSS recebe a cena, essa profundidade e os vetores (escala −largura, −altura; profundidade invertida) e escreve uma imagem própria de 1920x1080, que o último passo do jogo lê no lugar da cena. A ponte cria o DLSS de novo quando o tamanho, o modo ou as opções mudam.
+- Conferido no túnel com combate: validação do Vulkan sem mensagens, imagem certa. Na placa, 6,49 ms por quadro com o aumento do próprio jogo a 720 linhas contra 7,98 ms com o DLSS (uns 1,5 ms do DLSS em Qualidade).
+- Desde a manhã de 21/11 o ritmo fica preso em 100 quadros por segundo no monitor 2 (10,00 ms em todos os testes; de manhã a cidade a 720 linhas dava 8,77 ms): alguma trava de fora do porte. Por ora as comparações usam o tempo da placa.
+- Pesquisa na nuvem sobre o porte de kam0n4ik (US\$ 2,36): como ele desliga o jitter do SMAA T2x do jogo, o jitter próprio, o viés das texturas e quando zera o histórico (`docs/dlss.md`). Ainda falta tudo isso aqui.
+
 ### 21/11/2026 — DLSS, primeiro passo: a ponte e o teste da memória
 - Decisão do dono: o código da NVIDIA entra por uma DLL ponte à parte. `dlss-bridge\ssn_dlss.dll` (licença MIT) é a única parte que fala com a NGX da NVIDIA; o porte (GPL-3) a carrega na hora com `--dlss=<modo>` e roda como antes sem ela. O kit da NVIDIA (cabeçalhos, biblioteca de importação e licença, 4,5 MB) fica em `third_party\DLSS`, baixado por `tools\fetch-deps.ps1 -Dlss`; `nvngx_dlss.dll` (310.9.16, a mesma do build antigo) fica em `local\dlss\` (`dlss_dir`).
 - O teste da memória: com a memória do jogo já reservada, o dispositivo foi criado com as extensões da NVIDIA (que ligam o CUDA) e a NGX iniciou nele; o jogo rodou normal (2.023 quadros em 40 s). A armadilha de memória do outro porte não aparece aqui. Tamanhos para 1920x1080, lidos do DLSS: DLAA 1920x1080, Qualidade 1280x720, Equilíbrio 1114x626, Desempenho 960x540, Ultra desempenho 640x360.
