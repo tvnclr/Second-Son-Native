@@ -177,6 +177,8 @@ struct Settings {
                                        // a program of the batch itself (off: a copy after it)
     bool gpu_pipeline_stats = false; // measuring aid: log what the driver's compiled version of each compute
                                      // program uses (registers, shared memory...)
+    bool gpu_pipeline_memo = true; // a draw with the same pipeline key as the draw before takes its pipeline
+                                   // without searching (0: every draw searches, as before)
     bool gpu_track_census = false; // test: count how often memory that tracking by protection would have locked
                                    // is written again (docs/rastreio-por-protecao.md, step M2; with gpu_times)
     bool gpu_translation_preload = true; // the kept translations this translator used before are read into

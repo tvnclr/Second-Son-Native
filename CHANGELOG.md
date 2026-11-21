@@ -4,6 +4,18 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Desenhos um pouco mais baratos, pelas ideias da pesquisa na nuvem
+- Pesquisa na nuvem (US$ 2,64): como o shadPS4 e o RPCS3 deixam cada desenho barato. O shadPS4 não é mais barato por desenho que o porte (o jeito de ligar as texturas do porte é melhor que o dele). As sobras apontadas estão no próprio porte: cada textura procurada duas vezes, o sampler fazendo a mesma conta três vezes, o pipeline procurado numa árvore mesmo quando é igual ao do desenho anterior (cerca de 3 em cada 4 desenhos), uma árvore por desenho só para contar desenhos por etapa, uma lista nova criada a cada desenho e leituras repetidas das opções dentro de laços.
+- Feito agora (as de risco baixo):
+  - o pipeline igual ao do desenho anterior é usado sem procurar (`--gpu_pipeline_memo=0` desliga);
+  - a contagem por etapa virou uma lista pelo número da etapa;
+  - a lista de texturas do desenho é reaproveitada;
+  - o sampler faz a conta uma vez só;
+  - a memória curta das texturas cresceu de 1.024 para 8.192 lugares (a cidade usa umas 1.650 texturas por quadro) e a dos samplers de 256 para 1.024;
+  - as opções são lidas uma vez fora dos laços.
+- Medido com amostras da thread do porte (cidade, 40 s, antes e depois): procurar o pipeline caiu de 0,20 para 0,07 ms por quadro, a contagem por etapa de 0,09 para zero, os samplers de 0,12 para 0,07 e a busca de texturas de 0,29 para 0,23. São uns 0,3 ms por quadro somados. O quadro inteiro não mostrou diferença (13,65 e 13,76 ms): o PC estava em uso ao mesmo tempo e a variação entre rodadas é maior que isso.
+- Conferido: teste do pisca-pisca no cais. Passou em 6 rodadas com as mudanças. Em duas séries anteriores, o mesmo build teve de 1 a 2 rodadas com saltos de clarão (+2 a +21 níveis, aos 30-31 s e aos 55 s), que não se repetiram com a mesma configuração. Fica anotado como defeito de vez em quando, a investigar.
+
 ### 20/11/2026 — FPS no título da janela; espera parcial pela placa conferida e descartada
 - **FPS no título:** o título da janela agora mostra os quadros por segundo do jogo logo depois do nome ("Second Son Native — 78 FPS — ..."), contados pelas trocas de imagem do jogo e atualizados a cada meio segundo. Pedido do dono, que quer ver o FPS jogando. Um contador desenhado num canto da imagem, no estilo do da Steam, fica para o fim do projeto.
 - **Amostragem da thread do porte na cidade** (`--cpu_samples=1000`, 40 s): as maiores partes próprias foram o código do jogo (2,5 ms por quadro), o driver da placa (1,5 ms), as perguntas ao Windows sobre memória escrita (1,1 ms), a procura das partes da memória que cada desenho usa (`TouchFrom`, 1,0 ms) e a escolha dos programas de pixel (0,6 ms). Por pilha: 0,4 ms por quadro esperando a placa terminar tudo, quando uma página que o jogo escreveu cai num buffer que um lote a caminho também escreve (de 7 a 13 vezes a cada 50 quadros), e 0,3 ms esperando a olhada na memória inteira que corre no ajudante.

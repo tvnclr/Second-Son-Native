@@ -493,6 +493,8 @@ struct State {
     std::map<u64, PixelProgram> pixel_programs;
     std::map<u64, ComputeProgram> compute_programs;
     std::map<PipelineKey, Pipeline> pipelines;
+    Pipeline* last_pipeline = nullptr; // the last draw's (gpu_pipeline_memo), and its key
+    PipelineKey last_pipeline_key;
     // Compute programs write textures through small descriptor sets, one per combination.
     VkDescriptorPool written_pool = VK_NULL_HANDLE;
     VkDescriptorSetLayout written_layout = VK_NULL_HANDLE;
@@ -731,7 +733,7 @@ struct State {
     u8* stage_data = nullptr;
     u64 stage_used = 0;
     std::map<std::pair<u32, bool>, double> pass_time; // milliseconds this frame, by pass and kind
-    std::map<std::pair<u32, bool>, u32> pass_work;    // draws or dispatches this frame
+    std::vector<u32> pass_work[2];                    // draws [0] or dispatches [1] this frame, by pass
     std::map<u32, u32> pass_scopes;                   // times drawing into a set of pictures was started
     double frame_card_ms = 0;                         // the sum
     LARGE_INTEGER frame_start{};
@@ -2235,6 +2237,16 @@ void RecordCardTexture(State& s, const Textures::Setup::CardJob& job) {
 // Notes that programs about to run can read `bytes` of the game's memory at `start`: parts of it
 // that count as quiet are asked about before the next batch goes to the card (SyncMemory), so
 // data the game wrote just now and uses at once is in the card's copy in time.
+// The draws (or dispatches) of a pass this frame: pass numbers are small and dense, so a list by
+// number, not a tree (it was a tree searched once per draw).
+u32& PassWork(State& s, u32 pass, bool compute) {
+    std::vector<u32>& work = s.pass_work[compute ? 1 : 0];
+    if (pass >= work.size()) {
+        work.resize(pass + 64, 0u);
+    }
+    return work[pass];
+}
+
 void Touch(State& s, u64 start, u64 bytes) {
     if (start < s.memory_base || start >= s.memory_base + s.memory_size || s.chunk_heat.empty()) {
         return;
@@ -2247,7 +2259,7 @@ void Touch(State& s, u64 start, u64 bytes) {
     // thread of the game may write them before a later batch of the same call. Tunnel combat, 19/11/2026:
     // particle data written that way reached the card late, and with narrower questions
     // (gpu_sync_gap=2) the card got stuck on it; the wide questions had only passed over it by chance.
-    const bool hot_too = Config::Get().gpu_ask_hot;
+    static const bool hot_too = Config::Get().gpu_ask_hot; // settings do not change while the game runs
     for (u64 n = first; n <= last; ++n) {
         if ((s.chunk_heat[n] == 0 || hot_too) && s.chunk_asked[n] != s.sync_batch) {
             s.chunk_asked[n] = s.sync_batch; // once per batch
@@ -2289,9 +2301,9 @@ void TouchFrom(State& s, const u32* data) {
     for (u32 i = 0; i + 3 < 16; ++i) {
         descriptor(data + i);
     }
+    const u32 words = Config::Get().gpu_touch_table_words; // test option: 64 until 19/11/2026
     for (u32 i = 0; i + 1 < 16; ++i) {
         const u64 table = data[i] | (static_cast<u64>(data[i + 1] & 0xFFFF) << 32);
-        const u32 words = Config::Get().gpu_touch_table_words; // test option: 64 until 19/11/2026
         if ((table & 3) != 0 || table < low || table + 4ull * words > high || seen(table, ~0ull)) {
             continue;
         }
@@ -6873,7 +6885,7 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     DrawOne(s, index_address, index_count);
     const u32 after[7] = {s.frame_draws, s.frame_clears, s.frame_nothing, s.frame_waiting,
                           s.frame_no_vertex, s.frame_no_pixel, s.frame_other};
-    s.pass_work[{s.pass_number, false}] += after[0] - before[0];
+    PassWork(s, s.pass_number, false) += after[0] - before[0];
     for (u32 i = 0; i < 7; ++i) {
         s.trace_counts[i] += after[i] - before[i];
     }
@@ -7162,7 +7174,9 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     std::memcpy(constants.vertex_user_data, draw.user_data, sizeof(constants.vertex_user_data));
     constants.memory_base = static_cast<u32>(s.memory_base);
     constants.memory_last_word = static_cast<u32>(s.memory_size / 4 - 1);
-    std::vector<TextureUse> uses;
+    static thread_local std::vector<TextureUse> uses_room; // kept from draw to draw: no allocation
+    std::vector<TextureUse>& uses = uses_room;
+    uses.clear();
     const bool stand_in = Config::Get().gpu_stand_in && IsScenePass(s);
     bool textures_waiting = false;
     VertexTextureSlots(s, &constants, &uses, &textures_waiting);
@@ -7203,21 +7217,31 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         }
         first = false;
     }
-    auto found = s.pipelines.find(key);
-    if (found == s.pipelines.end()) {
-        found = s.pipelines.emplace(std::piecewise_construct, std::forward_as_tuple(key),
-                                    std::forward_as_tuple()).first;
-        // Made at the start from an earlier run's record (TakePremade): ready now. Else the helpers
-        // make it, and keep its record for the next runs.
-        const u64 content = PipelineContentHash(key);
-        if (const VkPipeline premade = TakePremade(s, content); premade != VK_NULL_HANDLE) {
-            found->second.pipeline.store(premade, std::memory_order_relaxed);
-            found->second.state.store(Pipeline::kReady, std::memory_order_release);
-        } else {
-            QueuePipeline(s, Job{&found->second, key, content});
+    // Most draws (about 3 in 4 in the city) use the pipeline of the draw before: the same key needs
+    // no search of the tree (gpu_pipeline_memo). The map's entries never move or go away.
+    Pipeline* found = nullptr;
+    if (s.last_pipeline != nullptr && Config::Get().gpu_pipeline_memo && key == s.last_pipeline_key) {
+        found = s.last_pipeline;
+    } else {
+        auto at = s.pipelines.find(key);
+        if (at == s.pipelines.end()) {
+            at = s.pipelines.emplace(std::piecewise_construct, std::forward_as_tuple(key), std::forward_as_tuple())
+                     .first;
+            // Made at the start from an earlier run's record (TakePremade): ready now. Else the helpers
+            // make it, and keep its record for the next runs.
+            const u64 content = PipelineContentHash(key);
+            if (const VkPipeline premade = TakePremade(s, content); premade != VK_NULL_HANDLE) {
+                at->second.pipeline.store(premade, std::memory_order_relaxed);
+                at->second.state.store(Pipeline::kReady, std::memory_order_release);
+            } else {
+                QueuePipeline(s, Job{&at->second, key, content});
+            }
         }
+        found = &at->second;
+        s.last_pipeline = found;
+        s.last_pipeline_key = key;
     }
-    const u8 state = found->second.state.load(std::memory_order_acquire);
+    const u8 state = found->state.load(std::memory_order_acquire);
     if (state != Pipeline::kReady) {
         if (state == Pipeline::kWaiting) {
             NoteWaiting(s, scope, 3);
@@ -7234,7 +7258,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     if (scope.depth != nullptr) {
         NoteAsked(s, *scope.depth);
     }
-    const VkPipeline pipeline = found->second.pipeline.load(std::memory_order_relaxed);
+    const VkPipeline pipeline = found->pipeline.load(std::memory_order_relaxed);
     part(4);
 
     if (!s.recording) {
@@ -9277,7 +9301,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         ComputeBarrier(s);
     }
     MarkTime(s, true);
-    ++s.pass_work[{s.pass_number, true}];
+    ++PassWork(s, s.pass_number, true);
     if (program.info.writes_memory) {
         s.compute_wrote = true;
         s.batch_writes = true; // the game may read what it writes once it is told the batch has run
@@ -10675,7 +10699,7 @@ void OnFlip() {
             for (size_t i = 0; i < order.size() && i < 16; ++i) {
                 const auto& [ms, what] = order[i];
                 LOG_INFO(kLog, "    pass %3u, %s: %6.2f ms for %u %s, %u starts of drawing", what.first,
-                         what.second ? "compute" : "draws  ", ms, s.pass_work[what],
+                         what.second ? "compute" : "draws  ", ms, PassWork(s, what.first, what.second),
                          what.second ? "dispatches" : "draws", what.second ? 0 : s.pass_scopes[what.first]);
             }
             if (!s.program_time.empty() && s.frame > s.program_time_frames) { // gpu_program_times
@@ -10905,7 +10929,9 @@ void OnFlip() {
     std::memset(s.frame_wait_ms, 0, sizeof(s.frame_wait_ms));
     std::memset(s.frame_wait_count, 0, sizeof(s.frame_wait_count));
     s.pass_time.clear();
-    s.pass_work.clear();
+    for (std::vector<u32>& work : s.pass_work) {
+        std::fill(work.begin(), work.end(), 0u); // the room stays
+    }
     s.pass_scopes.clear();
     s.frame_card_ms = 0;
     s.frame_synced_pages = 0;

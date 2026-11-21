@@ -235,8 +235,8 @@ private:
         std::array<u32, 5> key{};
         u32 slot = ~0u; // ~0: nothing remembered
     };
-    std::array<Remembered, 1024> remembered_{};
-    mutable std::array<RememberedSampler, 256> remembered_samplers_{};
+    std::array<Remembered, 8192> remembered_{}; // about 1,650 textures a frame in the city: room for all
+    mutable std::array<RememberedSampler, 1024> remembered_samplers_{};
     u32 next_slot_ = 1;
     u32 next_sampler_slot_ = 1;
     u32 next_integer_slot_ = 1;

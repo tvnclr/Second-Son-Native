@@ -1824,14 +1824,17 @@ bool Cache::KnownSampler(const Gcn::SamplerWords& words, bool compare) const {
 
 u32 Cache::SamplerSlot(const Gcn::SamplerWords& words, bool compare) {
     const std::array<u32, 5> key{words.w[0], words.w[1], words.w[2], words.w[3], compare ? 1u : 0u};
-    if (KnownSampler(words, compare)) { // fills the table in front of the map
+    { // the table in front of the map, then the map (one hash, one search)
         const u32 hash = (words.w[0] * 0x9E3779B1u) ^ (words.w[1] * 0x85EBCA6Bu) ^ (words.w[2] * 0xC2B2AE35u) ^
                          (words.w[3] * 0x27D4EB2Fu) ^ (compare ? 1u : 0u);
-        const RememberedSampler& memo = remembered_samplers_[(hash ^ (hash >> 15)) % remembered_samplers_.size()];
+        RememberedSampler& memo = remembered_samplers_[(hash ^ (hash >> 15)) % remembered_samplers_.size()];
         if (memo.slot != ~0u && memo.key == key) {
             return memo.slot;
         }
-        return sampler_slots_.find(key)->second;
+        if (const auto found = sampler_slots_.find(key); found != sampler_slots_.end()) {
+            memo = RememberedSampler{key, found->second};
+            return found->second;
+        }
     }
     u32 slot = 0;
     if (next_sampler_slot_ < Gcn::kSamplerSlots) {
