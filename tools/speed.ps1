@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Speed test runs on the test saves, optionally alternating an option's values (A/B), with a short
+# summary of each run: frame, card, walker and game times averaged after a second, and the frames
+# over a threshold after it.
+#
+#   .\tools\speed.ps1 -Scene city                                   # one run, the city standing still
+#   .\tools\speed.ps1 -Scene turn -Option gpu_texture_blocks -Rounds 2   # camera turns, off/on in turn
+#   .\tools\speed.ps1 -Scene tunnel -More '--gpu_track_census=1'
+#
+# Scenes (warm caches; the intro video ends near second 13 and the save's scene is drawn from about 17):
+#   city    save 10, standing still; steady from about second 20, measured from 25.
+#   turn    save 10, standing, the camera turning 0.6 s every 4 s from second 24 (the first look at
+#           each side is what makes hitches; walking turns the camera slowly all the time, which spreads
+#           the first looks over many frames and hides them); measured from 23.
+#   tunnel  save 06 with combat (an attack every 3 s); its fight settles later, measured from 50.
+#
+# Uses tools\shots.ps1 (one picture of the port's window per run, at the middle of the measure).
+param([ValidateSet('city', 'turn', 'tunnel')][string]$Scene = 'city', [string]$Option = '', [string[]]$Values = @('0', '1'),
+      [int]$Rounds = 1, [int]$Seconds = 0, [double]$From = 0, [int]$Hitch = 25, [int]$Display = 1,
+      [string]$Name = '', [string[]]$More = @(), [switch]$Shared)
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+$scenes = @{
+    city   = @{ save = '10-f7-2026-11-16_00h59m46s'; from = 25; seconds = 70; a = @() }
+    turn   = @{ save = '10-f7-2026-11-16_00h59m46s'; from = 23; seconds = 85
+                a = @('--pad_turn=24', '--pad_turn_every=4', '--pad_turn_ms=600') }
+    tunnel = @{ save = '06-f7-2026-11-16_00h22m01s'; from = 50; seconds = 85; a = @('--pad_attack_every=3') }
+}
+$s = $scenes[$Scene]
+if ($From -le 0) { $From = $s.from }
+if ($Seconds -le 0) { $Seconds = $s.seconds }
+if (-not $Name) { $Name = "speed-$Scene" }
+if (-not $Option) { $Values = @('') }
+
+# One run's summary from its log.
+function Show-Run([string]$Log, [string]$Label) {
+    $rows = Select-String -Path $Log -Pattern 'pace: the last 50 frames' | ForEach-Object {
+        if ($_.Line -match '^\[\s*([\d.]+)\].*took ([\d.]+) ms each.*?: ([\d.]+) ms of card work.*?submissions spent ([\d.]+) ms.*?so ([\d.-]+) ms were') {
+            [pscustomobject]@{ t = [double]$Matches[1]; ms = [double]$Matches[2]; card = [double]$Matches[3]
+                               walker = [double]$Matches[4]; game = [double]$Matches[5] }
+        }
+    } | Where-Object { $_.t -ge $From }
+    $n = @($rows).Count
+    if ($n -eq 0) { "${Label}: no pace lines after second $From (was --gpu_times=1 taken out?)"; return }
+    $slow = Select-String -Path $Log -Pattern '^\[\s*([\d.]+)\].*frame \d+ took (\d+) ms:' | ForEach-Object {
+        [pscustomobject]@{ t = [double]$_.Matches[0].Groups[1].Value; ms = [int]$_.Matches[0].Groups[2].Value }
+    } | Where-Object { $_.t -ge $From }
+    $k = @($slow).Count
+    $worst = if ($k) { ($slow | Measure-Object ms -Maximum).Maximum } else { 0 }
+    "{0}: {1} reports after second {2}; frame {3:N2} ms (card {4:N2}, walker {5:N2}, game {6:N2}); {7} frames over {8} ms (worst {9})" -f `
+        $Label, $n, $From, ($rows | Measure-Object ms -Average).Average, ($rows | Measure-Object card -Average).Average,
+        ($rows | Measure-Object walker -Average).Average, ($rows | Measure-Object game -Average).Average, $k, $Hitch, $worst
+    Select-String -Path $Log -Pattern 'pace, finding written pages: (.*)' | Select-Object -Last 1 |
+        ForEach-Object { '  pages: ' + $_.Matches[0].Groups[1].Value }
+}
+
+for ($r = 1; $r -le $Rounds; $r++) {
+    foreach ($v in $Values) {
+        $run = if ($Option) { "$Name-$v-$r" } else { "$Name-$r" }
+        $a = @("--display=$Display", '--vblank_hz=240', '--gpu_times=1', "--gpu_hitch_ms=$Hitch") + $s.a + $More
+        if ($Option) { $a += "--$Option=$v" }
+        $shot = [int]($From + ($Seconds - $From) / 2)
+        $out = .\tools\shots.ps1 -Shared:$Shared -Save $s.save -At $shot -Seconds $Seconds -Name $run -A $a
+        if ("$out" -match 'NOT RUN') { $out | Select-Object -First 1; return }
+        Show-Run "out\$run.log" $run
+    }
+}

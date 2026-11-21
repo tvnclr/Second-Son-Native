@@ -4,6 +4,12 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 20/11/2026 — Testes de velocidade mais curtos (`tools\speed.ps1`)
+- Para onde iam os ~40 s antes de cada teste medir (caches prontos): 3 s abrindo, 10 s do vídeo de abertura do jogo (308 imagens, sempre inteiro: apertar botões não o pula), 4 s no menu e na carga do save, e a cena estável perto do segundo 20 (na cidade, 13,3 ms por quadro já no segundo 20). O resto era espera à toa.
+- Nova ferramenta `tools\speed.ps1`, que junta os scripts de teste de velocidade que viviam fora do projeto. Tem três cenas prontas (cidade parada, cidade virando a câmera, túnel com combate), alterna uma opção (A/B) e resume cada rodada. A cidade passa a ser medida a partir do segundo 23 a 25, e uma rodada leva de 70 a 85 s em vez de 90 a 120.
+- Achado no caminho: andar (`--pad_walk`) já vira a câmera devagar o tempo todo, e isso esconde o engasgo da primeira olhada, que se espalha por muitos quadros. A cena de virada fica parada e só gira.
+- Primeiras rodadas da cena de virada (duas): quadro médio de 12,3 a 12,7 ms. Uma rodada não teve nenhum quadro acima de 25 ms e a outra teve um de 54 ms. Esse quadro não tinha nada novo (nem programa, nem textura): tudo nele ficou umas 4 vezes mais lento por igual, o que parece a thread do porte perdendo o processador por um instante, não o trabalho da primeira olhada.
+
 ### 20/11/2026 — Contagem para o alarme nas gavetas da memória: passou
 - Nova opção de medida `--gpu_track_census=1`: a cada relatório do ritmo, conta por quadro quantas gavetas de 256 KB da memória do jogo chegam a 300 (e 60) quadros sem ser escritas, e quantas dessas voltam a ser escritas. É o primeiro passo (M2) do plano em `docs/rastreio-por-protecao.md`: trocar as perguntas ao Windows sobre memória escrita por um alarme nas gavetas paradas só vale se elas acordarem pouco.
 - Medido (240 Hz, depois do segundo 40): cidade andando e virando a câmera, 0,42 gavetas por quadro chegam aos 300 quadros e 0,35 acordam (soma 0,77; pico 4,6); túnel com combate, 0,05 e 0,02. A regra do plano era seguir com umas 5 ou menos e parar com 25 ou mais: segue. Com 60 quadros a conta quase não muda.
