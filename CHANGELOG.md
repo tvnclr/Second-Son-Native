@@ -4,6 +4,10 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Som: o alto-falante do controle
+- O jogo abre uma porta de som só para o alto-falante do controle (mono) e toca alguns sons ali, como no PS4. Antes esse som era descartado. Agora ele é misturado ao som principal, dos dois lados, como fazem os jogos de PC (no máximo dois blocos esperam, para não atrasar), e essa porta nunca toma o lugar da principal.
+- Conferido: o som principal continua sem perda (0 quadros perdidos em 30 s).
+
 ### 21/11/2026 — Controle: o touchpad de verdade
 - No DualSense e no DualShock 4, o jogo recebe os dedos que estão no touchpad, até dois, onde estão e com o número de cada toque: deslizar, segurar e dois dedos chegam como no PS4 (antes, só um dedo fixo no meio, na esquerda ou na direita). O touchpad do DualSense, mais alto, é levado à grade do DualShock 4 que o jogo espera (1920x943). Teclado e controle de Xbox continuam com o dedo fixo.
 - Ainda não conferido pelo dono com o controle na mão.

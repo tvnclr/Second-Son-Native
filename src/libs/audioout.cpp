@@ -10,6 +10,8 @@
 #include <windows.h>
 
 #include <atomic>
+#include <deque>
+#include <mutex>
 #include <vector>
 
 #include "base/log.h"
@@ -128,10 +130,38 @@ s32 SlotOfHandle(s32 handle) {
 // mixes everything into one main port). Others are counted and logged once.
 std::atomic<s32> g_speaker_slot{-1};
 
+// The controller's own speaker (a pad speaker port: the game plays some sounds there, as on the
+// PS4's controller): its samples wait here, mono, and are mixed into the main sound when it
+// plays, on both sides (as PC games do; no more than two buffers wait, so it never lags behind).
+std::mutex g_pad_lock;
+std::deque<float> g_pad_samples;
+
 // One buffer of a port, as 48 kHz stereo float with the port's volumes, to the speakers. The eight
 // channels come as left, right, centre, low frequencies, then two pairs of surround channels (the
 // "std" formats swap the two pairs, which does not matter for stereo).
 void ToSpeakers(s32 slot, const Port& port, const void* data) {
+    if (port.type == kPortPadSpeaker) {
+        if (data == nullptr || port.frames == 0) {
+            return;
+        }
+        const Format& format = kFormats[port.format];
+        std::lock_guard guard(g_pad_lock);
+        for (u32 f = 0; f < port.frames; ++f) {
+            float value = 0.0f;
+            for (u32 c = 0; c < format.channels; ++c) {
+                const u64 index = static_cast<u64>(f) * format.channels + c;
+                value += (format.bytes_per_sample == 4
+                              ? static_cast<const float*>(data)[index]
+                              : static_cast<float>(static_cast<const s16*>(data)[index]) / 32768.0f) *
+                         static_cast<float>(port.volume[c]) / static_cast<float>(kVolume0Db);
+            }
+            g_pad_samples.push_back(value / static_cast<float>(format.channels));
+        }
+        while (g_pad_samples.size() > 2ull * port.frames) {
+            g_pad_samples.pop_front();
+        }
+        return;
+    }
     s32 speaker = g_speaker_slot.load(std::memory_order_relaxed);
     if (speaker < 0 && g_speaker_slot.compare_exchange_strong(speaker, slot)) {
         speaker = slot;
@@ -161,6 +191,19 @@ void ToSpeakers(s32 slot, const Port& port, const void* data) {
             left = sample(f, 0) + centre + 0.5f * (sample(f, 4) + sample(f, 6));
             right = sample(f, 1) + centre + 0.5f * (sample(f, 5) + sample(f, 7));
         }
+        stereo[2ull * f] = left;
+        stereo[2ull * f + 1] = right;
+    }
+    {
+        std::lock_guard guard(g_pad_lock); // the controller's speaker, on both sides
+        for (u32 f = 0; f < port.frames && !g_pad_samples.empty(); ++f) {
+            stereo[2ull * f] += g_pad_samples.front();
+            stereo[2ull * f + 1] += g_pad_samples.front();
+            g_pad_samples.pop_front();
+        }
+    }
+    for (u32 f = 0; f < port.frames; ++f) {
+        const float left = stereo[2ull * f], right = stereo[2ull * f + 1];
         stereo[2ull * f] = left < -1.0f ? -1.0f : left > 1.0f ? 1.0f : left;
         stereo[2ull * f + 1] = right < -1.0f ? -1.0f : right > 1.0f ? 1.0f : right;
     }
