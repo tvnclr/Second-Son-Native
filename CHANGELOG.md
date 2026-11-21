@@ -4,6 +4,14 @@ Um passo por entrada, com data.
 
 ## Não lançado (branch `dev`)
 
+### 21/11/2026 — Só a cena com menos pixels, a interface em 1080p (teste, o caminho do DLSS)
+- Nova opção de teste `--render_scene_height=N` (desligada por padrão): só a cena 3D desenha com N linhas (720: 1280x720). A imagem final e a interface continuam em 1920x1080, e o último passo do próprio jogo aumenta a cena, como o PS4 Pro faz (ele desenha 3200x1800 para uma saída 3840x2160). É nesse passo que o DLSS vai entrar.
+- Como: além do tamanho de desenho na função que monta os tamanhos, a função de troca de modo do jogo copia, no modo do PS4 comum, o mesmo par 1920/1080 para o tamanho de desenho e para o de saída. Essas duas cópias viram instruções que não fazem nada, e o tamanho de desenho do modo Pro, que elas substituiriam, passa a ser o da cena. Os bytes dos seis lugares são conferidos antes de qualquer troca (atualização 1.07; outro executável fica como está). Fatos da desmontagem do executável, em `local\`.
+- Medido: túnel com combate, 8,23 ms por quadro (uns 122 por segundo, contra uns 86), o mesmo ganho de desenhar tudo a 720p, mas com as legendas, o mapa e a interface nítidos; mercado, de 13,35 para 12,42 ms (de uns 75 para 81 por segundo), a placa de 10,24 para 6,66 ms. Validação sem mensagens no túnel com combate; fotos certas, a cena só um pouco mais macia.
+- Fica desligada: menos pixels é uma troca de qualidade por velocidade, decisão do dono; com o DLSS no último passo a nitidez volta.
+- **Tentado e sem ganho:** pedaços maiores de lote (`--gpu_piece_draws` 512 e 1024) no túnel com combate, onde a placa segura o quadro: 11,65 a 11,87 ms contra 11,62 e 11,69 com 256.
+- **Medida que não serviu:** traduzir o programa de iluminação (CE1675E0) sem a escolha que mantém o valor antigo nas pistas desligadas, para medir quanto ela custa. Ele ficou 5 vezes mais lento (13 contra 2,5 ms): os laços dele dependem das pistas que desligam para terminar. Medir esse custo pede uma análise por trecho do código; fica anotado.
+
 ### 21/11/2026 — No túnel, a placa já segura o quadro: a 720p, 122 quadros por segundo
 - Rodada de 5 minutos no túnel com combate com as três threads ajudantes ligadas: até o fim, 11,64 ms por quadro, nenhum quadro acima de 25 ms.
 - Nela, o leitor leva só 6,9 ms, e o jogo 4,7 ms: a maior parte é o jogo esperando a placa (10,0 ms por quadro) terminar a computação.

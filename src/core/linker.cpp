@@ -369,9 +369,65 @@ void Relocate(Modules::Module* module, Counters& counters) {
 // HUD's space, and the mode toggle (0x1f0be0) loads them again (in base-PS4 mode one pair serves both
 // render and output). Each holds 1920 or 1080. All eight are checked before any is written: another
 // executable is left as it is. Every buffer, the HUD and the camera follow the new size.
+// render_scene_height (a test, docs/dlss.md): only the render size changes; the output size and the
+// HUD's space stay 1920x1080, and the game's last pass scales the scene up (as on the PS4 Pro, which
+// renders 3200x1800 for a 3840x2160 output). In base-PS4 mode the mode toggle loads the render size
+// from the same pair as the output (two cmove from esi/edi): those two become no-ops, and the Pro
+// render size they would replace (3200x1800, in eax/edx) becomes the scene size.
+bool PatchSceneSize(Modules::Module* module, u32 height) {
+    const u32 width = (height * 16 / 9 + 7) & ~7u;
+    struct Bytes {
+        u64 offset;
+        std::vector<u8> was, now;
+    };
+    const auto le = [](u8 opcode, u32 value) {
+        return std::vector<u8>{opcode, static_cast<u8>(value), static_cast<u8>(value >> 8),
+                               static_cast<u8>(value >> 16), static_cast<u8>(value >> 24)};
+    };
+    const auto imm = [](u32 value) {
+        return std::vector<u8>{static_cast<u8>(value), static_cast<u8>(value >> 8), static_cast<u8>(value >> 16),
+                               static_cast<u8>(value >> 24)};
+    };
+    const std::vector<Bytes> sites = {
+        {0x1eff4a, imm(1920), imm(width)},                 // size setup: render width
+        {0x1eff51, imm(1080), imm(height)},                // size setup: render height
+        {0x1f0d42, le(0xB8, 3200), le(0xB8, width)},       // toggle: mov eax, Pro render width
+        {0x1f0d51, le(0xBA, 1800), le(0xBA, height)},      // toggle: mov edx, Pro render height
+        {0x1f0d59, {0x0F, 0x44, 0xC6}, {0x0F, 0x1F, 0x00}}, // toggle: cmove eax, esi -> nop
+        {0x1f0d5f, {0x0F, 0x44, 0xD7}, {0x0F, 0x1F, 0x00}}, // toggle: cmove edx, edi -> nop
+    };
+    for (const Bytes& site : sites) {
+        if (site.offset + site.was.size() > module->size ||
+            std::memcmp(reinterpret_cast<const void*>(module->base + site.offset), site.was.data(), site.was.size()) !=
+                0) {
+            LOG_WARN("linker", "render_scene_height: eboot.bin+%#llx is not what update 1.07 has there: the game draws "
+                               "at its own size", site.offset);
+            return false;
+        }
+    }
+    for (const Bytes& site : sites) {
+        std::memcpy(reinterpret_cast<void*>(module->base + site.offset), site.now.data(), site.now.size());
+    }
+    LOG_INFO("linker", "render_scene_height: the scene draws at %ux%u; the picture and the HUD stay at 1920x1080",
+             width, height);
+    return true;
+}
+
 void PatchRenderSize(Modules::Module* module) {
+    if (module->name != "eboot.bin") {
+        return;
+    }
+    const u32 scene = Config::Get().render_scene_height;
+    if (Config::Get().render_height == 0 && scene != 0 && scene != 1080) {
+        if (scene < 360 || scene > 2160) {
+            LOG_WARN("linker", "render_scene_height %u is outside 360..2160: the game draws at its own size", scene);
+            return;
+        }
+        PatchSceneSize(module, scene);
+        return;
+    }
     const u32 height = Config::Get().render_height;
-    if (height == 0 || height == 1080 || module->name != "eboot.bin") {
+    if (height == 0 || height == 1080) {
         return;
     }
     if (height < 360 || height > 2160) {
