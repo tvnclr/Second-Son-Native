@@ -20,18 +20,19 @@
 //
 // A list file: "SSNP", the version (4 bytes), then records: 2 bytes of length and the recipe's
 // bytes (Encode). A list of another version is not read (the recipes' fields changed meaning).
-// A recipe is named by the hash of its bytes (Id).
+// A recipe is named by the hash of its bytes (Id). The renderer normalizes movable program
+// addresses before writing new records and while preparing legacy lists.
 namespace Gpu::PipelineList {
 
 inline constexpr u32 kVersion = 1;
 
 // The vertex program and what its translation depends on (renderer.cpp, VertexFor).
 struct VertexPart {
-    u64 address = 0;          // where the program was (its translation can hold its own address)
+    u64 address = 0;          // guest PC when used as data, otherwise the program's copy address
     u64 code = 0;             // CodeHash of its code with the description after it
     u32 bytes = 0;
     s32 call_register = -1;   // the user-data pair that holds its fetch routine's address; -1: none
-    u64 routine_address = 0;  // that routine's address (0: none)
+    u64 routine_address = 0;  // guest PC or the fetch copy's address (0: none)
     u64 routine_code = 0;     // CodeHash of its words, up to and with the one that returns
     u32 routine_words = 0;
     bool formats_known = false;          // the strides and formats below are built in

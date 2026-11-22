@@ -109,8 +109,8 @@ struct Translation {
     // How the program's flow was laid out when it has more than one block: empty for structured
     // (or guarded) code, else why it fell back to one switch in a loop (SetStructuredFlow).
     std::string flow_fallback;
-    // The program reads its own address (s_getpc): the translation holds it, and is only valid
-    // for the program at that place. Else the same code anywhere translates to the same SPIR-V.
+    // The emitted module contains a PC literal from s_getpc or s_swappc. For graphics the
+    // separate InspectGraphicsCode check also accounts for dead link values and bounded flow.
     bool uses_address = false;
 };
 
@@ -339,7 +339,17 @@ struct CodeImage {
     u64 address = 0;
     const u8* bytes = nullptr;
     u64 size = 0;
+    const CodeImage* next = nullptr; // a separately mapped fetch routine, if any
 };
 void SetCodeImage(const CodeImage* image); // null: the game's memory again
+
+// Checks that all reachable graphics instructions come from these spans and reports the
+// spans whose PC is used as data. The known fetch call and its return are control flow.
+struct GraphicsCodeUse {
+    bool bounded = false;
+    bool program_address = true;
+    bool routine_address = true;
+};
+GraphicsCodeUse InspectGraphicsCode(const CodeImage& image, s32 call_register);
 
 } // namespace Gcn

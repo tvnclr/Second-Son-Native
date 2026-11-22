@@ -21,6 +21,12 @@ u32 Word(const u8* data, u64 at) {
     return value;
 }
 
+u64 Pointer(const u8* data, u64 at) {
+    u64 value;
+    std::memcpy(&value, data + at, sizeof(value));
+    return value;
+}
+
 struct Block { // a program's code in the file
     u64 offset;
     u32 bytes; // with the description
@@ -52,14 +58,14 @@ void FindBlocks(const u8* data, u64 size, std::vector<Block>* blocks, std::vecto
             continue;
         }
         const u32 kind = (Word(data, description + 8) >> 2) & 0xF;
-        if (kind != 4 && others == nullptr) {
+        std::vector<Block>* const output = kind == 4 ? blocks : others;
+        if (output == nullptr) {
             continue;
         }
         const u64 lowest = description > (1u << 20) ? description - (1u << 20) : 0;
         for (u64 code = description >= 8 ? description - 8 : 0; code >= lowest && code + 8 <= description; code -= 4) {
             if (Word(data, code) == 0xBEEB03FFu && (static_cast<u64>(Word(data, code + 4)) + 1) * 8 == description - code) {
-                (kind == 4 ? blocks : others)
-                    ->push_back({code, static_cast<u32>(description + 28 - code), Word(data, description + 16), kind});
+                output->push_back({code, static_cast<u32>(description + 28 - code), Word(data, description + 16), kind});
                 break;
             }
             if (code < 4) {
@@ -91,6 +97,78 @@ void FindHeaders(const u8* data, u64 size, const std::unordered_set<u32>& sizes,
             continue;
         }
         headers->push_back({stored, bytes, resources1, resources2, {x, y, z}});
+    }
+}
+
+// KCAP v13 stores page and entry arrays in the table. Material entries (type 0x0B) contain
+// their pass array; a pass links to its fetch program by a payload-relative GPU page offset.
+void FindFetchRoutines(const u8* data, u64 size, std::vector<FetchRoutine>* routines) {
+    constexpr u64 kTableHeader = 0x30, kPageBytes = 40, kEntryBytes = 12;
+    constexpr u64 kMaterialHeader = 0xA0, kPassBytes = 0xB8;
+    if (size < 0x98 || std::memcmp(data, "KCAP", 4) != 0 || (Word(data, 4) & 0xFFFF) != 13) {
+        return;
+    }
+    const u64 table = Word(data, 0x18), table_bytes = Word(data, 0x1C);
+    const u64 payload = Word(data, 0x28), payload_bytes = Word(data, 0x2C);
+    if (table < 0x98 || table_bytes < kTableHeader || table + table_bytes > payload ||
+        payload + payload_bytes > size) {
+        return;
+    }
+    const u64 pages = Word(data, table + 8), entries = Word(data, table + 0x18);
+    const u64 page_table = table + kTableHeader, entry_table = page_table + kPageBytes * pages;
+    if (entry_table + kEntryBytes * entries > table + table_bytes) {
+        return;
+    }
+    std::map<u64, u64> gpu_pages; // payload-relative start to exclusive end
+    for (u64 i = 0; i < pages; ++i) {
+        const u64 page = page_table + i * kPageBytes;
+        const u64 bytes = Word(data, page + 4), start = Word(data, page + 8);
+        if (data[page + 2] == 1 && start + bytes <= payload_bytes) {
+            gpu_pages.emplace(start, start + bytes);
+        }
+    }
+    std::unordered_set<u64> seen;
+    for (u64 i = 0; i < pages; ++i) {
+        const u64 page = page_table + i * kPageBytes;
+        const u64 first = Pointer(data, page + 24), count = Word(data, page + 32);
+        const u64 start = Word(data, page + 8), end = start + Word(data, page + 4);
+        if (first > entries || count > entries - first || end > payload_bytes) {
+            continue;
+        }
+        for (u64 j = first; j < first + count; ++j) {
+            const u64 entry = entry_table + j * kEntryBytes;
+            const u64 bytes = Word(data, entry), material = Word(data, entry + 4);
+            if (data[entry + 10] != 0x0B || bytes < kMaterialHeader || material < start ||
+                material + bytes > end) {
+                continue;
+            }
+            const u64 passes = Pointer(data, payload + material + 0x90);
+            const u64 pass_count = Word(data, payload + material + 0x98);
+            if (passes < material || passes > material + bytes || pass_count > (material + bytes - passes) / kPassBytes) {
+                continue;
+            }
+            for (u64 k = 0; k < pass_count; ++k) {
+                const u64 fetch = Pointer(data, payload + passes + k * kPassBytes + 0x30);
+                if (fetch == 0 || (fetch & 3) != 0 || !seen.insert(fetch).second) {
+                    continue;
+                }
+                auto gpu = gpu_pages.upper_bound(fetch);
+                if (gpu == gpu_pages.begin()) {
+                    continue;
+                }
+                --gpu;
+                if (fetch >= gpu->second) {
+                    continue;
+                }
+                const u64 length = std::min<u64>((gpu->second - fetch) / 4, 1024);
+                for (u32 n = 0; n < length; ++n) {
+                    if ((Word(data, payload + fetch + 4ull * n) & 0xFF80FF00u) == 0xBE802000u) {
+                        routines->push_back({data + payload + fetch, n + 1});
+                        break;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -131,7 +209,8 @@ bool Map(const std::wstring& path, Mapped* out) {
 
 Totals Scan(const std::wstring& game_folder, const std::wstring& update_folder,
             const std::function<void(const ComputeProgram&)>& found, const std::function<void(u32, u32)>& progress,
-            const std::function<void(const OtherProgram&)>& other) {
+            const std::function<void(const OtherProgram&)>& other,
+            const std::function<void(const FetchRoutine&)>& fetch) {
     LARGE_INTEGER frequency, start, done;
     QueryPerformanceFrequency(&frequency);
     QueryPerformanceCounter(&start);
@@ -161,17 +240,24 @@ Totals Scan(const std::wstring& game_folder, const std::wstring& update_folder,
     const auto work = [&] {
         std::vector<Block> blocks, others;
         std::vector<Header> headers;
+        std::vector<FetchRoutine> routines;
         std::unordered_set<u32> sizes;
         for (u32 n = next.fetch_add(1); n < paths.size(); n = next.fetch_add(1)) {
             Mapped pack;
             blocks.clear();
             others.clear();
             headers.clear();
+            routines.clear();
             sizes.clear();
             bool refused = false;
             if (Map(paths[n], &pack)) {
-                FindBlocks(pack.data, pack.size, &blocks, other ? &others : nullptr);
-                if (!blocks.empty()) {
+                if (fetch) {
+                    FindFetchRoutines(pack.data, pack.size, &routines);
+                }
+                if (found || other) {
+                    FindBlocks(pack.data, pack.size, found ? &blocks : nullptr, other ? &others : nullptr);
+                }
+                if (found && !blocks.empty()) {
                     for (const Block& block : blocks) {
                         sizes.insert(block.bytes);
                     }
@@ -191,7 +277,10 @@ Totals Scan(const std::wstring& game_folder, const std::wstring& update_folder,
             for (const Block& block : others) {
                 other(OtherProgram{pack.data + block.offset, block.bytes, block.kind, block.hash});
             }
-            if (!blocks.empty()) {
+            for (const FetchRoutine& routine : routines) {
+                fetch(routine);
+            }
+            if (found && !blocks.empty()) {
                 ++totals.with_programs;
                 if (refused) {
                     ++totals.refused;

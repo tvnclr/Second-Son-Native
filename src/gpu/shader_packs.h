@@ -58,15 +58,22 @@ struct OtherProgram {
     u32 hash = 0;
 };
 
+struct FetchRoutine {
+    const u8* code = nullptr; // valid during the call only
+    u32 words = 0;            // includes the s_setpc_b64 return
+};
+
 // Reads every pack under `game_folder`, with the files of `update_folder` (may be empty) in the
 // place of the game's own of the same path, as the game sees them, on a few threads. `found` is
 // called for every compute program, one call at a time (not on the caller's thread). `progress`,
 // when given, is called now and then with the packs done and their number. `other`, when given,
 // is called the same way for the programs of the other stages (of every pack, also those with no
-// compute program).
+// compute program). `fetch`, when given, also visits the fetch routines referenced by KCAP
+// material passes.
 Totals Scan(const std::wstring& game_folder, const std::wstring& update_folder,
             const std::function<void(const ComputeProgram&)>& found,
             const std::function<void(u32, u32)>& progress = {},
-            const std::function<void(const OtherProgram&)>& other = {});
+            const std::function<void(const OtherProgram&)>& other = {},
+            const std::function<void(const FetchRoutine&)>& fetch = {});
 
 } // namespace Gpu::ShaderPacks

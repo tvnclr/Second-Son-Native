@@ -64,14 +64,24 @@ struct Inst {
     u32 w0 = 0, w1 = 0, literal = 0;
     u32 words = 1;
     Format format = Format::Unknown;
+    bool fetch = false;
 };
 
 // The code being translated on this thread, when it is a copy (SetCodeImage).
 thread_local const CodeImage* t_code_image = nullptr;
 
+const CodeImage* ImageAt(u64 address, u64 size) {
+    for (const CodeImage* image = t_code_image; image != nullptr; image = image->next) {
+        if (address >= image->address && size <= image->size && address - image->address <= image->size - size) {
+            return image;
+        }
+    }
+    return nullptr;
+}
+
 bool Readable(u64 address, u64 size) {
-    if (const CodeImage* image = t_code_image) {
-        return address >= image->address && size <= image->size && address - image->address <= image->size - size;
+    if (t_code_image != nullptr) {
+        return ImageAt(address, size) != nullptr;
     }
     return Kernel::Memory::Readable(address, size);
 }
@@ -80,7 +90,7 @@ bool ReadBytes(u64 address, void* out, u64 size) {
     if (!Readable(address, size)) {
         return false;
     }
-    const CodeImage* image = t_code_image;
+    const CodeImage* image = ImageAt(address, size);
     std::memcpy(out,
                 image != nullptr ? image->bytes + (address - image->address) : reinterpret_cast<const u8*>(address),
                 size);
@@ -105,12 +115,13 @@ u32 DescriptionHash(u64 program) {
     return hash;
 }
 
-// The caller has checked that three words can be read at `address`.
+// The caller checks the decoded size. Guest memory must have three readable words.
 Inst Decode(u64 address) {
-    u32 copied[3];
+    u32 copied[3] = {};
     const u32* p = reinterpret_cast<const u32*>(address);
-    if (const CodeImage* image = t_code_image) {
-        std::memcpy(copied, image->bytes + (address - image->address), sizeof(copied));
+    if (const CodeImage* image = ImageAt(address, 4)) {
+        const u64 at = address - image->address;
+        std::memcpy(copied, image->bytes + at, std::min<u64>(sizeof(copied), image->size - at));
         p = copied;
     }
     Inst in;
@@ -542,7 +553,7 @@ void FindResources(Program* out) {
     out->resources.loads = std::move(loads);
 }
 
-bool Discover(u64 entry, const u32 user_data[16], Program* out) {
+bool Discover(u64 entry, const u32 user_data[16], Program* out, bool bounded = false) {
     struct End {
         Block::End kind;
         u32 condition;
@@ -551,33 +562,42 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out) {
     std::map<u64, Inst> insts;
     std::map<u64, End> ends;
     std::set<u64> leaders{entry};
-    std::vector<u64> work{entry};
+    std::vector<std::pair<u64, bool>> work{{entry, false}};
     u64 return_address = 0;
     u32 link_register = 0;
     u32 low_written = 0;
     bool first_run = true;
 
     while (!work.empty()) {
-        u64 at = work.back();
+        auto [at, fetch] = work.back();
         work.pop_back();
         while (insts.count(at) == 0) {
             if (insts.size() >= kMaxInstructions) {
                 out->error = "the program is too long";
                 return false;
             }
-            if (!Readable(at, 12)) {
+            if (!Readable(at, t_code_image != nullptr ? 4 : 12)) {
                 char text[96];
                 std::snprintf(text, sizeof(text), "the program runs into unmapped memory at %#llx", at);
                 out->error = text;
                 return false;
             }
-            const Inst in = Decode(at);
+            Inst in = Decode(at);
+            in.fetch = fetch;
+            if (t_code_image != nullptr && !Readable(at, 4ull * in.words)) {
+                out->error = "instruction extends past its code span";
+                return false;
+            }
             if (in.format == Format::Unknown) {
                 out->error = Describe("instruction format not translated", in);
                 return false;
             }
             insts.emplace(at, in);
             const u64 next = at + 4ull * in.words;
+            const CodeImage* const span = bounded ? ImageAt(at, 4) : nullptr;
+            const auto within_span = [&](u64 target) {
+                return !bounded || (ImageAt(target, 4) == span && (target & 3) == 0);
+            };
             out->writes_exec = out->writes_exec || WritesExec(in);
             if (in.format == Format::Mubuf || in.format == Format::Mtbuf) {
                 out->reads_memory_words = true;
@@ -592,18 +612,24 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out) {
                     break;
                 }
                 if (op == Sopp::kSBranch) {
+                    if (!within_span(target)) {
+                        return false;
+                    }
                     ends[at] = End{Block::End::Jump, 0, target, 0};
                     leaders.insert(target);
-                    work.push_back(target);
+                    work.emplace_back(target, fetch);
                     break;
                 }
                 if (op == Sopp::kSCbranchScc0 || op == Sopp::kSCbranchScc1 ||
                     op == Sopp::kSCbranchVccz || op == Sopp::kSCbranchVccnz ||
                     op == Sopp::kSCbranchExecz || op == Sopp::kSCbranchExecnz) {
+                    if (!within_span(target)) {
+                        return false;
+                    }
                     ends[at] = End{Block::End::Branch, op, target, next};
                     leaders.insert(target);
                     leaders.insert(next);
-                    work.push_back(target);
+                    work.emplace_back(target, fetch);
                 } else if (op != Sopp::kSNop && op != Sopp::kSWaitcnt && op != Sopp::kSBarrier &&
                            (op < 13 || op > 22 || op == 18)) {
                     // 13..22 but 18 (trap) only talk to the GPU's scheduler and debugger: halt,
@@ -626,16 +652,22 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out) {
                     link_register = destination;
                     ends[at] = End{Block::End::Jump, 0, out->call_target, 0};
                     leaders.insert(out->call_target);
-                    work.push_back(out->call_target);
+                    work.emplace_back(out->call_target, true);
                 } else if (out->call_register >= 0 && source == link_register) {
+                    if (bounded && (swap || span == t_code_image)) {
+                        return false;
+                    }
                     ends[at] = End{Block::End::Jump, 0, return_address, 0};
                     leaders.insert(return_address);
-                    work.push_back(return_address);
+                    work.emplace_back(return_address, false);
                 } else {
                     out->error = Describe("jump to an address computed at run time", in);
                     return false;
                 }
                 break;
+            }
+            if (!within_span(next)) {
+                return false;
             }
             if (first_run) {
                 low_written |= LowScalarWrites(in);
@@ -645,12 +677,23 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out) {
         first_run = false;
     }
 
-    // Cut into blocks, in address order.
-    std::map<u64, size_t> index_of;
+    // Keep the main program and fetch routine in the same order at every placement.
+    std::vector<const Inst*> ordered;
+    ordered.reserve(insts.size());
+    for (const bool fetch : {false, true}) {
+        for (const auto& [address, in] : insts) {
+            if (in.fetch == fetch) {
+                ordered.push_back(&in);
+            }
+        }
+    }
+    // Cut into blocks in address order within each span.
     const Inst* previous = nullptr;
-    for (const auto& [address, in] : insts) {
+    for (const Inst* instruction : ordered) {
+        const Inst& in = *instruction;
+        const u64 address = in.address;
         const bool contiguous =
-            previous != nullptr && previous->address + 4ull * previous->words == address;
+            previous != nullptr && previous->fetch == in.fetch && previous->address + 4ull * previous->words == address;
         if (out->blocks.empty() || leaders.count(address) != 0 || !contiguous ||
             ends.count(previous->address) != 0) {
             if (!out->blocks.empty() && ends.count(previous->address) == 0) {
@@ -658,7 +701,6 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out) {
                 out->blocks.back().end = Block::End::Jump;
                 out->blocks.back().target = address;
             }
-            index_of[address] = out->blocks.size();
             out->blocks.emplace_back().address = address;
         }
         Block& block = out->blocks.back();
@@ -674,7 +716,7 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out) {
             (out->stage == Stage::Compute && ((in.w0 >> 16) & 0x7F) == Sopp::kSBarrier)) {
             block.insts.push_back(in);
         }
-        previous = &insts.at(address);
+        previous = instruction;
     }
     out->instructions = static_cast<u32>(insts.size());
 
@@ -717,11 +759,156 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out) {
             out->entry = i;
         }
     }
+    if (bounded) {
+        return true;
+    }
     FindResources(out);
     if (out->stage == Stage::Vertex) { // what it does with its textures is of no use there
         out->uses.clear();
     }
     return true;
+}
+
+// The packed fetch call writes s[0:1]. A read of either word after the call needs the real
+// return PC, except for the statically linked s_setpc_b64. The operand ranges below err on
+// the side of keeping the PC. Only unconditional scalar writes kill its words.
+bool FetchLinkIsRead(const Program& program) {
+    const auto range = [](u32 first, u32 count) {
+        u32 mask = 0;
+        for (u32 n = first; n < first + count; ++n) {
+            const u32 reg = n & 127;
+            if (reg < 2) {
+                mask |= 1u << reg;
+            }
+        }
+        return mask;
+    };
+    const auto operand = [&](u32 selector, u32 count) { return selector < 128 ? range(selector, count) : 0; };
+    std::map<u64, size_t> indices;
+    for (size_t i = 0; i < program.blocks.size(); ++i) {
+        indices.emplace(program.blocks[i].address, i);
+    }
+    std::vector<u32> seen(program.blocks.size());
+    std::vector<std::pair<size_t, u32>> work;
+    // Start at the call itself. There may be a path back to it from the return.
+    for (size_t i = 0; i < program.blocks.size(); ++i) {
+        for (const Inst& in : program.blocks[i].insts) {
+            if (in.format == Format::Sop1 && ((in.w0 >> 8) & 0xFF) == Sop1::kSSwappcB64) {
+                if (((in.w0 >> 16) & 0x7F) != 0) {
+                    return true; // other link registers can have implicit uses
+                }
+                work.emplace_back(i, 0);
+            }
+        }
+    }
+    while (!work.empty()) {
+        const auto [index, incoming] = work.back();
+        work.pop_back();
+        u32 live = incoming;
+        const Block& block = program.blocks[index];
+        for (const Inst& in : block.insts) {
+            const u32 w = in.w0, second = in.w1;
+            const u32 d = (w >> 16) & 0x7F, a = w & 0xFF, b = (w >> 8) & 0xFF;
+            if (in.format == Format::Sop1 && b == Sop1::kSSwappcB64) {
+                live = 3;
+                continue;
+            }
+            if (live == 0) {
+                continue;
+            }
+            u32 read = 0, written = 0;
+            switch (in.format) {
+            case Format::Sop1:
+                if (b != Sop1::kSSetpcB64 && b != Sop1::kSGetpcB64) {
+                    read = operand(a, b == Sop1::kSMovB32 ? 1 : 2);
+                }
+                if (b == Sop1::kSMovB32) {
+                    written = range(d, 1);
+                } else if (b == Sop1::kSMovB64 || b == Sop1::kSGetpcB64) {
+                    written = range(d, 2);
+                } else if (b == Sop1::kSCmovB32) {
+                    read |= range(d, 1);
+                }
+                break;
+            case Format::Sop2:
+            case Format::Sopc:
+                read = operand(a, 2) | operand(b, 2);
+                break;
+            case Format::Sopk:
+                if (((w >> 23) & 0x1F) == Sopk::kSMovkI32) {
+                    written = range(d, 1);
+                } else {
+                    read = range(d, 1);
+                }
+                break;
+            case Format::Smrd: {
+                read = range(((w >> 9) & 0x3F) * 2, 4) | (((w >> 8) & 1) == 0 ? operand(a, 1) : 0);
+                const u32 op = (w >> 22) & 0x1F;
+                if (op <= Smrd::kSLoadDwordx16 ||
+                    (op >= Smrd::kSBufferLoadDword && op <= Smrd::kSBufferLoadDwordx16)) {
+                    written = range((w >> 15) & 0x7F, 1u << (op & 7));
+                }
+                break;
+            }
+            case Format::Mubuf:
+            case Format::Mtbuf:
+                read = range(((second >> 16) & 31) * 4, 4) | operand(second >> 24, 1);
+                break;
+            case Format::Mimg:
+                read = range(((second >> 16) & 31) * 4, 8) | range(((second >> 21) & 31) * 4, 4);
+                break;
+            case Format::Vop1:
+            case Format::Vop2:
+            case Format::Vopc:
+                read = operand(w & 511, 2);
+                break;
+            case Format::Vop3: {
+                const u32 op = (w >> 17) & 511;
+                const u32 a_v = second & 511, b_v = (second >> 9) & 511, c_v = (second >> 18) & 511;
+                // The unused selectors of VOP3's one- and two-operand forms are often zero.
+                // v_mac reads its third value from the VGPR destination.
+                if (op >= 384) {
+                    read = operand(a_v, op == 384 + Vop1::kVMovB32 ? 1 : 2);
+                } else if (op == 256 + Vop2::kVMacF32) {
+                    read = operand(a_v, 1) | operand(b_v, 1);
+                } else {
+                    read = operand(a_v, 2) | operand(b_v, 2) | operand(c_v, 2);
+                }
+                break;
+            }
+            case Format::Sopp:
+            case Format::Ds:
+            case Format::Exp:
+            case Format::Vintrp:
+                break;
+            default:
+                return true;
+            }
+            if ((live & read) != 0) {
+                return true;
+            }
+            live &= ~written;
+        }
+        const auto propagate = [&](u64 target) {
+            const auto at = indices.find(target);
+            if (at == indices.end()) {
+                return false;
+            }
+            const size_t to = at->second;
+            const u32 added = live & ~seen[to];
+            if (added != 0) {
+                seen[to] |= added;
+                work.emplace_back(to, added);
+            }
+            return true;
+        };
+        if (live != 0 && block.end != Block::End::Stop) {
+            if (!propagate(block.target) || (block.end == Block::End::Branch && !propagate(block.otherwise))) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 class Emitter {
@@ -3523,11 +3710,11 @@ private:
             }
             return l < 0 ? outside : count + static_cast<size_t>(l);
         };
-        const auto address_of = [&](size_t node) {
-            return p_.blocks[node < count ? node : shape->loops[node - count].header].address;
+        const auto block_order = [&](size_t node) {
+            return node < count ? node : shape->loops[node - count].header;
         };
         // The nodes of one level, in an order where each comes after those that lead to it (the
-        // lowest address first when there is a choice, which keeps the program's order).
+        // program order when there is a choice).
         const auto arrange = [&](s32 region, std::vector<size_t>* out) {
             const size_t own_header = region >= 0 ? shape->loops[static_cast<size_t>(region)].header : count;
             std::vector<size_t> nodes;
@@ -3564,7 +3751,7 @@ private:
                 size_t pick = outside;
                 for (const size_t node : nodes) {
                     if (!placed[node] && arrivals[node] == 0 &&
-                        (pick == outside || address_of(node) < address_of(pick))) {
+                        (pick == outside || block_order(node) < block_order(pick))) {
                         pick = node;
                     }
                 }
@@ -4123,6 +4310,39 @@ private:
 };
 
 } // namespace
+
+GraphicsCodeUse InspectGraphicsCode(const CodeImage& image, s32 call_register) {
+    u32 user_data[16] = {};
+    if (image.next != nullptr) {
+        if (call_register < 0 || call_register > 14) {
+            return {};
+        }
+        user_data[call_register] = static_cast<u32>(image.next->address);
+        user_data[call_register + 1] = static_cast<u32>(image.next->address >> 32);
+    }
+    const CodeImage* saved = t_code_image;
+    SetCodeImage(&image);
+    Program program;
+    const bool bounded = Discover(image.address, image.next != nullptr ? user_data : nullptr, &program, true) &&
+                         program.call_register == call_register;
+    GraphicsCodeUse use;
+    if (bounded) {
+        use = {true, FetchLinkIsRead(program), false};
+        for (const Block& block : program.blocks) {
+            for (const Inst& in : block.insts) {
+                if (in.format == Format::Sop1 && ((in.w0 >> 8) & 0xFF) == Sop1::kSGetpcB64) {
+                    if (ImageAt(in.address, 4) == &image) {
+                        use.program_address = true;
+                    } else {
+                        use.routine_address = true;
+                    }
+                }
+            }
+        }
+    }
+    SetCodeImage(saved);
+    return use;
+}
 
 Translation TranslateVertexProgram(u64 program, const u32 user_data[16], bool capture_position,
                                    const std::vector<BufferWords>* known_buffers, const u8* texture_kinds) {

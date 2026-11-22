@@ -4,6 +4,11 @@ One step per entry, with the date.
 
 ## Unreleased (branch `dev`)
 
+### 22/11/2026 — Reuse graphics pipelines by content
+- Startup finds vertex fetch routines through KCAP material passes and checks the word count and code hash. An offline check with an empty code store found code for all 4,856 shipped recipes. The earlier lookup found code for 75.
+- Draws with identical shader code, translation inputs and fixed state share the prepared pipeline. The recipe keeps a guest PC when the program can use it as data. New entries in the player's list use the same recipe identity.
+- The offline graphics translations passed SPIR-V validation. The timed city walks and live Vulkan and interpreter checks are pending.
+
 ### 21/11/2026 — The F1 hint follows the OPTIONS page; review fixes; everything in English
 - In the pause menu's OPTIONS page, with the keyboard and mouse, a hint at the bottom left reads "F1   Keyboard controls". The port tells the page is on the screen by two of the pictures only that page draws with (found by comparing a frame of the pause map with one of the OPTIONS page: `button_icons_find_all` with F9 writes `local\captures\frame-sig-*.txt`). A first try by the page's drawing programs failed: those programs are shared with the rest of the game.
 - A real "Keyboard Controls" row inside the game's own OPTIONS > CONTROLS is noted for later.
