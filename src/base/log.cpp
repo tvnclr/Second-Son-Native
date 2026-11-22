@@ -110,6 +110,15 @@ u64 Milliseconds() {
            static_cast<u64>(state.frequency.QuadPart);
 }
 
+u64 Microseconds() {
+    State& state = GetState();
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    const u64 ticks = static_cast<u64>(now.QuadPart - state.start.QuadPart);
+    const u64 frequency = static_cast<u64>(state.frequency.QuadPart);
+    return ticks / frequency * 1000000ull + ticks % frequency * 1000000ull / frequency;
+}
+
 void Write(Level level, const char* channel, const char* fmt, ...) {
     if (!Enabled(level)) {
         return;

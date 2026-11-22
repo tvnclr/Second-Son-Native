@@ -85,7 +85,8 @@ s32 Normalize(std::string_view path, std::string* out);
 // so the caller can create it; another errno value when the path itself is unusable.
 // The exact name is tried in every layer first; a name that matches only when letter case is
 // ignored is accepted after that, and logged.
-s32 Lookup(std::string_view path, Node* out);
+// from_patch, when supplied for a successful host lookup, identifies the selected game layer.
+s32 Lookup(std::string_view path, Node* out, bool* from_patch = nullptr);
 
 struct DirEntry {
     std::string name; // UTF-8, as the game will see it

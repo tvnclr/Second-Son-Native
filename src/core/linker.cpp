@@ -12,6 +12,7 @@
 
 #include "base/log.h"
 #include "core/addrspace.h"
+#include "core/debug_moment.h"
 #include "core/modules.h"
 #include "core/tls.h"
 #include "hle/hle.h"
@@ -596,6 +597,7 @@ bool LoadGame(std::string* error) {
     std::unordered_set<std::string> seen_names;
     std::vector<std::wstring> queue{executable};
     u32 system_libraries = 0;
+    bool debug_image = false;
     while (!queue.empty()) {
         const std::wstring path = queue.front();
         queue.erase(queue.begin());
@@ -605,6 +607,9 @@ bool LoadGame(std::string* error) {
             return false;
         }
         LOG_INFO("linker", "read %s", Narrow(path).c_str());
+        if (loaded.empty()) {
+            debug_image = DebugMoment::IsSupportedImage(image.file.data(), image.file.size());
+        }
         const std::vector<std::string> needed = image.needed_files;
         Modules::Module* module = MapModule(std::move(image), error);
         if (module == nullptr) {
@@ -634,6 +639,7 @@ bool LoadGame(std::string* error) {
             return false;
         }
     }
+    DebugMoment::Install(debug_image);
 
     const bool list = Config::Get().load_only;
     LOG_INFO("linker", "%zu game modules loaded, %u system libraries named, %zu imports got stubs",

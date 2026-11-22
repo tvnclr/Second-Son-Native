@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include "base/log.h"
+#include "core/debug_moment.h"
 #include "core/runtime.h"
 #include "host/controls_window.h"
 
@@ -106,6 +107,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         }
         break;
     case WM_KEYDOWN:
+        if (wparam == VK_F8 && (lparam & (1 << 30)) == 0 && Config::Get().moment_report &&
+            DebugMoment::Request()) {
+            return 0;
+        }
         // F1: the controls window (host/controls_window.h); it takes the mouse back when it closes
         // if the window held it.
         if (wparam == VK_F1 && (lparam & (1 << 30)) == 0) {

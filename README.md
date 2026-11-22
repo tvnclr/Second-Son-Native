@@ -12,7 +12,9 @@ The game's original code runs directly on the PC's processor. This project provi
 
 **Milestones 1, 2 and 3 done; milestones 4 and 5 in progress. The port gets through the opening (with the video), starts a new game or continues a save, and shows the game: the pier, the infirmary, the tunnel, the city and places further on (the market at night, a rooftop at sunset). It runs at 60 frames per second (the game's own limit) most of the time, in the city too; in 10-minute runs (walking in the city, the tunnel with combat; redone on 19/11 with that day's build), video memory stays between 6.4 and 6.7 GB and steady, with no hitches. It already has sound, videos, and controllers (DualSense, Xbox controller, or keyboard and mouse). The "first time" hitches of the effects (smoke, particles, powers) ended on 18/11: the port prepares all the compute programs from the game's files before the game starts (about 2 minutes only on the first run, 1 second on the next ones).**
 
-Graphics startup now finds the shipped recipes' vertex fetch code in the game's packs. Draws share translations and prepared pipelines across guest placements when the programs can move. The offline check found all 4,856 recipes' code. The city-walk measurement is pending.
+Graphics startup now finds the shipped recipes' vertex fetch code in the game's packs. Draws share translations and prepared pipelines across guest placements when the programs can move. A fresh install finds all 4,856 recipes' code. On the automatic city walk, draws left out while a pipeline was made fell from 15,894 to 126 on a fresh install and from 225 to 5 on a second start.
+
+The streaming debug options record pack selections, file reads and texture uploads. F8 can capture the current game state for diagnosis. The first city-walk trace showed that the port puts a hi-res texture on the card about 12 ms after its first draw request; the comparison of frame time with the options off is still owed.
 
 When it starts, the game:
 
@@ -90,6 +92,15 @@ game_patch_dir = D:\games\CUSA00004-patch
 It is a console program. The log goes to `local\logs\ssn.log` (the 5 previous runs are kept in `ssn.1.log` to `ssn.5.log`). Every option can go on the command line (`--name=value`) or in `ssn.cfg` (`name = value`); the command line wins.
 
 ### Useful options
+
+**For diagnosing streaming**
+
+- `--fs_timeline=1` logs successful `/app0` file opens, positive read completions and close totals on `fs.timeline`. The open ID survives descriptor reuse.
+- `--stream_log=1` logs changes to the base and hi-res slots after the game's streaming update, plus pack selection and file queue events, on `stream.log`.
+- `--texture_timeline=1` logs texture ownership, first requests and draws, conversion, submission, GPU completion and draws omitted while waiting on `tex.timeline`. GPU completion is timed when the host observes the fence.
+- `--moment_report=1` enables F8 in the game window. It saves the screen-state fields, streaming slots, pending graphics pipelines and textures, and recent streaming events to `local\captures\moment-<frame>.txt`.
+
+All four options default to off. Guest-state and pack-ownership readings require the verified update 1.07 executable.
 
 **For playing**
 
@@ -227,6 +238,8 @@ To collect saves from any point of the game (cutscenes, sprays, powers), playing
 The program is `tools\save-capture\save_capture.cpp`, built together with the port (`build\RelWithDebInfo\save-capture.exe`); the shortcut uses a copy in `local\tools\`, so that a rebuild does not bump into it while the game is open.
 
 ## Next step
+
+Capture the 150-second city walk with the three timeline options enabled and measure pack lead times. Compare the same walk with all four options off against the pipeline build before the debug layer.
 
 Run the before-and-after 150-second city walk (save 10, `--pad_walk=40`) with the GPU free. Compare draws skipped for pipeline preparation, keep window pictures and check the Vulkan and interpreter reports.
 

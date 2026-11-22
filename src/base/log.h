@@ -16,6 +16,7 @@ bool Enabled(Level level);
 void Write(Level level, const char* channel, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
 void Flush();
 u64 Milliseconds(); // since the program started: the clock the lines carry
+u64 Microseconds(); // same monotonic clock for correlating events across threads
 
 } // namespace Log
 

@@ -229,7 +229,8 @@ struct SamplerWords {
 // `written`, when given, receives the buffer descriptors of ProgramResources::written_buffers.
 bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
                         std::vector<TextureWords>* textures, std::vector<SamplerWords>* samplers,
-                        std::vector<std::array<u32, 4>>* written = nullptr);
+                        std::vector<std::array<u32, 4>>* written = nullptr,
+                        std::vector<u64>* texture_addresses = nullptr);
 // The places in memory the program can read right now, as {address, bytes}: the words of every
 // load, and every buffer it reads or writes through (scalar loads, buffer loads, buffer writes: a
 // write of a part of a line needs the rest of the line current). Textures are not included.

@@ -19,6 +19,7 @@
 #include "base/log.h"
 #include "base/png.h"
 #include "base/png_read.h"
+#include "core/debug_moment.h"
 #include "core/runtime.h"
 #include "host/gamepad.h"
 #include "kernel/memory.h"
@@ -1234,6 +1235,7 @@ void FindIcons(u64 key, const Description& d, const u8* pixels) {
 struct Cache::Straightened {
     std::atomic<u8> state{0}; // 0 queued, 1 being done, 2 done
     Gcn::TextureWords texture{};
+    std::shared_ptr<Trace> trace;
     bool readable = false; // all its bytes were in mapped memory
     u64 total = 0;         // its bytes in the game's memory
     u64 marks[kMarkPhases] = {};
@@ -1287,6 +1289,56 @@ Cache::Key Cache::KeyOf(const Gcn::TextureWords& t) {
     return Key{t.w[0], t.w[1] & 0x3FF0003F, t.w[2] & 0x0FFFFFFF, t.w[3], t.w[4] & 0x07FFFFFF, t.w[5]};
 }
 
+void TraceEvent(const Trace& trace, const char* event, u64 us, u64 frame, u64 descriptor, u64 detail) {
+    LOG_INFO("tex.timeline", "%s us=%llu frame=%llu tex=%llu owner=%llu path=%s descriptor=%#llx address=%#llx "
+                             "width=%u height=%u format=%u/%u detail=%llu",
+             event, us, frame, trace.id, trace.owner, trace.path, descriptor, trace.address, trace.width, trace.height,
+             trace.data_format, trace.number_format, detail);
+}
+
+std::shared_ptr<Trace> Cache::BeginTrace(const Gcn::TextureWords& texture, const char* path, u64 descriptor,
+                                        u64 requested_at, u64 owner) {
+    const Description d = Describe(texture);
+    auto trace = std::make_shared<Trace>(Trace{++next_trace_, frame_, descriptor, d.address, owner, d.width, d.height,
+                                               d.data_format, d.number_format, path});
+    TraceEvent(*trace, "first_request", requested_at, frame_, descriptor);
+    return trace;
+}
+
+void Cache::UseDrawTextures(std::span<const DrawTexture> textures) {
+    for (const DrawTexture& binding : textures) {
+        Trace& trace = *binding.trace;
+        if (!trace.requested_by_draw) {
+            trace.requested_by_draw = true;
+            TraceEvent(trace, "first_draw_request", binding.requested_at, frame_, binding.descriptor);
+        }
+        draw_textures_.push_back(binding);
+    }
+}
+
+void Cache::DrawResult(u64 draw, bool omitted) {
+    for (auto it = draw_textures_.begin(); it != draw_textures_.end(); ++it) {
+        Trace& trace = *it->trace;
+        if (omitted) {
+            if (it->waiting && std::none_of(draw_textures_.begin(), it, [&trace](const DrawTexture& other) {
+                    return other.waiting && other.trace.get() == &trace;
+                })) {
+                TraceEvent(trace, "draw_omitted", Log::Microseconds(), frame_, it->descriptor, draw);
+            }
+        } else if (!trace.drawn && !it->waiting) {
+            trace.drawn = true;
+            TraceEvent(trace, "first_draw", Log::Microseconds(), frame_, it->descriptor, draw);
+        }
+    }
+}
+
+size_t Cache::Pending() const {
+    const auto queued = std::count_if(slots_.begin(), slots_.end(), [](const auto& item) {
+        return item.second.pending != nullptr;
+    });
+    return queued + std::count_if(flights_.begin(), flights_.end(), [](const Flight& flight) { return flight.busy; });
+}
+
 // A copy's staging memory goes back once the card is done with it: waiting for that when `wait`,
 // else only when it is done already.
 void Cache::Land(Flight& flight, bool wait) {
@@ -1296,6 +1348,10 @@ void Cache::Land(Flight& flight, bool wait) {
                                    : Vk::vkGetFenceStatus(g.device, flight.fence);
         if (done != VK_SUCCESS) {
             return;
+        }
+        if (flight.trace) {
+            TraceEvent(*flight.trace, "gpu_ready", Log::Microseconds(), frame_, flight.trace->descriptor);
+            flight.trace.reset();
         }
         flight.busy = false;
     }
@@ -1392,6 +1448,10 @@ bool Cache::Submit() {
 }
 
 bool Cache::Start(const Setup& setup) {
+    tracing_ = Config::Get().texture_timeline;
+    if (tracing_ && setup.graphics->timestamp_period > 0.0f) {
+        LOG_INFO("tex.timeline", "card_clock period_ns=%.6f", setup.graphics->timestamp_period);
+    }
     setup_ = setup;
     if (Config::Get().button_icons) { // the icons' folder is looked for here, before any helper thread asks
         if (IconFolder().empty()) {
@@ -1734,8 +1794,19 @@ void Cache::Evict(bool volume) {
              count, volume ? "three-dimensional" : "flat", kIdleFrames);
 }
 
-u32 Cache::Slot(const Gcn::TextureWords& texture, bool may_wait) {
-    const u32 slot = PlainSlot(texture, may_wait);
+u32 Cache::Slot(const Gcn::TextureWords& texture, bool may_wait, u64 descriptor, u32 binding) {
+    const u64 requested_at = tracing_ ? Log::Microseconds() : 0;
+    const u32 slot = PlainSlot(texture, may_wait, descriptor, requested_at);
+    if (tracing_ && may_wait) {
+        const Entry* entry = Find(KeyOf(texture));
+        if (entry && entry->trace) {
+            const DrawTexture use{entry->trace, descriptor, slot == kWaiting, requested_at, binding};
+            UseDrawTextures(std::span(&use, 1));
+            if (slot == 0) {
+                draw_textures_.pop_back(); // this request reads the stand-in
+            }
+        }
+    }
     if (!four_times_seen_ || slot == kWaiting || slot == 0) {
         return slot;
     }
@@ -1743,7 +1814,7 @@ u32 Cache::Slot(const Gcn::TextureWords& texture, bool may_wait) {
     return entry != nullptr && entry->four_times ? slot | Gcn::kSlotFourTimes : slot;
 }
 
-u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait) {
+u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descriptor, u64 requested_at) {
     const Key key = KeyOf(texture);
     Entry* known = Find(key);
     LARGE_INTEGER frequency, start, end;
@@ -1758,10 +1829,26 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait) {
         if (entry.pending != nullptr) {
             return Finish(entry, !may_wait);
         }
-        if (Changed(entry)) {
+        const bool changed = Changed(entry);
+        bool trace_upload = false;
+        if (tracing_ && entry.trace && entry.image != VK_NULL_HANDLE && entry.owner_checked != frame_) {
+            entry.owner_checked = frame_;
+            const auto& trace = *entry.trace;
+            const u64 owner = DebugMoment::TextureOwner(trace.address, trace.width, trace.height);
+            if (owner != 0 && owner != trace.owner) {
+                const u64 prior = trace.id;
+                entry.trace = BeginTrace(texture, changed ? "cpu_inline" : "resident_reused",
+                                         descriptor, requested_at, owner);
+                if (!changed) {
+                    TraceEvent(*entry.trace, "resident_reused", requested_at, frame_, descriptor, prior);
+                }
+                trace_upload = changed;
+            }
+        }
+        if (changed) {
             QueryPerformanceFrequency(&frequency);
             QueryPerformanceCounter(&start);
-            if (!Upload(texture, entry.slot, &entry)) {
+            if (!Upload(texture, entry.slot, &entry, trace_upload)) {
                 entry.image = VK_NULL_HANDLE; // it keeps its last pixels and is not looked at again
             }
             entry.checked = frame_;
@@ -1811,6 +1898,10 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait) {
     const Description d = Describe(texture);
     ++kinds_[{d.data_format, d.number_format, d.arrangement, d.type}];
     Entry entry;
+    const u64 owner = tracing_ ? DebugMoment::TextureOwner(d.address, d.width, d.height) : 0;
+    if (tracing_) {
+        entry.owner_checked = frame_;
+    }
     const bool volume = Kind(texture) == Gcn::kTexture3D;
     u32& next = volume ? next_volume_slot_ : next_slot_;
     std::vector<u32>& free = volume ? free_volume_slots_ : free_slots_;
@@ -1829,7 +1920,7 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait) {
         // for it; nothing waits.
         if (may_wait && !volume) {
             QueryPerformanceCounter(&start);
-            const bool sent = CardUpload(texture, slot, &entry);
+            const bool sent = CardUpload(texture, slot, &entry, descriptor, requested_at);
             QueryPerformanceCounter(&end);
             const double ms = static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
                               static_cast<double>(frequency.QuadPart);
@@ -1871,6 +1962,10 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait) {
             entry.checked = frame_;
             entry.pending = std::make_shared<Straightened>();
             entry.pending->texture = texture;
+            if (tracing_) {
+                entry.trace = BeginTrace(texture, "cpu_helper", descriptor, requested_at, owner);
+                entry.pending->trace = entry.trace;
+            }
             setup_.later([work = entry.pending] {
                 u8 queued = 0;
                 if (work->state.compare_exchange_strong(queued, 1, std::memory_order_acq_rel)) {
@@ -1883,7 +1978,10 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait) {
             return kWaiting;
         }
         QueryPerformanceCounter(&start);
-        if (Upload(texture, slot, &entry)) {
+        if (tracing_) {
+            entry.trace = BeginTrace(texture, "cpu_inline", descriptor, requested_at, owner);
+        }
+        if (Upload(texture, slot, &entry, tracing_)) {
             if (free.empty()) {
                 ++next;
             } else {
@@ -1895,7 +1993,9 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait) {
             resident_bytes_ += entry.bytes;
             ++uploaded_;
         } else {
+            auto trace = std::move(entry.trace);
             entry = Entry{};
+            entry.trace = std::move(trace);
             ++refused_;
         }
         QueryPerformanceCounter(&end);
@@ -1905,6 +2005,9 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait) {
         ++split_.here;
         split_.here_ms += ms;
     } else {
+        if (tracing_) {
+            entry.trace = BeginTrace(texture, "unavailable", descriptor, requested_at, owner);
+        }
         refused_ += retry ? 0 : 1; // counted once per texture, not once per try
         if (Kind(texture) == Gcn::kTextureNone && !retry) {
             LOG_WARN(kLog, "texture at %#llx (%ux%u, type %u, data format %u, number format %u, arrangement %u) "
@@ -1985,6 +2088,9 @@ void MakeSigned(std::vector<u8>& bytes, u32 component_bytes) {
 }
 
 void Cache::PutInOrder(Straightened& work) {
+    if (work.trace) {
+        TraceEvent(*work.trace, "convert_start", Log::Microseconds(), work.trace->frame, work.trace->descriptor);
+    }
     LARGE_INTEGER ticks, from, to;
     QueryPerformanceFrequency(&ticks);
     QueryPerformanceCounter(&from);
@@ -2002,6 +2108,9 @@ void Cache::PutInOrder(Straightened& work) {
                                            : slices_of(levels.size() - 1));
     work.readable = work.total <= kLargestTexture && Readable(d.address, work.total);
     if (!work.readable) {
+        if (work.trace) {
+            TraceEvent(*work.trace, "convert_failed", Log::Microseconds(), work.trace->frame, work.trace->descriptor);
+        }
         LOG_WARN(kLog, "texture at %#llx (%ux%u, format %u, %u levels): its %llu bytes are not all "
                        "in mapped memory; the stand-in is used",
                  d.address, d.width, d.height, d.data_format, d.levels, work.total);
@@ -2033,19 +2142,26 @@ void Cache::PutInOrder(Straightened& work) {
         work.bytes += level.bytes.size();
     }
     QueryPerformanceCounter(&to);
+    if (work.trace) {
+        TraceEvent(*work.trace, "convert_end", Log::Microseconds(), work.trace->frame, work.trace->descriptor, work.total);
+    }
     work.ms = static_cast<double>(to.QuadPart - from.QuadPart) * 1000.0 / ticks.QuadPart;
 }
 
-bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
+bool Cache::Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry, bool trace_upload) {
     Straightened work;
     work.texture = texture;
+    if (trace_upload) {
+        work.trace = entry->trace;
+    }
     PutInOrder(work);
     return Send(work, slot, entry);
 }
 
 // Taken: flat textures (plain or layered) of 4, 8 or 16 bytes an element, in rows or in 8x8
 // tiles, that the renderer has room for in the batch being recorded. The rest go the usual way.
-bool Cache::CardUpload(const Gcn::TextureWords& texture, u32 slot, Entry* entry) {
+bool Cache::CardUpload(const Gcn::TextureWords& texture, u32 slot, Entry* entry, u64 descriptor,
+                       u64 requested_at) {
     if (!setup_.card_upload || !setup_.card_fits || Config::Get().gpu_dump_textures != 0 ||
         Config::Get().gpu_dump_texture != 0 || (Config::Get().button_icons_find && Config::Get().button_icons_find_all)) {
         return false; // the test tools read textures back from what Send made
@@ -2118,6 +2234,11 @@ bool Cache::CardUpload(const Gcn::TextureWords& texture, u32 slot, Entry* entry)
     // in between shows at the next frame's comparison, which sends the texture again.
     for (u32 phase = 0; phase < kMarkPhases; ++phase) {
         entry->marks[phase] = Fingerprint(d.address, job.total, phase);
+    }
+    if (tracing_) {
+        entry->trace = BeginTrace(texture, "card_upload", descriptor, requested_at,
+                                  DebugMoment::TextureOwner(d.address, d.width, d.height));
+        job.trace = entry->trace;
     }
     setup_.card_upload(job);
     entry->address = d.address;
@@ -2249,12 +2370,17 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     if (setup_.before_queue) {
         setup_.before_queue();
     }
+    const u64 submitted_at = work.trace && created ? Log::Microseconds() : 0;
     flight.busy = Vk::vkQueueSubmit(g.queue, 1, &submit, flight.fence) == VK_SUCCESS;
     if (flight.staging != VK_NULL_HANDLE) { // its own staging buffer counts against kMostFlyingBytes
         flight.bytes = staging_bytes;
         flying_bytes_ += flight.bytes;
     }
     const bool sent = flight.busy && created;
+    if (sent && work.trace) {
+        flight.trace = work.trace;
+        TraceEvent(*work.trace, "upload_submit", submitted_at, frame_, work.trace->descriptor);
+    }
     if (!flight.busy) {
         Land(flight, false); // never sent: its staging memory goes back now
     }

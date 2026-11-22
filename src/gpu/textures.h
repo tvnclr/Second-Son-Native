@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "base/types.h"
@@ -33,6 +34,23 @@
 // Not covered yet: a change that misses the samples, and the kinds Kind() turns down (integer
 // formats and the "2D tiled" arrangement), which read as zero.
 namespace Gpu::Textures {
+
+struct Trace {
+    u64 id, frame, descriptor, address, owner;
+    u32 width, height, data_format, number_format;
+    const char* path;
+    bool requested_by_draw = false;
+    bool drawn = false;
+};
+
+void TraceEvent(const Trace& trace, const char* event, u64 us, u64 frame, u64 descriptor, u64 detail = 0);
+struct DrawTexture {
+    std::shared_ptr<Trace> trace;
+    u64 descriptor;
+    bool waiting;
+    u64 requested_at;
+    u32 binding;
+};
 
 // The card memory under one texture image (gpu_texture_blocks): a piece of a large block kept for
 // textures, or, with block -1, an allocation of its own (as every image had before 20/11/2026).
@@ -75,6 +93,7 @@ struct Setup {
         bool tiled = false;             // arrangement 13 (8x8 tiles); else rows
         u32 layers = 1;
         std::vector<CardLevel> levels;
+        std::shared_ptr<Trace> trace;
     };
     std::function<bool(const CardJob&)> card_fits;
     std::function<void(const CardJob&)> card_upload;
@@ -121,7 +140,12 @@ public:
     // a texture the card holds at four times the game's size (the button glyph atlas, button_icons)
     // has Gcn::kSlotFourTimes added: the translated programs still see the game's size.
     static constexpr u32 kWaiting = ~0u;
-    u32 Slot(const Gcn::TextureWords& texture, bool may_wait = false);
+    u32 Slot(const Gcn::TextureWords& texture, bool may_wait = false, u64 descriptor = 0, u32 binding = 0);
+    void BeginDraw() { draw_textures_.clear(); }
+    std::span<const DrawTexture> DrawTextures() const { return draw_textures_; }
+    void UseDrawTextures(std::span<const DrawTexture> textures);
+    void DrawResult(u64 draw, bool omitted);
+    size_t Pending() const;
     // Where a texture the cache holds lies in the game's memory (false: not held).
     bool Where(const Gcn::TextureWords& texture, u64* address, u64* bytes);
     // The sampler's slot when it has one already, else kUnknownSampler: then SamplerSlot would have
@@ -180,23 +204,27 @@ private:
         u64 options_frame = 0;          // the frame it was last drawn with (options_this_frame_)
         bool icons_shown = false;       // sent with the icons of the bound keys
         u32 icons_bindings = 0;         // the bindings those icons came from (Host::Gamepad::BindingsVersion)
+        std::shared_ptr<Trace> trace;
+        u64 owner_checked = 0;
     };
     // Gives back the slots of the textures of one kind that no draw asked for lately, the
     // oldest first: their images are destroyed and their slots used for new textures.
     void Evict(bool volume);
     static Key KeyOf(const Gcn::TextureWords& texture);
     // Slot() without Gcn::kSlotFourTimes.
-    u32 PlainSlot(const Gcn::TextureWords& texture, bool may_wait);
+    u32 PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descriptor, u64 requested_at);
     // The entry of a texture already sent, or null. A small table in front of the map: the same
     // few hundred textures come draw after draw (map entries never move, so pointers stay good).
     Entry* Find(const Key& key);
     // Sends the texture's pixels: to a new image shown in `slot`, or, when the entry has an
     // image, to that one. In two parts: PutInOrder puts the pixels in row order (any thread),
     // Send gives them to the card (the caller's thread, which owns the queue).
-    bool Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry);
+    bool Upload(const Gcn::TextureWords& texture, u32 slot, Entry* entry, bool trace_upload);
     // gpu_card_textures: a new texture handed to Setup::card_upload, with an image and a slot
     // of its own; false: not one the card can take (it goes the usual way).
-    bool CardUpload(const Gcn::TextureWords& texture, u32 slot, Entry* entry);
+    bool CardUpload(const Gcn::TextureWords& texture, u32 slot, Entry* entry, u64 descriptor, u64 requested_at);
+    std::shared_ptr<Trace> BeginTrace(const Gcn::TextureWords& texture, const char* path, u64 descriptor,
+                                      u64 requested_at, u64 owner);
     static void PutInOrder(Straightened& work);
     bool Send(Straightened& work, u32 slot, Entry* entry);
     // A pending texture's pixels are ready (or, `finish`, made ready here): sent, and the entry
@@ -227,6 +255,7 @@ private:
         VkDeviceMemory staging_memory = VK_NULL_HANDLE;
         u64 bytes = 0;                     // of that buffer
         u64 ring_offset = 0, ring_bytes = 0; // or the piece of the staging ring it uses
+        std::shared_ptr<Trace> trace;
     };
     static constexpr u32 kFlights = 32;
     static constexpr u64 kMostFlyingBytes = 256ull << 20; // own staging memory in flight at most
@@ -242,6 +271,9 @@ private:
     u64 ring_head_ = 0;
 
     Setup setup_;
+    bool tracing_ = false;
+    u64 next_trace_ = 0;
+    std::vector<DrawTexture> draw_textures_;
     VkCommandBuffer commands_ = VK_NULL_HANDLE; // the start's stand-ins
     VkFence fence_ = VK_NULL_HANDLE;
     std::array<Flight, kFlights> flights_{};

@@ -27,6 +27,7 @@ constexpr size_t kMaxNameBytes = 255;
 struct Layer {
     std::wstring root;           // "\\?\C:\Games\CUSA00004", no trailing backslash
     bool case_sensitive = false; // the folder tells "A" from "a" (unusual on Windows)
+    bool patch = false;
 };
 
 struct MountPoint {
@@ -369,7 +370,7 @@ const MountPoint* FindMount(std::string_view guest) {
 
 // Adds or replaces a location. Does not trigger Init (Init itself uses it).
 bool AddMount(std::string_view guest_dir, const std::vector<std::wstring>& host_dirs,
-              bool read_only, Layout layout) {
+              bool read_only, Layout layout, bool first_layer_is_patch = false) {
     std::string guest;
     if (guest_dir.empty() || guest_dir[0] != '/' || Normalize(guest_dir, &guest) != 0 ||
         guest == "/" || IsUnder(guest, "/dev")) {
@@ -404,6 +405,7 @@ bool AddMount(std::string_view guest_dir, const std::vector<std::wstring>& host_
             continue;
         }
         layer.case_sensitive = HostFolderIsCaseSensitive(layer.root);
+        layer.patch = first_layer_is_patch && &dir == &host_dirs.front();
         mount.layers.push_back(std::move(layer));
     }
     if (mount.layers.empty()) {
@@ -443,7 +445,7 @@ void InitOnce() {
     if (game.empty()) {
         LOG_WARN(kLog, "no game folder is configured: /app0 does not exist");
     } else {
-        AddMount("/app0", game, true, Layout::Pfs);
+        AddMount("/app0", game, true, Layout::Pfs, !cfg.game_patch_dir.empty());
         // The development kit's view of the same folder. The game still names it.
         AddMount("/hostapp", game, true, Layout::Pfs);
     }
@@ -619,7 +621,7 @@ s32 Normalize(std::string_view path, std::string* out) {
     return 0;
 }
 
-s32 Lookup(std::string_view path, Node* out) {
+s32 Lookup(std::string_view path, Node* out, bool* from_patch) {
     Init();
     *out = Node{};
     if (const s32 err = Normalize(path, &out->guest); err != 0) {
@@ -669,20 +671,25 @@ s32 Lookup(std::string_view path, Node* out) {
     // only remembered, so an exact name in a lower layer still wins.
     Probe folded;
     std::wstring folded_host;
+    const Layer* folded_layer = nullptr;
     for (const Layer& layer : mount->layers) {
         std::wstring host = Join(layer.root, rel);
         const Probe p = ProbeHost(host, rel);
         if (p.match == Match::Exact) {
             FillFromProbe(out, p, std::move(host));
+            if (from_patch) {
+                *from_patch = layer.patch;
+            }
             return 0;
         }
-        if (p.match == Match::Folded && folded.match == Match::None) {
+        if (p.match == Match::Folded && !folded_layer) {
             folded = p;
             folded_host = std::move(host);
+            folded_layer = &layer;
         }
     }
     // Second pass, only for host folders that are themselves case-sensitive: search by hand.
-    if (folded.match == Match::None && !rel.empty()) {
+    if (!folded_layer && !rel.empty()) {
         for (const Layer& layer : mount->layers) {
             if (!layer.case_sensitive) {
                 continue;
@@ -696,16 +703,20 @@ s32 Lookup(std::string_view path, Node* out) {
                 p.match = Match::Folded;
                 folded = p;
                 folded_host = std::move(host);
+                folded_layer = &layer;
                 break;
             }
         }
     }
-    if (folded.match == Match::Folded) {
+    if (folded_layer) {
         if (FirstTime("case:" + guest)) {
             LOG_WARN(kLog, "%s does not exist with this spelling; using %s (letter case differs)",
                      guest.c_str(), WideToUtf8(folded_host).c_str());
         }
         FillFromProbe(out, folded, std::move(folded_host));
+        if (from_patch) {
+            *from_patch = folded_layer->patch;
+        }
         return 0;
     }
 

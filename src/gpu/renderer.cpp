@@ -37,6 +37,7 @@
 #include "libs/videodec.h"
 #include "host/window.h"
 #include "kernel/time.h"
+#include "core/debug_moment.h"
 #include "core/runtime.h"
 #include "core/sampler.h"
 #include "gpu/gcn_interp.h"
@@ -93,6 +94,7 @@ constexpr u32 kQuadIndexWords = 1u << 21; // room for the triangle indices of th
                                           // (two halves: StageBase and the functions after it)
 constexpr u32 kMostProbes = 16384;        // gpu_probe: pixels looked at in one frame
 constexpr u32 kTimeMarks = 512;           // gpu_times: readings of the card's clock in one batch
+constexpr u32 kTextureQueries = 8192;     // two timestamps per traced GPU conversion
 constexpr u32 kBatches = 512;             // batches of commands: one recorded, the others may be ahead
                                           // (two frames of them with PresentAhead)
 constexpr u32 kOcclusionSlots = 32;       // occlusion query slots of each batch (OcclusionDump)
@@ -484,6 +486,8 @@ struct State {
     // recording); 6: dispatches; 7: draws in all.
     u64 part_ticks[8] = {};
     std::vector<Gcn::TextureWords> pixel_textures; // PixelFor's scratch
+    std::vector<u64> pixel_descriptors, vertex_descriptors, compute_descriptors;
+    u64 traced_draw = 0;
     std::vector<Gcn::SamplerWords> pixel_samplers;
     // The textures the vertex program of the draw at hand reads, as VertexFor found them, for
     // VertexTextureSlots (the fog of glass, effects and particles: a cube and a small picture).
@@ -734,6 +738,10 @@ struct State {
     u64 program_time_frames = 0;
     VkQueryPool time_pool = VK_NULL_HANDLE;
     std::vector<TimeMark> time_marks;                 // of the batch being recorded
+    struct CardTrace {
+        std::shared_ptr<Textures::Trace> texture;
+        u32 query;
+    };
     // The batches of commands. One is being recorded (`batch`; `commands` and `time_pool` are
     // its); the ones in `flying` were sent to the card without waiting (Flush), oldest first.
     struct Batch {
@@ -741,6 +749,9 @@ struct State {
         VkCommandBuffer sync = VK_NULL_HANDLE; // the memory copies that run in front of it
         VkFence fence = VK_NULL_HANDLE;
         VkQueryPool time_pool = VK_NULL_HANDLE;
+        VkQueryPool texture_pool = VK_NULL_HANDLE;
+        std::vector<CardTrace> card_textures;
+        size_t card_pending = 0; // moment_report only
         std::vector<TimeMark> marks;
         std::vector<std::pair<u32, u64>> occlusion; // occlusion slots used and their query runs
         std::vector<std::array<u64, 3>> what; // its draws and dispatches (State::recorded), for LogStall
@@ -1881,6 +1892,7 @@ struct SendNote {
     bool timeline = false;            // signal_values go with a timeline semaphore
     VkSemaphore wait = VK_NULL_HANDLE; // the window's picture (PresentAhead), at every stage
     VkFence fence = VK_NULL_HANDLE;
+    const std::vector<State::CardTrace>* card_textures = nullptr;
 };
 struct Sender {
     std::mutex lock;
@@ -1901,6 +1913,40 @@ bool SendOnHelper() {
 }
 
 double MillisecondsSince(const LARGE_INTEGER& start);
+
+void TraceCardSubmit(const std::vector<State::CardTrace>* textures, u64 us) {
+    if (textures) {
+        for (const auto& item : *textures) {
+            const auto& trace = *item.texture;
+            Textures::TraceEvent(trace, "upload_submit", us, trace.frame, trace.descriptor);
+        }
+    }
+}
+
+void CompleteCardTextures(State& s, State::Batch& batch, bool done) {
+    if (batch.card_textures.empty() && batch.card_pending == 0) {
+        return;
+    }
+    if (done && !batch.card_textures.empty()) {
+        const u64 us = Log::Microseconds();
+        const u32 query_count = static_cast<u32>(std::min<size_t>(batch.card_textures.size() * 2, kTextureQueries));
+        std::vector<u64> ticks(batch.texture_pool != VK_NULL_HANDLE ? query_count : 0);
+        const bool times = !ticks.empty() &&
+            Vk::vkGetQueryPoolResults(s.g->device, batch.texture_pool, 0, query_count, ticks.size() * sizeof(u64),
+                                      ticks.data(), sizeof(u64), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
+        for (const auto& item : batch.card_textures) {
+            const auto& trace = *item.texture;
+            if (times && item.query < query_count) {
+                // The detail is the device timestamp. The host timestamp is when we read it.
+                Textures::TraceEvent(trace, "convert_start", us, trace.frame, trace.descriptor, ticks[item.query]);
+                Textures::TraceEvent(trace, "convert_end", us, trace.frame, trace.descriptor, ticks[item.query + 1]);
+            }
+            Textures::TraceEvent(trace, "gpu_ready", us, s.frame, trace.descriptor);
+        }
+    }
+    batch.card_textures.clear();
+    batch.card_pending = 0;
+}
 
 void SenderThread(VkQueue queue) {
     SetThreadDescription(GetCurrentThread(), L"batch sender");
@@ -1930,6 +1976,7 @@ void SenderThread(VkQueue queue) {
             submit.pWaitDstStageMask = &window_stage;
         }
         LARGE_INTEGER start, end;
+        const u64 submitted_at = note.card_textures ? Log::Microseconds() : 0;
         QueryPerformanceCounter(&start);
         const VkResult result = Vk::vkQueueSubmit(queue, 1, &submit, note.fence);
         QueryPerformanceCounter(&end);
@@ -1937,6 +1984,8 @@ void SenderThread(VkQueue queue) {
         if (result != VK_SUCCESS) {
             LOG_ERROR(kLog, "vkQueueSubmit (batch sender): %s", Vk::ResultName(result));
             d.failed.store(true);
+        } else {
+            TraceCardSubmit(note.card_textures, submitted_at);
         }
         {
             std::lock_guard guard(d.lock);
@@ -1984,7 +2033,7 @@ bool SenderFailed() {
 // Sends a batch of commands to the card and waits for it; `first`, when given, is a batch that
 // runs before it (the copies that bring the card's copy of the game's memory up to date).
 bool SubmitAndWait(State& s, VkCommandBuffer commands, const Host::Presenter::Target* target,
-                   VkCommandBuffer first = VK_NULL_HANDLE) {
+                   VkCommandBuffer first = VK_NULL_HANDLE, const std::vector<State::CardTrace>* textures = nullptr) {
     DrainSender(s); // gpu_submit_thread: the batches posted before this one go first
     const Graphics& g = *s.g;
     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -2001,8 +2050,13 @@ bool SubmitAndWait(State& s, VkCommandBuffer commands, const Host::Presenter::Ta
     }
     Vk::vkResetFences(g.device, 1, &s.fence);
     LARGE_INTEGER start, end, frequency;
+    const u64 submitted_at = textures ? Log::Microseconds() : 0;
     QueryPerformanceCounter(&start);
-    const bool done = Check(s, Vk::vkQueueSubmit(g.queue, 1, &submit, s.fence), "vkQueueSubmit") &&
+    const bool submitted = Check(s, Vk::vkQueueSubmit(g.queue, 1, &submit, s.fence), "vkQueueSubmit");
+    if (submitted) {
+        TraceCardSubmit(textures, submitted_at);
+    }
+    const bool done = submitted &&
                       Check(s, Vk::vkWaitForFences(g.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
     QueryPerformanceCounter(&end);
     QueryPerformanceFrequency(&frequency);
@@ -2758,6 +2812,30 @@ void RecordCardTexture(State& s, const Textures::Setup::CardJob& job) {
     }
     EndCopyRun(s);
     EndScope(s);
+    State::Batch& batch = s.batches[s.batch];
+    if (Config::Get().moment_report) {
+        ++batch.card_pending;
+    }
+    u32 query = kTextureQueries;
+    if (job.trace) {
+        if (batch.card_textures.empty() && s.g->timestamp_period > 0.0f) {
+            if (batch.texture_pool == VK_NULL_HANDLE) {
+                VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+                info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+                info.queryCount = kTextureQueries;
+                if (Vk::vkCreateQueryPool(s.g->device, &info, nullptr, &batch.texture_pool) != VK_SUCCESS) {
+                    batch.texture_pool = VK_NULL_HANDLE;
+                }
+            }
+            if (batch.texture_pool != VK_NULL_HANDLE) {
+                Vk::vkCmdResetQueryPool(Direct(s), batch.texture_pool, 0, kTextureQueries);
+            }
+        }
+        if (batch.texture_pool != VK_NULL_HANDLE && batch.card_textures.size() < kTextureQueries / 2) {
+            query = static_cast<u32>(batch.card_textures.size() * 2);
+        }
+        batch.card_textures.push_back({job.trace, query});
+    }
     if (s.memory != s.host_memory) {
         s.must_look.push_back({job.address - s.memory_base, job.address - s.memory_base + job.total});
     }
@@ -2772,6 +2850,9 @@ void RecordCardTexture(State& s, const Textures::Setup::CardJob& job) {
     Vk::vkCmdBindDescriptorSets(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.memory_set, 0,
                                 nullptr);
     std::vector<VkBufferImageCopy> regions;
+    if (query < kTextureQueries) {
+        Vk::vkCmdWriteTimestamp(Direct(s), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, batch.texture_pool, query);
+    }
     u64 at = s.detile_used;
     for (u32 n = 0; n < static_cast<u32>(job.levels.size()); ++n) {
         const Textures::Setup::CardLevel& level = job.levels[n];
@@ -2794,6 +2875,9 @@ void RecordCardTexture(State& s, const Textures::Setup::CardJob& job) {
         }
     }
     s.detile_used = at;
+    if (query < kTextureQueries) {
+        Vk::vkCmdWriteTimestamp(Direct(s), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, batch.texture_pool, query + 1);
+    }
     VkMemoryBarrier written{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     written.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     written.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
@@ -3815,6 +3899,7 @@ void FinishAll(State& s) {
         Vk::vkQueueWaitIdle(s.g->queue);
         for (u32 n : s.flying) {
             s.batches[n].marks.clear();
+            CompleteCardTextures(s, s.batches[n], false);
             s.batch_busy[n] = false;
         }
         s.flying.clear();
@@ -3824,12 +3909,13 @@ void FinishAll(State& s) {
     if (!s.flying.empty()) {
         LARGE_INTEGER start, end, frequency;
         QueryPerformanceCounter(&start);
-        Check(s, Vk::vkWaitForFences(s.g->device, 1, &s.batches[s.flying.back()].fence, VK_TRUE, UINT64_MAX),
-              "vkWaitForFences"); // the last one sent: the queue runs them in order
+        const bool done = Check(s, Vk::vkWaitForFences(s.g->device, 1, &s.batches[s.flying.back()].fence, VK_TRUE,
+                                                      UINT64_MAX), "vkWaitForFences");
         QueryPerformanceCounter(&end);
         QueryPerformanceFrequency(&frequency);
         AddWait(s, static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart));
         for (u32 n : s.flying) { // in the order they were sent
+            CompleteCardTextures(s, s.batches[n], done);
             TakeTimes(s, s.batches[n].time_pool, s.batches[n].marks);
             s.batches[n].marks.clear();
             ReadOcclusion(s, n);
@@ -3861,18 +3947,20 @@ void ReleasePrevious(State& s) {
         FinishAll(s); // lets go of everything without waiting for fences that never come
         return;
     }
+    bool done;
     {
         WaitSite site(s, 1);
         LARGE_INTEGER start, end, frequency;
         QueryPerformanceCounter(&start);
-        Check(s, Vk::vkWaitForFences(s.g->device, 1, &s.batches[s.flying[s.prev_flying - 1]].fence, VK_TRUE, UINT64_MAX),
-              "vkWaitForFences"); // the last one of that frame: the queue runs them in order
+        done = Check(s, Vk::vkWaitForFences(s.g->device, 1, &s.batches[s.flying[s.prev_flying - 1]].fence, VK_TRUE,
+                                           UINT64_MAX), "vkWaitForFences");
         QueryPerformanceCounter(&end);
         QueryPerformanceFrequency(&frequency);
         AddWait(s, static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart));
     }
     for (size_t i = 0; i < s.prev_flying; ++i) { // in the order they were sent
         const u32 n = s.flying[i];
+        CompleteCardTextures(s, s.batches[n], done);
         TakeTimes(s, s.batches[n].time_pool, s.batches[n].marks);
         s.batches[n].marks.clear();
         ReadOcclusion(s, n);
@@ -4034,6 +4122,7 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
         submit.signalSemaphoreCount = signal_count;
         submit.pSignalSemaphores = signals;
         Vk::vkResetFences(s.g->device, 1, &batch.fence);
+        const auto* textures = batch.card_textures.empty() ? nullptr : &batch.card_textures;
         bool handed = true;
         if (SendOnHelper()) { // gpu_submit_thread: handed over by the batch sender, in order
             SendNote note;
@@ -4049,11 +4138,16 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
             note.timeline = submit.pNext != nullptr;
             note.wait = submit.waitSemaphoreCount != 0 ? s.present_target->acquired : VK_NULL_HANDLE;
             note.fence = batch.fence;
+            note.card_textures = textures;
             PostSend(s, note);
         } else {
             LARGE_INTEGER send_start, send_end, send_frequency;
             QueryPerformanceCounter(&send_start);
+            const u64 submitted_at = textures ? Log::Microseconds() : 0;
             handed = Check(s, Vk::vkQueueSubmit(s.g->queue, 1, &submit, batch.fence), "vkQueueSubmit");
+            if (handed) {
+                TraceCardSubmit(textures, submitted_at);
+            }
             QueryPerformanceCounter(&send_end);
             QueryPerformanceFrequency(&send_frequency);
             s.pace_send_ms += static_cast<double>(send_end.QuadPart - send_start.QuadPart) * 1000.0 /
@@ -4088,9 +4182,14 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
             s.commands = s.batches[s.batch].commands;
             s.time_pool = s.batches[s.batch].time_pool;
         }
+        if (!handed) {
+            CompleteCardTextures(s, batch, false);
+        }
         return;
     }
-    const bool sent = SubmitAndWait(s, s.commands, s.present_target, synced != 0 ? batch.sync : VK_NULL_HANDLE);
+    const auto* textures = batch.card_textures.empty() ? nullptr : &batch.card_textures;
+    const bool sent = SubmitAndWait(s, s.commands, s.present_target, synced != 0 ? batch.sync : VK_NULL_HANDLE, textures);
+    CompleteCardTextures(s, batch, sent);
     if (sent) {
         TakeTimes(s, s.time_pool, s.time_marks);
         s.late_flags.insert(s.late_flags.end(), flag_ranges.begin(), flag_ranges.end());
@@ -6344,7 +6443,8 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
     u64 kinds_key = 0;
     s.vertex_texture_count = 0;
     if (layout != nullptr && !layout->textures.empty() && Config::Get().gpu_vertex_textures &&
-        Gcn::ReadResources(*layout, draw.user_data, &s.vertex_textures, &s.vertex_samplers)) {
+        Gcn::ReadResources(*layout, draw.user_data, &s.vertex_textures, &s.vertex_samplers, nullptr,
+                           Config::Get().texture_timeline ? &s.vertex_descriptors : nullptr)) {
         const u32 count = static_cast<u32>(std::min<size_t>(s.vertex_textures.size(), Gcn::kMaxVertexTextures));
         bool reads = false;
         for (u32 i = 0; i < count; ++i) {
@@ -7877,6 +7977,7 @@ struct PixelMemo {
     u16 texture_slot[Gcn::kMaxProgramTextures] = {};
     u8 sampler_slot[Gcn::kMaxProgramSamplers] = {};
     std::vector<TextureUse> uses;
+    std::vector<Textures::DrawTexture> trace;
     std::vector<Gcn::TextureWords> textures; // what the program read through its user data
     std::vector<Gcn::SamplerWords> samplers;
 };
@@ -7890,6 +7991,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         return nullptr;
     }
     static PixelMemo memo;
+    static const bool tracing = Config::Get().texture_timeline;
     static const bool memo_on = Config::Get().gpu_pixel_memo;
     ++s.pace_pixel_asks;
     if (memo_on) {
@@ -7908,6 +8010,9 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             std::memcpy(constants->texture_slot, memo.texture_slot, sizeof(memo.texture_slot));
             std::memcpy(constants->sampler_slot, memo.sampler_slot, sizeof(memo.sampler_slot));
             uses->insert(uses->end(), memo.uses.begin(), memo.uses.end());
+            if (tracing) {
+                s.textures.UseDrawTextures(memo.trace);
+            }
             ++s.pace_pixel_reused;
             return memo.variant;
         }
@@ -7915,6 +8020,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         // (same textures and samplers, other user data) compares against it.
     }
     const size_t uses_before = uses->size();
+    const size_t trace_before = tracing ? s.textures.DrawTextures().size() : 0;
     u64 mark = __rdtsc();
     const auto part = [&](u32 n) { // gpu_times: the time since the last call goes to part n
         const u64 now = __rdtsc();
@@ -7939,7 +8045,8 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     const u32* user_data = &s.sh[Pm4::kShPgmLoPs + 4];
     std::vector<Gcn::TextureWords>& textures = s.pixel_textures; // kept from draw to draw: no allocation
     std::vector<Gcn::SamplerWords>& samplers = s.pixel_samplers;
-    if (!Gcn::ReadResources(program.info.resources, user_data, &textures, &samplers)) {
+    if (!Gcn::ReadResources(program.info.resources, user_data, &textures, &samplers, nullptr,
+                            tracing ? &s.pixel_descriptors : nullptr)) {
         return nullptr;
     }
     part(0);
@@ -7967,6 +8074,12 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             std::memcpy(constants->texture_slot, memo.texture_slot, sizeof(memo.texture_slot));
             std::memcpy(constants->sampler_slot, memo.sampler_slot, sizeof(memo.sampler_slot));
             uses->insert(uses->end(), memo.uses.begin(), memo.uses.end());
+            if (tracing) {
+                for (auto& binding : memo.trace) {
+                    binding.descriptor = s.pixel_descriptors[binding.binding];
+                }
+                s.textures.UseDrawTextures(memo.trace);
+            }
             std::memcpy(memo.user_data, user_data, sizeof(memo.user_data)); // the next draw compares with these
             ++s.pace_pixel_reused;
             ++s.pace_pixel_same_textures;
@@ -8199,7 +8312,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             if (setup.texture_kind[i] != Gcn::kTextureNone) {
                 SendBeforeTexture(s, textures[i]);
             }
-            slot = s.textures.Slot(textures[i], true);
+            slot = s.textures.Slot(textures[i], true, tracing ? s.pixel_descriptors[i] : 0, static_cast<u32>(i));
             NoteTextureUse(s, textures[i]);
             if (slot == Textures::Cache::kWaiting) {
                 *textures_waiting = true; // a helper puts its pixels in order: the draw waits
@@ -8239,6 +8352,10 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         std::memcpy(memo.texture_slot, constants->texture_slot, sizeof(memo.texture_slot));
         std::memcpy(memo.sampler_slot, constants->sampler_slot, sizeof(memo.sampler_slot));
         memo.uses.assign(uses->begin() + static_cast<std::ptrdiff_t>(uses_before), uses->end());
+        if (tracing) {
+            const auto bindings = s.textures.DrawTextures().subspan(trace_before);
+            memo.trace.assign(bindings.begin(), bindings.end());
+        }
         memo.textures = textures;
         memo.samplers = samplers;
     }
@@ -8264,7 +8381,8 @@ void VertexTextureSlots(State& s, Gcn::ShaderConstants* constants, std::vector<T
             uses->push_back(TextureUse{f.target, false});
         } else {
             SendBeforeTexture(s, s.vertex_textures[i]);
-            slot = s.textures.Slot(s.vertex_textures[i], true);
+            slot = s.textures.Slot(s.vertex_textures[i], true,
+                                   Config::Get().texture_timeline ? s.vertex_descriptors[i] : 0);
             NoteTextureUse(s, s.vertex_textures[i]);
             if (slot == Textures::Cache::kWaiting) {
                 *textures_waiting = true; // a helper puts its pixels in order: the draw waits
@@ -9742,6 +9860,11 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     uses.clear();
     const bool stand_in = Config::Get().gpu_stand_in && IsScenePass(s);
     bool textures_waiting = false;
+    static const bool tracing = Config::Get().texture_timeline;
+    if (tracing) {
+        ++s.traced_draw;
+        s.textures.BeginDraw();
+    }
     VertexTextureSlots(s, &constants, &uses, &textures_waiting);
     // DLSS: a draw of the scene is shifted by part of a pixel (DlssJitter), and its textures are
     // read a little sharper.
@@ -9766,6 +9889,9 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     }
     if ((pixel != nullptr && pixel->state.load(std::memory_order_acquire) != kTranslated) || textures_waiting) {
         // A helper is translating it, or putting a texture's pixels in order.
+        if (tracing && textures_waiting) {
+            s.textures.DrawResult(s.traced_draw, true);
+        }
         NoteWaiting(s, scope, pixel != nullptr && pixel->state.load(std::memory_order_acquire) != kTranslated ? 1 : 2);
         return;
     }
@@ -10088,6 +10214,9 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         NoteCommand(s.commands, kRecEndQuery, RecQuery{s.occlusion_pool, occlusion_slot, 0});
     }
     CloseRecordSlot(); // the draw's notes are complete: replayed now, or by the helper
+    if (tracing) {
+        s.textures.DrawResult(s.traced_draw, false);
+    }
     ++s.recorded_draws;
     ++s.frame_draws;
     s.frame_stand_in += stand_in ? 1 : 0;
@@ -11629,7 +11758,9 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     std::vector<Gcn::TextureWords> textures;
     std::vector<Gcn::SamplerWords> samplers;
     std::vector<std::array<u32, 4>> written_buffers;
-    if (!Gcn::ReadResources(program.info.resources, user_data, &textures, &samplers, &written_buffers)) {
+    static const bool trace_textures = Config::Get().texture_timeline;
+    if (!Gcn::ReadResources(program.info.resources, user_data, &textures, &samplers, &written_buffers,
+                            trace_textures ? &s.compute_descriptors : nullptr)) {
         leave("a descriptor pointer leads nowhere");
         return;
     }
@@ -11913,7 +12044,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             slot = TargetSlot(s, *f.target, f.shape, f.aspect);
         } else if (setup.texture_kind[i] != Gcn::kTextureNone) {
             SendBeforeTexture(s, textures[i]);
-            slot = s.textures.Slot(textures[i]);
+            slot = s.textures.Slot(textures[i], false, trace_textures ? s.compute_descriptors[i] : 0);
             NoteTextureUse(s, textures[i]);
         }
         constants.texture_slot[i] = static_cast<u16>(slot);
@@ -13428,6 +13559,17 @@ void OnFlip() {
     EndPass(s);
     s.pass_number = 0;
     Present(s);
+    if (Config::Get().moment_report) {
+        AcquireSRWLockShared(&s.pipeline_content_lock);
+        const size_t pipelines = std::count_if(s.pipeline_content.begin(), s.pipeline_content.end(),
+            [](const auto& item) { return item.second.state == Pipeline::kWaiting; });
+        ReleaseSRWLockShared(&s.pipeline_content_lock);
+        size_t textures = s.textures.Pending();
+        for (const auto& batch : s.batches) {
+            textures += batch.card_pending;
+        }
+        DebugMoment::RendererFrame(s.frame, pipelines, textures);
+    }
     s.total_draws += s.frame_draws;
     s.total_frames += 1;
     const ULONGLONG now = GetTickCount64();

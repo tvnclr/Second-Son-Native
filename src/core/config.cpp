@@ -212,6 +212,14 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
             return SetResult::BadValue;
         }
         s.log_level = std::move(level);
+    } else if (key == L"fs_timeline") {
+        return ParseBool(value, &s.fs_timeline) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"stream_log") {
+        return ParseBool(value, &s.stream_log) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"texture_timeline") {
+        return ParseBool(value, &s.texture_timeline) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"moment_report") {
+        return ParseBool(value, &s.moment_report) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"timeout_seconds") {
         return ParseU32(value, &s.timeout_seconds) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"load_only") {

@@ -4443,7 +4443,7 @@ struct LoadedWords {
 
 bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
                         std::vector<TextureWords>* textures, std::vector<SamplerWords>* samplers,
-                        std::vector<std::array<u32, 4>>* written) {
+                        std::vector<std::array<u32, 4>>* written, std::vector<u64>* texture_addresses) {
     thread_local LoadedWords loaded;
     if (!loaded.Load(resources, user_data)) {
         return false;
@@ -4451,12 +4451,19 @@ bool ReadResources(const ProgramResources& resources, const u32 user_data[16],
     const auto words = [&](s16 load, u16 word, u32 count) { return loaded.Words(load, word, count); };
     textures->clear();
     samplers->clear();
+    if (texture_addresses) {
+        texture_addresses->clear();
+    }
     for (const ProgramResources::Ref& ref : resources.textures) {
         const u32* source = words(ref.load, ref.word, 8);
         if (source == nullptr) {
             return false;
         }
         std::memcpy(textures->emplace_back().w, source, sizeof(TextureWords));
+        if (texture_addresses) {
+            // A descriptor in the user-data registers has no guest memory address.
+            texture_addresses->push_back(ref.load < 0 ? 0 : loaded.addresses[ref.load] + 4ull * ref.word);
+        }
     }
     for (const ProgramResources::Ref& ref : resources.samplers) {
         const u32* source = words(ref.load, ref.word, 4);

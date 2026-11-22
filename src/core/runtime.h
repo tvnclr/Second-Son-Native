@@ -19,6 +19,10 @@ struct Settings {
     std::wstring log_file;
     std::wstring names_file;     // optional "NID<TAB>name" dictionary for logs
     std::string log_level = "info";
+    bool fs_timeline = false;    // log opens and read totals for /app0 files
+    bool stream_log = false;     // trace changes to the 1.07 tile slots
+    bool texture_timeline = false; // trace texture conversion, submission and draws
+    bool moment_report = false;  // F8 saves the current guest state
     u32 timeout_seconds = 0;     // watchdog: 0 = none
     bool load_only = false;      // stop after LoadGame and print what was mapped and bound
     bool stop_at_first_gpu_submit = false;

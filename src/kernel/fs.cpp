@@ -10,10 +10,12 @@
 #include "kernel/vfs.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <shared_mutex>
 #include <string>
 #include <unordered_set>
@@ -25,6 +27,7 @@
 
 #include "base/log.h"
 #include "core/guest_thread.h"
+#include "core/runtime.h"
 #include "hle/hle.h"
 #include "kernel/errors.h"
 
@@ -32,6 +35,8 @@ namespace Kernel::Fs {
 namespace {
 
 constexpr const char* kLog = "kernel.fs";
+constexpr const char* kTimelineLog = "fs.timeline";
+std::atomic<u64> g_next_timeline_id{1};
 
 // More than the game ever holds open; a runaway loop hits this instead of exhausting Windows.
 constexpr s32 kMaxDescriptors = 4096;
@@ -40,6 +45,32 @@ constexpr DWORD kShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELE
 
 // Windows FILETIME of 1970-01-01, the PS4's time origin.
 constexpr u64 kUnixEpochFileTime = 116444736000000000ull;
+
+struct FileTimeline {
+    std::mutex mutex; // pread can complete on multiple threads at once
+    u64 reads = 0;
+    u64 bytes = 0;
+    u64 lowest_offset = 0;
+    u64 highest_offset = 0; // inclusive
+    u64 id = 0;
+    u64 opened_at = 0;
+    s32 fd = -1;
+    bool closed = false;
+
+    void RecordRead(u64 offset, u64 size, const void* buffer = nullptr) {
+        const u64 us = size > 0 ? Log::Microseconds() : 0;
+        std::scoped_lock lock{mutex};
+        ++reads;
+        if (size > 0) {
+            const u64 last = offset + size - 1;
+            lowest_offset = bytes == 0 ? offset : std::min(lowest_offset, offset);
+            highest_offset = std::max(highest_offset, last);
+            bytes += size;
+            LOG_INFO(kTimelineLog, "read_done us=%llu fd=%d id=%llu offset=%llu bytes=%llu dst=%p",
+                     us, fd, id, offset, size, buffer);
+        }
+    }
+};
 
 struct OpenFile {
     Vfs::Kind kind = Vfs::Kind::File;
@@ -53,6 +84,7 @@ struct OpenFile {
     std::string guest;                   // normalised PS4 path
     std::wstring host;                   // Windows path (files and directories)
     HANDLE handle = INVALID_HANDLE_VALUE; // files only
+    std::unique_ptr<FileTimeline> timeline;
 
     std::mutex mutex;         // guards everything below
     s64 position = 0;         // where read and write continue
@@ -66,6 +98,17 @@ struct OpenFile {
     ~OpenFile() {
         if (handle != INVALID_HANDLE_VALUE) {
             CloseHandle(handle);
+        }
+        // Reads retain this file after Close removes the descriptor. The last owner can report
+        // their final totals without blocking Close or confusing a reused descriptor with this one.
+        if (timeline && timeline->closed) {
+            LOG_INFO(kTimelineLog,
+                     "close fd=%d id=%llu path=\"%s\" reads=%llu bytes=%llu lowest_offset=%llu highest_offset=%llu",
+                     timeline->fd, static_cast<unsigned long long>(timeline->id), guest.c_str(),
+                     static_cast<unsigned long long>(timeline->reads),
+                     static_cast<unsigned long long>(timeline->bytes),
+                     static_cast<unsigned long long>(timeline->lowest_offset),
+                     static_cast<unsigned long long>(timeline->highest_offset));
         }
     }
 };
@@ -97,6 +140,7 @@ public:
         std::unique_lock lock{mutex_};
         for (size_t i = 3; i < slots_.size(); ++i) {
             if (!slots_[i]) {
+                PrepareTimeline(*file, static_cast<s32>(i));
                 slots_[i] = std::move(file);
                 return static_cast<s32>(i);
             }
@@ -104,8 +148,10 @@ public:
         if (slots_.size() >= static_cast<size_t>(kMaxDescriptors)) {
             return -kEMFILE;
         }
+        const s32 fd = static_cast<s32>(slots_.size());
+        PrepareTimeline(*file, fd);
         slots_.push_back(std::move(file));
-        return static_cast<s32>(slots_.size() - 1);
+        return fd;
     }
 
     FilePtr Get(s32 fd) {
@@ -134,6 +180,14 @@ public:
     }
 
 private:
+    static void PrepareTimeline(OpenFile& file, s32 fd) {
+        if (file.timeline) {
+            file.timeline->fd = fd;
+            file.timeline->id = g_next_timeline_id.fetch_add(1, std::memory_order_relaxed);
+            file.timeline->opened_at = Log::Microseconds();
+        }
+    }
+
     std::shared_mutex mutex_;
     std::vector<FilePtr> slots_;
 };
@@ -527,7 +581,9 @@ s32 Open(const char* path, s32 flags, u32 mode) {
     WarnUnsupportedFlags(path, flags);
 
     Vfs::Node node;
-    const s32 found = Vfs::Lookup(path, &node);
+    const bool timeline = Config::Get().fs_timeline;
+    bool from_patch = false;
+    const s32 found = Vfs::Lookup(path, &node, timeline ? &from_patch : nullptr);
     if (found != 0 && found != kENOENT) {
         return -found;
     }
@@ -625,9 +681,20 @@ s32 Open(const char* path, s32 flags, u32 mode) {
     file->can_read = access != kOWrOnly;
     file->can_write = want_write;
     file->append = (flags & kOAppend) != 0;
-    const s32 fd = Files().Add(std::move(file));
+    if (timeline && file->guest.starts_with("/app0/")) {
+        file->timeline.reset(new (std::nothrow) FileTimeline);
+    }
+    const bool traced = file->timeline != nullptr;
+    const s32 fd = traced ? Files().Add(file) : Files().Add(std::move(file));
     if (fd < 0) {
         LOG_WARN(kLog, "open(%s): too many open files", path);
+    } else if (traced) {
+        const FileTimeline& trace = *file->timeline;
+        const s64 size = HostFileSize(handle);
+        LOG_INFO(kTimelineLog, "open us=%llu fd=%d id=%llu path=\"%s\" layer=%s size=%llu",
+                 trace.opened_at, fd, trace.id, file->guest.c_str(),
+                 from_patch ? "patch" : "base",
+                 static_cast<unsigned long long>(size >= 0 ? static_cast<u64>(size) : node.size));
     }
     return fd;
 }
@@ -638,7 +705,13 @@ s32 Close(s32 fd) {
         return 0; // the standard streams stay open for the whole run
     }
     const FilePtr file = Files().Take(fd);
-    return file ? 0 : -kEBADF;
+    if (!file) {
+        return -kEBADF;
+    }
+    if (file->timeline) {
+        file->timeline->closed = true;
+    }
+    return 0;
 }
 
 s64 Read(s32 fd, void* buf, u64 size) {
@@ -653,15 +726,22 @@ s64 Read(s32 fd, void* buf, u64 size) {
             return -kEBADF;
         }
         if (size == 0) {
+            if (file->timeline) {
+                file->timeline->RecordRead(0, 0);
+            }
             return 0;
         }
         if (!buf) {
             return -kEFAULT;
         }
         std::scoped_lock lock{file->mutex};
-        const s64 n = ReadAt(file->handle, buf, size, static_cast<u64>(file->position));
+        const u64 offset = static_cast<u64>(file->position);
+        const s64 n = ReadAt(file->handle, buf, size, offset);
         if (n > 0) {
             file->position += n;
+        }
+        if (file->timeline && n >= 0) {
+            file->timeline->RecordRead(offset, static_cast<u64>(n), buf);
         }
         return n;
     }
@@ -693,7 +773,7 @@ s64 Pread(s32 fd, void* buf, u64 size, s64 offset) {
         return -kEBADF;
     }
     switch (file->kind) {
-    case Vfs::Kind::File:
+    case Vfs::Kind::File: {
         if (!file->can_read) {
             return -kEBADF;
         }
@@ -701,12 +781,20 @@ s64 Pread(s32 fd, void* buf, u64 size, s64 offset) {
             return -kEINVAL;
         }
         if (size == 0) {
+            if (file->timeline) {
+                file->timeline->RecordRead(0, 0);
+            }
             return 0;
         }
         if (!buf) {
             return -kEFAULT;
         }
-        return ReadAt(file->handle, buf, size, static_cast<u64>(offset));
+        const s64 n = ReadAt(file->handle, buf, size, static_cast<u64>(offset));
+        if (file->timeline && n >= 0) {
+            file->timeline->RecordRead(static_cast<u64>(offset), static_cast<u64>(n), buf);
+        }
+        return n;
+    }
     case Vfs::Kind::Directory:
         return -kEISDIR;
     case Vfs::Kind::Device:
