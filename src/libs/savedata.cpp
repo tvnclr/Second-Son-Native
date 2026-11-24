@@ -450,9 +450,12 @@ Psf ReadPsf(const std::wstring& path) {
     const u32 keys = u32_at(8), values = u32_at(12), count = u32_at(16);
     for (u32 i = 0; i < count && 20 + 16ull * (i + 1) <= data.size(); ++i) {
         const size_t entry = 20 + 16ull * i;
-        const size_t key_at = keys + u16_at(entry);
-        const u32 used = u32_at(entry + 4), kept = u32_at(entry + 8), value_at = values + u32_at(entry + 12);
-        if (key_at >= data.size() || value_at + used > data.size()) {
+        // In 64 bits, so a damaged offset cannot wrap back into the file; `kept` is the room the
+        // value takes in the file, so it cannot be larger than the file (WritePsf reserves it).
+        const u64 key_at = u64{keys} + u16_at(entry);
+        const u64 used = u32_at(entry + 4), value_at = u64{values} + u32_at(entry + 12);
+        const u32 kept = u32_at(entry + 8);
+        if (key_at >= data.size() || value_at + used > data.size() || kept > data.size()) {
             break;
         }
         PsfValue value{u16_at(entry + 2), kept, data.substr(value_at, used)};

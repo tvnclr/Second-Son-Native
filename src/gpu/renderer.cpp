@@ -1004,6 +1004,9 @@ bool CreateTargetImage(State& s, Target* target) {
         return false;
     }
     target->layer_views.assign(target->layers, VK_NULL_HANDLE);
+    // A picture that grows gets a new image: views of the old one (left alive, batches may still use
+    // them) must not be handed out again, or compute programs would write into the old image.
+    target->written_views.clear();
     for (u32 layer = 0; layer < target->layers; ++layer) {
         VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         view.image = target->image;

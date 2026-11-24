@@ -4,6 +4,12 @@ One step per entry, with the date.
 
 ## Unreleased (branch `dev`)
 
+### 24/11/2026 — Two fixes from the code audit
+- A save whose `sce_sys\param.sfo` is damaged no longer closes the game. The reader added offsets in 32 bits, so an offset near 4 GB wrapped back into the file and the read threw a C++ exception through the game's code; a value with an absurd size could also make writing the file back reserve 4 GB. Offsets are now added in 64 bits and a value larger than the file is ignored. New test `src\tests\savedata_test.cpp`: the old code closes on it, the new one passes 3 of 3.
+- A picture that grows (more layers) no longer leaves compute programs writing into its old image: the views they write through are made again for the new image, like the other views.
+- City save 10, 180 s with `--vk_validation=1`: 0 validation messages, pictures as before. The case of the second fix was not forced on screen.
+- The other findings of the audit are listed in the README under "Also open".
+
 ### 22/11/2026 — Streaming diagnostics
 
 - Added opt-in file, streaming slot and texture event timelines with a common host clock.
