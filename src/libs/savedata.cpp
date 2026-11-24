@@ -300,9 +300,10 @@ bool CopyTree(const std::wstring& from, const std::wstring& to, int depth = 0) {
 
 // Before the game changes a save (mounted for writing, or deleted), a copy of it as it is goes to
 // <user_dir>\savedata-backup\<title id>\<save>\<date and time>, at most one every five minutes per
-// save; the newest `save_backups` copies are kept. A save the port spoils can be put back by hand.
-// These copies are the port's own: the game never sees them.
-void BackUp(const std::wstring& host_dir, const std::string& name) {
+// save when mounted (`always` for a delete: the save is about to be gone); the newest
+// `save_backups` copies are kept. A save the port spoils can be put back by hand. These copies
+// are the port's own: the game never sees them.
+void BackUp(const std::wstring& host_dir, const std::string& name, bool always = false) {
     const u32 kept = Config::Get().save_backups;
     const std::wstring& user_dir = Config::Get().user_dir;
     if (kept == 0 || user_dir.empty()) {
@@ -332,15 +333,22 @@ void BackUp(const std::wstring& host_dir, const std::string& name) {
     GetSystemTimeAsFileTime(&now_time);
     const auto ticks = [](const FILETIME& t) { return (static_cast<u64>(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
     constexpr u64 kFiveMinutes = 5ull * 60 * 10000000; // in 100 ns
-    if (!copies.empty() && ticks(now_time) - ticks(newest) < kFiveMinutes) {
+    if (!always && !copies.empty() && ticks(now_time) - ticks(newest) < kFiveMinutes) {
         return;
     }
     SYSTEMTIME local;
     GetLocalTime(&local);
-    wchar_t stamp[40];
-    std::swprintf(stamp, std::size(stamp), L"%04u-%02u-%02u_%02uh%02um%02us", local.wYear, local.wMonth, local.wDay,
-                  local.wHour, local.wMinute, local.wSecond);
+    wchar_t time_name[40];
+    std::swprintf(time_name, std::size(time_name), L"%04u-%02u-%02u_%02uh%02um%02us", local.wYear, local.wMonth,
+                  local.wDay, local.wHour, local.wMinute, local.wSecond);
+    // Windows' clock moves in steps of up to 15 ms: a delete right after a mount gets the same time, and
+    // must not land in that copy (nor remove it if this one fails). "_2" after the name still sorts later.
+    std::wstring stamp = time_name;
+    for (int n = 2; GetFileAttributesW((root + L"\\" + stamp).c_str()) != INVALID_FILE_ATTRIBUTES; ++n) {
+        stamp = std::wstring(time_name) + L"_" + std::to_wstring(n);
+    }
     if (!CopyTree(host_dir, root + L"\\" + stamp)) {
+        RemoveTree(root + L"\\" + stamp); // a half-made copy would count as the newest and push good ones out
         LOG_WARN(kChannel, "the copy of save \"%s\" before the game changes it could not be made", name.c_str());
         return;
     }
@@ -350,7 +358,7 @@ void BackUp(const std::wstring& host_dir, const std::string& name) {
         copies.erase(copies.begin());
     }
     LOG_INFO(kChannel, "save \"%s\" copied to savedata-backup\\%s\\%s\\%ls before the game changes it", name.c_str(),
-             kTitleId, name.c_str(), stamp);
+             kTitleId, name.c_str(), stamp.c_str());
 }
 
 // Case-insensitive match of a save directory name against a search pattern.
@@ -864,7 +872,7 @@ PS4_ABI s32 sceSaveDataDelete(const Delete* del) {
         LOG_INFO(kChannel, "sceSaveDataDelete(\"%s\"): no such save, nothing to do", name.c_str());
         return 0;
     }
-    BackUp(host_dir, name);
+    BackUp(host_dir, name, true);
     if (!RemoveTree(host_dir)) {
         LOG_WARN(kChannel, "sceSaveDataDelete(\"%s\"): could not remove the folder (error %lu)",
                  name.c_str(), GetLastError());

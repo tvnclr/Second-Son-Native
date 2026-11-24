@@ -588,6 +588,7 @@ struct State {
     // (every texture of every draw): a hash map, not a tree.
     std::unordered_map<u64, std::vector<Target*>> by_address;
     u64 target_changes = 0; // pictures added, listed at another address or grown (gpu_target_memo)
+    u64 target_bytes = 0;   // card memory taken by pictures, also the old images of grown ones (never freed)
 
     // Work for the helper threads that make pipelines.
     SRWLOCK jobs_lock = SRWLOCK_INIT;
@@ -999,6 +1000,7 @@ bool CreateTargetImage(State& s, Target* target) {
     allocate.allocationSize = needs.size;
     allocate.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     VkDeviceMemory block = VK_NULL_HANDLE;
+    s.target_bytes += needs.size;
     if (!Check(s, Vk::vkAllocateMemory(g.device, &allocate, nullptr, &block), "image memory") ||
         !Check(s, Vk::vkBindImageMemory(g.device, target->image, block, 0), "vkBindImageMemory")) {
         return false;
@@ -6445,7 +6447,7 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
     std::array<u8, Gcn::kMaxProgramTextures> kinds{};
     u64 kinds_key = 0;
     s.vertex_texture_count = 0;
-    if (layout != nullptr && !layout->textures.empty() && Config::Get().gpu_vertex_textures &&
+    if (layout != nullptr && !layout->textures.empty() &&
         Gcn::ReadResources(*layout, draw.user_data, &s.vertex_textures, &s.vertex_samplers, nullptr,
                            Config::Get().texture_timeline ? &s.vertex_descriptors : nullptr)) {
         const u32 count = static_cast<u32>(std::min<size_t>(s.vertex_textures.size(), Gcn::kMaxVertexTextures));
@@ -6781,7 +6783,7 @@ Target* ColourTarget(State& s, u32 n, u32 width, u32 height, u32* layer) {
     if (target != nullptr && target->address != address) { // a layer of it, by its address
         *layer += LayerAt(*target, address);
     }
-    if (target == nullptr && *layer == 0 && Config::Get().gpu_layers_by_address) {
+    if (target == nullptr && *layer == 0) {
         // The picture right before this one in the memory, of the same kind: this is its next layer.
         const u64 layer_bytes = static_cast<u64>(width) * height * PixelBytes(format);
         if (layer_bytes != 0 && address > layer_bytes) {
@@ -6870,7 +6872,7 @@ Target* FindTarget(State& s, Textures::Shape& shape, u32* aspect) {
         if (t->width != shape.width || t->height != shape.height) {
             continue;
         }
-        const bool matches = Config::Get().gpu_targets_by_format && !t->depth &&
+        const bool matches = !t->depth &&
                              shape.format != VK_FORMAT_UNDEFINED && t->format == shape.format;
         if (best == nullptr || (matches && !best_matches) ||
             (matches == best_matches && t->written > best->written)) {
@@ -8095,7 +8097,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     u32 needed = 0; // vertex parameters the program reads
     for (u32 n = 0; n < 32; ++n) {
         if ((program.info.attributes & (1u << n)) != 0) {
-            setup.input_control[n] = Gcn::PixelInputControl(s.ctx[0x191 + n], Config::Get().gpu_flat_parameters);
+            setup.input_control[n] = Gcn::PixelInputControl(s.ctx[0x191 + n], true);
             key = Mix(key, setup.input_control[n] | (static_cast<u64>(n) << 32));
             if ((setup.input_control[n] & 0x20) == 0) {
                 needed |= 1u << (setup.input_control[n] & 0x1F);
@@ -8119,7 +8121,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     key = Mix(Mix(Mix(Mix(key, setup.input_layout), setup.export_formats), setup.targets), setup.sampler_degamma);
     key = Mix(key, setup.early_tests);
     // Two-colour blending: only with one colour target (what the card allows), the first.
-    setup.dual_source = s.g->dual_source_blend && Config::Get().gpu_dual_source && setup.targets == 1 &&
+    setup.dual_source = s.g->dual_source_blend && setup.targets == 1 &&
                                 TwoColourBlend(s.ctx[0x1E0])
                             ? 1
                             : 0;
@@ -8135,9 +8137,9 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
                  s.ctx[0x1E0], address);
     }
     key = Mix(key, setup.dual_source);
-    setup.whole_attributes = Config::Get().gpu_whole_attributes ? 1 : 0;
+    setup.whole_attributes = 1;
     key = Mix(key, setup.whole_attributes);
-    setup.linear_attributes = Config::Get().gpu_linear_attributes ? 1 : 0;
+    setup.linear_attributes = 1;
     key = Mix(key, setup.linear_attributes);
     if (Config::Get().gpu_debug_ps == address) { // test runs: see what the program is handed, or computes
         if (Config::Get().gpu_debug_reg < 254) {
@@ -8440,9 +8442,7 @@ VkRect2D ScissorOf(const State& s, u32 width, u32 height) {
         y1 = bottom < y1 ? bottom : y1;
     };
     cut(s.ctx[0x00C], s.ctx[0x00D], false); // the screen scissor
-    if (Config::Get().gpu_window_scissor) {
-        cut(s.ctx[0x081], s.ctx[0x082], true); // the window scissor: the menus cut their lists with it
-    }
+    cut(s.ctx[0x081], s.ctx[0x082], true); // the window scissor: the menus cut their lists with it
     cut(s.ctx[0x090], s.ctx[0x091], true); // the generic scissor
     cut(s.ctx[0x094], s.ctx[0x095], true); // the first viewport's
     if (x1 < x0) {
@@ -9846,7 +9846,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     // The user clip plane 0 (PA_CL_CLIP_CNTL bit 0, plane in PA_CL_UCP_0_X..W): the game's water
     // reflections cut what lies under the water with it. Planes 1 to 5 are not carried over (noted
     // once); a plane meant only to cull whole triangles (bit 17) clips here.
-    if ((clip_control & 1) != 0 && Config::Get().gpu_clip_plane) {
+    if ((clip_control & 1) != 0) {
         for (u32 i = 0; i < 4; ++i) {
             constants.clip_plane[i] = s.ctx[0x16F + i];
         }
@@ -11819,7 +11819,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         // A picture of another format at that address is another use of the same memory: writing
         // 16-bit float light into the 8-bit final picture would cut every dark value to zero.
         const bool other_format = f.written && f.target != nullptr && !f.target->depth &&
-                                  Config::Get().gpu_targets_by_format && f.shape.format != VK_FORMAT_UNDEFINED &&
+                                  f.shape.format != VK_FORMAT_UNDEFINED &&
                                   f.target->format != f.shape.format;
         if (f.written && (f.target == nullptr || other_format)) {
             f.target = NewWritten(s, f.shape);
@@ -12869,12 +12869,12 @@ void LogReport() {
     LOG_INFO(kLog, "GPU view: %llu frames, %llu draws by the card (%.0f a frame); translated: %u "
                    "vertex and %u pixel programs (not: %u and %u; %u vertex and %u pixel ones kept by earlier runs); %u "
                    "pipelines made on demand (%u draw lookups reused a ready pipeline), %u refused; %zu pictures "
-                   "drawn into",
+                   "drawn into, %llu MiB of card memory",
              s.total_frames, s.total_draws,
              s.total_frames != 0 ? static_cast<double>(s.total_draws) / s.total_frames : 0.0,
              s.vertex_translated, s.pixel_translated, s.vertex_failed, s.pixel_failed, s.vertex_from_records,
              s.pixel_from_records,
-             s.made.load(), s.shared_ready.load(), s.refused.load(), s.targets.size());
+             s.made.load(), s.shared_ready.load(), s.refused.load(), s.targets.size(), s.target_bytes >> 20);
     {
         u64 lost = s.waiting_lost; // and what the last frames left open
         for (const Target& target : s.targets) {

@@ -4,6 +4,17 @@ One step per entry, with the date.
 
 ## Unreleased (branch `dev`)
 
+### 24/11/2026 — The rest of the code audit
+- Save copies: a copy that fails halfway is removed instead of counting as the newest; a delete always copies the save first (before, a delete within 5 minutes of the last copy lost what the game wrote since); two copies in the same clock step get `_2`, `_3`... instead of landing in one folder.
+- New tests: `src\tests\savedata_test.cpp` covers the save copies too (8 of 8; the copy cases failed on the old code; 40 runs in a row pass) and `src\tests\vfs_test.cpp` the path checks that keep the game inside `user_dir` and `/app0` read-only (12 of 12).
+- Removed the 12 switches whose only effect was to bring a fixed picture defect back, and the `gpu_reader_thread` mode (off, slower in every measurement). The code takes the values that were already the default, so the kept translations and pipelines stay valid.
+- `config.cpp` reads hexadecimal settings one way (`ParseHex`) and refuses numbers over 64 bits.
+- `tools\check.ps1` checks the graphics files on their own (it passes the Vulkan, SPIR-V and `dlss-bridge` folders).
+- The renderer's shutdown report gives the card memory of the pictures drawn into (never freed): 286 MiB in 418 pictures on the run below.
+- `.gitignore` ignores `ucode.elf` and `imgui.ini`, left in the folder by other programs.
+- What changed and why, for the next person: `docs/audit-2026-11-24.md`.
+- City save 10, 180 s with `--vk_validation=1 --translator_check=1`: 0 validation messages, 905 of 905 vertex programs agree with the interpreter, pictures as before, no new warning.
+
 ### 24/11/2026 — Two fixes from the code audit
 - A save whose `sce_sys\param.sfo` is damaged no longer closes the game. The reader added offsets in 32 bits, so an offset near 4 GB wrapped back into the file and the read threw a C++ exception through the game's code; a value with an absurd size could also make writing the file back reserve 4 GB. Offsets are now added in 64 bits and a value larger than the file is ignored. New test `src\tests\savedata_test.cpp`: the old code closes on it, the new one passes 3 of 3.
 - A picture that grows (more layers) no longer leaves compute programs writing into its old image: the views they write through are made again for the new image, like the other views.

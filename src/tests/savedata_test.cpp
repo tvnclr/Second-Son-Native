@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Test of the reader of a save's sce_sys\param.sfo (src/libs/savedata.cpp) without the game: a
-// good file is read, and damaged ones (an offset that wraps past 4 GB, an absurd size) neither
-// crash the program nor yield a value. Works in out\savedata-test\user, never in local\user.
+// Tests of src/libs/savedata.cpp without the game: the reader of a save's sce_sys\param.sfo (a good
+// file is read; damaged ones, with an offset that wraps past 4 GB or an absurd size, neither crash
+// the program nor yield a value) and the port's own copies of a save before the game changes it (a
+// copy that fails leaves nothing half-made; a delete always copies first). Works in
+// out\savedata-test\user, never in local\user.
 //
 //   powershell -NoProfile -File tools\check.ps1 -Exe out\savedata-test\t.exe src\tests\savedata_test.cpp
 //       src\libs\savedata.cpp
@@ -11,6 +13,9 @@
 #include <windows.h>
 
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -28,7 +33,11 @@ void Write(Level, const char*, const char*, ...) {}
 } // namespace Log
 
 namespace Hle {
-void Register(const Export&) {}
+std::vector<Export>& Exports() {
+    static std::vector<Export> exports;
+    return exports;
+}
+void Register(const Export& e) { Exports().push_back(e); }
 } // namespace Hle
 
 namespace Vfs {
@@ -108,6 +117,115 @@ void MakeSave(const std::string& name, const std::string& psf) {
     CloseHandle(file);
 }
 
+// A function of the library, called the way the game calls it.
+template <typename Fn>
+Fn Function(const char* name) {
+    for (const Hle::Export& e : Hle::Exports()) {
+        if (std::string(e.name) == name) {
+            return reinterpret_cast<Fn>(e.address);
+        }
+    }
+    std::printf("FAIL  %s is not registered\n", name);
+    std::exit(1);
+}
+
+// Layouts of the PS4's structures (as in savedata.cpp).
+struct DirName {
+    char data[32];
+};
+struct Mount2 {
+    s32 user_id;
+    u32 padding;
+    const DirName* dir_name;
+    u64 blocks;
+    u32 mount_mode;
+    u8 reserved[36];
+};
+struct MountResult {
+    char mount_point[16];
+    u8 rest[48];
+};
+struct Delete {
+    s32 user_id;
+    u32 padding;
+    const void* title_id;
+    const DirName* dir_name;
+    u8 rest[40];
+};
+static_assert(sizeof(Mount2) == 0x40 && sizeof(MountResult) == 0x40 && sizeof(Delete) == 0x40);
+constexpr s32 kUser = 0x10000000;
+constexpr u32 kReadWrite = 1 << 1;
+
+using MountFn = PS4_ABI s32 (*)(const Mount2*, MountResult*);
+using UmountFn = PS4_ABI s32 (*)(const void*);
+using DeleteFn = PS4_ABI s32 (*)(const Delete*);
+
+std::wstring SaveDir(const char* name) {
+    return g_user_dir + L"\\savedata\\CUSA00004\\" + std::wstring(name, name + std::strlen(name));
+}
+
+void WriteFileText(const std::wstring& path, const char* text) {
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                                    nullptr);
+    DWORD done = 0;
+    WriteFile(file, text, static_cast<DWORD>(std::strlen(text)), &done, nullptr);
+    CloseHandle(file);
+}
+
+// The copies of a save: for each, whether it holds `file`.
+std::vector<bool> Copies(const char* name, const wchar_t* file) {
+    const std::wstring root = g_user_dir + L"\\savedata-backup\\CUSA00004\\" +
+                              std::wstring(name, name + std::strlen(name));
+    std::vector<bool> copies;
+    WIN32_FIND_DATAW fd;
+    const HANDLE find = FindFirstFileW((root + L"\\*").c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        return copies;
+    }
+    do {
+        if (fd.cFileName[0] != L'.') {
+            copies.push_back(GetFileAttributesW((root + L"\\" + fd.cFileName + L"\\" + file).c_str()) !=
+                             INVALID_FILE_ATTRIBUTES);
+        }
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+    return copies;
+}
+
+void TestCopies() {
+    Function<PS4_ABI s32 (*)(const void*)>("sceSaveDataInitialize3")(nullptr);
+    const auto mount = Function<MountFn>("sceSaveDataMount2");
+    const auto umount = Function<UmountFn>("sceSaveDataUmount");
+    const auto erase = Function<DeleteFn>("sceSaveDataDelete");
+
+    // A file the copy cannot read (held open without sharing): the copy fails halfway.
+    MakeSave("locked", MakePsf({{"MAINTITLE", "Locked", 128, 0}}));
+    WriteFileText(SaveDir("locked") + L"\\a.bin", "a");
+    WriteFileText(SaveDir("locked") + L"\\b.bin", "b");
+    const HANDLE held = CreateFileW((SaveDir("locked") + L"\\b.bin").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+    DirName locked{"locked"};
+    Mount2 m{kUser, 0, &locked, 0, kReadWrite, {}};
+    MountResult r{};
+    Expect(mount(&m, &r) == 0, "a save is mounted for writing");
+    Expect(Copies("locked", L"a.bin").empty(), "a copy that failed halfway leaves nothing behind");
+    umount(r.mount_point);
+    CloseHandle(held);
+
+    // Mounted for writing (copied), changed, then deleted at once: the delete copies again.
+    MakeSave("recent", MakePsf({{"MAINTITLE", "Recent", 128, 0}}));
+    DirName recent{"recent"};
+    Mount2 m2{kUser, 0, &recent, 0, kReadWrite, {}};
+    Expect(mount(&m2, &r) == 0 && Copies("recent", L"late.bin").size() == 1, "mounting for writing makes a copy");
+    WriteFileText(SaveDir("recent") + L"\\late.bin", "written after the copy");
+    umount(r.mount_point);
+    Delete d{kUser, 0, nullptr, &recent, {}};
+    Expect(erase(&d) == 0 && GetFileAttributesW(SaveDir("recent").c_str()) == INVALID_FILE_ATTRIBUTES,
+           "the save is deleted");
+    const std::vector<bool> copies = Copies("recent", L"late.bin");
+    Expect(copies.size() == 2 && copies.back(), "a delete right after a copy copies again, with the latest writes");
+}
+
 } // namespace
 
 int main() {
@@ -116,6 +234,8 @@ int main() {
     std::wstring folder = exe;
     folder.resize(folder.find_last_of(L'\\'));
     g_user_dir = folder + L"\\user";
+    std::error_code ignored;
+    std::filesystem::remove_all(g_user_dir, ignored); // a fresh start: copies of earlier runs would count
 
     MakeSave("good", MakePsf({{"MAINTITLE", "Good save", 128, 0}}));
     // The value area starts near 4 GB: its start plus the value's size wraps to a small number.
@@ -129,6 +249,8 @@ int main() {
     Expect(wrapped.exists && wrapped.title.empty(), "an offset that wraps past 4 GB is ignored, no crash");
     const Libs::SaveData::Shown absurd = Libs::SaveData::Describe("absurd");
     Expect(absurd.exists && absurd.title.empty(), "a value with an absurd size is ignored");
+
+    TestCopies();
 
     std::printf("%d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;

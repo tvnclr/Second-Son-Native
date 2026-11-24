@@ -111,7 +111,7 @@ Description Describe(const Gcn::TextureWords& t) {
         d.depth = (t.w[4] & 0x1FFF) + 1;
     } else if (d.type == kTypeCube) {
         // Word 4's depth field counts whole cubes here: an array of cubes has six layers for each.
-        const u32 cubes = Config::Get().gpu_cube_arrays ? (t.w[4] & 0x1FFF) + 1 : 1;
+        const u32 cubes = (t.w[4] & 0x1FFF) + 1;
         d.layers = d.stored_layers = 6 * cubes;
     } else if (d.type == kTypeLayers || d.type == kTypeLineLayers) {
         const u32 first = t.w[5] & 0x1FFF, last = (t.w[5] >> 13) & 0x1FFF;
@@ -225,10 +225,10 @@ std::vector<Level> LevelsOf(const Description& d, const Layout& layout) {
         level.size = static_cast<u64>(stored_width) * stored_height * layout.element_bytes;
         // A padded cube texture keeps a power-of-two number of faces at every level, the first
         // one too (8 for one cube): the faces past the last are filler.
-        u32 stored_layers = d.type == kTypeCube && d.padded && (n != 0 || Config::Get().gpu_cube_pad_first)
+        u32 stored_layers = d.type == kTypeCube && d.padded
                                 ? std::bit_ceil(d.stored_layers)
                                 : d.stored_layers;
-        if ((d.type == kTypeLayers || d.type == kTypeLineLayers) && d.padded && Config::Get().gpu_stack_pad) {
+        if ((d.type == kTypeLayers || d.type == kTypeLineLayers) && d.padded) {
             stored_layers = std::bit_ceil(d.stored_layers); // a padded stack: as the cubes above
         }
         if (d.type == kTypeVolume) { // a level's slices lie one after the other, like layers

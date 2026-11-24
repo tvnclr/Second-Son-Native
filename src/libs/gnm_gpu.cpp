@@ -714,8 +714,8 @@ void ReleaseAtEnd(State& state) {
 
 } // namespace
 
-void SubmitGraphicsNow(const u32* draw_words, u32 draw_count, const u32* constant_words,
-                       u32 constant_count) {
+void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_words,
+                    u32 constant_count) {
     State& state = GetState();
     std::lock_guard guard(state.lock);
     state.graphics_submits.fetch_add(1, std::memory_order_relaxed);
@@ -743,7 +743,7 @@ void SubmitGraphicsNow(const u32* draw_words, u32 draw_count, const u32* constan
     }
 }
 
-void SubmitComputeNow(u32 pipe, const u32* words, u32 count) {
+void SubmitCompute(u32 pipe, const u32* words, u32 count) {
     State& state = GetState();
     std::lock_guard guard(state.lock);
     state.compute_submits.fetch_add(1, std::memory_order_relaxed);
@@ -765,7 +765,7 @@ void SubmitComputeNow(u32 pipe, const u32* words, u32 count) {
     }
 }
 
-void CallStartsNow(bool compute) {
+void CallStarts(bool compute) {
     if (!Renderer::Enabled()) {
         return;
     }
@@ -802,7 +802,7 @@ void Deliverer() {
     }
 }
 
-void SubmitsDoneNow() {
+void SubmitsDone() {
     State& state = GetState();
     std::lock_guard guard(state.lock);
     if (!Renderer::Enabled()) {
@@ -826,142 +826,6 @@ void SubmitsDoneNow() {
         Renderer::OnSubmitTime(false);
     }
     Renderer::OnCallEnd();
-}
-
-// gpu_reader_thread: the game's calls only leave notes, in order, and a thread of its own (the
-// "command reader") runs them, so the game goes on with its next frame meanwhile. What the game
-// can observe of a submission (labels, interrupts, the flip) happens when the reader gets there,
-// as with a real GPU; the game waits for those anyway. The command buffers stay in the game's
-// memory until the game sees them done; the compute ring's read pointer is written by the reader
-// after the words it covers have been run (ReadPointerAfter), so the game never reuses them early.
-namespace {
-struct ReaderNote {
-    enum Kind : u8 { kCallStarts, kGraphics, kCompute, kDone, kReadPointer } kind;
-    bool compute = false;
-    u32 pipe = 0;
-    const u32* words = nullptr;
-    u32 count = 0;
-    const u32* constants = nullptr;
-    u32 constant_count = 0;
-    u32* pointer = nullptr;
-};
-struct Reader {
-    std::mutex lock;
-    std::condition_variable wake;
-    std::deque<ReaderNote> notes;
-    bool started = false;
-    u64 left = 0, done = 0;           // notes left and notes run to their end (DrainReader)
-    std::condition_variable drained;  // a note was run to its end
-};
-Reader& GetReader() {
-    static Reader reader;
-    return reader;
-}
-bool ReaderOn() {
-    static const bool on = Config::Get().gpu_reader_thread && Renderer::Enabled();
-    return on;
-}
-void ReaderThread() {
-    SetThreadDescription(GetCurrentThread(), L"command reader");
-    Reader& r = GetReader();
-    for (;;) {
-        ReaderNote note;
-        {
-            std::unique_lock guard(r.lock);
-            r.wake.wait(guard, [&r] { return !r.notes.empty(); });
-            note = r.notes.front();
-            r.notes.pop_front();
-        }
-        switch (note.kind) {
-        case ReaderNote::kCallStarts: CallStartsNow(note.compute); break;
-        case ReaderNote::kGraphics: SubmitGraphicsNow(note.words, note.count, note.constants, note.constant_count); break;
-        case ReaderNote::kCompute: SubmitComputeNow(note.pipe, note.words, note.count); break;
-        case ReaderNote::kDone: SubmitsDoneNow(); break;
-        case ReaderNote::kReadPointer: *reinterpret_cast<volatile u32*>(note.pointer) = note.count; break;
-        }
-        {
-            std::lock_guard guard(r.lock);
-            ++r.done;
-        }
-        r.drained.notify_all();
-    }
-}
-void LeaveReaderNote(const ReaderNote& note) {
-    Reader& r = GetReader();
-    {
-        std::lock_guard guard(r.lock);
-        if (!r.started) {
-            r.started = true;
-            std::thread(&ReaderThread).detach();
-        }
-        r.notes.push_back(note);
-        ++r.left;
-    }
-    r.wake.notify_one();
-}
-} // namespace
-
-void DrainReader() {
-    if (!ReaderOn()) {
-        return;
-    }
-    Reader& r = GetReader();
-    std::unique_lock guard(r.lock);
-    r.drained.wait(guard, [&r] { return r.done == r.left; });
-}
-
-void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_words, u32 constant_count) {
-    if (!ReaderOn()) {
-        SubmitGraphicsNow(draw_words, draw_count, constant_words, constant_count);
-        return;
-    }
-    ReaderNote note{ReaderNote::kGraphics};
-    note.words = draw_words;
-    note.count = draw_count;
-    note.constants = constant_words;
-    note.constant_count = constant_count;
-    LeaveReaderNote(note);
-}
-
-void SubmitCompute(u32 pipe, const u32* words, u32 count) {
-    if (!ReaderOn()) {
-        SubmitComputeNow(pipe, words, count);
-        return;
-    }
-    ReaderNote note{ReaderNote::kCompute};
-    note.pipe = pipe;
-    note.words = words;
-    note.count = count;
-    LeaveReaderNote(note);
-}
-
-void CallStarts(bool compute) {
-    if (!ReaderOn()) {
-        CallStartsNow(compute);
-        return;
-    }
-    ReaderNote note{ReaderNote::kCallStarts};
-    note.compute = compute;
-    LeaveReaderNote(note);
-}
-
-void SubmitsDone() {
-    if (!ReaderOn()) {
-        SubmitsDoneNow();
-        return;
-    }
-    LeaveReaderNote(ReaderNote{ReaderNote::kDone});
-}
-
-void ReadPointerAfter(u32* pointer, u32 value) {
-    if (!ReaderOn()) {
-        *pointer = value;
-        return;
-    }
-    ReaderNote note{ReaderNote::kReadPointer};
-    note.pointer = pointer;
-    note.count = value;
-    LeaveReaderNote(note);
 }
 
 namespace {

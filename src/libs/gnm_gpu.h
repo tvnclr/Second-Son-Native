@@ -21,17 +21,10 @@ void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_w
 void SubmitCompute(u32 pipe, const u32* words, u32 count);
 // The game's call that handed over the buffers is about to return. The writes of the command
 // stream that wait for the card (labels, interrupts) are made by the "gpu deliverer" thread once
-// the card is done (gpu_deliver_late), or here; with gpu_reader_thread this only leaves a note.
+// the card is done (gpu_deliver_late), or here.
 void SubmitsDone();
 // The game's call that hands over buffers starts (before its first SubmitGraphics/SubmitCompute).
 void CallStarts(bool compute);
-// The compute ring's read pointer: `value` written to it once everything submitted before has been
-// run (at once, or by the command reader with gpu_reader_thread).
-void ReadPointerAfter(u32* pointer, u32 value);
-// gpu_reader_thread: waits until the command reader has run every note left so far (before a
-// compute queue is mapped or unmapped, whose ring and read pointer those notes use). Returns at
-// once without the reader.
-void DrainReader();
 
 struct Counters {
     u64 graphics_submits;

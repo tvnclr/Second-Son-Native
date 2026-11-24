@@ -51,36 +51,10 @@ struct Settings {
     bool gpu_watch_textures = false; // log every texture sent again because the game changed its bytes
     bool gpu_clock_as_ps4 = true;      // the clocks the GPU stamps into the game's memory tick as the
                                        // PS4's (nanoseconds; 800 MHz), not as this processor's counter
-    bool gpu_targets_by_format = true; // of the pictures at one address and size, a texture takes the one
-                                       // of its own format (0: the one drawn last, as before 18/11/2026:
-                                       // the lighting program then wrote its light into an 8-bit picture)
     bool gpu_barrier_every_dispatch = false; // test: every dispatch waits for the writes of the ones before it
     bool gpu_dma_census = false;       // log the large memory-to-memory copies the GPU is asked for
     u64 gpu_watch_word = 0;            // log this 32-bit word of the game's memory whenever it changes
     u64 gpu_watch_word2 = 0;           // (seen once a frame), and every 600 frames: two of them
-    bool gpu_layers_by_address = true; // pictures the game draws one after the other in its memory, of
-                                       // the same size and kind, are the layers of one picture (0: each
-                                       // its own, as before 18/11/2026: a stacked texture read then
-                                       // sees only its first layer)
-    bool gpu_dual_source = true;      // blending with the pixel program's second colour (0: that
-                                      // colour counts as zero, as before 18/11/2026)
-    bool gpu_linear_attributes = true; // pixel programs: attributes interpolated with the screen-space
-                                       // weights go straight on the screen (0: as before 18/11/2026)
-    bool gpu_vertex_textures = true;  // vertex programs read their textures (the fog of glass, effects and
-                                      // particles); 0: those reads give zero, as before 19/11/2026
-    bool gpu_cube_pad_first = true;   // padded cube textures: the first level also keeps a power-of-two number of
-                                      // faces (0: only the smaller levels, as before 19/11/2026)
-    bool gpu_stack_pad = true;        // padded stacks of layers keep a power-of-two number of layers at every
-                                      // level (0: the plain number, as before 19/11/2026)
-    bool gpu_cube_arrays = true;      // a cube texture may hold several cubes (six layers each); 0: only the
-                                      // first one is seen, as before 19/11/2026 (reflections read the wrong cube)
-    bool gpu_flat_parameters = true;  // pixel programs: a flat attribute reads its vertex parameter also when
-                                      // the register's "a constant instead" bit is set (0: the constant, as
-                                      // before 19/11/2026: every particle read record 0)
-    bool gpu_whole_attributes = true; // pixel programs: an interpolated attribute that is turned into
-                                      // an integer is first made the whole number it is next to (a
-                                      // record number arrives as 123.99999 from the card's
-                                      // interpolation, exact from the PS4's); 0 shows the flicker
     bool gpu_honor_waits = false; // test: a WAIT_REG_MEM on a memory word not met yet makes the
                                   // walker wait for it (up to 200 ms), then look at the game's
                                   // memory again (off: the word is written after the call returns)
@@ -157,8 +131,6 @@ struct Settings {
     bool gpu_card_textures = true;  // textures put in row order by the card, from its copy of the game's memory
                                     // (0: by the processor, on helpers, as before 20/11/2026; walking through
                                     // the city, draws waiting for a texture: 1581 then, 89 with this)
-    bool gpu_window_scissor = true; // the window scissor cuts draws too (0: not, as before 19/11/2026: the lists
-                                    // of the game's menus spilled out of their panels)
     bool gpu_ask_hot = true;        // the hot parts the programs point at are asked about too (0: only looked
                                     // at once per call of the game, as before 19/11/2026: particle data written
                                     // between two batches of one call reached the card late and froze it)
@@ -212,8 +184,6 @@ struct Settings {
     bool gpu_look_read_only = false; // the once-a-frame look at all of the memory only reads the marks of written
                                      // pages (heat, quiet stamps for textures) and nothing waits for it; the
                                      // batches' own looks take the pages to the card
-    bool gpu_reader_thread = false;  // the game's calls only leave notes and a thread of its own runs the commands,
-                                     // so the game goes on with its next frame meanwhile (docs/game-and-port-together.md)
     bool gpu_touch_audit = false;    // test: both ways for every draw and dispatch, one of them only counted; the
                                      // pace line says how many parts only one of them would ask about
     bool gpu_sync_gap_audit = false; // test, with gpu_sync_gap under 16: log the pages written in the gaps only
@@ -232,8 +202,6 @@ struct Settings {
                                        // a program of the batch itself (off: a copy after it)
     bool gpu_pipeline_stats = false; // measuring aid: log what the driver's compiled version of each compute
                                      // program uses (registers, shared memory...)
-    bool gpu_clip_plane = true;    // the draw's user clip plane 0 cuts what lies on its far side (0: ignored, as
-                                   // before 20/11/2026: the pilings under the water showed in its reflection)
     bool gpu_pipeline_memo = true; // a draw with the same pipeline key as the draw before takes its pipeline
                                    // without searching (0: every draw searches, as before)
     bool gpu_track_census = false; // test: count how often memory that tracking by protection would have locked

@@ -9,6 +9,10 @@
 # Machine- and owner-specific agent notes
 *.local.md
 
+# Left in the working folder by other programs (an NVIDIA tool, an ImGui window)
+/ucode.elf
+/imgui.ini
+
 .vs/
 *.user
 __pycache__/

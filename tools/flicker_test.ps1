@@ -4,7 +4,6 @@
 # when no frame's brightness leaves and comes back (tools\watch_dips.py), in every run.
 #
 #   .\tools\flicker_test.ps1                # three runs of 75 s
-#   .\tools\flicker_test.ps1 -Runs 1 -A @('--gpu_whole_attributes=0')   # shows the defect again
 #
 # Uses its own user folder (local\user-test) and logs (local\logs\tests, out\flicker-N.log).
 param([int]$Runs = 3, [int]$Seconds = 75, [string]$Save = "03-comeco-do-jogo", [string[]]$A = @(),

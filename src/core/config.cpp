@@ -162,10 +162,20 @@ bool ParseU64(const std::wstring& value, u64* out) {
         } else {
             return false;
         }
-        number = number * (hex ? 16 : 10) + digit;
+        const u64 base = hex ? 16 : 10;
+        if (number > (~0ull - digit) / base) {
+            return false; // more than 64 bits: refused rather than wrapped
+        }
+        number = number * base + digit;
     }
     *out = number;
     return true;
+}
+
+// A number in hexadecimal, with or without "0x" (addresses and hashes as the log prints them).
+bool ParseHex(const std::wstring& value, u64* out) {
+    const bool prefixed = value.size() > 2 && value[0] == L'0' && (value[1] == L'x' || value[1] == L'X');
+    return ParseU64(prefixed ? value : L"0x" + value, out);
 }
 
 bool ParseU32(const std::wstring& value, u32* out) {
@@ -280,8 +290,6 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_deliver_late) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_flush_submits") {
         return ParseBool(value, &s.gpu_flush_submits) ? SetResult::Ok : SetResult::BadValue;
-    } else if (key == L"gpu_clip_plane") {
-        return ParseBool(value, &s.gpu_clip_plane) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_pipeline_memo") {
         return ParseBool(value, &s.gpu_pipeline_memo) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_track_census") {
@@ -300,8 +308,6 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_cache_by_build) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_card_textures") {
         return ParseBool(value, &s.gpu_card_textures) ? SetResult::Ok : SetResult::BadValue;
-    } else if (key == L"gpu_window_scissor") {
-        return ParseBool(value, &s.gpu_window_scissor) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_ask_hot") {
         return ParseBool(value, &s.gpu_ask_hot) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_ask_every_batch") {
@@ -348,8 +354,6 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_look_audit) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_look_read_only") {
         return ParseBool(value, &s.gpu_look_read_only) ? SetResult::Ok : SetResult::BadValue;
-    } else if (key == L"gpu_reader_thread") {
-        return ParseBool(value, &s.gpu_reader_thread) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_touch_audit") {
         return ParseBool(value, &s.gpu_touch_audit) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_sync_gap_audit") {
@@ -388,8 +392,6 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_watch_h) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_clock_as_ps4") {
         return ParseBool(value, &s.gpu_clock_as_ps4) ? SetResult::Ok : SetResult::BadValue;
-    } else if (key == L"gpu_targets_by_format") {
-        return ParseBool(value, &s.gpu_targets_by_format) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_barrier_every_dispatch") {
         return ParseBool(value, &s.gpu_barrier_every_dispatch) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_dma_census") {
@@ -398,28 +400,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU64(value, &s.gpu_watch_word) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_watch_word2") {
         return ParseU64(value, &s.gpu_watch_word2) ? SetResult::Ok : SetResult::BadValue;
-    } else if (key == L"gpu_layers_by_address") {
-        return ParseBool(value, &s.gpu_layers_by_address) ? SetResult::Ok : SetResult::BadValue;
-    } else if (key == L"gpu_dual_source") {
-        return ParseBool(value, &s.gpu_dual_source) ? SetResult::Ok : SetResult::BadValue;
-    } else if (key == L"gpu_linear_attributes") {
-        return ParseBool(value, &s.gpu_linear_attributes) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_debug_int") {
         return ParseBool(value, &s.gpu_debug_int) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_debug_end") {
         return ParseU32(value, &s.gpu_debug_end) ? SetResult::Ok : SetResult::BadValue;
-    } else if (key == L"gpu_vertex_textures") {
-        return ParseBool(value, &s.gpu_vertex_textures) ? SetResult::Ok : SetResult::BadValue;
-    } else if (key == L"gpu_cube_pad_first") {
-        return ParseBool(value, &s.gpu_cube_pad_first) ? SetResult::Ok : SetResult::BadValue;
-    } else if (key == L"gpu_stack_pad") {
-        return ParseBool(value, &s.gpu_stack_pad) ? SetResult::Ok : SetResult::BadValue;
-    } else if (key == L"gpu_cube_arrays") {
-        return ParseBool(value, &s.gpu_cube_arrays) ? SetResult::Ok : SetResult::BadValue;
-    } else if (key == L"gpu_flat_parameters") {
-        return ParseBool(value, &s.gpu_flat_parameters) ? SetResult::Ok : SetResult::BadValue;
-    } else if (key == L"gpu_whole_attributes") {
-        return ParseBool(value, &s.gpu_whole_attributes) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_honor_waits") {
         return ParseBool(value, &s.gpu_honor_waits) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_sync_whole_always") {
@@ -556,13 +540,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
     } else if (key == L"gpu_save_every") {
         return ParseU32(value, &s.gpu_save_every) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_show") {
-        wchar_t* end = nullptr;
-        s.gpu_show = std::wcstoull(value.c_str(), &end, 16);
-        return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
+        return ParseHex(value, &s.gpu_show) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_debug_cs" || key == L"gpu_debug_at") {
-        wchar_t* end = nullptr;
-        const u64 number = std::wcstoull(value.c_str(), &end, 16);
-        if (end == value.c_str() || *end != 0) {
+        u64 number = 0;
+        if (!ParseHex(value, &number) || (key == L"gpu_debug_at" && number > 0xFFFFFFFFull)) {
             return SetResult::BadValue;
         }
         if (key == L"gpu_debug_cs") {
@@ -576,33 +557,21 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
     } else if (key == L"gpu_dump_layer") {
         return ParseU32(value, &s.gpu_dump_layer) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_dump_texture") {
-        wchar_t* end = nullptr;
-        s.gpu_dump_texture = std::wcstoull(value.c_str(), &end, 16);
-        return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
+        return ParseHex(value, &s.gpu_dump_texture) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_zero_texture") {
-        wchar_t* end = nullptr;
-        s.gpu_zero_texture = std::wcstoull(value.c_str(), &end, 16);
-        return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
+        return ParseHex(value, &s.gpu_zero_texture) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_debug_ps") {
-        wchar_t* end = nullptr;
-        s.gpu_debug_ps = std::wcstoull(value.c_str(), &end, 16);
-        return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
+        return ParseHex(value, &s.gpu_debug_ps) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_debug_attr") {
         return ParseU32(value, &s.gpu_debug_attr) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_debug_reg") {
         return ParseU32(value, &s.gpu_debug_reg) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_skip_ps") {
-        wchar_t* end = nullptr;
-        s.gpu_skip_ps = std::wcstoull(value.c_str(), &end, 16);
-        return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
+        return ParseHex(value, &s.gpu_skip_ps) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_trace_target_to") {
-        wchar_t* end = nullptr;
-        s.gpu_trace_target_to = std::wcstoull(value.c_str(), &end, 16);
-        return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
+        return ParseHex(value, &s.gpu_trace_target_to) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_trace_target") {
-        wchar_t* end = nullptr;
-        s.gpu_trace_target = std::wcstoull(value.c_str(), &end, 16);
-        return end != value.c_str() && *end == 0 ? SetResult::Ok : SetResult::BadValue;
+        return ParseHex(value, &s.gpu_trace_target) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_compute") {
         return ParseBool(value, &s.gpu_compute) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_stand_in") {
@@ -615,10 +584,7 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.compute_check_threads) && s.compute_check_threads != 0 ? SetResult::Ok
                                                                                           : SetResult::BadValue;
     } else if (key == L"compute_check_program") {
-        // The program's hash as the log prints it: hexadecimal, with or without "0x".
-        const bool prefixed = value.size() > 2 && value[0] == L'0' && (value[1] == L'x' || value[1] == L'X');
-        return ParseU64(prefixed ? value : L"0x" + value, &s.compute_check_program) ? SetResult::Ok
-                                                                                     : SetResult::BadValue;
+        return ParseHex(value, &s.compute_check_program) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"shader_dump") {
         return ParseBool(value, &s.shader_dump) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"vk_validation") {
