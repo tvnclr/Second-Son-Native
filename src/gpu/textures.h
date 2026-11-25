@@ -198,6 +198,7 @@ private:
         u64 address = 0, bytes = 0;     // its pixels in the game's memory
         u64 marks[kMarkPhases] = {};    // what those bytes looked like when they were sent
         u64 checked = 0;                // the frame they were last compared in (or asked for)
+        u64 checked_us = 0;             // the time of that frame, for retry and eviction
         std::shared_ptr<Straightened> pending; // its slot is taken, its pixels not sent yet
         bool four_times = false;        // button icons: the glyph atlas, on the card at four times its size
         bool options_page = false;      // one of the pictures only the game's OPTIONS page draws with
@@ -242,6 +243,10 @@ private:
     u32 icons_bindings_ = 0;      // and the bindings' version (Host::Gamepad::BindingsVersion)
     bool four_times_seen_ = false; // a glyph atlas was sent at four times its size (Slot looks then)
     bool Changed(Entry& entry);
+    void MarkChecked(Entry& entry) const {
+        entry.checked = frame_;
+        entry.checked_us = frame_us_;
+    }
     bool Submit();
 
     // A texture on its way to the card: its copy is sent on the queue and nobody waits for it (the
@@ -281,6 +286,8 @@ private:
     u64 flying_bytes_ = 0;
     std::map<Key, Entry> slots_;
     u64 frame_ = 1;
+    u64 frame_us_ = 0;
+    u64 last_pending_sweep_us_ = 0;
     u32 refreshed_ = 0;
     std::map<std::array<u32, 5>, u32> sampler_slots_;
     struct Remembered {

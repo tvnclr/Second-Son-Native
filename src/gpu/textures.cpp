@@ -21,6 +21,7 @@
 #include "base/png_read.h"
 #include "core/debug_moment.h"
 #include "core/runtime.h"
+#include "gpu/timing_limits.h"
 #include "host/gamepad.h"
 #include "kernel/memory.h"
 
@@ -1388,6 +1389,7 @@ u64 Cache::Reserve(u64 bytes) {
 
 void Cache::NewFrame() {
     ++frame_;
+    frame_us_ = Log::Microseconds();
     new_this_frame_ = 0;
     options_this_frame_ = 0;
     // button_icons_find_all: F10 (looked at once a frame, so a short press counts) arms the picture
@@ -1422,7 +1424,8 @@ void Cache::NewFrame() {
     for (Flight& flight : flights_) {
         Land(flight, false);
     }
-    if (frame_ % 64 == 0) {
+    if (frame_us_ - last_pending_sweep_us_ >= Timing::kPendingSweepUs) {
+        last_pending_sweep_us_ = frame_us_;
         DropIdlePending();
     }
     if (frame_ % 600 == 0) { // how much the look for changed textures costs
@@ -1448,6 +1451,7 @@ bool Cache::Submit() {
 }
 
 bool Cache::Start(const Setup& setup) {
+    frame_us_ = last_pending_sweep_us_ = Log::Microseconds();
     tracing_ = Config::Get().texture_timeline;
     if (tracing_ && setup.graphics->timestamp_period > 0.0f) {
         LOG_INFO("tex.timeline", "card_clock period_ns=%.6f", setup.graphics->timestamp_period);
@@ -1641,7 +1645,7 @@ bool Cache::Changed(Entry& entry) {
         return false;
     }
     if (setup_.quiet && setup_.quiet(entry.address, entry.bytes, frame_ - entry.checked)) {
-        entry.checked = frame_;
+        MarkChecked(entry);
         ++quiet_skips_;
         return false;
     }
@@ -1649,7 +1653,7 @@ bool Cache::Changed(Entry& entry) {
     ++fingerprints_;
     if (!Readable(entry.address, entry.bytes) ||
         Fingerprint(entry.address, entry.bytes, phase) == entry.marks[phase]) {
-        entry.checked = frame_;
+        MarkChecked(entry);
         return false;
     }
     ++fingerprint_changes_;
@@ -1673,23 +1677,17 @@ Cache::Entry* Cache::Find(const Key& key) {
     return &found->second;
 }
 
-// A texture that found no slot is asked about again this many frames later (Evict may have
-// given slots back meanwhile). Asking again makes the renderer send what it recorded first, so
-// not often.
-constexpr u64 kRetryFrames = 300;
-// A texture no draw asked for in this many frames (about five seconds) may lose its slot.
-constexpr u64 kIdleFrames = 300;
 // The pixels kept on the card: past this, the textures not asked for lately are let go first.
 constexpr u64 kTextureBudget = 2048ull << 20;
 
 // A texture asked for once and never again keeps its slot and its pixels in row order while it
-// waits (Finish): after kIdleFrames, both are let go. Its slot still shows what it showed before
+// waits (Finish): after the idle limit both are let go. Its slot still shows what it showed before
 // (the stand-in): nothing was sent to it.
 void Cache::DropIdlePending() {
     bool dropped = false;
     for (auto it = slots_.begin(); it != slots_.end();) {
         const Entry& entry = it->second;
-        if (entry.pending != nullptr && entry.checked + kIdleFrames < frame_) {
+        if (entry.pending != nullptr && Timing::TextureIdle(frame_us_, entry.checked_us)) {
             (entry.volume ? free_volume_slots_ : free_slots_).push_back(entry.slot);
             it = slots_.erase(it);
             dropped = true;
@@ -1716,7 +1714,7 @@ bool Cache::Known(const Gcn::TextureWords& texture) {
     Entry* entry = Find(KeyOf(texture));
     // A pending one still has to be sent: that uses the queue and the descriptor set.
     return entry != nullptr && entry->pending == nullptr && !Changed(*entry) &&
-           !(entry->no_room && frame_ >= entry->checked + kRetryFrames);
+           !(entry->no_room && Timing::TextureRetryDue(frame_us_, entry->checked_us));
 }
 
 bool Cache::Replaces(const Gcn::TextureWords& texture) {
@@ -1729,8 +1727,8 @@ void Cache::Evict(bool volume) {
     std::vector<std::pair<u64, Key>> idle;
     for (const auto& [key, entry] : slots_) {
         if (entry.image != VK_NULL_HANDLE && entry.slot != 0 && entry.volume == volume &&
-            entry.checked + kIdleFrames < frame_) {
-            idle.emplace_back(entry.checked, key);
+            Timing::TextureIdle(frame_us_, entry.checked_us)) {
+            idle.emplace_back(entry.checked_us, key);
         }
     }
     if (idle.empty()) {
@@ -1790,8 +1788,8 @@ void Cache::Evict(bool volume) {
     }
     remembered_.fill({}); // it points into entries that may be gone
     given_back_ += static_cast<u32>(count);
-    LOG_INFO(kLog, "%zu %s texture slots given back: no draw asked for their textures in the last %llu frames",
-             count, volume ? "three-dimensional" : "flat", kIdleFrames);
+    LOG_INFO(kLog, "%zu %s texture slots given back: no draw asked for their textures in the last %.0f s",
+             count, volume ? "three-dimensional" : "flat", Timing::kTextureIdleUs / 1'000'000.0);
 }
 
 u32 Cache::Slot(const Gcn::TextureWords& texture, bool may_wait, u64 descriptor, u32 binding) {
@@ -1818,7 +1816,7 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
     const Key key = KeyOf(texture);
     Entry* known = Find(key);
     LARGE_INTEGER frequency, start, end;
-    const bool retry = known != nullptr && known->no_room && frame_ >= known->checked + kRetryFrames;
+    const bool retry = known != nullptr && known->no_room && Timing::TextureRetryDue(frame_us_, known->checked_us);
     if (retry) {
         slots_.erase(key); // asked again: a slot may have been given back since
         remembered_.fill({});
@@ -1851,7 +1849,7 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
             if (!Upload(texture, entry.slot, &entry, trace_upload)) {
                 entry.image = VK_NULL_HANDLE; // it keeps its last pixels and is not looked at again
             }
-            entry.checked = frame_;
+            MarkChecked(entry);
             ++refreshed_;
             if (Config::Get().gpu_watch_textures) {
                 const Description d = Describe(texture);
@@ -1934,7 +1932,7 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
                     free.pop_back();
                 }
                 entry.slot = slot;
-                entry.checked = frame_;
+                MarkChecked(entry);
                 resident_bytes_ += entry.bytes;
                 ++uploaded_;
                 ++card_uploads_;
@@ -1959,7 +1957,7 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
             }
             entry.slot = slot;
             entry.volume = volume;
-            entry.checked = frame_;
+            MarkChecked(entry);
             entry.pending = std::make_shared<Straightened>();
             entry.pending->texture = texture;
             if (tracing_) {
@@ -1989,7 +1987,7 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
             }
             entry.slot = slot;
             entry.volume = volume;
-            entry.checked = frame_;
+            MarkChecked(entry);
             resident_bytes_ += entry.bytes;
             ++uploaded_;
         } else {
@@ -2015,9 +2013,9 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
                      d.address, d.width, d.height, d.type, d.data_format, d.number_format, d.arrangement);
         }
         if (Kind(texture) != Gcn::kTextureNone) {
-            entry.no_room = true; // asked about again later (kRetryFrames)
+            entry.no_room = true; // asked about again after the retry interval
             entry.volume = volume;
-            entry.checked = frame_;
+            MarkChecked(entry);
         }
         static bool warned = false; // the slots of that kind are all taken: the stand-in (white) is read
         if (!warned && Kind(texture) != Gcn::kTextureNone) {
@@ -2051,7 +2049,7 @@ u32 Cache::Finish(Entry& entry, bool finish) {
     QueryPerformanceFrequency(&frequency);
     QueryPerformanceCounter(&start);
     const std::shared_ptr<Straightened> done = std::move(entry.pending);
-    entry.checked = frame_; // asked for now: Evict must not take it from the draw that asked
+    MarkChecked(entry); // asked for now: Evict must not take it from the draw that asked
     if (Send(*done, entry.slot, &entry)) {
         resident_bytes_ += entry.bytes;
         ++uploaded_;

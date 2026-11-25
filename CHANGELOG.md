@@ -4,6 +4,15 @@ One step per entry, with the date.
 
 ## Unreleased (branch `dev`)
 
+### 25/11/2026 — Process timing, timed waits and cache ages
+
+- Stamp completed flips with the process clock reported by `sceKernelGetProcessTime`. The flip event uses the same timestamp sample as the status.
+- Use a high-resolution deadline for timed semaphore, event flag, event queue and condition variable waits. A per-thread event wakes the waiter when its object is signalled. Older Windows versions can use the existing millisecond-scale fallback.
+- Give DLSS about 0.967 seconds of consecutive evaluation failures before falling back for the session, matching the span from the first failure to the thirtieth at 30 FPS. A successful evaluation or a frame without an evaluation starts a new interval.
+- Use ten seconds for texture slot retry and idle age and about 2.13 seconds between sweeps for stale pending textures. Frame IDs still identify per-frame texture checks.
+
+- Checked on the main checkout (25/11): city walk 150 s, 6,573 frames against 5,944 before, 36 draws left out in 25 frames against 97 in 65; tunnel 90 s, 3,617 frames against 3,138; translator check all agree, 0 validation messages. A timed wait of 250 microseconds now takes about 0.5 ms (it took 15.5 ms). Note: the texture cache's limits are now 10 seconds of real time, about twice the old 300 frames at 60 FPS, so more card memory is held for longer (the 2 GiB budget still rules).
+
 ### 24/11/2026 — The rest of the code audit
 - Save copies: a copy that fails halfway is removed instead of counting as the newest; a delete always copies the save first (before, a delete within 5 minutes of the last copy lost what the game wrote since); two copies in the same clock step get `_2`, `_3`... instead of landing in one folder.
 - New tests: `src\tests\savedata_test.cpp` covers the save copies too (8 of 8; the copy cases failed on the old code; 40 runs in a row pass) and `src\tests\vfs_test.cpp` the path checks that keep the game inside `user_dir` and `/app0` read-only (12 of 12).

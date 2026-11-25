@@ -45,6 +45,7 @@
 #include "gpu/pipeline_list.h"
 #include "gpu/spirv.h"
 #include "gpu/textures.h"
+#include "gpu/timing_limits.h"
 #include "host/presenter.h"
 #include "host/progress_window.h"
 #include "kernel/memory.h"
@@ -869,7 +870,7 @@ struct State {
     u64 dlss_frame = 0;
     u64 dlss_frames = 0;
     u64 dlss_time = 0; // GetTickCount64 at the last frame DLSS ran
-    u32 dlss_failures = 0; // NGX refused in a row (30: given up)
+    Timing::DlssFailures dlss_failures;
     u32 dlss_returns = 0;  // times DLSS ran again after frames without it (logged, the first 100)
     bool dlss_off = false;
     // DLSS's jitter: the scene's depth (the one the motion pass draws with; its draws are the ones
@@ -8991,13 +8992,14 @@ bool RunDlss(State& s, Target& colour, u32 out_width, u32 out_height) {
     s.state_is_set = s.view_is_set = false;
     s.set_pipeline = VK_NULL_HANDLE;
     if (!ran) { // this frame gets the game's own last pass; DLSS is tried again in the next one
-        if (++s.dlss_failures == 30) {
-            LOG_WARN(kLog, "DLSS did not run in 30 frames in a row: the game's own last pass from now on");
+        if (s.dlss_failures.Record(s.frame, Log::Microseconds())) {
+            LOG_WARN(kLog, "DLSS evaluations failed for %.3f s: the game's own last pass from now on",
+                     Timing::kDlssFailureUs / 1'000'000.0);
             s.dlss_off = true;
         }
         return false;
     }
-    s.dlss_failures = 0;
+    s.dlss_failures.Reset();
     MoveTo(commands, output, ReadLayout(output));
     if (s.dlss_frames > 0 && s.dlss_frame + 1 != s.frame && s.dlss_returns++ < 100) {
         LOG_INFO(kLog, "frame %llu: DLSS runs again after %llu frames without it (the scene at %ux%u)", s.frame,

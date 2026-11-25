@@ -13,6 +13,7 @@
 #include "hle/hle.h"
 #include "kernel/equeue.h"
 #include "kernel/sync_internal.h"
+#include "kernel/time.h"
 
 // libSceVideoOut: the PS4's display output. It keeps the books a game can observe (registered
 // buffers, flip counters, the pacing of flips at the display's refresh rate), so the game's frame
@@ -114,15 +115,11 @@ State& GetState() {
     return *state;
 }
 
-u64 NowUs() {
-    static const u64 start = Kernel::Sync::MonotonicNs();
-    return (Kernel::Sync::MonotonicNs() - start) / 1000;
-}
-
 // One vertical blank: shows the oldest flip whose frame is finished.
 void VerticalBlank() {
     State& state = GetState();
     bool flipped = false;
+    u64 process_time = 0;
     s64 argument = 0;
     {
         Kernel::Sync::Guard guard(state.lock);
@@ -130,7 +127,7 @@ void VerticalBlank() {
             const PendingFlip flip = state.flips.front();
             state.flips.pop_front();
             state.status.count += 1;
-            state.status.process_time = NowUs();
+            process_time = state.status.process_time = Kernel::Time::ProcessTimeUs();
             state.status.tsc = __rdtsc();
             state.status.submit_tsc = flip.submit_tsc;
             state.status.flip_arg = flip.argument;
@@ -148,7 +145,7 @@ void VerticalBlank() {
     if (flipped) {
         // Event data of a flip: time in the low 12 bits, a counter in the next 4, the flip
         // argument above them.
-        const u64 data = (NowUs() & 0xFFF) | (static_cast<u64>(argument) << 16);
+        const u64 data = (process_time & 0xFFF) | (static_cast<u64>(argument) << 16);
         Kernel::Equeue::Trigger(kFlipEventIdent, Kernel::Equeue::kFilterVideoOut,
                                 static_cast<s64>(data));
     }

@@ -11,9 +11,8 @@
 // keys) and src/kernel/sync.cpp (sleeping, semaphores, event flags, event queues). Nothing here is
 // for other packages: they use the PS4 functions themselves or kernel/equeue.h.
 //
-// Everything that blocks is built on one primitive, "sleep while this 32-bit word still holds the
-// value I saw" (WaitOnAddress on Windows), so no object of ours needs a kernel handle and a
-// statically initialised PS4 object costs nothing until it is first used.
+// Locks and other address waits use WaitOnAddress. WaitSignal also supports high-resolution
+// deadlines using handles shared by the waits on each thread.
 namespace Kernel::Sync {
 
 // ---------------------------------------------------------------------------------------------
@@ -34,7 +33,7 @@ u64 RemainingUs(u64 deadline);
 
 // Sleeps while *addr == expected. Returns false only when the deadline passed with the word
 // unchanged; true means "look again" (it changed, somebody woke us, or the system woke us for no
-// reason). Timed waits have the granularity of the system timer, 1 ms: a shorter wait rounds up.
+// reason). Finite deadlines here are the fallback for hosts without the precise wait handles.
 bool WaitU32(const volatile u32* addr, u32 expected, u64 deadline);
 void WakeOneU32(const volatile u32* addr);
 void WakeAllU32(const volatile u32* addr);
@@ -53,9 +52,8 @@ inline void WakeAll(std::atomic<u32>& word) {
 // Puts the calling thread to sleep for this long, with sub-millisecond accuracy where Windows
 // offers it (high-resolution waitable timer, one per thread, created on first use).
 void SleepNs(u64 nanoseconds);
-// Frees what SleepNs keeps for the calling thread. The thread layer calls it when a guest thread
-// ends.
-void ReleaseThreadSleepTimer();
+// Frees the timer and wake event kept for the calling thread before a guest thread exits.
+void ReleaseThreadWaitHandles();
 
 // A small lock for our own bookkeeping: 4 bytes, no owner, not recursive. States: 0 free, 1 held,
 // 2 held and somebody may be asleep waiting for it.
@@ -91,6 +89,25 @@ public:
 
 private:
     Lock& lock_;
+};
+
+// A waitable state or sequence for semaphores, event flags, event queues and condition variables.
+// A waiter blocks on either its thread's wake event or its high-resolution deadline.
+class WaitSignal {
+public:
+    u32 Load();
+    bool Wait(u32 expected, u64 deadline);
+    void SetAndWakeAll(u32 value);
+    void IncrementAndWake(bool everyone);
+
+private:
+    struct Registration;
+    void Wake(bool everyone); // lock_ held
+
+    Lock lock_;
+    std::atomic<u32> value_{0};
+    Registration* waiters_ = nullptr;
+    Registration** tail_ = &waiters_;
 };
 
 // ---------------------------------------------------------------------------------------------

@@ -60,6 +60,15 @@ u64 RemainingUs(u64 deadline) {
     return deadline > now ? (deadline - now) / 1000 : 0;
 }
 
+namespace {
+
+DWORD TimeoutMilliseconds(u64 nanoseconds) {
+    const u64 ms = nanoseconds / 1'000'000 + (nanoseconds % 1'000'000 != 0);
+    return ms >= INFINITE ? INFINITE - 1 : static_cast<DWORD>(ms);
+}
+
+} // namespace
+
 bool WaitU32(const volatile u32* addr, u32 expected, u64 deadline) {
     DWORD milliseconds = INFINITE;
     if (deadline != kNoDeadline) {
@@ -67,8 +76,7 @@ bool WaitU32(const volatile u32* addr, u32 expected, u64 deadline) {
         if (now >= deadline) {
             return *addr != expected;
         }
-        const u64 ms = (deadline - now + 999'999) / 1'000'000;
-        milliseconds = ms >= INFINITE ? INFINITE - 1 : static_cast<DWORD>(ms);
+        milliseconds = TimeoutMilliseconds(deadline - now);
     }
     u32 compare = expected;
     if (WaitOnAddress(const_cast<volatile void*>(static_cast<const volatile void*>(addr)), &compare,
@@ -90,8 +98,51 @@ void WakeAllU32(const volatile u32* addr) {
 }
 
 namespace {
-thread_local HANDLE tl_sleep_timer = nullptr;
-thread_local bool tl_sleep_timer_tried = false;
+
+struct ThreadWaitHandles {
+    HANDLE timer = nullptr;
+    HANDLE event = nullptr;
+    bool timer_tried = false;
+
+    HANDLE Timer() {
+        if (!timer_tried) {
+            timer_tried = true;
+            timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                           TIMER_MODIFY_STATE | SYNCHRONIZE);
+        }
+        return timer;
+    }
+
+    HANDLE Event() {
+        if (event == nullptr) {
+            event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        }
+        return event;
+    }
+
+    ~ThreadWaitHandles() { Release(); }
+
+    void Release() {
+        if (timer != nullptr) {
+            CloseHandle(timer);
+            timer = nullptr;
+        }
+        if (event != nullptr) {
+            CloseHandle(event);
+            event = nullptr;
+        }
+        timer_tried = false;
+    }
+};
+
+thread_local ThreadWaitHandles tl_wait_handles;
+
+bool ArmTimer(HANDLE timer, u64 nanoseconds) {
+    LARGE_INTEGER due;
+    due.QuadPart = -static_cast<LONGLONG>(nanoseconds / 100 + (nanoseconds % 100 != 0));
+    return SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
+}
+
 } // namespace
 
 void SleepNs(u64 nanoseconds) {
@@ -99,29 +150,113 @@ void SleepNs(u64 nanoseconds) {
         SwitchToThread();
         return;
     }
-    if (!tl_sleep_timer_tried) {
-        tl_sleep_timer_tried = true;
-        // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Windows 10 1803 and later).
-        tl_sleep_timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002, TIMER_ALL_ACCESS);
+    if (const HANDLE timer = tl_wait_handles.Timer(); timer != nullptr && ArmTimer(timer, nanoseconds)) {
+        WaitForSingleObject(timer, INFINITE);
+        return;
     }
-    if (tl_sleep_timer != nullptr) {
-        LARGE_INTEGER due;
-        due.QuadPart = -static_cast<LONGLONG>((nanoseconds + 99) / 100); // relative, 100 ns units
-        if (SetWaitableTimer(tl_sleep_timer, &due, 0, nullptr, nullptr, FALSE)) {
-            WaitForSingleObject(tl_sleep_timer, INFINITE);
+    Sleep(TimeoutMilliseconds(nanoseconds));
+}
+
+void ReleaseThreadWaitHandles() {
+    tl_wait_handles.Release();
+}
+
+struct WaitSignal::Registration {
+    HANDLE event;
+    Registration* next = nullptr;
+};
+
+u32 WaitSignal::Load() {
+    // A waiter can own this signal on its stack. Finish waking it before it can return.
+    Guard guard(lock_);
+    return value_.load();
+}
+
+bool WaitSignal::Wait(u32 expected, u64 deadline) {
+    if (value_.load() != expected) {
+        return true;
+    }
+    if (deadline != kNoDeadline && MonotonicNs() >= deadline) {
+        return value_.load() != expected;
+    }
+    const HANDLE event = tl_wait_handles.Event();
+    if (event == nullptr) {
+        return WaitWord(value_, expected, deadline);
+    }
+    ResetEvent(event); // a timeout may have won a race with a wake on the previous wait
+    Registration registration{event};
+    {
+        Guard guard(lock_);
+        if (value_.load() != expected) {
+            return true;
+        }
+        *tail_ = &registration;
+        tail_ = &registration.next;
+    }
+
+    DWORD result = WAIT_TIMEOUT;
+    if (deadline == kNoDeadline) {
+        result = WaitForSingleObject(event, INFINITE);
+    } else {
+        const HANDLE timer = tl_wait_handles.Timer();
+        const u64 now = MonotonicNs();
+        if (now < deadline) {
+            const u64 remaining = deadline - now;
+            if (timer != nullptr && ArmTimer(timer, remaining)) {
+                const HANDLE handles[] = {event, timer};
+                result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+                if (result != WAIT_OBJECT_0 + 1) {
+                    CancelWaitableTimer(timer);
+                }
+            } else {
+                result = WaitForSingleObject(event, TimeoutMilliseconds(remaining));
+            }
+        }
+    }
+
+    Guard guard(lock_);
+    for (Registration** link = &waiters_; *link != nullptr; link = &(*link)->next) {
+        if (*link == &registration) {
+            *link = registration.next;
+            if (*link == nullptr) {
+                tail_ = link;
+            }
+            break;
+        }
+    }
+    return result == WAIT_OBJECT_0 || value_.load() != expected ||
+           deadline == kNoDeadline || MonotonicNs() < deadline;
+}
+
+void WaitSignal::SetAndWakeAll(u32 value) {
+    Guard guard(lock_);
+    value_.store(value);
+    Wake(true);
+}
+
+void WaitSignal::IncrementAndWake(bool everyone) {
+    Guard guard(lock_);
+    value_.fetch_add(1);
+    Wake(everyone);
+}
+
+void WaitSignal::Wake(bool everyone) {
+    while (waiters_ != nullptr) {
+        Registration* waiter = waiters_;
+        waiters_ = waiter->next;
+        if (waiters_ == nullptr) {
+            tail_ = &waiters_;
+        }
+        SetEvent(waiter->event);
+        if (!everyone) {
             return;
         }
     }
-    const u64 ms = (nanoseconds + 999'999) / 1'000'000;
-    Sleep(ms >= INFINITE ? INFINITE - 1 : static_cast<DWORD>(ms));
-}
-
-void ReleaseThreadSleepTimer() {
-    if (tl_sleep_timer != nullptr) {
-        CloseHandle(tl_sleep_timer);
-        tl_sleep_timer = nullptr;
+    if (everyone) {
+        WakeAll(value_);
+    } else {
+        WakeOne(value_);
     }
-    tl_sleep_timer_tried = false;
 }
 
 void Lock::LockSlow() {
@@ -145,7 +280,7 @@ constexpr const char* kLog = "kernel.sync";
 
 // A thread asleep on one of the objects below. Lives on the waiting thread's stack.
 struct Waiter {
-    std::atomic<u32> done{0}; // 0 waiting, 1 satisfied, 2 the object was deleted
+    WaitSignal done;         // 0 waiting, 1 satisfied, 2 the object was deleted
     s32 need = 0;             // semaphore: tokens wanted
     u64 pattern = 0;          // event flag: bits wanted
     u32 mode = 0;
@@ -292,7 +427,7 @@ PS4_ABI s32 sceKernelWaitSema(Semaphore* sema, s32 need, u32* timeout_us) {
         sema->waiters.push_back(&waiter);
     }
     for (;;) {
-        const u32 done = waiter.done.load();
+        const u32 done = waiter.done.Load();
         if (done == 1) {
             StoreRemaining(timeout_us, deadline, false);
             return 0;
@@ -300,17 +435,15 @@ PS4_ABI s32 sceKernelWaitSema(Semaphore* sema, s32 need, u32* timeout_us) {
         if (done == 2) {
             return Sce(kEACCES);
         }
-        if (!WaitWord(waiter.done, 0, deadline)) {
+        if (!waiter.done.Wait(0, deadline)) {
             // Timed out, unless a signal got in between: the object's lock decides. The object
             // may only be touched while it is still alive, and a deleted one has marked us.
             if (!Semaphores().Has(sema)) {
-                while (waiter.done.load() == 0) {
-                    SwitchToThread();
-                }
+                waiter.done.Wait(0, kNoDeadline);
                 continue;
             }
             Guard guard(sema->lock);
-            if (waiter.done.load() == 0) {
+            if (waiter.done.Load() == 0) {
                 Remove(sema->waiters, &waiter);
                 StoreRemaining(timeout_us, deadline, true);
                 return Sce(kETIMEDOUT);
@@ -337,8 +470,7 @@ PS4_ABI s32 sceKernelSignalSema(Semaphore* sema, s32 count) {
         }
         sema->count -= w->need;
         sema->waiters.erase(sema->waiters.begin() + static_cast<ptrdiff_t>(i));
-        w->done.store(1);
-        WakeAll(w->done);
+        w->done.SetAndWakeAll(1);
     }
     return 0;
 }
@@ -351,8 +483,7 @@ PS4_ABI s32 sceKernelDeleteSema(Semaphore* sema) {
     {
         Guard guard(sema->lock);
         for (Waiter* w : sema->waiters) {
-            w->done.store(2);
-            WakeAll(w->done);
+            w->done.SetAndWakeAll(2);
         }
         sema->waiters.clear();
     }
@@ -436,8 +567,7 @@ PS4_ABI s32 sceKernelSetEventFlag(EventFlag* flag, u64 pattern) {
         w->result = flag->bits;
         ClearAfterWait(flag, w->pattern, w->mode);
         flag->waiters.erase(flag->waiters.begin() + static_cast<ptrdiff_t>(i));
-        w->done.store(1);
-        WakeAll(w->done);
+        w->done.SetAndWakeAll(1);
     }
     return 0;
 }
@@ -479,7 +609,7 @@ PS4_ABI s32 sceKernelWaitEventFlag(EventFlag* flag, u64 pattern, u32 mode, u64* 
         flag->waiters.push_back(&waiter);
     }
     for (;;) {
-        const u32 done = waiter.done.load();
+        const u32 done = waiter.done.Load();
         if (done == 1) {
             if (result != nullptr) {
                 *result = waiter.result;
@@ -490,15 +620,13 @@ PS4_ABI s32 sceKernelWaitEventFlag(EventFlag* flag, u64 pattern, u32 mode, u64* 
         if (done == 2) {
             return Sce(kEACCES);
         }
-        if (!WaitWord(waiter.done, 0, deadline)) {
+        if (!waiter.done.Wait(0, deadline)) {
             if (!EventFlags().Has(flag)) {
-                while (waiter.done.load() == 0) {
-                    SwitchToThread();
-                }
+                waiter.done.Wait(0, kNoDeadline);
                 continue;
             }
             Guard guard(flag->lock);
-            if (waiter.done.load() == 0) {
+            if (waiter.done.Load() == 0) {
                 Remove(flag->waiters, &waiter);
                 if (result != nullptr) {
                     *result = flag->bits;
@@ -518,8 +646,7 @@ PS4_ABI s32 sceKernelDeleteEventFlag(EventFlag* flag) {
     {
         Guard guard(flag->lock);
         for (Waiter* w : flag->waiters) {
-            w->done.store(2);
-            WakeAll(w->done);
+            w->done.SetAndWakeAll(2);
         }
         flag->waiters.clear();
     }
@@ -545,7 +672,7 @@ struct Queue {
     Lock lock;
     char name[32] = {};
     std::vector<Source> sources;
-    std::atomic<u32> signal{0}; // bumped whenever something becomes pending or the queue dies
+    WaitSignal signal; // bumped whenever something becomes pending or the queue dies
     std::atomic<u32> sleepers{0};
     bool deleted = false;
 
@@ -613,8 +740,7 @@ bool Fire(Queue* queue, u64 ident, s16 filter, s64 data, bool set_udata, void* u
         }
         source->pending = true;
     }
-    queue->signal.fetch_add(1);
-    WakeAll(queue->signal);
+    queue->signal.IncrementAndWake(true);
     return true;
 }
 
@@ -648,8 +774,7 @@ PS4_ABI s32 sceKernelDeleteEqueue(Queue* queue) {
         queue->deleted = true;
         queue->sources.clear();
     }
-    queue->signal.fetch_add(1);
-    WakeAll(queue->signal);
+    queue->signal.IncrementAndWake(true);
     return 0;
 }
 
@@ -671,7 +796,7 @@ PS4_ABI s32 sceKernelWaitEqueue(Queue* queue, Equeue::Event* events, s32 capacit
     }
     const u64 deadline = DeadlineFrom(timeout_us);
     for (;;) {
-        const u32 seen = queue->signal.load();
+        const u32 seen = queue->signal.Load();
         s32 count = 0;
         {
             Guard guard(queue->lock);
@@ -697,7 +822,7 @@ PS4_ABI s32 sceKernelWaitEqueue(Queue* queue, Equeue::Event* events, s32 capacit
             }
             return 0;
         }
-        if (!WaitWord(queue->signal, seen, deadline)) {
+        if (!queue->signal.Wait(seen, deadline)) {
             return Sce(kETIMEDOUT);
         }
     }

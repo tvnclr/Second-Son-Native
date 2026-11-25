@@ -241,7 +241,7 @@ PS4_ABI s32 Gettimeofday(Timeval* tv, Timezone* tz) {
 
 // PS4 sceKernelGetProcessTime: microseconds since the process started.
 PS4_ABI u64 sceKernelGetProcessTime() {
-    return (Sync::MonotonicNs() - g_process_start_ns) / 1000;
+    return ProcessTimeUs();
 }
 
 // PS4 sceKernelConvertUtcToLocaltime(utc, out local, out details, out daylight seconds).
@@ -310,6 +310,8 @@ HLE_FUNCTION("libkernel", "sceKernelConvertLocaltimeToUtc", sceKernelConvertLoca
 HLE_FUNCTION("libkernel", "getrusage", Getrusage);
 
 } // namespace
+
+u64 ProcessTimeUs() { return (Sync::MonotonicNs() - g_process_start_ns) / 1000; }
 
 u64 TscFrequency() { return sceKernelGetTscFrequency(); }
 

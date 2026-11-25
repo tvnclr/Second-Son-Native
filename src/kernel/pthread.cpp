@@ -617,7 +617,7 @@ inline constexpr u64 kHostStackHeadroom = 0x40000;
 void FinishThread(Pthread* self, void* result) {
     AbandonOnceCalls(self);
     RunKeyDestructors(self);
-    ReleaseThreadSleepTimer();
+    ReleaseThreadWaitHandles();
     if (GuestThread::Thread* gt = GuestThread::Current(); gt != nullptr) {
         GuestThread::UserData(gt) = nullptr;
     }
@@ -1166,7 +1166,7 @@ s32 MutexAttrSetProtocol(MutexAttr** handle, s32 protocol) {
 // A waiter may therefore return without having been the one "chosen" by a signal (a spurious
 // wake-up, which the interface allows); a signal is never lost.
 struct Cond {
-    std::atomic<u32> sequence{0};
+    WaitSignal sequence;
     std::atomic<u32> waiters{0};
     char name[32] = {};
 };
@@ -1265,13 +1265,13 @@ s32 CondWait(Cond** handle, Mutex** mutex_handle, u64 deadline) {
     m->recursion = 0;
 
     cv->waiters.fetch_add(1);
-    const u32 sequence = cv->sequence.load();
+    const u32 sequence = cv->sequence.Load();
     MutexRelease(m);
 
     s32 result = 0;
     for (;;) {
-        const bool in_time = WaitWord(cv->sequence, sequence, deadline);
-        if (cv->sequence.load() != sequence) {
+        const bool in_time = cv->sequence.Wait(sequence, deadline);
+        if (cv->sequence.Load() != sequence) {
             break; // signalled (a signal that raced with the timeout counts as a signal)
         }
         if (!in_time) {
@@ -1294,12 +1294,7 @@ s32 CondSignal(Cond** handle, bool everyone) {
     if (cv->waiters.load() == 0) {
         return 0;
     }
-    cv->sequence.fetch_add(1);
-    if (everyone) {
-        WakeAll(cv->sequence);
-    } else {
-        WakeOne(cv->sequence);
-    }
+    cv->sequence.IncrementAndWake(everyone);
     return 0;
 }
 

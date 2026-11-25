@@ -16,6 +16,8 @@ Graphics startup now finds the shipped recipes' vertex fetch code in the game's 
 
 The streaming debug options record pack selections, file reads and texture uploads. F8 can capture the current game state for diagnosis. The first city-walk trace showed that the port puts a hi-res texture on the card about 12 ms after its first draw request; the comparison of frame time with the options off is still owed.
 
+Flip completion uses the same process clock as `sceKernelGetProcessTime`. Timed kernel waits use a per-thread high-resolution Windows timer where available. The DLSS failure limit and the texture cache's retry, idle and pending-sweep intervals use elapsed time, with durations taken from their previous 30 FPS behavior.
+
 When it starts, the game:
 
 - is loaded into memory with every count matching the census (95,231 relocations, 3,616 reads of the thread pointer rewritten);
@@ -233,6 +235,8 @@ The program is `tools\save-capture\save_capture.cpp`, built together with the po
 Capture the 150-second city walk with the three timeline options enabled and measure pack lead times. Compare the same walk with all four options off against the pipeline build before the debug layer.
 
 Run the before-and-after 150-second city walk (save 10, `--pad_walk=40`) with the GPU free. Compare draws skipped for pipeline preparation, keep window pictures and check the Vulkan and interpreter reports.
+
+Use the PS4 recordings to compare the durations of fades, effects and scene transitions at different frame rates.
 
 **The owner's goal (21/11): the game smooth at 144 frames per second at least (6.9 ms per frame).** Today (21/11, morning): about 77 in the market at night (13.1 ms), 88 in the city standing still (11.4 ms), 80 on the rooftop (12.4 ms) and 86 in the tunnel with combat (11.7 ms). In all four, the card (9.2 to 10.2 ms) already works more than the reader (6.6 to 9.5 ms). It is not a limit of the PC (Ryzen 7 9800X3D, RTX 4060): the weight comes from translating. In the market (21/11, morning), the reader takes about 9.8 ms per frame inside the game's calls, the game's own work about 3.4 ms and the card 10.2 ms, at the same time; the look at the whole memory takes 2.15 ms on a helper.
 
