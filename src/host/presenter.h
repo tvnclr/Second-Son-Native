@@ -68,7 +68,11 @@ struct Target {
     VkSemaphore acquired = VK_NULL_HANDLE;
     VkSemaphore rendered = VK_NULL_HANDLE;
 };
+// With gpu_present_wait off it waits half a millisecond at most: no free image by then (the monitor
+// still shows the last ones) also gives false, and that frame is simply not shown.
 bool AcquireTarget(Target* out);
+// Flips whose picture was not shown because no window image was free (gpu_present_wait off).
+u64 TargetsSkipped();
 bool PresentTarget(const Target& target);
 // Text shown in the window's title after the program's name, while the renderer has the window.
 void SetStatus(const wchar_t* text);

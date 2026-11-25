@@ -12868,6 +12868,8 @@ void LogReport() {
     if (!s.enabled) {
         return;
     }
+    LOG_INFO(kLog, "window: %llu frames were not shown because the monitor had no image free (the game went on)",
+             static_cast<unsigned long long>(Host::Presenter::TargetsSkipped()));
     LOG_INFO(kLog, "GPU view: %llu frames, %llu draws by the card (%.0f a frame); translated: %u "
                    "vertex and %u pixel programs (not: %u and %u; %u vertex and %u pixel ones kept by earlier runs); %u "
                    "pipelines made on demand (%u draw lookups reused a ready pipeline), %u refused; %zu pictures "
@@ -13610,10 +13612,11 @@ void OnFlip() {
         LOG_INFO(kLog, "frame %llu: texture slots in use %u of %u flat and %u of %u volume (%u given back so far); "
                        "%zu textures seen, %llu MiB sent, %u without a slot or not readable; %u pipelines made; "
                        "%zu pictures drawn into; %zu compute programs; %u indirect draws and dispatches, %u not "
-                       "drawn",
+                       "drawn; %llu frames not shown so far (no window image free)",
                  s.frame, use.flat, Gcn::kTextureSlots - 1, use.volume, Gcn::kVolumeTextureSlots - 1, use.given_back,
                  use.seen, use.bytes >> 20, use.refused, s.made.load(), s.targets.size(), s.compute_programs.size(),
-                 s.frame_indirect, s.frame_indirect_left);
+                 s.frame_indirect, s.frame_indirect_left,
+                 static_cast<unsigned long long>(Host::Presenter::TargetsSkipped()));
         LARGE_INTEGER end, frequency;
         QueryPerformanceCounter(&end);
         QueryPerformanceFrequency(&frequency);

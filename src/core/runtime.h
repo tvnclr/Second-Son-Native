@@ -166,6 +166,9 @@ struct Settings {
     bool gpu_foresee_always = false; // walk every command buffer ahead for new compute programs even when the game's
                                      // files gave them all (gpu_pack_programs): then it finds nothing new and cost
                                      // ~0.3 ms a frame in the market (1: as before 21/11/2026)
+    bool gpu_present_wait = false;   // the flip waits for a free window image (as before 25/11/2026). Off: it waits
+                                     // half a millisecond at most; then that frame is not shown and the game goes on,
+                                     // so a 100 Hz monitor no longer holds the game at 100 frames a second
     bool gpu_submit_thread = true;   // the batches that go ahead are handed to the driver (vkQueueSubmit) by a thread
                                      // of their own ("batch sender"), in order, while the walker goes on (0: by the
                                      // walker itself, as before 21/11/2026)

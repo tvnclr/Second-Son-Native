@@ -57,6 +57,7 @@ struct Context {
     SRWLOCK queue_lock = SRWLOCK_INIT;
     std::atomic<bool> taken_over{false};
     std::atomic<u64> test_pictures{0}; // test-screen pictures presented (TakeOver's log line)
+    std::atomic<u64> targets_skipped{0}; // AcquireTarget found no free image and did not wait
     SRWLOCK status_lock = SRWLOCK_INIT;
     wchar_t status[96] = {};
 };
@@ -458,7 +459,9 @@ bool CreateSwapchain(Context& c, std::string* error) {
     if (c.extent.width == 0xFFFFFFFFu) {
         c.extent = VkExtent2D{c.window.width, c.window.height};
     }
-    u32 image_count = caps.minImageCount + 1;
+    // Two spare images: with one, a flip that does not wait for the monitor (AcquireTarget) found no
+    // image free on more than a third of the frames even below the monitor's rate.
+    u32 image_count = caps.minImageCount + 2;
     if (caps.maxImageCount != 0 && image_count > caps.maxImageCount) {
         image_count = caps.maxImageCount;
     }
@@ -514,6 +517,7 @@ bool CreateSwapchain(Context& c, std::string* error) {
     }
     LOG_INFO(kLog, "swapchain: %u images of %ux%u, format %d", actual, c.extent.width,
              c.extent.height, static_cast<int>(c.format));
+    LOG_INFO(kLog, "swapchain: present mode %d (0 immediate, 1 mailbox, 2 fifo)", static_cast<int>(info.presentMode));
     return true;
 }
 
@@ -829,8 +833,18 @@ bool AcquireTarget(Target* out) {
     }
     u32 index = 0;
     const VkSemaphore acquired = c.acquired_ring[c.acquired_next];
-    const VkResult result = Vk::vkAcquireNextImageKHR(c.device, c.swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE,
-                                                      &index);
+    // The game sets the pace. Waiting here for the monitor to give an image back held every frame
+    // at the monitor's rate (10.0 ms on a 100 Hz screen, measured 25/11/2026) once the card was
+    // faster than that. Now it waits half a millisecond at most: with no wait at all a quarter of
+    // the frames found no image even at 88 frames a second, and were not shown. A frame the monitor
+    // still has no room for after that is not shown; the semaphore stays unsignalled and is used
+    // again by the next call.
+    const u64 wait = Config::Get().gpu_present_wait ? UINT64_MAX : 500'000;
+    const VkResult result = Vk::vkAcquireNextImageKHR(c.device, c.swapchain, wait, acquired, VK_NULL_HANDLE, &index);
+    if (result == VK_NOT_READY || result == VK_TIMEOUT) {
+        c.targets_skipped.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
         LOG_ERROR(kLog, "vkAcquireNextImageKHR: %s", Vk::ResultName(result));
         return false;
@@ -843,6 +857,8 @@ bool AcquireTarget(Target* out) {
     out->rendered = c.rendered[index];
     return true;
 }
+
+u64 TargetsSkipped() { return g_context.targets_skipped.load(std::memory_order_relaxed); }
 
 bool PresentTarget(const Target& target) {
     Context& c = g_context;
