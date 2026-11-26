@@ -127,6 +127,7 @@ constexpr u32 kSetDepthTest = 0, kSetDepthWrite = 3, kSetDepthCompare = 6, kSetS
 constexpr VkShaderStageFlags kAllStages =
     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 constexpr u32 kCheckVertices = 255; // vertices compared per program by translator_check
+constexpr u64 kVertexCheckRetryFrames = 30;
 constexpr u64 kCheckInputBytes = 16ull << 20; // pages read by a shader check
 // compute_check (docs/compute-check.md): the card's words copied for one check (the inputs the
 // interpreter read, and the words it wrote before and after the dispatch).
@@ -676,6 +677,8 @@ struct State {
     const float* capture_data = nullptr;
     VkBuffer vertex_check_buffer = VK_NULL_HANDLE;
     const u32* vertex_check_data = nullptr;
+    const VertexVariant* vertex_check_stale_variant = nullptr;
+    u64 vertex_check_stale_program = 0;
     u32 checked = 0, agreed = 0, vertex_inputs_differed = 0;
     u32 vertex_never_compared = 0; // variants whose inputs differed at every try of the check
     u64 checked_vertices = 0;
@@ -5834,7 +5837,7 @@ Gcn::Translation TranslateVertexFromCode(const PipelineList::VertexPart& part, c
 // pages (the caller tries again later); true in every other case.
 bool CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w,
                             const std::vector<Gcn::BufferWords>* known_buffers,
-                            const PipelineList::VertexPart* inputs) {
+                            const PipelineList::VertexPart* inputs, const VertexVariant* first_try) {
     if (s.capture == VK_NULL_HANDLE) {
         return true;
     }
@@ -5971,12 +5974,33 @@ bool CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w,
         const u64 to = std::min(address + 4096, memory.high);
         const u32 first = static_cast<u32>((from - address) / 4);
         const size_t words = (to - from) / 4;
-        const size_t difference = page->FirstDifferentWord({card, words}, first);
+        std::span<const u32> card_words{card, words};
+        size_t difference = page->FirstDifferentWord(card_words, first);
+        std::array<u32, 1024> stale;
+        if (difference == words && first_try != nullptr && Config::Get().translator_check_stale_once &&
+            s.vertex_check_stale_variant == nullptr && status == Gcn::RunStatus::Ok && count != 0) {
+            for (size_t i = 0; i < words; ++i) {
+                const size_t index = first + i;
+                if ((page->read[index / 64] & (1ull << (index % 64))) == 0) {
+                    continue;
+                }
+                // Change only the comparison copy. The game and GPU keep their real inputs.
+                std::copy_n(card, words, stale.data());
+                stale[i] ^= 1;
+                card_words = {stale.data(), words};
+                difference = page->FirstDifferentWord(card_words, first);
+                s.vertex_check_stale_variant = first_try;
+                s.vertex_check_stale_program = draw.program;
+                LOG_INFO(kLog, "translator check test: injected one stale input for program %#llx on frame %llu",
+                         draw.program, s.frame);
+                break;
+            }
+        }
         if (difference != words) {
             ++s.vertex_inputs_differed;
             LOG_WARN(kLog, "translator check: program %#llx not compared: different inputs on the card "
                            "(at %#llx: pages %08x, card %08x)",
-                     draw.program, from + 4 * difference, page->words[first + difference], card[difference]);
+                     draw.program, from + 4 * difference, page->words[first + difference], card_words[difference]);
             return false;
         }
         card += words;
@@ -6591,8 +6615,14 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
             return;
         }
         const bool again = variant.check_tries != 0;
+        const u32 compared = s.checked;
         if (CompareWithInterpreter(s, draw, z_minus_w_to_w, formats_known ? &words : nullptr,
-                                   variant.recorded ? &variant.part : nullptr)) {
+                                   variant.recorded ? &variant.part : nullptr, again ? nullptr : &variant)) {
+            if (again && s.vertex_check_stale_variant == &variant && s.checked != compared) {
+                LOG_INFO(kLog, "translator check test: compared variant of program %#llx on attempt %u "
+                               "(frame %llu, draw program %#llx)",
+                         s.vertex_check_stale_program, 5u - variant.check_tries, s.frame, draw.program);
+            }
             variant.check_tries = 0;
             return;
         }
@@ -6604,7 +6634,8 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
     };
     if (const auto found = program.variants.find(key); found != program.variants.end()) {
         const VertexVariant* result = note(*found->second);
-        if (result != nullptr && result->check_tries != 0 && s.frame - result->check_frame >= 30) {
+        if (result != nullptr && result->check_tries != 0 &&
+            s.frame - result->check_frame >= kVertexCheckRetryFrames) {
             check(*result);
         }
         return result;
@@ -6618,7 +6649,8 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
         if (const auto found = s.vertex_content.find(identity); found != s.vertex_content.end()) {
             program.variants.emplace(key, found->second);
             const VertexVariant* result = note(*found->second);
-            if (result != nullptr) {
+            if (result != nullptr && (result->check_tries == 0 ||
+                                      s.frame - result->check_frame >= kVertexCheckRetryFrames)) {
                 check(*result);
             }
             return result;

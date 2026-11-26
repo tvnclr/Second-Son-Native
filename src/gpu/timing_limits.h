@@ -88,15 +88,29 @@ private:
 
 // The renderer records one miss per frame. Frame numbers also break the run when a frame never
 // asks for a window image, e.g. because it is hidden while its draws are being prepared.
+inline constexpr u64 kPresentSkipWarnUs = 3'000'000;
+
 class PresentSkips {
 public:
-    void Record(u64 frame) {
+    // Returns the duration once per sustained run, when it first reaches the warning threshold.
+    u64 Record(u64 frame, u64 now_us) {
         current_ = frame - last_frame_ == 1 ? current_ + 1 : 1;
         last_frame_ = frame;
+        if (current_ == 1 || now_us - last_us_ >= kPresentSkipWarnUs) {
+            first_us_ = now_us;
+            warned_ = false;
+        }
+        last_us_ = now_us;
         if (current_ > Longest()) {
             longest_.store(current_, std::memory_order_relaxed);
         }
         total_.fetch_add(1, std::memory_order_relaxed);
+        const u64 elapsed = now_us - first_us_;
+        if (!warned_ && elapsed >= kPresentSkipWarnUs) {
+            warned_ = true;
+            return elapsed;
+        }
+        return 0;
     }
 
     u64 Total() const { return total_.load(std::memory_order_relaxed); }
@@ -105,6 +119,9 @@ public:
 private:
     u64 last_frame_ = 0;
     u64 current_ = 0;
+    u64 first_us_ = 0;
+    u64 last_us_ = 0;
+    bool warned_ = false;
     std::atomic<u64> total_{0};
     std::atomic<u64> longest_{0};
 };

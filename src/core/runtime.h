@@ -321,6 +321,7 @@ struct Settings {
     bool gpu_stand_in = false;   // draw with the stand-in pixel program instead of the game's
     bool gpu_compute = true;     // run the game's compute programs on the card
     bool translator_check = false; // compare each translated vertex program with the interpreter
+    bool translator_check_stale_once = false; // test the retry with one stale word in the check's copy
     bool compute_check = false;    // compare compute programs with the interpreter at their first
                                    // dispatches (docs/compute-check.md)
     u32 compute_check_threads = 16384; // the most threads interpreted per compute check

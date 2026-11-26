@@ -1167,56 +1167,44 @@ s32 MutexAttrSetProtocol(MutexAttr** handle, s32 protocol) {
 // wake-up, which the interface allows); a signal is never lost.
 struct Cond {
     WaitSignal sequence;
-    std::atomic<u32> waiters{0};
-    char name[32] = {};
+    u32 waiters = 0;
+    bool doomed = false;
 };
 
+// Protects the handle and its waiter count from destroy until each caller has finished with it.
+// Never held while waiting on the condition or taking the caller's mutex.
+Lock g_cond_lock;
 inline constexpr uintptr_t kCondStatic = 0;
 inline constexpr uintptr_t kCondDestroyed = 1;
 
-Cond* NewCond(const char* name) {
-    Cond* cv = new (std::nothrow) Cond;
-    if (cv != nullptr) {
-        CopyName(cv->name, name);
-    }
-    return cv;
-}
-
+// Called with g_cond_lock held.
 s32 ResolveCond(Cond** handle, Cond** out) {
     if (handle == nullptr) {
         return kEINVAL;
     }
-    void* volatile* slot = reinterpret_cast<void* volatile*>(handle);
-    for (;;) {
-        void* seen = *slot;
-        const uintptr_t value = reinterpret_cast<uintptr_t>(seen);
-        if (value > kCondDestroyed) [[likely]] {
-            *out = static_cast<Cond*>(seen);
-            return 0;
-        }
-        if (value == kCondDestroyed) {
-            return kEINVAL;
-        }
-        Cond* fresh = NewCond("static");
-        if (fresh == nullptr) {
+    const uintptr_t value = reinterpret_cast<uintptr_t>(*handle);
+    if (value == kCondDestroyed) {
+        return kEINVAL;
+    }
+    if (value == kCondStatic) {
+        *handle = new (std::nothrow) Cond;
+        if (*handle == nullptr) {
             return kENOMEM;
         }
-        if (_InterlockedCompareExchangePointer(slot, fresh, seen) == seen) {
-            *out = fresh;
-            return 0;
-        }
-        delete fresh;
     }
+    *out = *handle;
+    return 0;
 }
 
-s32 CondInit(Cond** handle, const char* name) {
+s32 CondInit(Cond** handle) {
     if (handle == nullptr) {
         return kEINVAL;
     }
-    Cond* cv = NewCond(name);
+    Cond* cv = new (std::nothrow) Cond;
     if (cv == nullptr) {
         return kENOMEM;
     }
+    Guard guard(g_cond_lock);
     *handle = cv;
     return 0;
 }
@@ -1225,6 +1213,7 @@ s32 CondDestroy(Cond** handle) {
     if (handle == nullptr) {
         return kEINVAL;
     }
+    Guard guard(g_cond_lock);
     Cond* cv = *handle;
     const uintptr_t value = reinterpret_cast<uintptr_t>(cv);
     if (value == kCondStatic) {
@@ -1233,12 +1222,13 @@ s32 CondDestroy(Cond** handle) {
     if (value == kCondDestroyed) {
         return kEINVAL;
     }
-    if (const u32 waiters = cv->waiters.load(); waiters != 0) {
-        LOG_WARN(kLog, "cannot destroy condition variable \"%s\" with %u waiters", cv->name, waiters);
-        return kEBUSY;
-    }
     *handle = reinterpret_cast<Cond*>(kCondDestroyed);
-    delete cv;
+    if (cv->waiters == 0) {
+        delete cv;
+    } else {
+        cv->doomed = true;
+        cv->sequence.IncrementAndWake(true);
+    }
     return 0;
 }
 
@@ -1246,26 +1236,31 @@ s32 CondDestroy(Cond** handle) {
 // again, with the same depth, when this returns, also on a timeout.
 s32 CondWait(Cond** handle, Mutex** mutex_handle, u64 deadline) {
     Cond* cv;
-    if (const s32 error = ResolveCond(handle, &cv); error != 0) {
-        return error;
-    }
-    if (mutex_handle == nullptr) {
-        return kEINVAL;
-    }
-    Mutex* m = *mutex_handle;
-    const uintptr_t value = reinterpret_cast<uintptr_t>(m);
-    if (value <= kMutexDestroyed) {
-        return value == kMutexDestroyed ? kEINVAL : kEPERM;
-    }
-    Pthread* self = Self();
-    if (m->owner.load(std::memory_order_relaxed) != self) {
-        return kEPERM;
+    Mutex* m;
+    Pthread* self;
+    u32 sequence;
+    {
+        Guard guard(g_cond_lock);
+        if (const s32 error = ResolveCond(handle, &cv); error != 0) {
+            return error;
+        }
+        if (mutex_handle == nullptr) {
+            return kEINVAL;
+        }
+        m = *mutex_handle;
+        const uintptr_t value = reinterpret_cast<uintptr_t>(m);
+        if (value <= kMutexDestroyed) {
+            return value == kMutexDestroyed ? kEINVAL : kEPERM;
+        }
+        self = Self();
+        if (m->owner.load(std::memory_order_relaxed) != self) {
+            return kEPERM;
+        }
+        ++cv->waiters;
+        sequence = cv->sequence.Load();
     }
     const s32 recursion = m->recursion;
     m->recursion = 0;
-
-    cv->waiters.fetch_add(1);
-    const u32 sequence = cv->sequence.Load();
     MutexRelease(m);
 
     s32 result = 0;
@@ -1279,7 +1274,12 @@ s32 CondWait(Cond** handle, Mutex** mutex_handle, u64 deadline) {
             break;
         }
     }
-    cv->waiters.fetch_sub(1);
+    {
+        Guard guard(g_cond_lock);
+        if (--cv->waiters == 0 && cv->doomed) {
+            delete cv;
+        }
+    }
 
     MutexAcquire(m, self);
     m->recursion = recursion;
@@ -1287,14 +1287,14 @@ s32 CondWait(Cond** handle, Mutex** mutex_handle, u64 deadline) {
 }
 
 s32 CondSignal(Cond** handle, bool everyone) {
+    Guard guard(g_cond_lock);
     Cond* cv;
     if (const s32 error = ResolveCond(handle, &cv); error != 0) {
         return error;
     }
-    if (cv->waiters.load() == 0) {
-        return 0;
+    if (cv->waiters != 0) {
+        cv->sequence.IncrementAndWake(everyone);
     }
-    cv->sequence.IncrementAndWake(everyone);
     return 0;
 }
 
@@ -1653,9 +1653,10 @@ PS4_ABI s32 scePthreadCondInit(Cond** cond, const void* attr, const char* name) 
         LOG_WARN(kLog, "scePthreadCondInit(\"%s\"): condition attributes are ignored",
                  name != nullptr ? name : "");
     }
-    return Sce(CondInit(cond, name));
+    return Sce(CondInit(cond));
 }
 
+// Destroy the handle immediately. Existing waiters wake as if broadcast and release it together.
 PS4_ABI s32 scePthreadCondDestroy(Cond** cond) {
     return Sce(CondDestroy(cond));
 }

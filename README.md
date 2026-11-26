@@ -179,6 +179,7 @@ Keyboard and mouse icons: while the keyboard and mouse are the last controller u
 **Checking the translator** (the full run is in `AGENTS.md`)
 
 - `--translator_check=1` compares each translated vertex shader with the interpreter; `--shader_dump=1` saves the translated shaders in `local\captures\spirv\`.
+- With `--translator_check=1`, `--translator_check_stale_once=1` changes one word in the check's copy of a vertex input and logs the first mismatch and the later comparison of that variant.
 - `--compute_check=1` compares with the interpreter the compute shaders it already knows how to run, at the first dispatch of each one: what the card read and what it wrote. Differences go to `local\captures\compute-check\`; the end of the log gives the totals and the instructions that still hold back the other programs. It also warns when a program writes an absurd number (above 10^15). `--compute_check_threads=16384` limits the threads interpreted per program; `--compute_check_program=929B8015` checks only one. How it works: `docs/compute-check.md`.
 - `--vk_validation=1` turns on the Vulkan validation layer; it needs the Vulkan SDK installed and `vulkan_sdk_dir` in `ssn.cfg`.
 - `--scan_packs=1` only reads the game's shader packs and writes the compute programs' records to the cache, with no window and without starting the game; with `--scan_translate=1` as well, it passes all the programs in the packs through the translator and lists the refused ones (a census of the whole game, about 30 s); `--scan_dump_a=<name>` and `--scan_dump_b=<name>` save the translation of these programs in `local\captures\spirv-packs` for `spirv-val`.
@@ -203,7 +204,7 @@ Keyboard and mouse icons: while the keyboard and mouse are the last controller u
 **Switches that turn off speed gains** (to compare)
 
 - `--gpu_pixel_memo=0`: every draw looks up the pixel program, the textures and the samplers again, even when they are the same as the previous one's.
-- `--gpu_present_wait=1`: the flip waits for a free window image, as before 25/11/2026 (then a monitor slower than the game holds the game at the monitor's rate). `--gpu_present_wait_us=N` lets the flip wait up to N microseconds instead of not at all.
+- `--gpu_present_wait=1` makes the flip wait for a free window image, as before 25/11/2026. A monitor slower than the game then holds the game at the monitor's rate. `--gpu_present_wait_us=N` lets the flip wait up to N microseconds. The log warns once when a run of frames goes three seconds without a free window image.
 - `--gpu_target_memo=0`: every draw looks up the pictures it draws into again, even when they are the same as the previous one's.
 - `--gpu_pixel_memo_textures=0`: a draw with different data from the previous one but the same textures goes back to redoing the whole choice of the pixel program.
 - `--gpu_foresee_always=1`: the look ahead in the commands, for new compute programs, runs at each submission of the game even with all of them already prepared from the game's files (as before 21/11).
@@ -235,7 +236,7 @@ The program is `tools\save-capture\save_capture.cpp`, built together with the po
 
 ## Next step
 
-Use the vertex and compute input reports to investigate any recurrence of the 720-line tunnel discrepancy. Establish the PS4 pad timestamp origin with a console trace if the need to align that clock arises.
+Use the vertex and compute input reports to investigate any recurrence of the 720-line tunnel discrepancy. If the new three-second window-image warning appears during play, trace acquisition and presentation around the reported frame. Establish the PS4 pad timestamp origin with a console trace if the need to align that clock arises.
 
 Capture the 150-second city walk with the three timeline options enabled and measure pack lead times. Compare the same walk with all four options off against the pipeline build before the debug layer.
 

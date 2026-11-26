@@ -2,6 +2,7 @@
 #include "host/presenter.h"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -843,7 +844,12 @@ bool AcquireTarget(u64 frame, Target* out) {
     const u64 wait = Config::Get().gpu_present_wait ? UINT64_MAX : 1000ull * Config::Get().gpu_present_wait_us;
     const VkResult result = Vk::vkAcquireNextImageKHR(c.device, c.swapchain, wait, acquired, VK_NULL_HANDLE, &index);
     if (result == VK_NOT_READY || result == VK_TIMEOUT) {
-        c.targets_skipped.Record(frame);
+        using namespace std::chrono;
+        const auto now_us = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+        if (const u64 elapsed = c.targets_skipped.Record(frame, static_cast<u64>(now_us)); elapsed != 0) {
+            LOG_WARN(kLog, "no window image has been free for %.1f seconds while frames are being made (frame %llu)",
+                     static_cast<double>(elapsed) / 1'000'000.0, frame);
+        }
         return false;
     }
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {

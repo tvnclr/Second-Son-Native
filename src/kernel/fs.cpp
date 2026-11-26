@@ -236,8 +236,8 @@ constexpr u64 kMaxChunk = 0x4000'0000;
 // bytes are there. A look at the written pages made in that window takes the note and copies the old
 // bytes, and nothing notes the page again when the read completes: the card then keeps the old bytes
 // (zeros) for good. Found on 26/11/2026 with a 1 MiB pack read in the tunnel; the test program
-// src/tests/write_watch_read_test.cpp loses the bytes of every read from disk without this, and of
-// none with it. So every page is written to once more after its bytes arrived. The compare-exchange
+// src/tests/write_watch_read_test.cpp lost the bytes of 12 of 12 reads without this touch and 0 of 12
+// with it. So every page is written to once more after its bytes arrived. The compare-exchange
 // with zero stores the byte's own value whatever it is (a zero stays zero, anything else fails the
 // comparison and is left alone): a real write for the write watch that cannot change the data, even
 // when another thread writes the same byte at that moment.

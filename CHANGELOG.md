@@ -4,6 +4,12 @@ One step per entry, with the date.
 
 ## Unreleased (branch `dev`)
 
+### 26/11/2026 — Second review follow-up
+
+- Condition-variable destruction succeeds with waiters. It invalidates the handle and wakes the waiters, and the last waiter releases the old record.
+- Warn once per run of consecutive frames that go three seconds without a free window image.
+- Add an opt-in stale-input test for the vertex check retry. Shared variants now respect the same retry delay when another program address first uses them. Align the file read test counts and correct the file's path below.
+
 ### 26/11/2026 — The vertex check tries again when its inputs differed
 
 - A vertex program whose inputs on the card differed from the game's pages was skipped by the check for good, and the last line still read "N of N agree" (second review, R1). It is now tried again on a later draw, three times at most and half a second of frames apart, and the last line gives how many times the inputs differed and how many programs were never compared. `AGENTS.md` asks for zero in both.
@@ -20,7 +26,7 @@ One step per entry, with the date.
 
 - What was seen: in the tunnel at 720 lines, for a few seconds after a loading burst, six vertex programs had inputs on the card that differed from the game's memory: a block of about 160 KiB was all zeros on the card. Real draws read that block.
 - The cause: the block is filled once by a 1 MiB read of a game file. Windows notes the pages as written (the write watch the port uses to find what the game changed) when the read takes hold of them, before the bytes are there. A look at the written pages made in that window takes the note and copies the old bytes, and nothing notes the pages again when the read completes. It only happens when the bytes come from the disk and not from Windows' cache, so it showed on first runs and with unlucky timing, and never repeated on demand.
-- The cure: after each completed piece of a file read, every page of it is written to once more (`NoteWritten` in `src\kernels.cpp`), with a compare-exchange that stores the byte it has just read.
+- The cure: after each completed piece of a file read, every page of it is written to once more (`NoteWritten` in `src\kernel\fs.cpp`), with a compare-exchange that stores the byte it has just read.
 - Proof: `src\tests\write_watch_read_test.cpp` reads from disk the way the port does while another thread looks at the written pages: without the cure 12 of 12 reads lost their bytes (3,072 pages), with it none of 12. Tunnel check at 720 and at 1080 lines: 699 of 699 vertex programs agree, 0 with different inputs, 0 validation messages.
 - This may be what was behind textures or pieces of ground that stayed wrong after loading and could not be shown again. Not proven for those cases.
 

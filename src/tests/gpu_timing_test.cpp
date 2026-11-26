@@ -105,14 +105,28 @@ bool CheckPresentSkips() {
     PresentSkips skips;
     bool passed = skips.Total() == 0 && skips.Longest() == 0;
     for (u64 frame : {2ull, 3ull, 4ull, 6ull, 9ull, 10ull}) {
-        skips.Record(frame);
+        skips.Record(frame, frame * 1000);
     }
     passed &= skips.Total() == 6 && skips.Longest() == 3;
     for (u64 frame : {11ull, 12ull}) {
-        skips.Record(frame);
+        skips.Record(frame, frame * 1000);
     }
     passed &= skips.Total() == 8 && skips.Longest() == 4;
     std::printf("%s: presentation misses preserve their total and longest consecutive run\n", passed ? "PASS" : "FAIL");
+    return passed;
+}
+
+bool CheckPresentSkipWarning() {
+    PresentSkips skips;
+    bool passed = skips.Record(1, 0) == 0 && skips.Record(2, 2'000'000) == 0;
+    // Frame 3 was shown or never asked for an image. Time from the old run does not carry over.
+    passed &= skips.Record(4, 2'500'000) == 0 && skips.Record(5, 4'000'000) == 0 &&
+              skips.Record(6, 5'499'999) == 0 && skips.Record(7, 5'500'000) == 3'000'000;
+    passed &= skips.Record(8, 6'000'000) == 0;
+    // Frame numbers can stay consecutive across a pause with no frames.
+    passed &= skips.Record(9, 10'000'000) == 0 && skips.Record(10, 12'000'000) == 0 &&
+              skips.Record(11, 13'000'000) == 3'000'000 && skips.Record(12, 14'000'000) == 0;
+    std::printf("%s: sustained window-image misses warn once per run after 3 seconds\n", passed ? "PASS" : "FAIL");
     return passed;
 }
 
@@ -122,6 +136,7 @@ int main() {
     bool passed = CheckInterruptedFailures();
     passed &= CheckTwoFailuresAFrame();
     passed &= CheckPresentSkips();
+    passed &= CheckPresentSkipWarning();
     for (u64 hz : {30ull, 60ull, 144ull, 240ull}) {
         passed &= CheckRate(hz);
         passed &= CheckHiddenDrawRun(hz);
