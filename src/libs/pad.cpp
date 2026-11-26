@@ -13,6 +13,7 @@
 #include "hle/hle.h"
 #include "host/dualsense.h"
 #include "host/gamepad.h"
+#include "host/input_tape.h"
 #include "libs/syslib_util.h"
 
 namespace {
@@ -228,6 +229,7 @@ PS4_ABI s32 scePadReadState(s32 handle, PadData* data) {
         if (Host::Gamepad::AtRestForGame(hands)) {
             hands = Host::Gamepad::State{}; // a question of the port's has the controller
         }
+        Host::InputTape::Pass(&hands); // input_record keeps it; input_replay hands the game a recording instead
         data->buttons = hands.buttons;
         data->left_stick = {hands.left_x, hands.left_y};
         data->right_stick = {hands.right_x, hands.right_y};

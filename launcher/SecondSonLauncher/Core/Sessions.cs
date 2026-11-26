@@ -59,6 +59,18 @@ public static class Sessions
             }
         }
 
+        var tape = Path.ChangeExtension(AppPaths.PlayLog, ".tape");
+        if (File.Exists(tape))
+        {
+            try
+            {
+                File.Move(tape, Path.Combine(folder, "input.tape"), true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
         var marks = 0;
         if (Directory.Exists(AppPaths.CapturesDir))
         {

@@ -1215,8 +1215,10 @@ void Read(State* out) {
             menu_is_options = options_now;
             g_menu_in_front.store(menu, std::memory_order_relaxed);
         }
-        const bool options_page = menu_is_options ||
-                                  tick - g_options_page_drawn.load(std::memory_order_relaxed) < 250;
+        // Only the game's menu state decides. The pictures' addresses (NoteOptionsPageDrawn) also
+        // match other textures that land on them: the hint showed in the middle of play (owner,
+        // 26/11/2026, at the D.U.P. checkpoint).
+        const bool options_page = menu_is_options;
         const bool want = options_page && g_keyboard_mouse_last.load(std::memory_order_relaxed);
         if (want != hint_shown) {
             if (want) {

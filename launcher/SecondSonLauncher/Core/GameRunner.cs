@@ -22,6 +22,9 @@ public static class GameRunner
             // F8 in the game saves what the port knows about that moment (a "mark" for the report).
             "--moment_report=1",
             "--log_file=" + AppPaths.PlayLog,
+            // What the player does is kept (controller states and mouse turns), so that a test can walk
+            // where the player walked: the file goes into the session's folder with the log.
+            "--input_record=" + Path.ChangeExtension(AppPaths.PlayLog, ".tape"),
         };
         if (s.Sharpness > 0)
             args.Add("--sharpness=" + s.Sharpness);

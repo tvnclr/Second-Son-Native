@@ -9,6 +9,12 @@ One step per entry, with the date.
 - `scePthreadCondDestroy` invalidates the handle without notifying its waiters, following FreeBSD 9's behavior. The port logs one warning for an initialized condition variable destroyed with active waiters. The last waiter to finish with the old record frees it, and timed waiters can still expire and reacquire their mutex. The standalone test checks the timeout, immediate handle reuse and the warning count.
 - The worker measured 0.018 ms per frame waiting for the condition-variable lock during the city walk and 0.019 ms during tunnel combat. Both runs logged zero destroys with active waiters. The port keeps one lock and the measurement code was removed.
 
+### 26/11/2026 — The player's input is recorded and can be played again; the F1 hint only on the OPTIONS page
+
+- Asked for by the owner ("grave eu jogando ... grava meus inputs e repita"): scripted walks in test runs end against walls. `--input_record=FILE` keeps every change of what the game is handed (the controller's state as the game's read gets it, and the mouse's turns of the camera) with its time; `--input_replay=FILE` hands a run that again instead of the hands (`src\host\input_tape.cpp`). Times count from the moment the game's camera first runs, so a longer or shorter loading does not shift what follows. The launcher records every session; the file goes into the session's folder as `input.tape`.
+- Test: a scripted walk recorded (62 changes in 61 seconds) and replayed with no script: the replay walks the same route and plays to its end, but is not at the same place at the same second (the game is not deterministic and the two loadings differed by 3 seconds): it ends near, not at, where the recording did. Not yet tried with a recording of the owner's own play.
+- The "F1 Keyboard controls" hint showed in the middle of play at the D.U.P. checkpoint (owner, in a test window): the old test by the addresses of the OPTIONS page's pictures also matched other textures there. Only the game's menu id decides now.
+
 ### 26/11/2026 — A hint no longer stays over other programs
 
 - Found by the owner: with the game's OPTIONS page open, the "F1 Keyboard controls" hint stayed on top of his browser after he changed to it (the notice window is topmost, and a hint has no time limit). The notice window now looks every 150 ms whether the game's window is in front: it is put away while it is not, and comes back, placed again, when the game is.

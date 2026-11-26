@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "host/mouse_camera.h"
 
+#include "host/input_tape.h"
+
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -188,6 +190,7 @@ void AddMotion(s32 dx, s32 dy) {
         g_mailbox->motion.store(0, std::memory_order_relaxed); // a menu or a scene: nothing piles up
         return;
     }
+    InputTape::NoteMouse(dx, dy); // input_record: the turns the camera really got
     const auto byte_at = [](u64 offset) { return *reinterpret_cast<const volatile u8*>(g_base + offset); };
     const float radians = g_degrees_per_100.load() * g_factor.load(std::memory_order_relaxed) / 100.0f * 3.14159265f / 180.0f;
     float pan = -static_cast<float>(dx) * radians;

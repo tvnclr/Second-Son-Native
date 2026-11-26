@@ -235,6 +235,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.moment_ring) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"moment_keys") {
         return ParseBool(value, &s.moment_keys) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"input_record") {
+        s.input_record = value;
+    } else if (key == L"input_replay") {
+        s.input_replay = value;
     } else if (key == L"notice_at") {
         return ParseU32(value, &s.notice_at) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"moment_at") {
