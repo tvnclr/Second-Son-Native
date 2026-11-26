@@ -52,6 +52,9 @@ struct State {
 };
 
 void Read(State* out);
+// The last changes of what Read gave the game (buttons, sticks, triggers, fingers on the touch
+// pad), one line each with its time in the run, for the moment report (F8).
+std::string RecentInput();
 // The game's two rumble motors (0 = off .. 0xFF): `large` the strong low one, `small` the light
 // high one; to a Sony controller and to an Xbox-style controller, whichever is there.
 void Rumble(u8 large, u8 small);

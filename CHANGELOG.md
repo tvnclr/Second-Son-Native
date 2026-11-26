@@ -9,6 +9,25 @@ One step per entry, with the date.
 - `scePthreadCondDestroy` invalidates the handle without notifying its waiters, following FreeBSD 9's behavior. The port logs one warning for an initialized condition variable destroyed with active waiters. The last waiter to finish with the old record frees it, and timed waiters can still expire and reacquire their mutex. The standalone test checks the timeout, immediate handle reuse and the warning count.
 - The worker measured 0.018 ms per frame waiting for the condition-variable lock during the city walk and 0.019 ms during tunnel combat. Both runs logged zero destroys with active waiters. The port keeps one lock and the measurement code was removed.
 
+### 26/11/2026 — F8 also keeps what came before it, and the whole frame; fixes from the sixth review
+
+- The owner, about the F8 record of the entry below: "do what gives you the advantage against the bugs, not the minimum". A player presses F8 half a second after seeing a fault, the list of improvised things does not explain a draw in the wrong place or order, and sound was not kept at all. F8 now also leaves, in `local\captures` (the launcher moves them into the session's folder):
+  - `moment-<frame>-b<n>.png`: the picture n frames before the reported one, 480x270, for the 240 frames before the mark (two seconds at 120 frames a second). With `--moment_report=1` every frame leaves a small copy of its finished picture in a ring in memory (`--moment_ring=0` turns that off); at F8 the ring changes places with a spare one and a helper thread writes the files.
+  - `moment-<frame>-sound.wav`: the last five seconds handed to the speakers (`Host::Sound::SaveRecent`).
+  - `moment-<frame>-input.txt`: the last 600 changes of what the controller gave the game, each with its time.
+  - `moment-<frame>-save`: a copy of the saves as they were at that moment (the game's last checkpoint), to start a test near what the player saw.
+  - `moment-<frame>-draws.txt`: every pass and every draw of the reported frame, one line each: what became of it, its indices, programs, depth and polygon registers, depth offset, blend, whether DLSS shifted it, and the textures its pixel program read.
+- The launcher packs the 240 small pictures of each mark into one zip and the saves into another when the session closes, and moves the F8 files instead of copying them.
+- Cost of the ring, infirmary at DLSS Quality without the frame limit, two runs each way: 114, 114, 114 and 112, 114, 100 frames a second without it; 114, 112, 112 and 108, 110, 110 with it. About two frames a second, inside the spread of the runs.
+- Test (infirmary, `--moment_at=37`, with sound): 240 small pictures written in half a second on the helper, the WAV holds five seconds, the save copy has its 9 files, the draw list has 4,930 lines; no hitch line in the log at the mark. The launcher's closing code, run on a copy of those files: one zip of 3.6 MB for the 240 pictures, one for the saves, nothing left in `local\captures`.
+- Sixth cloud review (commits `6cf82c0` to `7e058bf`, 2.16 dollars; report in `cloud-research\relatorios\2026-11-26_1322-review-6cf82c0-7e058bf`): no finding that corrupts a frame or crashes. Fixed here:
+  - the FPS counter's pass started on the window's image right after the gamma pass had drawn into it, with no barrier in between (only when the game's Brightness is not in the middle): a barrier is now always recorded;
+  - a view of a picture that found no texture slot asked again every frame, at the price of a batch sent and waited for: now at once only when a slot is free, else once a second, and never for a stencil view once its 32 slots are taken;
+  - the reported frame no longer runs with the per-draw memo off (it could draw differently from the frames around it): the memo keeps the notes of the draw it remembers and tells them again;
+  - a white vertex texture is noted also when another texture of the same draw is still being prepared; a dispatch's note names no pass or picture; an F8 that comes while the pictures of the one before are still being kept is said in the log; a thread that cannot be made no longer throws across the game's code; `pad_speaker_volume` stops at 200.
+- Open from that review: a view never gives its slot back, so over a very long session views could take most of the slots (the health totals now say how many they hold, to see whether it happens); the rule for which small draws DLSS shifts looks at the index buffer, not at the draw's shape (the vertex programs it lists in the log have to be looked at in more places); the F8 pictures are encoded on detached threads and are lost if the game closes in the second after the mark.
+- With `--texture_slots=300` and the validation layer: 0 messages; the list of the reported frame has the same counts with the memo on as it had with it off.
+
 ### 26/11/2026 — F8 keeps what the player saw and what the frame could not draw
 
 - Asked for by the owner after a day of faults that took long to find: the F8 mark only held the game's streaming state, so each fault had to be reproduced by hand.

@@ -160,6 +160,8 @@ public:
     // `integer`: the view gives whole numbers and the slot is one of the integer array.
     // Changes the descriptor set: nothing recorded with it may be waiting.
     u32 AddView(VkImageView view, VkImageLayout layout, bool integer);
+    // Whether AddView would find a slot at once (one given back, or one never used).
+    bool ViewSlotFree(bool integer) const;
     // Puts another view into a slot AddView gave out.
     void ReplaceView(u32 slot, VkImageView view, VkImageLayout layout, bool integer);
     void LogReport() const;
@@ -172,11 +174,12 @@ public:
         u32 given_back; // slots of textures not used for a while, given to others (Evict)
         double upload_ms; // time spent sending textures to the card, in all
         u32 views_refused = 0, views_reused = 0; // AddView: views left without a slot; views in a slot given back
+        u32 view_slots = 0;                      // flat slots held by views of pictures (never given back)
     };
     Use Usage() const {
         return Use{next_slot_ - 1 - static_cast<u32>(free_slots_.size()),
                    next_volume_slot_ - 1 - static_cast<u32>(free_volume_slots_.size()), refused_, bytes_,
-                   slots_.size(), given_back_, milliseconds_, views_refused_, views_reused_};
+                   slots_.size(), given_back_, milliseconds_, views_refused_, views_reused_, view_slots_};
     }
     // For the hitch lines: the parts of upload_ms, and the eviction it does not count, since the
     // start (the renderer takes the difference over a frame).
@@ -309,6 +312,7 @@ private:
     VkImageView stand_in_view_ = VK_NULL_HANDLE, stand_in_volume_view_ = VK_NULL_HANDLE;
     u32 given_back_ = 0;
     u32 views_reused_ = 0;  // AddView: views that took a slot a texture had given back
+    u32 view_slots_ = 0;    // AddView: flat slots handed to views so far
     u32 views_refused_ = 0; // AddView: views of pictures that found no slot (tried again by the renderer)
     u64 resident_bytes_ = 0; // the pixels of the textures that have a slot (their size in the game's memory)
     // For the end-of-run report: textures by format and arrangement.

@@ -1,4 +1,5 @@
 using System.IO;
+using System.IO.Compression;
 using System.Text;
 
 namespace SecondSonLauncher.Core;
@@ -61,16 +62,62 @@ public static class Sessions
         var marks = 0;
         if (Directory.Exists(AppPaths.CapturesDir))
         {
+            // One F8 leaves several files: the game's state (moment-<frame>.txt, the one counted), what
+            // the frame drew, its pictures, the sound and the controller before it, and two things that
+            // are packed here: the small pictures of the frames before it (240 files) and the saves.
+            var before = new Dictionary<string, List<string>>();
             foreach (var file in Directory.GetFiles(AppPaths.CapturesDir, "moment-*"))
             {
                 if (File.GetLastWriteTime(file) < started)
                     continue;
-                File.Copy(file, Path.Combine(folder, Path.GetFileName(file)), true);
-                // One F8 leaves several files (the game's state, what the frame drew, its pictures):
-                // the state file is the one counted.
                 var name = Path.GetFileName(file);
-                if (name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) && !name.EndsWith("-drawn.txt", StringComparison.OrdinalIgnoreCase))
+                var cut = name.IndexOf("-b", StringComparison.Ordinal);
+                if (cut > 0 && cut + 2 < name.Length && char.IsDigit(name[cut + 2]) && name.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!before.TryGetValue(name[..cut], out var list))
+                        before[name[..cut]] = list = new List<string>();
+                    list.Add(file);
+                    continue;
+                }
+                try
+                {
+                    File.Move(file, Path.Combine(folder, name), true);
+                }
+                catch (IOException)
+                {
+                    continue; // still being written: it stays where it is
+                }
+                if (name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) && name.IndexOf('-', "moment-".Length) < 0)
                     ++marks;
+            }
+            foreach (var (mark, files) in before)
+            {
+                try
+                {
+                    using (var zip = ZipFile.Open(Path.Combine(folder, mark + "-before.zip"), ZipArchiveMode.Create))
+                        foreach (var file in files.OrderByDescending(f => f, StringComparer.Ordinal)) // the oldest first
+                            zip.CreateEntryFromFile(file, Path.GetFileName(file), CompressionLevel.Fastest);
+                    foreach (var file in files)
+                        File.Delete(file);
+                }
+                catch (IOException)
+                {
+                }
+            }
+            foreach (var saves in Directory.GetDirectories(AppPaths.CapturesDir, "moment-*-save"))
+            {
+                if (Directory.GetLastWriteTime(saves) < started)
+                    continue;
+                try
+                {
+                    var packed = Path.Combine(folder, Path.GetFileName(saves) + ".zip");
+                    File.Delete(packed);
+                    ZipFile.CreateFromDirectory(saves, packed);
+                    Directory.Delete(saves, true);
+                }
+                catch (IOException)
+                {
+                }
             }
         }
 

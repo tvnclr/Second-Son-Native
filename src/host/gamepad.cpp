@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "host/gamepad.h"
 
+#include <deque>
 #include <windows.h>
 
 #include <Xinput.h>
@@ -992,6 +993,48 @@ void Rumble(u8 large, u8 small) {
     d.set_state(static_cast<DWORD>(d.slot), &motors);
 }
 
+// What Read gave the game lately, a line for each change (a stick or trigger counts as changed
+// when it moved by a tenth of its range).
+struct RecentState {
+    u64 ms;
+    State state;
+};
+static std::mutex g_recent_lock;
+static std::deque<RecentState> g_recent;
+
+static void NoteRecent(const State& now) {
+    std::lock_guard guard(g_recent_lock);
+    if (!g_recent.empty()) {
+        const State& last = g_recent.back().state;
+        const auto close_to = [](u8 a, u8 b) { return (a > b ? a - b : b - a) < 24; };
+        if (last.buttons == now.buttons && last.fingers == now.fingers && close_to(last.left_x, now.left_x) &&
+            close_to(last.left_y, now.left_y) && close_to(last.right_x, now.right_x) && close_to(last.right_y, now.right_y) &&
+            close_to(last.l2, now.l2) && close_to(last.r2, now.r2)) {
+            return;
+        }
+    }
+    g_recent.push_back(RecentState{Log::Milliseconds(), now});
+    if (g_recent.size() > 600) {
+        g_recent.pop_front();
+    }
+}
+
+std::string RecentInput() {
+    std::string text = "ms in the run: buttons (PS4 bits: 0x1 L3, 0x2 R3, 0x8 Options, 0x10 up, 0x20 right, 0x40 down, "
+                       "0x80 left, 0x100 L2, 0x200 R2, 0x400 L1, 0x800 R1, 0x1000 triangle, 0x2000 circle, 0x4000 cross, "
+                       "0x8000 square, 0x100000 touch pad), left stick x y, right stick x y (128 = centre), L2, R2, "
+                       "fingers on the touch pad\n";
+    std::lock_guard guard(g_recent_lock);
+    for (const RecentState& r : g_recent) {
+        char line[160];
+        std::snprintf(line, sizeof(line), "%9llu: buttons %#08x, left %3u %3u, right %3u %3u, L2 %3u, R2 %3u, fingers %u\n",
+                      r.ms, r.state.buttons, r.state.left_x, r.state.left_y, r.state.right_x, r.state.right_y,
+                      r.state.l2, r.state.r2, r.state.fingers);
+        text += line;
+    }
+    return text;
+}
+
 void Read(State* out) {
     *out = State{};
     Devices& d = GetDevices();
@@ -1169,6 +1212,7 @@ void Read(State* out) {
     if (out->r2 >= kTriggerPressed) {
         out->buttons |= kR2;
     }
+    NoteRecent(*out);
 }
 
 } // namespace Host::Gamepad

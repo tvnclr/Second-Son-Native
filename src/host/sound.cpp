@@ -8,8 +8,10 @@
 #include <audioclient.h>
 #include <mmdeviceapi.h>
 
+#include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 #include "base/log.h"
 #include "core/runtime.h"
@@ -91,7 +93,62 @@ bool Open(Device& d) {
 
 } // namespace
 
+// The last seconds handed to Play, for SaveRecent: left and right 16-bit samples, written round
+// and round.
+constexpr size_t kRecentSamples = 2 * 48000 * 5;
+static std::mutex g_recent_lock;
+static std::vector<s16> g_recent;
+static size_t g_recent_at = 0;
+static bool g_recent_full = false;
+
+bool SaveRecent(const std::wstring& path) {
+    std::vector<s16> samples;
+    {
+        std::lock_guard guard(g_recent_lock);
+        if (g_recent.empty() || (!g_recent_full && g_recent_at == 0)) {
+            return false;
+        }
+        if (g_recent_full) { // the oldest part first
+            samples.assign(g_recent.begin() + static_cast<std::ptrdiff_t>(g_recent_at), g_recent.end());
+        }
+        samples.insert(samples.end(), g_recent.begin(), g_recent.begin() + static_cast<std::ptrdiff_t>(g_recent_at));
+    }
+    FILE* out = _wfopen(path.c_str(), L"wb");
+    if (out == nullptr) {
+        return false;
+    }
+    const u32 bytes = static_cast<u32>(samples.size() * sizeof(s16));
+    const auto put32 = [out](u32 value) { std::fwrite(&value, 4, 1, out); };
+    const auto put16 = [out](u16 value) { std::fwrite(&value, 2, 1, out); };
+    std::fwrite("RIFF", 1, 4, out);
+    put32(36 + bytes);
+    std::fwrite("WAVEfmt ", 1, 8, out);
+    put32(16);        // the format part's size
+    put16(1);         // PCM
+    put16(2);         // channels
+    put32(48000);     // sample frames a second
+    put32(48000 * 4); // bytes a second
+    put16(4);         // bytes a sample frame
+    put16(16);        // bits a sample
+    std::fwrite("data", 1, 4, out);
+    put32(bytes);
+    std::fwrite(samples.data(), sizeof(s16), samples.size(), out);
+    return std::fclose(out) == 0;
+}
+
 bool Play(const float* stereo, u32 frames) {
+    {
+        std::lock_guard guard(g_recent_lock);
+        if (g_recent.empty()) {
+            g_recent.resize(kRecentSamples);
+        }
+        for (u32 i = 0; i < 2 * frames; ++i) {
+            const float value = stereo[i] < -1.0f ? -1.0f : stereo[i] > 1.0f ? 1.0f : stereo[i];
+            g_recent[g_recent_at] = static_cast<s16>(value * 32767.0f);
+            g_recent_at = (g_recent_at + 1) % kRecentSamples;
+            g_recent_full = g_recent_full || g_recent_at == 0;
+        }
+    }
     Device& d = GetDevice();
     std::lock_guard guard(d.lock);
     for (u32 i = 0; i < 2 * frames; ++i) {

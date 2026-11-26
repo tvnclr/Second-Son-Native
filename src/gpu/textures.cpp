@@ -1657,8 +1657,13 @@ u32 Cache::AddView(VkImageView view, VkImageLayout layout, bool integer) {
         }
         return 0;
     }
+    view_slots_ += integer ? 0 : 1;
     ReplaceView(slot, view, layout, integer);
     return slot;
+}
+
+bool Cache::ViewSlotFree(bool integer) const {
+    return integer ? next_integer_slot_ < Gcn::kIntegerTextureSlots : !free_slots_.empty() || next_slot_ < FlatSlots();
 }
 
 // Whether the texture's bytes in the game's memory are no longer what was sent to the card.

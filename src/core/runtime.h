@@ -23,6 +23,8 @@ struct Settings {
     bool stream_log = false;     // trace changes to the 1.07 tile slots
     bool texture_timeline = false; // trace texture conversion, submission and draws
     bool moment_report = false;  // F8 saves the current guest state, what the frame drew and its pictures
+    bool moment_ring = true;     // with moment_report: the last frames are kept at a small size all the time, so
+                                 // that F8 also has the two seconds before it (0: only what comes after)
     u32 moment_at = 0;           // test runs, with moment_report: as if F8 were pressed at this second
     u32 timeout_seconds = 0;     // watchdog: 0 = none
     bool load_only = false;      // stop after LoadGame and print what was mapped and bound

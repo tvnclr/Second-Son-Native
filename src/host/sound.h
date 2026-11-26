@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <string>
+
 #include "base/types.h"
 
 // The PC's speakers: the default output device of Windows, through WASAPI in shared mode, fed
@@ -11,5 +13,9 @@ namespace Host::Sound {
 
 // `frames` pairs of left/right samples. False when no device could be opened (logged once).
 bool Play(const float* stereo, u32 frames);
+
+// The last five seconds handed to Play, as a 16-bit WAV file (the moment report, F8). False when
+// nothing was played yet or the file could not be written.
+bool SaveRecent(const std::wstring& path);
 
 } // namespace Host::Sound

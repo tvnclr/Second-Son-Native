@@ -34,6 +34,7 @@
 #include "gpu/shader_packs.h"
 #include "host/dlss.h"
 #include "host/gamepad.h"
+#include "host/sound.h"
 #include "libs/videodec.h"
 #include "host/window.h"
 #include "kernel/time.h"
@@ -289,7 +290,7 @@ struct Prepared {
 struct TextureView {
     VkImageView view = VK_NULL_HANDLE;
     u32 slot = 0;  // 0: the cache had no slot for it (it reads as the stand-in); asked for again
-    u64 asked = 0; // the frame the slot was last asked for
+    u64 asked = 0; // when the slot was last asked for (Log::Milliseconds)
 };
 
 // A picture the game draws into, known by where it lies in the game's memory and by its size and
@@ -756,6 +757,13 @@ struct State {
     // Health: each texture that reads as the stand-in, once in the log; totals for the periodic line.
     std::set<std::array<u64, 3>> health_white;
     u64 health_white_reads = 0, health_dispatches_left = 0;
+    // The pictures before an F8 (moment_ring): the last frames at a small size, kept all the time.
+    std::shared_ptr<std::vector<u8>> ring, ring_spare; // each kRingFrames pictures, 4 bytes a pixel, round and round
+    std::vector<u64> ring_frames;                      // the frame each place of `ring` holds (0: none)
+    u32 ring_next = 0;
+    bool ring_due = false; // PresentAhead: the frame before this one left a small picture, kept when it has run
+    std::string moment_draws;    // the reported frame's passes and draws, one line each
+    bool moment_shifted = false; // DrawOne: the draw just recorded was shifted by DLSS
     u32 frame_submits = 0;      // batches of commands sent to the card and waited for
     double frame_submit_ms = 0; // time spent sending them and waiting
     // gpu_times: where that time was spent, by the reason for waiting (State::wait_site, set by
@@ -7105,10 +7113,18 @@ bool FeedbackLoop(const State& s, const Target& target) {
 // The slot of a view made before. One that found no slot then (the cache had none left) asks
 // again, once a frame: the textures give slots back as they go unused.
 u32 SlotAgain(State& s, Target& target, TextureView& view, u64 key) {
-    if (view.slot != 0 || view.view == VK_NULL_HANDLE || view.asked == s.frame || Config::Get().texture_views_old) {
+    if (view.slot != 0 || view.view == VK_NULL_HANDLE || Config::Get().texture_views_old) {
         return view.slot;
     }
-    view.asked = s.frame;
+    // Asking costs a batch sent and waited for (Flush): at once only when a slot is free; when the
+    // cache would have to let idle textures go first, once a second; never for a stencil view once
+    // its few slots are taken (they are not given back).
+    const bool integer = (key & 3) == kAspectStencil;
+    const u64 now = Log::Milliseconds();
+    if (!s.textures.ViewSlotFree(integer) && (integer || now - view.asked < 1000)) {
+        return 0;
+    }
+    view.asked = now;
     Flush(s, 3); // the descriptor set changes: nothing recorded with it may be waiting
     const bool feedback = (key >> 63) != 0;
     view.slot = s.textures.AddView(view.view,
@@ -7162,7 +7178,7 @@ u32 TargetSlot(State& s, Target& target, const Textures::Shape& shape, u32 aspec
                                                   : ReadLayout(target),
                                          aspect == kAspectStencil)
                     : 0;
-    view.asked = s.frame;
+    view.asked = Log::Milliseconds();
     target.texture_views[key] = view;
     return view.slot;
 }
@@ -8167,15 +8183,15 @@ bool MomentPicture(const State& s) {
 
 // F8 (moment_report): something the frame being reported did not draw as the game asked. The same
 // thing in many draws is one line with a count.
-void MomentNote(State& s, const std::string& what) {
+void MomentNote(State& s, const std::string& what, bool compute = false) {
     if (s.frame != s.moment_frame ||
         (s.moment_notes.size() >= 600 && s.moment_notes.find(what) == s.moment_notes.end())) {
         return;
     }
     State::MomentCount& note = s.moment_notes[what];
-    if (note.count++ == 0) {
-        note.pass = s.pass_number;
-        note.target = static_cast<u64>(s.ctx[0x318]) << 8;
+    if (note.count++ == 0) { // a dispatch belongs to no pass and draws into no picture
+        note.pass = compute ? 0 : s.pass_number;
+        note.target = compute ? 0 : static_cast<u64>(s.ctx[0x318]) << 8;
     }
 }
 
@@ -8209,7 +8225,95 @@ void NoteStandIn(State& s, const Textures::Shape& shape, const char* why, const 
                                           "program %#llx: %s",
                       shape.address, shape.width, shape.height, shape.type, shape.data_format, shape.number_format,
                       reader, program, why);
-        MomentNote(s, text);
+        MomentNote(s, text, reader[0] == 'c');
+    }
+}
+
+// The ring of small pictures: 240 frames (two seconds at 120 frames a second) of 480x270.
+constexpr u32 kRingWidth = 480, kRingHeight = 270, kRingFrames = 240;
+constexpr size_t kRingBytes = 4ull * kRingWidth * kRingHeight;
+std::atomic<bool> g_ring_writing{false}; // a helper thread is writing the spare ring to files
+
+bool RingOn() {
+    static const bool on = Config::Get().moment_report && Config::Get().moment_ring;
+    return on;
+}
+
+// Keeps a frame's small picture, as it was read back, in the ring.
+void RingKeep(State& s, const u8* pixels, u64 frame) {
+    if (s.ring == nullptr) {
+        s.ring = std::make_shared<std::vector<u8>>(kRingBytes * kRingFrames);
+        s.ring_spare = std::make_shared<std::vector<u8>>(kRingBytes * kRingFrames);
+        s.ring_frames.assign(kRingFrames, 0);
+    }
+    std::memcpy(s.ring->data() + kRingBytes * s.ring_next, pixels, kRingBytes);
+    s.ring_frames[s.ring_next] = frame;
+    s.ring_next = (s.ring_next + 1) % kRingFrames;
+}
+
+// F8: what came before it goes to files, on a helper thread: the ring of small pictures
+// (moment-<frame>-b<n>.png: n frames before the reported one), the last seconds of sound, the last
+// changes of the controller and a copy of the saves as they are now (the game's last checkpoint:
+// a place to start from, near what the player saw).
+void MomentBefore(State& s) {
+    const std::wstring folder = Config::Get().root_dir + L"\\local\\captures";
+    const std::wstring stem = folder + L"\\moment-" + std::to_wstring(s.moment_first);
+    std::shared_ptr<std::vector<u8>> pictures;
+    std::vector<u64> frames;
+    u32 next = 0;
+    if (s.ring != nullptr && !g_ring_writing.exchange(true)) { // the rings change places: nothing is copied
+        pictures = s.ring;
+        frames = s.ring_frames;
+        next = s.ring_next;
+        std::swap(s.ring, s.ring_spare);
+        std::fill(s.ring_frames.begin(), s.ring_frames.end(), 0);
+        s.ring_next = 0;
+    }
+    const u64 first = s.moment_first;
+    const std::wstring saves = Config::Get().user_dir + L"\\savedata";
+    try {
+    std::thread([folder, stem, pictures, frames, next, first, saves] {
+        try {
+            std::error_code ignored;
+            std::filesystem::create_directories(folder, ignored);
+            Host::Sound::SaveRecent(stem + L"-sound.wav");
+            const std::string input = Host::Gamepad::RecentInput();
+            if (FILE* out = _wfopen((stem + L"-input.txt").c_str(), L"wb")) {
+                std::fwrite(input.data(), 1, input.size(), out);
+                std::fclose(out);
+            }
+            std::filesystem::copy(saves, stem + L"-save",
+                                  std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
+                                  ignored);
+            if (pictures != nullptr) {
+                std::vector<u32> pixels(static_cast<size_t>(kRingWidth) * kRingHeight);
+                u32 written = 0;
+                for (u32 i = 0; i < kRingFrames; ++i) {
+                    const u32 place = (next + i) % kRingFrames; // the oldest first
+                    if (frames[place] == 0 || frames[place] >= first) {
+                        continue;
+                    }
+                    const u8* p = pictures->data() + kRingBytes * place;
+                    for (size_t n = 0; n < pixels.size(); ++n) {
+                        pixels[n] = 0xFF000000u | (static_cast<u32>(p[4 * n]) << 16) | (static_cast<u32>(p[4 * n + 1]) << 8) |
+                                    p[4 * n + 2];
+                    }
+                    wchar_t name[32];
+                    std::swprintf(name, std::size(name), L"-b%03llu.png", first - frames[place]);
+                    written += Png::Write(stem + name, pixels.data(), kRingWidth, kRingHeight) ? 1 : 0;
+                }
+                LOG_INFO("moment", "%u small pictures of the frames before frame %llu kept", written, first);
+            }
+        } catch (...) {
+            LOG_WARN("moment", "could not keep everything that came before the mark");
+        }
+        if (pictures != nullptr) {
+            g_ring_writing.store(false);
+        }
+    }).detach();
+    } catch (...) { // no thread could be made: nothing may be thrown across the game's code
+        g_ring_writing.store(false);
+        LOG_WARN("moment", "could not keep what came before the mark: no thread");
     }
 }
 
@@ -8232,6 +8336,9 @@ struct PixelMemo {
     std::vector<Textures::DrawTexture> trace;
     std::vector<Gcn::TextureWords> textures; // what the program read through its user data
     std::vector<Gcn::SamplerWords> samplers;
+    // The textures that gave it no pixels (NoteStandIn): told again for every draw that takes this
+    // answer in the frame a moment report lists.
+    std::vector<std::pair<Textures::Shape, const char*>> notes;
 };
 
 const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope& scope,
@@ -8246,8 +8353,9 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     static const bool tracing = Config::Get().texture_timeline;
     static const bool memo_on = Config::Get().gpu_pixel_memo;
     ++s.pace_pixel_asks;
-    const bool reported = s.frame == s.moment_frame; // the moment report lists what every draw reads: no memo
-    if (memo_on && !reported) {
+    const bool reported = s.frame == s.moment_frame; // the moment report lists what every draw reads
+    static std::vector<std::pair<Textures::Shape, const char*>> notes; // of the draw being worked out
+    if (memo_on) {
         const u32* data = &s.sh[Pm4::kShPgmLoPs + 4];
         bool same = memo.valid && memo.address == address && memo.frame == s.frame &&
                     memo.submission == s.submission && memo.pass == s.pass && memo.changes == s.target_changes &&
@@ -8265,6 +8373,9 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             uses->insert(uses->end(), memo.uses.begin(), memo.uses.end());
             if (tracing) {
                 s.textures.UseDrawTextures(memo.trace);
+            }
+            for (size_t i = 0; reported && i < memo.notes.size(); ++i) {
+                NoteStandIn(s, memo.notes[i].first, memo.notes[i].second, "pixel", address);
             }
             ++s.pace_pixel_reused;
             return memo.variant;
@@ -8307,7 +8418,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     // per-object constants) but the program reads the same textures and samplers through them, with
     // the same registers, pictures and pass: everything PixelFor works out from here on is the same.
     static const bool memo_textures = Config::Get().gpu_pixel_memo_textures;
-    if (memo_on && !reported && memo_textures && memo.valid && memo.address == address && memo.frame == s.frame &&
+    if (memo_on && memo_textures && memo.valid && memo.address == address && memo.frame == s.frame &&
         memo.submission == s.submission && memo.pass == s.pass && memo.changes == s.target_changes &&
         memo.parameters == vertex.parameters && memo.colours == scope.colours &&
         memo.bias == s.sampler_bias && memo.textures.size() == textures.size() &&
@@ -8334,12 +8445,16 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
                 s.textures.UseDrawTextures(memo.trace);
             }
             std::memcpy(memo.user_data, user_data, sizeof(memo.user_data)); // the next draw compares with these
+            for (size_t i = 0; reported && i < memo.notes.size(); ++i) {
+                NoteStandIn(s, memo.notes[i].first, memo.notes[i].second, "pixel", address);
+            }
             ++s.pace_pixel_reused;
             ++s.pace_pixel_same_textures;
             return memo.variant;
         }
     }
     memo.valid = false; // the answer worked out below takes its place
+    notes.clear();
     Gcn::PixelSetup setup{};
     u64 key = 0xCBF29CE484222325ull;
     u32 needed = 0; // vertex parameters the program reads
@@ -8576,12 +8691,15 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         }
         constants->texture_slot[i] = static_cast<u16>(slot);
         if (slot == 0 && (!waits || reported)) {
-            NoteStandIn(s, f.target != nullptr ? f.shape : Textures::ShapeOf(textures[i]),
-                        waits                                         ? kWhyWaiting
-                        : f.target != nullptr                         ? kWhyView
-                        : setup.texture_kind[i] == Gcn::kTextureNone ? kWhyKind
-                                                                      : kWhyRoom,
-                        "pixel", address);
+            const Textures::Shape shape = f.target != nullptr ? f.shape : Textures::ShapeOf(textures[i]);
+            const char* why = waits                                         ? kWhyWaiting
+                              : f.target != nullptr                         ? kWhyView
+                              : setup.texture_kind[i] == Gcn::kTextureNone ? kWhyKind
+                                                                            : kWhyRoom;
+            NoteStandIn(s, shape, why, "pixel", address);
+            if (reported && notes.size() < 16) {
+                notes.emplace_back(shape, why);
+            }
         }
     }
     part(3);
@@ -8621,6 +8739,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         }
         memo.textures = textures;
         memo.samplers = samplers;
+        memo.notes = notes;
     }
     return found->second;
 }
@@ -8636,6 +8755,7 @@ void VertexTextureSlots(State& s, Gcn::ShaderConstants* constants, std::vector<T
     for (u32 i = 0; i < s.vertex_texture_count; ++i) {
         const State::VertexTexture& f = s.vertex_found[i];
         u32 slot = 0;
+        bool waits = false;
         if (f.kind == Gcn::kTextureNone) {
             continue;
         }
@@ -8650,12 +8770,13 @@ void VertexTextureSlots(State& s, Gcn::ShaderConstants* constants, std::vector<T
             if (slot == Textures::Cache::kWaiting) {
                 *textures_waiting = true; // a helper puts its pixels in order: the draw waits
                 slot = 0;
+                waits = true;
                 if (s.frame == s.moment_frame) {
                     NoteStandIn(s, Textures::ShapeOf(s.vertex_textures[i]), kWhyWaiting, "vertex", 0);
                 }
             }
         }
-        if (slot == 0 && (f.target != nullptr || !*textures_waiting)) {
+        if (slot == 0 && !waits) {
             NoteStandIn(s, f.target != nullptr ? f.shape : Textures::ShapeOf(s.vertex_textures[i]),
                         f.target != nullptr ? kWhyView : kWhyRoom, "vertex", 0);
         }
@@ -9186,7 +9307,7 @@ u32 SlotWithKey(State& s, Target& target, u64 key) {
     TextureView view;
     view.view = MakeTextureView(s, target, key);
     view.slot = view.view != VK_NULL_HANDLE ? s.textures.AddView(view.view, ReadLayout(target), false) : 0;
-    view.asked = s.frame;
+    view.asked = Log::Milliseconds();
     target.texture_views[key] = view;
     return view.slot;
 }
@@ -9787,6 +9908,22 @@ void Draw(State& s, u64 index_address, u32 index_count) {
         s.pass_is_scene = IsScenePass(s);
         s.pass_colours = {};
         s.pass_depth = nullptr;
+        if (s.frame == s.moment_frame) { // the moment report: this pass and the pictures it draws into
+            char line[256];
+            int length = std::snprintf(line, sizeof(line), "pass %u: %ux%u", s.pass_number, s.ctx[0x00D] & 0x7FFF,
+                                       (s.ctx[0x00D] >> 16) & 0x7FFF);
+            for (u32 n = 0; n < kMaxTargets && length < 200; ++n) {
+                if (s.ctx[0x318 + 15 * n] != 0 && ((s.ctx[0x08E] >> (4 * n)) & 0xF) != 0) {
+                    length += std::snprintf(line + length, sizeof(line) - length, " c%u=%llx", n,
+                                            static_cast<u64>(s.ctx[0x318 + 15 * n]) << 8);
+                }
+            }
+            if ((s.ctx[0x010] & 3) != 0 && length < 200) {
+                length += std::snprintf(line + length, sizeof(line) - length, " z=%llx", static_cast<u64>(s.ctx[0x014]) << 8);
+            }
+            s.moment_draws.append(line, static_cast<size_t>(std::min<int>(length, sizeof(line) - 1)));
+            s.moment_draws += '\n';
+        }
         if (s.frame == Chosen(s, Config::Get().gpu_trace)) {
             char text[256];
             int length = std::snprintf(text, sizeof(text), "%ux%u", s.ctx[0x00D] & 0x7FFF,
@@ -9864,6 +10001,7 @@ void Draw(State& s, u64 index_address, u32 index_count) {
         return;
     }
     MarkTime(s, false);
+    s.moment_shifted = false;
     DrawOne(s, index_address, index_count);
     const u32 after[7] = {s.frame_draws, s.frame_clears, s.frame_nothing, s.frame_waiting,
                           s.frame_no_vertex, s.frame_no_pixel, s.frame_other};
@@ -9871,7 +10009,34 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     for (u32 i = 0; i < 7; ++i) {
         s.trace_counts[i] += after[i] - before[i];
     }
-    if (s.frame == s.moment_frame) { // the moment report: a draw that was not drawn, and why
+    if (s.frame == s.moment_frame) { // the moment report: every draw, one line
+        const char* result = after[0] != before[0]   ? "drawn"
+                             : after[1] != before[1] ? "a clear"
+                             : after[2] != before[2] ? "draws nothing"
+                             : after[3] != before[3] ? "LEFT OUT (something was being prepared)"
+                             : after[4] != before[4] ? "LEFT OUT (no vertex program)"
+                             : after[5] != before[5] ? "LEFT OUT (pixel program not translated)"
+                             : after[6] != before[6] ? "LEFT OUT (other)"
+                                                     : "nothing counted";
+        char line[512];
+        const int length = std::snprintf(
+            line, sizeof(line), "  %u: %s, %u indices at %#llx, %u instances, primitive %#x, vs %#llx, ps %#llx, depth "
+                                "control %#x, polygon %#x, depth offset %g/%g, blend %#x, masks %#x%s; textures:",
+            number, result, index_count, index_address, s.instances, s.uconfig[0x242],
+            (static_cast<u64>(s.sh[0x048]) << 8) | (static_cast<u64>(s.sh[0x049] & 0xFF) << 40),
+            (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) | (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40),
+            s.ctx[0x200], s.ctx[0x205], F(s.ctx[0x2E0]), F(s.ctx[0x2E1]), s.ctx[0x1E0], s.ctx[0x08E],
+            s.moment_shifted ? ", shifted by DLSS" : "");
+        s.moment_draws.append(line, static_cast<size_t>(std::min<int>(length, sizeof(line) - 1)));
+        if (after[0] != before[0] || after[3] != before[3]) { // what its pixel program read
+            for (const Gcn::TextureWords& texture : s.pixel_textures) {
+                const Textures::Shape shape = Textures::ShapeOf(texture);
+                char part[64];
+                const int size = std::snprintf(part, sizeof(part), " %llx:%ux%u", shape.address, shape.width, shape.height);
+                s.moment_draws.append(part, static_cast<size_t>(std::min<int>(size, sizeof(part) - 1)));
+            }
+        }
+        s.moment_draws += '\n';
         static constexpr const char* kLeft[7] = {
             nullptr, nullptr, nullptr, "was left out while a pipeline, a program or a texture was prepared",
             "was left out: it has no vertex program the port can run", "was left out: its pixel program is not translated",
@@ -10284,6 +10449,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     // read a little sharper.
     float jitter[2] = {};
     const bool jittered = Host::Dlss::Ready() && DlssJitter(s, scope, index_address, index_count, depth_control, jitter);
+    s.moment_shifted = jittered;
     if (Host::Dlss::Ready() && scope.colours[0] != nullptr && scope.colours[0]->format == VK_FORMAT_R16G16_SFLOAT &&
         scope.colours[0]->width < kWidth && scope.depth != nullptr) {
         static bool noted = false; // the motion pass is not shifted: does it test the shifted depth?
@@ -12186,7 +12352,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         if (s.frame == s.moment_frame) {
             char text[256];
             std::snprintf(text, sizeof(text), "a dispatch of compute program %#llx was left out: %s", address, why);
-            MomentNote(s, text);
+            MomentNote(s, text, true);
         }
         if (tracing) {
             LOG_INFO(kLog, "trace     dispatch of %#llx over %ux%ux%u groups left out: %s", address, groups_x,
@@ -12721,6 +12887,7 @@ void SavePicture(State& s, const std::wstring& name, bool moment = false, const 
     // Encoding and writing take about 0.6 s: on a thread of their own, so that test runs that
     // save pictures (gpu_save_every) do not show it as a hitch of the game.
     const wchar_t* kind = moment ? L"moment-" : L"gpu-";
+    try {
     std::thread([pixels = std::move(pixels), path = folder + L"\\" + kind + name + L".png", frame = s.frame, name, kind,
                  width, height] {
         static std::mutex one_at_a_time; // a burst of pictures (F8) is encoded one after the other
@@ -12731,6 +12898,9 @@ void SavePicture(State& s, const std::wstring& name, bool moment = false, const 
             LOG_WARN(kLog, "the picture could not be saved");
         }
     }).detach();
+    } catch (...) { // no thread could be made: nothing may be thrown across the game's code
+        LOG_WARN(kLog, "the picture could not be saved: no thread");
+    }
 }
 
 // The name of a moment picture: <first frame>-p<n>, n counted from that frame.
@@ -12777,14 +12947,30 @@ void WriteMoment(State& s) {
         std::fprintf(out, "nothing: every draw and dispatch of this frame had its programs, textures and pictures\n");
     }
     for (const auto& [what, note] : notes) {
-        std::fprintf(out, "%6u x  %s (first in pass %u, into the picture at %#llx)\n", note.count, what.c_str(), note.pass,
-                     note.target);
+        if (note.pass == 0) {
+            std::fprintf(out, "%6u x  %s (compute)\n", note.count, what.c_str());
+        } else {
+            std::fprintf(out, "%6u x  %s (first in pass %u, into the picture at %#llx)\n", note.count, what.c_str(),
+                         note.pass, note.target);
+        }
     }
     std::fprintf(out, "\nPictures: moment-%llu-p0.png to p%llu.png, this frame and the %llu after it as the game "
                       "finished them (p0 at 1920x1080, the others at half that; before the window's size and the FPS "
                       "counter)\n",
                  s.frame, kMomentPictures - 1, kMomentPictures - 1);
+    std::fprintf(out, "Every pass and draw of this frame: moment-%llu-draws.txt (draws the game sends as indirect "
+                      "draws are not in it)\nBefore the mark: moment-%llu-b<n>.png (the picture n frames before, 480x270), "
+                      "-sound.wav (the last 5 s), -input.txt (the controller), -save (the saves at that moment)\n",
+                 s.frame, s.frame);
     std::fclose(out);
+    if (!s.moment_draws.empty()) {
+        const std::wstring draws = folder + L"\\moment-" + std::to_wstring(s.frame) + L"-draws.txt";
+        if (FILE* list = _wfopen(draws.c_str(), L"wb")) {
+            std::fwrite(s.moment_draws.data(), 1, s.moment_draws.size(), list);
+            std::fclose(list);
+        }
+    }
+    std::string().swap(s.moment_draws); // its room goes back
     LOG_INFO("moment", "what frame %llu drew: %zu kinds of things not drawn as asked, in local\\captures\\moment-%llu-drawn.txt",
              s.frame, notes.size(), s.frame);
     s.moment_notes.clear();
@@ -12837,11 +13023,10 @@ void BlitPresentedFrame(State& s, VkCommandBuffer commands, Target& picture,
         VkImageLayout layout = output_layout;
         static const bool show_fps = Config::Get().show_fps; // settings do not change while the game runs
         if (show_fps) { // over the window's image only: the pictures the tools read back stay as the game drew them
-            if (layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
-                ImageBarrier(commands, window->image, VK_IMAGE_ASPECT_COLOR_BIT, layout,
-                             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-                layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            }
+            // Always: when the gamma pass has just drawn into the image (the layout is already this
+            // one), its writes still have to be ordered before this second pass's (review of 26/11).
+            ImageBarrier(commands, window->image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             s.fps_counter.Draw(s.g->device, commands, window->view, window->format, window->extent,
                                Host::Presenter::GameFps());
         }
@@ -13015,14 +13200,16 @@ void PresentAhead(State& s) {
                        settings.gpu_watch_y + settings.gpu_watch_h <= kHeight;
     const u32 slot = static_cast<u32>(s.frame & 1);
     const bool moment = MomentPicture(s); // F8: this frame's picture is kept, read back the same way
-    if ((watch || moment) && s.watch_buffer[slot] == VK_NULL_HANDLE) {
+    const bool ring = RingOn() && !watch && !moment; // any other frame leaves a small picture for the ring
+    const VkExtent2D kept = ring ? VkExtent2D{kRingWidth, kRingHeight} : VkExtent2D{kWidth, kHeight};
+    if ((watch || moment || ring) && s.watch_buffer[slot] == VK_NULL_HANDLE) {
         void* data = nullptr;
         if (CreateHostBuffer(s, 4ull * kWidth * kHeight, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.watch_buffer[slot], &data,
                              true)) {
             s.watch_data[slot] = static_cast<const u8*>(data);
         }
     }
-    if (show || watch || moment) {
+    if (show || watch || moment || ring) {
         if (!s.recording) {
             BeginRecording(s);
         }
@@ -13036,10 +13223,9 @@ void PresentAhead(State& s) {
             const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             Vk::vkCmdClearColorImage(Direct(s), s.blank.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dark, 1, &whole);
         }
-        const bool readback = (watch || moment) && s.watch_data[slot] != nullptr;
+        const bool readback = (watch || moment || ring) && s.watch_data[slot] != nullptr;
         if (show || readback) {
-            BlitPresentedFrame(s, Direct(s), *picture, show ? &window : nullptr,
-                               readback ? VkExtent2D{kWidth, kHeight} : VkExtent2D{});
+            BlitPresentedFrame(s, Direct(s), *picture, show ? &window : nullptr, readback ? kept : VkExtent2D{});
         }
         if (show) {
             s.present_target = &window; // the batch waits for the window's picture and says when it is filled
@@ -13047,7 +13233,7 @@ void PresentAhead(State& s) {
         if (readback) {
             VkBufferImageCopy region{};
             region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            region.imageExtent = VkExtent3D{kWidth, kHeight, 1};
+            region.imageExtent = VkExtent3D{kept.width, kept.height, 1};
             Vk::vkCmdCopyImageToBuffer(Direct(s), s.capture_picture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                        s.watch_buffer[slot], 1, &region);
         }
@@ -13072,6 +13258,10 @@ void PresentAhead(State& s) {
         SavePicture(s, MomentPictureName(s, s.frame - 1), true, s.watch_data[slot ^ 1], s.frame - 1 != s.moment_first);
     }
     s.moment_due = false;
+    if (s.ring_due && s.watch_data[slot ^ 1] != nullptr) { // ... or its small picture, for the ring
+        RingKeep(s, s.watch_data[slot ^ 1], s.frame - 1);
+    }
+    s.ring_due = false;
     if (s.flying.empty()) { // this frame was waited for after all: its watch is there too
         if (watch && s.watch_data[slot] != nullptr) {
             LogWatch(s.watch_data[slot], s.frame);
@@ -13079,9 +13269,13 @@ void PresentAhead(State& s) {
         if (moment && s.watch_data[slot] != nullptr) {
             SavePicture(s, MomentPictureName(s, s.frame), true, s.watch_data[slot], s.frame != s.moment_first);
         }
+        if (ring && s.watch_data[slot] != nullptr) {
+            RingKeep(s, s.watch_data[slot], s.frame);
+        }
         s.watch_due = false;
     } else {
         s.moment_due = moment;
+        s.ring_due = ring && s.watch_data[slot] != nullptr;
     }
     if (s.watch_due && s.watch_data[slot ^ 1] != nullptr) { // the frame before this one has run
         LogWatch(s.watch_data[slot ^ 1], s.frame - 1);
@@ -14216,9 +14410,10 @@ void OnFlip() {
         LOG_INFO("health", "totals at frame %llu: %llu draws left out while something was prepared (%llu of them into a "
                            "picture not drawn again in the next frame), %llu dispatches left out, %u views of pictures "
                            "without a slot, %u textures without a slot or not readable, %llu reads of the white "
-                           "stand-in by %zu textures, %u vertex and %u pixel programs not translated",
+                           "stand-in by %zu textures, %u vertex and %u pixel programs not translated, %u texture slots "
+                           "held by views of pictures",
                  s.frame, s.waiting_draws, s.waiting_lost, s.health_dispatches_left, use.views_refused, use.refused,
-                 s.health_white_reads, s.health_white.size(), s.vertex_failed, s.pixel_failed);
+                 s.health_white_reads, s.health_white.size(), s.vertex_failed, s.pixel_failed, use.view_slots);
         LARGE_INTEGER end, frequency;
         QueryPerformanceCounter(&end);
         QueryPerformanceFrequency(&frequency);
@@ -14593,6 +14788,11 @@ void OnFlip() {
             if (!MomentPicture(s) && !s.moment_due) { // not while the pictures of an earlier one are being kept
                 s.moment_frame = s.moment_first = s.frame;
                 s.moment_notes.clear();
+                s.moment_draws.clear();
+                s.moment_draws.reserve(4u << 20);
+                MomentBefore(s);
+            } else {
+                LOG_INFO("moment", "F8 again while the pictures of the mark before it were still being kept: not a new mark");
             }
         }
     }

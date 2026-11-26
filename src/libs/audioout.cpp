@@ -10,6 +10,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <algorithm>
 #include <cmath>
 #include <deque>
 #include <mutex>
@@ -160,7 +161,7 @@ void ToSpeakers(s32 slot, const Port& port, const void* data) {
             // The controller's speaker is small and quiet; at full level in the PC's speakers its sounds
             // (the drain of a core relay, above all its end) came out far louder than the game's own
             // (owner, 26/11/2026). pad_speaker_volume, in percent.
-            static const float level = static_cast<float>(Config::Get().pad_speaker_volume) / 100.0f;
+            static const float level = static_cast<float>(std::min<u32>(Config::Get().pad_speaker_volume, 200)) / 100.0f;
             g_pad_samples.push_back(level * value / static_cast<float>(format.channels));
         }
         while (g_pad_samples.size() > 2ull * port.frames) {
