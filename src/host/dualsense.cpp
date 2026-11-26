@@ -54,6 +54,84 @@ constexpr USHORT kDualShock4 = 0x05C4, kDualShock4v2 = 0x09CC, kDualShock4Adapte
 constexpr float kRadiansPerCount = 3.14159265f / 180.0f / 16.0f; // ±2000 degrees a second
 constexpr float kMetresPerCount = 9.81f / 8192.0f;                  // ±4 g
 
+// A controller that speaks the Nintendo Switch Pro Controller's language (the Pro Controller, and
+// the many Xbox-shaped controllers with a "Switch mode": GuliKit, 8BitDo and others). In their Xbox
+// mode these send no motion at all (that protocol has no place for it); in Switch mode they do.
+// Facts of the protocol from the public descriptions of it (dekuNukem's notes, the Linux kernel's
+// hid-nintendo documentation): input report 0x30 carries the buttons, two 12-bit sticks and three
+// samples of the motion sensor; it starts after subcommand 0x03 (report mode 0x30) and the sensor
+// after subcommand 0x40, both sent in output report 0x01.
+float Signed16(const u8* at);
+constexpr USHORT kNintendo = 0x057E, kSwitchPro = 0x2009;
+constexpr float kSwitchRadiansPerCount = 0.06103f * 3.14159265f / 180.0f; // the sensor at 2000 degrees a second
+constexpr float kSwitchMetresPerCount = 0.000244f * 9.81f;                 // the sensor at 8 g
+
+// One subcommand to a Switch-mode controller (`packet`: its running number, 0..15).
+void SwitchCommand(HANDLE device, u32 output_bytes, u8* packet, u8 command, u8 argument) {
+    u8 report[64] = {};
+    report[0] = 0x01;
+    report[1] = static_cast<u8>((*packet)++ & 0x0F);
+    const u8 still[8] = {0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40}; // both motors at rest
+    std::memcpy(report + 2, still, sizeof(still));
+    report[10] = command;
+    report[11] = argument;
+    DWORD written = 0;
+    const DWORD size = output_bytes >= 12 && output_bytes <= sizeof(report) ? output_bytes : 49;
+    WriteFile(device, report, size, &written, nullptr);
+    Sleep(60); // its answer comes as an input report; the next command waits for it
+}
+
+// A Switch-mode report 0x30 into `out`, `gyro` and `accel`, as Parse does. The buttons go by
+// where they are, not by their letters (the bottom one is the PS4's cross); the triggers are
+// buttons there, fully pressed or not; Minus is the touch pad's click, Plus is Options.
+bool ParseSwitch(const u8* d, DWORD length, Reading* out, float gyro[3], float accel[3]) {
+    if (d[0] != 0x30 || length < 49) {
+        return false; // the short reports, until the full ones start
+    }
+    Reading r;
+    const u8 right = d[3], shared = d[4], left = d[5];
+    r.buttons |= (right & 0x01 ? 0x8000u : 0) | (right & 0x02 ? 0x1000u : 0) | (right & 0x04 ? 0x4000u : 0) |
+                 (right & 0x08 ? 0x2000u : 0) | (right & 0x40 ? 0x800u : 0) | (right & 0x80 ? 0x200u : 0);
+    r.buttons |= (shared & 0x01 ? 0x100000u : 0) | (shared & 0x02 ? 0x8u : 0) | (shared & 0x04 ? 0x4u : 0) |
+                 (shared & 0x08 ? 0x2u : 0) | (shared & 0x20 ? 0x100000u : 0);
+    r.buttons |= (left & 0x01 ? 0x40u : 0) | (left & 0x02 ? 0x10u : 0) | (left & 0x04 ? 0x20u : 0) |
+                 (left & 0x08 ? 0x80u : 0) | (left & 0x40 ? 0x400u : 0) | (left & 0x80 ? 0x100u : 0);
+    r.l2 = (left & 0x80) != 0 ? 0xFF : 0;
+    r.r2 = (right & 0x80) != 0 ? 0xFF : 0;
+    // The sticks: 12 bits each way, at rest near 2048, about 1400 to either side (no two
+    // controllers alike: a small rest zone, and the ends reached a little early).
+    const auto axis = [](u32 value, bool flip) -> u8 {
+        float part = (static_cast<float>(value) - 2048.0f) / 1300.0f;
+        part = flip ? -part : part;
+        part = std::fabs(part) < 0.08f ? 0.0f : part;
+        const float scaled = 128.0f + 127.0f * (part < -1.0f ? -1.0f : part > 1.0f ? 1.0f : part);
+        return static_cast<u8>(scaled);
+    };
+    r.left_x = axis(d[6] | ((d[7] & 0x0Fu) << 8), false);
+    r.left_y = axis((d[7] >> 4) | (static_cast<u32>(d[8]) << 4), true); // up is the larger number there
+    r.right_x = axis(d[9] | ((d[10] & 0x0Fu) << 8), false);
+    r.right_y = axis((d[10] >> 4) | (static_cast<u32>(d[11]) << 4), true);
+    // Three samples of the sensor, 5 ms apart: their mean. Its axes are x towards the triggers, y
+    // to the left, z out of the face; the PS4's are x to the right, y out of the face, z towards
+    // the player.
+    float a[3] = {}, g[3] = {};
+    for (u32 sample = 0; sample < 3; ++sample) {
+        const u8* at = d + 13 + 12 * sample;
+        for (u32 i = 0; i < 3; ++i) {
+            a[i] += Signed16(at + 2 * i) / 3.0f;
+            g[i] += Signed16(at + 6 + 2 * i) / 3.0f;
+        }
+    }
+    accel[0] = -a[1] * kSwitchMetresPerCount;
+    accel[1] = a[2] * kSwitchMetresPerCount;
+    accel[2] = -a[0] * kSwitchMetresPerCount;
+    gyro[0] = -g[1] * kSwitchRadiansPerCount;
+    gyro[1] = g[2] * kSwitchRadiansPerCount;
+    gyro[2] = -g[0] * kSwitchRadiansPerCount;
+    *out = r;
+    return true;
+}
+
 bool IsDualShock4(USHORT product) {
     return product == kDualShock4 || product == kDualShock4v2 || product == kDualShock4Adapter;
 }
@@ -68,6 +146,7 @@ struct Shared {
     std::wstring path;
     bool bluetooth = false;
     bool dualshock4 = false;
+    bool nintendo = false; // a Switch-mode controller: no motors or light through Send
     u8 sequence = 0;
     u8 large = 0, small = 0; // what the motors were last told
     bool coloured = false;   // the game has asked for a light bar colour
@@ -120,9 +199,11 @@ HANDLE Find(USHORT* product, std::wstring* path) {
             continue;
         }
         HIDD_ATTRIBUTES attributes{sizeof(attributes)};
-        if (HidD_GetAttributes(device, &attributes) && attributes.VendorID == kSony &&
-            (attributes.ProductID == kDualSense || attributes.ProductID == kDualSenseEdge ||
-             IsDualShock4(attributes.ProductID))) {
+        if (HidD_GetAttributes(device, &attributes) &&
+            ((attributes.VendorID == kSony &&
+              (attributes.ProductID == kDualSense || attributes.ProductID == kDualSenseEdge ||
+               IsDualShock4(attributes.ProductID))) ||
+             (attributes.VendorID == kNintendo && attributes.ProductID == kSwitchPro))) {
             *product = attributes.ProductID;
             *path = detail->DevicePath;
             found = device;
@@ -290,24 +371,33 @@ DWORD WINAPI Reader(void*) {
             continue;
         }
         const bool dualshock4 = IsDualShock4(product);
-        // Over Bluetooth, reading a calibration feature report turns the full reports on
-        // (DualSense and DualShock 4: 0x05; a DualShock 4 by USB has its own, 0x02).
-        u8 feature[64] = {0x05};
-        HidD_GetFeature(device, feature, 41);
-        if (dualshock4) {
-            u8 usb_feature[64] = {0x02};
-            HidD_GetFeature(device, usb_feature, 37);
-        }
+        const bool nintendo = product == kSwitchPro;
         PHIDP_PREPARSED_DATA parsed = nullptr;
         HIDP_CAPS caps{};
         if (HidD_GetPreparsedData(device, &parsed)) {
             HidP_GetCaps(parsed, &caps);
             HidD_FreePreparsedData(parsed);
         }
+        if (nintendo) { // the sensor on, then the full reports
+            u8 packet = 0;
+            SwitchCommand(device, caps.OutputReportByteLength, &packet, 0x40, 0x01);
+            SwitchCommand(device, caps.OutputReportByteLength, &packet, 0x03, 0x30);
+        } else {
+            // Over Bluetooth, reading a calibration feature report turns the full reports on
+            // (DualSense and DualShock 4: 0x05; a DualShock 4 by USB has its own, 0x02).
+            u8 feature[64] = {0x05};
+            HidD_GetFeature(device, feature, 41);
+            if (dualshock4) {
+                u8 usb_feature[64] = {0x02};
+                HidD_GetFeature(device, usb_feature, 37);
+            }
+        }
         const bool bluetooth = caps.InputReportByteLength > 64;
         LOG_INFO(kChannel, "a %s (%s) is used as the PS4 controller, its motion sensor too (reports of %u bytes)",
-                 dualshock4 ? "DualShock 4" : product == kDualSenseEdge ? "DualSense Edge" : "DualSense",
-                 bluetooth ? "Bluetooth" : "USB", caps.InputReportByteLength);
+                 nintendo     ? "controller in Switch mode"
+                 : dualshock4 ? "DualShock 4"
+                              : product == kDualSenseEdge ? "DualSense Edge" : "DualSense",
+                 nintendo ? "the Pro Controller's protocol" : bluetooth ? "Bluetooth" : "USB", caps.InputReportByteLength);
         std::vector<u8> report(caps.InputReportByteLength > 0 ? caps.InputReportByteLength : 128);
         {
             std::lock_guard guard(shared.lock);
@@ -315,6 +405,7 @@ DWORD WINAPI Reader(void*) {
             shared.path = path;
             shared.bluetooth = bluetooth;
             shared.dualshock4 = dualshock4;
+            shared.nintendo = nintendo;
             shared.large = shared.small = 0;
             shared.released = false;
         }
@@ -327,8 +418,17 @@ DWORD WINAPI Reader(void*) {
             }
             Reading reading;
             float gyro[3], accel[3];
-            if (!Parse(dualshock4, report.data(), length, &reading, gyro, accel)) {
+            if (!(nintendo ? ParseSwitch(report.data(), length, &reading, gyro, accel)
+                           : Parse(dualshock4, report.data(), length, &reading, gyro, accel))) {
                 continue;
+            }
+            if (nintendo) { // once, two seconds in: what the sensor says, to check its axes (flat: about +9.8 on y)
+                static u32 reports = 0;
+                if (++reports == 400) {
+                    LOG_INFO(kChannel, "Switch-mode sensor: acceleration %.1f %.1f %.1f m/s2 (x right, y out of the face, z "
+                                       "towards the player), turning %.2f %.2f %.2f rad/s",
+                             accel[0], accel[1], accel[2], gyro[0], gyro[1], gyro[2]);
+                }
             }
             LARGE_INTEGER now;
             QueryPerformanceCounter(&now);
@@ -368,8 +468,8 @@ namespace {
 
 // The motors and the light bar as they should be now, in one output report (the lock held).
 void Send(Shared& shared) {
-    if (shared.device == INVALID_HANDLE_VALUE) {
-        return;
+    if (shared.device == INVALID_HANDLE_VALUE || shared.nintendo) {
+        return; // a Switch-mode controller's motors have another language: not driven yet
     }
     const u8 large = shared.large, small = shared.small;
     u8 report[78] = {};

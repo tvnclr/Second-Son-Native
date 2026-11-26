@@ -4,7 +4,10 @@
 #include "base/types.h"
 
 // A Sony controller (DualSense, DualSense Edge or DualShock 4) connected by USB or Bluetooth, read
-// directly as a HID device.
+// directly as a HID device; or a controller in "Switch mode" (the Nintendo Switch Pro Controller's
+// protocol: the Pro Controller itself and the Xbox-shaped controllers that have such a mode), which
+// is how those hand over their motion sensor. A Switch-mode controller has no touch pad: Minus
+// (and Capture) is its click.
 namespace Host::DualSense {
 
 struct Reading {
