@@ -16,7 +16,8 @@ namespace {
 constexpr const wchar_t* kClassName = L"SecondSonNativeNotice";
 constexpr UINT kMessageShow = WM_APP + 1;
 constexpr UINT kMessageHide = WM_APP + 2;
-constexpr UINT_PTR kHideTimer = 1;
+constexpr UINT_PTR kHideTimer = 1, kFocusTimer = 2;
+bool g_wanted = false, g_hint = false; // the window's thread only: something is to be shown; it is a hint
 
 std::mutex g_lock;
 std::wstring g_text; // waiting to be shown when the window is made (g_pending)
@@ -69,16 +70,35 @@ LRESULT CALLBACK NoticeProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         } else {
             KillTimer(hwnd, kHideTimer);
         }
+        // It belongs to the game's window: while another program is in front it is put away, and
+        // comes back with the game (a hint has no time limit, and stayed over the owner's browser:
+        // 26/11/2026).
+        g_wanted = true;
+        g_hint = ms == 0;
+        SetTimer(hwnd, kFocusTimer, 150, nullptr);
         return 0;
     }
     case kMessageHide:
         KillTimer(hwnd, kHideTimer);
+        KillTimer(hwnd, kFocusTimer);
+        g_wanted = false;
         ShowWindow(hwnd, SW_HIDE);
         return 0;
     case WM_TIMER:
         if (wparam == kHideTimer) {
             KillTimer(hwnd, kHideTimer);
+            KillTimer(hwnd, kFocusTimer);
+            g_wanted = false;
             ShowWindow(hwnd, SW_HIDE);
+        } else if (wparam == kFocusTimer && g_wanted && Config::Get().notice_at == 0) {
+            const bool in_front = Window::Focused();
+            if (!in_front && IsWindowVisible(hwnd)) {
+                ShowWindow(hwnd, SW_HIDE);
+            } else if (in_front && !IsWindowVisible(hwnd)) {
+                wchar_t shown[512];
+                GetWindowTextW(hwnd, shown, static_cast<int>(std::size(shown)));
+                Place(hwnd, shown, g_hint); // where the game's window is now
+            }
         }
         return 0;
     case WM_MOUSEACTIVATE:

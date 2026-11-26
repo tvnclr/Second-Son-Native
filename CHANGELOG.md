@@ -9,6 +9,11 @@ One step per entry, with the date.
 - `scePthreadCondDestroy` invalidates the handle without notifying its waiters, following FreeBSD 9's behavior. The port logs one warning for an initialized condition variable destroyed with active waiters. The last waiter to finish with the old record frees it, and timed waiters can still expire and reacquire their mutex. The standalone test checks the timeout, immediate handle reuse and the warning count.
 - The worker measured 0.018 ms per frame waiting for the condition-variable lock during the city walk and 0.019 ms during tunnel combat. Both runs logged zero destroys with active waiters. The port keeps one lock and the measurement code was removed.
 
+### 26/11/2026 — A hint no longer stays over other programs
+
+- Found by the owner: with the game's OPTIONS page open, the "F1 Keyboard controls" hint stayed on top of his browser after he changed to it (the notice window is topmost, and a hint has no time limit). The notice window now looks every 150 ms whether the game's window is in front: it is put away while it is not, and comes back, placed again, when the game is.
+- Built, and a notice still shows in a test run. The hiding itself was not seen in a test: a test run's window is never in front. For the owner to confirm.
+
 ### 26/11/2026 — The port's notices sit at the top left
 
 - Asked for by the owner: a notice of the port's own (today only "Controller motion sensor: ON / OFF") no longer shows in the middle of the picture near the top, but at the left, a quarter of the way down, under the game's own meter. The "F1 Keyboard controls" hint stays at the bottom left.
