@@ -161,6 +161,10 @@ struct Settings {
     bool dlss_files = false;         // set at the start: ssn_dlss.dll and nvngx_dlss.dll were found (else, as with
                                      // dlss off, the scene stays at its size and the game keeps its own jitter)
     std::wstring dlss_dir;           // a folder with nvngx_dlss.dll, searched before the program's own (may be empty)
+    u32 dlss_steady_bloom = 16;      // with DLSS: the game's bloom reads a running mean of the lit scene over about
+                                     // this many frames, where the picture stands still, so that a light smaller
+                                     // than a pixel keeps its glow in every frame (gpu/steady_blend.h; 0: off, the
+                                     // bloom reads each frame as it is, as before 26/11/2026: far lights blink)
     bool dlss_motion_flip = false;   // test: the game's motion values taken with the other sign
     bool dlss_skip_fxaa = true;      // with DLSS the game's anti-aliasing pass only tone-maps, so DLSS gets the scene
                                      // before the FXAA softens it (linker.cpp, PatchGameFxaa; 0: the FXAA runs first,

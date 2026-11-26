@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "gpu/steady_blend.h"
+
+#include <vector>
+
+#include "base/log.h"
+#include "base/types.h"
+#include "gpu/spirv.h"
+
+namespace Gpu {
+namespace {
+
+constexpr VkFormat kFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+
+struct Push {
+    float weight, scale_x, scale_y, width, height;
+};
+
+std::vector<u32> Triangle() {
+    using Spirv::Id;
+    Spirv::Module m;
+    const Id t_float = m.Float(), t_int = m.Int();
+    const Id t_vec2 = m.Vector(t_float, 2), t_vec4 = m.Vector(t_float, 4);
+    const Id index = m.Global(t_int, spv::StorageClassInput);
+    m.Decorate(index, spv::DecorationBuiltIn, {spv::BuiltInVertexIndex});
+    const Id position = m.Global(t_vec4, spv::StorageClassOutput);
+    m.Decorate(position, spv::DecorationBuiltIn, {spv::BuiltInPosition});
+    const Id uv = m.Global(t_vec2, spv::StorageClassOutput);
+    m.Decorate(uv, spv::DecorationLocation, {0});
+
+    const Id main = m.BeginFunction(m.Void());
+    const Id vertex = m.Load(t_int, index);
+    const Id x = m.Op(spv::OpSelect, t_float, {m.Op(spv::OpIEqual, m.Bool(), {vertex, m.ConstI(1)}),
+                                              m.ConstF(2.0f), m.ConstF(0.0f)});
+    const Id y = m.Op(spv::OpSelect, t_float, {m.Op(spv::OpIEqual, m.Bool(), {vertex, m.ConstI(2)}),
+                                              m.ConstF(2.0f), m.ConstF(0.0f)});
+    const Id clip_x = m.Op(spv::OpFSub, t_float, {m.Op(spv::OpFMul, t_float, {x, m.ConstF(2.0f)}), m.ConstF(1.0f)});
+    const Id clip_y = m.Op(spv::OpFSub, t_float, {m.Op(spv::OpFMul, t_float, {y, m.ConstF(2.0f)}), m.ConstF(1.0f)});
+    m.Store(position, m.Op(spv::OpCompositeConstruct, t_vec4, {clip_x, clip_y, m.ConstF(0.0f), m.ConstF(1.0f)}));
+    m.Store(uv, m.Op(spv::OpCompositeConstruct, t_vec2, {x, y}));
+    m.Do(spv::OpReturn, {});
+    m.EndFunction();
+    m.EntryPoint(spv::ExecutionModelVertex, main, "main");
+    return m.Assemble();
+}
+
+// mean = mix(before(uv - motion(uv).xy * scale), min(now(uv), 250) squared, weight); root = sqrt(mean)
+std::vector<u32> Fragment() {
+    using Spirv::Id;
+    Spirv::Module m;
+    const Id t_float = m.Float(), t_vec2 = m.Vector(t_float, 2), t_vec4 = m.Vector(t_float, 4);
+    const Id t_image = m.Type(spv::OpTypeImage, {t_float, spv::Dim2D, 0, 0, 0, 1, spv::ImageFormatUnknown});
+    const Id t_sampler = m.Type(spv::OpTypeSampledImage, {t_image});
+    Id sources[3];
+    for (u32 i = 0; i < 3; ++i) {
+        sources[i] = m.Global(t_sampler, spv::StorageClassUniformConstant);
+        m.Decorate(sources[i], spv::DecorationDescriptorSet, {0});
+        m.Decorate(sources[i], spv::DecorationBinding, {i});
+    }
+    const Id uv_in = m.Global(t_vec2, spv::StorageClassInput);
+    m.Decorate(uv_in, spv::DecorationLocation, {0});
+    const Id output = m.Global(t_vec4, spv::StorageClassOutput);
+    m.Decorate(output, spv::DecorationLocation, {0});
+    const Id root = m.Global(t_vec4, spv::StorageClassOutput);
+    m.Decorate(root, spv::DecorationLocation, {1});
+    const Id t_push = m.Struct({t_float, t_float, t_float, t_float, t_float});
+    m.Decorate(t_push, spv::DecorationBlock);
+    for (u32 i = 0; i < 5; ++i) {
+        m.MemberDecorate(t_push, i, spv::DecorationOffset, {4 * i});
+    }
+    const Id push = m.Global(t_push, spv::StorageClassPushConstant);
+
+    const Id main = m.BeginFunction(m.Void());
+    const auto pushed = [&](u32 member) {
+        return m.Load(t_float, m.Op(spv::OpAccessChain, m.Pointer(spv::StorageClassPushConstant, t_float),
+                                    {push, m.ConstU(member)}));
+    };
+    const Id uv = m.Load(t_vec2, uv_in);
+    const Id lod = m.ConstF(0.0f);
+    const auto sample = [&](u32 source, Id at) {
+        return m.Op(spv::OpImageSampleExplicitLod, t_vec4,
+                    {m.Load(t_sampler, sources[source]), at, spv::ImageOperandsLodMask, lod});
+    };
+    const Id now = sample(0, uv);
+    const Id moved = sample(2, uv);
+    const Id motion = m.Op(spv::OpVectorShuffle, t_vec2, {moved, moved, 0, 1});
+    const Id scale = m.Op(spv::OpCompositeConstruct, t_vec2, {pushed(1), pushed(2)});
+    const Id was_at = m.Op(spv::OpFSub, t_vec2, {uv, m.Op(spv::OpFMul, t_vec2, {motion, scale})});
+    const Id before = sample(1, was_at);
+    // The weight of the new frame: `weight` at rest, 1 from two pixels of motion a frame on.
+    const Id size = m.Op(spv::OpCompositeConstruct, t_vec2, {pushed(3), pushed(4)});
+    const Id speed = m.Ext(GLSLstd450Length, t_float, {m.Op(spv::OpFMul, t_vec2, {motion, size})});
+    const Id weight = m.Ext(GLSLstd450NClamp, t_float,
+                            {m.Op(spv::OpFAdd, t_float, {pushed(0), m.Op(spv::OpFMul, t_float, {speed, m.ConstF(0.5f)})}),
+                             m.ConstF(0.0f), m.ConstF(1.0f)});
+    const Id weights = m.Op(spv::OpCompositeConstruct, t_vec4, {weight, weight, weight, weight});
+    // Half floats hold up to 65504: the square of anything over 250 would not fit.
+    const Id most = m.ConstComposite(t_vec4, {m.ConstF(250.0f), m.ConstF(250.0f), m.ConstF(250.0f), m.ConstF(250.0f)});
+    const Id none = m.ConstComposite(t_vec4, {m.ConstF(0.0f), m.ConstF(0.0f), m.ConstF(0.0f), m.ConstF(0.0f)});
+    const Id held = m.Ext(GLSLstd450NClamp, t_vec4, {now, none, most});
+    const Id mean = m.Ext(GLSLstd450FMix, t_vec4, {before, m.Op(spv::OpFMul, t_vec4, {held, held}), weights});
+    m.Store(output, mean);
+    m.Store(root, m.Ext(GLSLstd450Sqrt, t_vec4, {m.Ext(GLSLstd450NMax, t_vec4, {mean, none})}));
+    m.Do(spv::OpReturn, {});
+    m.EndFunction();
+    m.EntryPoint(spv::ExecutionModelFragment, main, "main");
+    m.ExecutionMode(main, spv::ExecutionModeOriginUpperLeft);
+    return m.Assemble();
+}
+
+bool Check(VkResult result, const char* operation) {
+    if (result != VK_SUCCESS) {
+        LOG_WARN("gpu.render", "steady bloom: %s failed (%s); the bloom reads the lit scene as it is", operation,
+                 Vk::ResultName(result));
+    }
+    return result == VK_SUCCESS;
+}
+
+VkShaderModule Shader(VkDevice device, const std::vector<u32>& code) {
+    const VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0,
+                                        code.size() * sizeof(u32), code.data()};
+    VkShaderModule shader = VK_NULL_HANDLE;
+    Check(Vk::vkCreateShaderModule(device, &info, nullptr, &shader), "shader module");
+    return shader;
+}
+
+} // namespace
+
+SteadyBlend::~SteadyBlend() {
+    if (device_ == VK_NULL_HANDLE) {
+        return;
+    }
+    Vk::vkDestroyPipeline(device_, pipeline_, nullptr);
+    Vk::vkDestroyDescriptorPool(device_, pool_, nullptr);
+    Vk::vkDestroySampler(device_, sampler_, nullptr);
+    Vk::vkDestroyPipelineLayout(device_, layout_, nullptr);
+    Vk::vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr);
+}
+
+bool SteadyBlend::Ready(VkDevice device) {
+    if (tried_) {
+        return pipeline_ != VK_NULL_HANDLE;
+    }
+    tried_ = true;
+    device_ = device;
+    constexpr VkDescriptorType kType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    const VkDescriptorSetLayoutBinding bindings[3] = {{0, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                                                      {1, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                                                      {2, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+    const VkDescriptorSetLayoutCreateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 3,
+                                                    bindings};
+    VkSamplerCreateInfo sampler_info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    sampler_info.magFilter = sampler_info.minFilter = VK_FILTER_LINEAR;
+    sampler_info.addressModeU = sampler_info.addressModeV = sampler_info.addressModeW =
+        VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    const VkDescriptorPoolSize count{kType, static_cast<u32>(3 * sets_.size())};
+    const VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0,
+                                                static_cast<u32>(sets_.size()), 1, &count};
+    if (!Check(Vk::vkCreateDescriptorSetLayout(device, &set_info, nullptr, &set_layout_), "descriptor layout")) {
+        return false;
+    }
+    const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push)};
+    const VkPipelineLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1,
+                                                  &set_layout_, 1, &push};
+    if (!Check(Vk::vkCreatePipelineLayout(device, &layout_info, nullptr, &layout_), "pipeline layout") ||
+        !Check(Vk::vkCreateSampler(device, &sampler_info, nullptr, &sampler_), "sampler") ||
+        !Check(Vk::vkCreateDescriptorPool(device, &pool_info, nullptr, &pool_), "descriptor pool")) {
+        return false;
+    }
+    const VkDescriptorSetLayout layouts[4] = {set_layout_, set_layout_, set_layout_, set_layout_};
+    const VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, pool_,
+                                                static_cast<u32>(sets_.size()), layouts};
+    if (!Check(Vk::vkAllocateDescriptorSets(device, &allocate, sets_.data()), "descriptor sets")) {
+        return false;
+    }
+
+    const VkShaderModule vertex = Shader(device, Triangle());
+    const VkShaderModule fragment = Shader(device, Fragment());
+    if (vertex != VK_NULL_HANDLE && fragment != VK_NULL_HANDLE) {
+        const VkPipelineShaderStageCreateInfo stages[] = {
+            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main",
+             nullptr},
+            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment,
+             "main", nullptr},
+        };
+        const VkPipelineVertexInputStateCreateInfo vertex_input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        viewport.viewportCount = viewport.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        raster.lineWidth = 1.0f;
+        VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineColorBlendAttachmentState attachments[2]{};
+        attachments[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+                                        VK_COLOR_COMPONENT_A_BIT;
+        attachments[1] = attachments[0];
+        VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        blend.attachmentCount = 2;
+        blend.pAttachments = attachments;
+        const VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        const VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, nullptr, 0,
+                                                        2, states};
+        VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+        const VkFormat formats[2] = {kFormat, kFormat};
+        rendering.colorAttachmentCount = 2;
+        rendering.pColorAttachmentFormats = formats;
+        VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        info.pNext = &rendering;
+        info.stageCount = 2;
+        info.pStages = stages;
+        info.pVertexInputState = &vertex_input;
+        info.pInputAssemblyState = &assembly;
+        info.pViewportState = &viewport;
+        info.pRasterizationState = &raster;
+        info.pMultisampleState = &samples;
+        info.pColorBlendState = &blend;
+        info.pDynamicState = &dynamic;
+        info.layout = layout_;
+        Check(Vk::vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline_), "graphics pipeline");
+    }
+    Vk::vkDestroyShaderModule(device, fragment, nullptr);
+    Vk::vkDestroyShaderModule(device, vertex, nullptr);
+    return pipeline_ != VK_NULL_HANDLE;
+}
+
+void SteadyBlend::SetSources(u32 slot, const VkImageView views[3], const VkImageLayout layouts[3]) {
+    const VkDescriptorImageInfo images[3] = {{sampler_, views[0], layouts[0]}, {sampler_, views[1], layouts[1]},
+                                             {sampler_, views[2], layouts[2]}};
+    VkWriteDescriptorSet writes[3];
+    for (u32 i = 0; i < 3; ++i) {
+        writes[i] = VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets_[slot], i, 0, 1,
+                                         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &images[i]};
+    }
+    Vk::vkUpdateDescriptorSets(device_, 3, writes, 0, nullptr);
+}
+
+void SteadyBlend::Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkExtent2D extent,
+                       float weight, float scale_x, float scale_y) const {
+    VkRenderingAttachmentInfo attachments[2]{};
+    for (u32 i = 0; i < 2; ++i) {
+        attachments[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        attachments[i].imageView = i == 0 ? mean : root;
+        attachments[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        attachments[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        attachments[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    }
+    VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    rendering.renderArea.extent = extent;
+    rendering.layerCount = 1;
+    rendering.colorAttachmentCount = 2;
+    rendering.pColorAttachments = attachments;
+    const VkViewport viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f,
+                              1.0f};
+    const Push push{weight, scale_x, scale_y, static_cast<float>(extent.width), static_cast<float>(extent.height)};
+    Vk::vkCmdBeginRendering(commands, &rendering);
+    Vk::vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
+    Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &sets_[slot], 0, nullptr);
+    Vk::vkCmdPushConstants(commands, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+    Vk::vkCmdSetViewport(commands, 0, 1, &viewport);
+    Vk::vkCmdSetScissor(commands, 0, 1, &rendering.renderArea);
+    Vk::vkCmdDraw(commands, 3, 1, 0, 0);
+    Vk::vkCmdEndRendering(commands);
+}
+
+} // namespace Gpu

@@ -44,6 +44,7 @@
 #include "gpu/gcn_spirv.h"
 #include "gpu/pipeline_list.h"
 #include "gpu/present_blit.h"
+#include "gpu/steady_blend.h"
 #include "gpu/spirv.h"
 #include "gpu/textures.h"
 #include "gpu/timing_limits.h"
@@ -873,6 +874,13 @@ struct State {
     u64 dlss_motion_frame = 0;
     std::unique_ptr<Target> dlss_depth;
     std::unique_ptr<Target> dlss_output; // what DLSS makes, read by the game's last pass
+    // dlss_steady_bloom: the running mean of the lit scene's squares (two pictures in turns: the one
+    // written last is steady_index), its root, which the game's bloom reads (the third picture), and
+    // the frame they were last brought up to date.
+    SteadyBlend steady;
+    std::unique_ptr<Target> steady_mean[3];
+    u32 steady_index = 0;
+    u64 steady_frame = ~0ull;
     // Draws over the scene at full size (DlssOverlay): the scene picture the last pass scales, a
     // depth picture of the full size for those draws, the frame the scene was written whole after
     // the motion pass (the anti-aliasing), the frame and answer of the per-frame decisions, and the
@@ -9192,6 +9200,77 @@ Target* OverlayDepth(State& s, const Target& like) {
     return s.dlss_overlay_depth.get();
 }
 
+// dlss_steady_bloom: brings the running mean of the lit scene up to date, once a frame, and gives
+// the picture the bloom reads (nullptr: it cannot be made). The mean of the frame before is looked
+// up where each pixel was then, by the motion picture DLSS gets; after a frame without it (a cut,
+// a menu) the mean starts again from the lit scene as it is.
+Target* SteadyMean(State& s, Target& lit) {
+    if (s.steady_frame == s.frame && s.steady_mean[2] != nullptr) {
+        return s.steady_mean[2].get();
+    }
+    Target& motion = *s.dlss_motion;
+    if (lit.layer_views.empty() || motion.layer_views.empty() || !s.steady.Ready(s.g->device)) {
+        return nullptr;
+    }
+    bool fresh = false;
+    for (std::unique_ptr<Target>& picture : s.steady_mean) {
+        if (picture == nullptr || picture->width != lit.width || picture->height != lit.height) {
+            auto made = std::make_unique<Target>();
+            made->width = lit.width;
+            made->height = lit.height;
+            made->format = lit.format;
+            made->swap = lit.swap;
+            if (!CreateTargetImage(s, made.get())) {
+                return nullptr;
+            }
+            picture = std::move(made); // one it replaces stays behind (sizes change only at the start)
+            fresh = true;
+        }
+    }
+    const bool follows = !fresh && s.steady_frame + 1 == s.frame;
+    Target& before = *s.steady_mean[s.steady_index];
+    Target& to = *s.steady_mean[s.steady_index ^ 1];
+    if (!s.recording) {
+        BeginRecording(s);
+    }
+    ComputeBarrier(s);
+    EndScope(s);
+    VkCommandBuffer commands = Direct(s);
+    ClearFresh(commands, before);
+    MoveTo(commands, lit, ReadLayout(lit));
+    MoveTo(commands, before, ReadLayout(before));
+    MoveTo(commands, motion, ReadLayout(motion));
+    Target& root = *s.steady_mean[2];
+    MoveTo(commands, to, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, false);
+    MoveTo(commands, root, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, false);
+    to.fresh = root.fresh = false;
+    const u32 slot = static_cast<u32>(s.frame & 3); // the commands of four frames ago have run
+    const VkImageView views[3] = {lit.layer_views[0], before.layer_views[0], motion.layer_views[0]};
+    const VkImageLayout layouts[3] = {ReadLayout(lit), ReadLayout(before), ReadLayout(motion)};
+    s.steady.SetSources(slot, views, layouts);
+    // The game's motion values are this frame's place minus the previous frame's, as a part of the
+    // picture (RunDlss).
+    const float sign = Config::Get().dlss_motion_flip ? -1.0f : 1.0f;
+    const float weight = follows ? 1.0f / static_cast<float>(std::max<u32>(1, Config::Get().dlss_steady_bloom)) : 1.0f;
+    s.steady.Draw(commands, slot, to.layer_views[0], root.layer_views[0], VkExtent2D{to.width, to.height}, weight,
+                  sign, sign);
+    MoveTo(commands, to, ReadLayout(to));
+    MoveTo(commands, root, ReadLayout(root));
+    // The pass bound its own pipeline and set: the draws' state is set again (as after DLSS).
+    const VkDescriptorSet sets[2] = {s.memory_set, s.texture_set};
+    Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
+    s.state_is_set = s.view_is_set = false;
+    s.set_pipeline = VK_NULL_HANDLE;
+    if (s.steady_frame == ~0ull) {
+        LOG_INFO(kLog, "frame %llu: the bloom reads a running mean of the lit scene at %#llx (%ux%u) over about %u "
+                       "frames (dlss_steady_bloom)",
+                 s.frame, lit.address, lit.width, lit.height, Config::Get().dlss_steady_bloom);
+    }
+    s.steady_index ^= 1;
+    s.steady_frame = s.frame;
+    return &root;
+}
+
 // DLSS (docs/dlss.md): whether a draw into the scene picture goes, at the finished picture's size,
 // into DLSS's picture instead. In a frame with the 3D scene: the draws after the anti-aliasing pass
 // (the first single triangle over the scene after the motion pass); DLSS runs before the first of
@@ -10046,6 +10125,40 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         }
         NoteWaiting(s, scope, pixel != nullptr && pixel->state.load(std::memory_order_acquire) != kTranslated ? 1 : 2);
         return;
+    }
+    // dlss_steady_bloom: the bloom's first draw reads the running mean of the lit scene instead of the
+    // lit scene (SteadyMean). That draw: one triangle, after the motion pass, that reads the lit scene
+    // (a float picture of the scene's size) into a smaller float picture; the bloom's is 480x270
+    // whatever the scene's size. The motion blur's own copy, exactly half the scene, is not it.
+    static const bool steady_bloom = Config::Get().dlss_steady_bloom != 0;
+    if (steady_bloom && pixel != nullptr && index_count == 3 && index_address == 0 &&
+        s.dlss_motion_frame == s.frame && s.dlss_motion != nullptr && s.dlss_depth != nullptr &&
+        Host::Dlss::Ready() && !s.dlss_off && scope.colours[0] != nullptr && scope.colours[1] == nullptr &&
+        scope.colours[0]->format == VK_FORMAT_R16G16B16A16_SFLOAT) {
+        const Target& to = *scope.colours[0];
+        for (const TextureUse& use : uses) {
+            Target* lit = use.target;
+            if (lit == nullptr || lit->format != VK_FORMAT_R16G16B16A16_SFLOAT || lit->width >= kWidth ||
+                lit->width != s.dlss_depth->width || lit->height != s.dlss_depth->height || to.width >= lit->width ||
+                (to.width == lit->width / 2 && to.height == lit->height / 2)) {
+                continue;
+            }
+            Target* mean = SteadyMean(s, *lit);
+            if (mean != nullptr) {
+                for (u32 i = 0; i < Gcn::kMaxProgramTextures; ++i) {
+                    for (const auto& [key, view] : lit->texture_views) {
+                        if (view.slot != 0 && constants.texture_slot[i] == view.slot) {
+                            const u32 slot = SlotWithKey(s, *mean, key);
+                            if (slot != 0) {
+                                constants.texture_slot[i] = static_cast<u16>(slot);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            break;
+        }
     }
     // The game's last pass (docs/dlss.md): one triangle over a 1920x1080 picture that reads one
     // smaller picture, the scene, which it scales up (render_scene_height; the PS4 Pro's path). Only

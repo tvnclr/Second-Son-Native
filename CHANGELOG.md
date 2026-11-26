@@ -4,6 +4,13 @@ One step per entry, with the date.
 
 ## Unreleased (branch `dev`)
 
+### 26/11/2026 — Far lights no longer blink with DLSS
+
+- Found by the owner: with DLSS, the glow of distant lamps went on and off from frame to frame. A lamp smaller than a pixel of the small scene is drawn only in the frames where the jitter puts it on a pixel centre, and the game makes its bloom from that one frame.
+- New pass (`src\gpu\steady_blend.cpp`, setting `dlss_steady_bloom`, 16 frames by default, 0 turns it off): the bloom's first draw reads a running mean of the lit scene where the picture stands still (the root of the mean of the squares, each pixel followed back by the game's motion values) and the frame as it is where it moves.
+- Standing still at the Poem Tree corner with DLSS Balanced, frames in 20 s that jump and come back by more than half a level: the roof lamp from 650 to 22, the glass front from 200 to 0. The whole picture's brightness and contrast, the picture with the camera turning and the speed are unchanged. Tunnel with combat and every check: 690 of 690 agree, 0 validation messages.
+- Not cured: the lamp's own pixel still shows once per round of the jitter (one frame in 18 at Quality, in 24 at Balanced), and its bright core is fainter than without DLSS. Tried and dropped: DLSS before the bloom and the tone mapping (it removes such lights with their glow). Details in `docs/dlss.md`.
+
 ### 26/11/2026 — Windows no longer slows the port down to save power
 
 - Windows 11 throttles a process whose window is not in front and that plays no sound (lower processor speed, coarse timers). Every test run with `--sound=0` on the second monitor was measured that way: the city walk took 10.8 to 11.1 ms a frame, against 9.5 to 9.8 ms with sound. The port now opts out at the start (`SetProcessInformation`, power throttling off; setting `full_speed`, on by default, 0 leaves it to Windows). With it, the same run without sound takes 9.5 to 9.8 ms.

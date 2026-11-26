@@ -335,6 +335,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         s.dlss_dir = ResolvePath(value);
     } else if (key == L"dlss_skip_fxaa") {
         return ParseBool(value, &s.dlss_skip_fxaa) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_steady_bloom") {
+        return ParseU32(value, &s.dlss_steady_bloom) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_motion_flip") {
         return ParseBool(value, &s.dlss_motion_flip) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_verbose") {
