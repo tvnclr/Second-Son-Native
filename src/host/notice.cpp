@@ -64,7 +64,11 @@ LRESULT CALLBACK NoticeProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             ms = g_milliseconds;
         }
         SetWindowTextW(hwnd, text.c_str());
-        Place(hwnd, text, ms == 0);
+        // Asked for while the game was in front, but shown a moment later: if another program
+        // came in front in between, it stays put away and the focus timer shows it with the game.
+        if (Window::Focused() || Config::Get().notice_at != 0) {
+            Place(hwnd, text, ms == 0);
+        }
         if (ms != 0) {
             SetTimer(hwnd, kHideTimer, ms, nullptr);
         } else {

@@ -2,6 +2,7 @@
 #include "host/input_tape.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -16,7 +17,11 @@ namespace Host::InputTape {
 namespace {
 
 constexpr char kChannel[] = "host.tape";
-constexpr char kMagic[8] = {'S', 'S', 'N', 'T', 'A', 'P', 'E', '1'};
+// '2': the bytes between the state's fields are zero and the motion sensor is kept at most 20
+// times a second (review of 26/11/2026). '1' has the same layout and is still read.
+constexpr char kMagic[8] = {'S', 'S', 'N', 'T', 'A', 'P', 'E', '2'};
+constexpr char kMagicOld[8] = {'S', 'S', 'N', 'T', 'A', 'P', 'E', '1'};
+constexpr u64 kMotionEveryMs = 50;
 
 // One change: when (milliseconds since the start; `after_camera`: since the camera first ran),
 // the mouse's turn since the entry before, and the state from then on.
@@ -28,6 +33,40 @@ struct Entry {
     Gamepad::State state;
 };
 static_assert(std::is_trivially_copyable_v<Entry>);
+static_assert(offsetof(Gamepad::State, acceleration) == offsetof(Gamepad::State, orientation) + 16 &&
+              offsetof(Gamepad::State, angular_velocity) == offsetof(Gamepad::State, orientation) + 28);
+
+// The state's fields into storage that is all zero first: the bytes between the fields never carry
+// whatever was on the stack (they went to the file, and made two equal states compare different).
+void Clean(Gamepad::State* to, const Gamepad::State& from) {
+    std::memset(static_cast<void*>(to), 0, sizeof(*to));
+    to->buttons = from.buttons;
+    to->left_x = from.left_x;
+    to->left_y = from.left_y;
+    to->right_x = from.right_x;
+    to->right_y = from.right_y;
+    to->l2 = from.l2;
+    to->r2 = from.r2;
+    to->touch = from.touch;
+    std::memcpy(to->orientation, from.orientation, sizeof(to->orientation));
+    std::memcpy(to->acceleration, from.acceleration, sizeof(to->acceleration));
+    std::memcpy(to->angular_velocity, from.angular_velocity, sizeof(to->angular_velocity));
+    to->fingers = from.fingers;
+    for (int i = 0; i < 2; ++i) {
+        to->finger[i].x = from.finger[i].x;
+        to->finger[i].y = from.finger[i].y;
+        to->finger[i].id = from.finger[i].id;
+    }
+}
+
+// True when two cleaned states differ in something the hands did (the motion sensor apart: a real
+// controller's changes on every read).
+bool HandsDiffer(Gamepad::State a, Gamepad::State b) {
+    constexpr size_t motion = sizeof(a.orientation) + sizeof(a.acceleration) + sizeof(a.angular_velocity);
+    std::memset(static_cast<void*>(a.orientation), 0, motion);
+    std::memset(static_cast<void*>(b.orientation), 0, motion);
+    return std::memcmp(&a, &b, sizeof(a)) != 0;
+}
 
 struct Tape {
     std::mutex lock;
@@ -39,6 +78,8 @@ struct Tape {
     Gamepad::State last;             // the state in force
     u64 camera_ms = 0;               // when the game's camera first ran in this run (0: not yet)
     u64 flushed_ms = 0;
+    u64 written_ms = 0;
+    bool last_clean = false; // `last` went through Clean (recording)
 };
 
 Tape& GetTape() {
@@ -56,7 +97,8 @@ void Open(Tape& t) {
         if (std::FILE* in = _wfopen(c.input_replay.c_str(), L"rb")) {
             char magic[8] = {};
             u32 size = 0;
-            if (std::fread(magic, 1, 8, in) == 8 && std::memcmp(magic, kMagic, 8) == 0 &&
+            if (std::fread(magic, 1, 8, in) == 8 &&
+                (std::memcmp(magic, kMagic, 8) == 0 || std::memcmp(magic, kMagicOld, 8) == 0) &&
                 std::fread(&size, 4, 1, in) == 1 && size == sizeof(Entry)) {
                 Entry entry;
                 while (std::fread(&entry, sizeof(entry), 1, in) == 1) {
@@ -140,20 +182,33 @@ void Pass(Gamepad::State* state) {
         return;
     }
     const s32 dx = g_mouse_dx.exchange(0, std::memory_order_relaxed), dy = g_mouse_dy.exchange(0, std::memory_order_relaxed);
-    // A change, or a second gone by (so that the recording's end is known to within a second: a
+    // A change of the hands at once; the motion sensor alone at most 20 times a second (a real
+    // controller's changes on every read: each read was an entry and a write, on the game's
+    // thread); and a second gone by (so that the recording's end is known to within a second: a
     // replay rests the controller after the last entry).
-    static u64 written_ms = 0;
-    if (dx == 0 && dy == 0 && std::memcmp(&t.last, state, sizeof(*state)) == 0 && now - written_ms < 1000) {
+    Gamepad::State clean;
+    Clean(&clean, *state);
+    if (!t.last_clean) {
+        Gamepad::State rest;
+        Clean(&rest, Gamepad::State{});
+        std::memcpy(static_cast<void*>(&t.last), &rest, sizeof(rest));
+        t.last_clean = true;
+    }
+    const u64 since = now - t.written_ms;
+    const bool hands = dx != 0 || dy != 0 || HandsDiffer(t.last, clean);
+    const bool motion = since >= kMotionEveryMs && std::memcmp(&t.last, &clean, sizeof(clean)) != 0;
+    if (!hands && !motion && since < 1000) {
         return;
     }
-    written_ms = now;
+    t.written_ms = now;
     Entry entry;
+    std::memset(static_cast<void*>(&entry), 0, sizeof(entry));
     entry.ms = at;
     entry.after_camera = after ? 1 : 0;
     entry.mouse_dx = dx;
     entry.mouse_dy = dy;
-    std::memcpy(&entry.state, state, sizeof(*state));
-    std::memcpy(&t.last, state, sizeof(*state));
+    std::memcpy(static_cast<void*>(&entry.state), &clean, sizeof(clean));
+    std::memcpy(static_cast<void*>(&t.last), &clean, sizeof(clean));
     std::fwrite(&entry, sizeof(entry), 1, t.out);
     if (now - t.flushed_ms >= 1000) { // on the disk every second: a crash keeps all but the last second
         std::fflush(t.out);

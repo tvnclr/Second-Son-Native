@@ -21,6 +21,7 @@
 #include "core/debug_moment.h"
 #include "core/runtime.h"
 #include "host/dualsense.h"
+#include "host/input_tape.h"
 #include "host/mouse_camera.h"
 #include "host/notice.h"
 #include "host/window.h"
@@ -649,7 +650,9 @@ bool ReadMouse(State* out, bool aim_pose, s32* pose_dx, s32* pose_dy, const Bind
     faster_held = faster;
     const bool camera = MouseCamera::Active();
     if (camera && !aim_pose) { // gameplay: the motion goes to the camera's angles, not the stick
-        MouseCamera::AddMotion(dx, dy);
+        if (!InputTape::Replaying()) { // a replay turns the camera itself: a hand on the mouse stays out of it
+            MouseCamera::AddMotion(dx, dy);
+        }
         dx = dy = 0;
     }
     // The wheel: the pause menu's map zooms with the right stick's vertical axis, so in menus and
@@ -1324,7 +1327,8 @@ void Read(State* out) {
                     const float x = press.x0 + (press.x1 - press.x0) * done, y = press.y0 + (press.y1 - press.y0) * done;
                     out->fingers = 1;
                     out->finger[0] = State::Finger{static_cast<u16>(std::clamp(x, 0.0f, 1919.0f)),
-                                                   static_cast<u16>(std::clamp(y, 0.0f, 942.0f)), 0x70};
+                                                   static_cast<u16>(std::clamp(y, 0.0f, 942.0f)),
+                                                   static_cast<u8>(0x70 + (press.from_ms / 50) % 16)}; // its own number per swipe
                     continue;
                 }
                 out->buttons |= press.button;

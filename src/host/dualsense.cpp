@@ -63,7 +63,9 @@ constexpr float kMetresPerCount = 9.81f / 8192.0f;                  // ±4 g
 // after subcommand 0x40, both sent in output report 0x01.
 float Signed16(const u8* at);
 constexpr USHORT kNintendo = 0x057E, kSwitchPro = 0x2009;
-constexpr float kSwitchRadiansPerCount = 0.06103f * 3.14159265f / 180.0f; // the sensor at 2000 degrees a second
+// Nintendo's own step for a controller whose calibration was not read: 936 / 13371 degrees a
+// second (the sensor's nominal 0.06103 read 13% low: review of 26/11/2026).
+constexpr float kSwitchRadiansPerCount = 936.0f / 13371.0f * 3.14159265f / 180.0f;
 constexpr float kSwitchMetresPerCount = 0.000244f * 9.81f;                 // the sensor at 8 g
 
 // One subcommand to a Switch-mode controller (`packet`: its running number, 0..15).
@@ -182,7 +184,11 @@ HANDLE Find(USHORT* product, std::wstring* path) {
     if (set == INVALID_HANDLE_VALUE) {
         return INVALID_HANDLE_VALUE;
     }
-    HANDLE found = INVALID_HANDLE_VALUE;
+    // A Sony controller wins over one in Switch mode whatever the order Windows lists them in: the
+    // Switch-mode reader holds its device also when it never sends a report (review of 26/11/2026).
+    HANDLE found = INVALID_HANDLE_VALUE, second = INVALID_HANDLE_VALUE;
+    USHORT second_product = 0;
+    std::wstring second_path;
     SP_DEVICE_INTERFACE_DATA item{sizeof(item)};
     for (DWORD n = 0; found == INVALID_HANDLE_VALUE && SetupDiEnumDeviceInterfaces(set, nullptr, &hid, n, &item); ++n) {
         DWORD bytes = 0;
@@ -199,20 +205,34 @@ HANDLE Find(USHORT* product, std::wstring* path) {
             continue;
         }
         HIDD_ATTRIBUTES attributes{sizeof(attributes)};
-        if (HidD_GetAttributes(device, &attributes) &&
-            ((attributes.VendorID == kSony &&
-              (attributes.ProductID == kDualSense || attributes.ProductID == kDualSenseEdge ||
-               IsDualShock4(attributes.ProductID))) ||
-             (attributes.VendorID == kNintendo && attributes.ProductID == kSwitchPro))) {
+        const bool known = HidD_GetAttributes(device, &attributes);
+        if (known && attributes.VendorID == kSony &&
+            (attributes.ProductID == kDualSense || attributes.ProductID == kDualSenseEdge ||
+             IsDualShock4(attributes.ProductID))) {
             *product = attributes.ProductID;
             *path = detail->DevicePath;
             found = device;
+        } else if (known && attributes.VendorID == kNintendo && attributes.ProductID == kSwitchPro &&
+                   second == INVALID_HANDLE_VALUE) {
+            second_product = attributes.ProductID;
+            second_path = detail->DevicePath;
+            second = device;
         } else {
             CloseHandle(device);
         }
     }
     SetupDiDestroyDeviceInfoList(set);
-    return found;
+    if (found != INVALID_HANDLE_VALUE) {
+        if (second != INVALID_HANDLE_VALUE) {
+            CloseHandle(second);
+        }
+        return found;
+    }
+    if (second != INVALID_HANDLE_VALUE) {
+        *product = second_product;
+        *path = second_path;
+    }
+    return second;
 }
 
 float Signed16(const u8* at) {

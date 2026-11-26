@@ -2,6 +2,17 @@
 
 One step per entry, with the date.
 
+## 26/11/2026: fixes from the eighth outside review (commits `9d211bc` to `1726eaf`)
+
+The review (cloud, 1.91 dollars) found nothing that harms the game's memory, saves or picture. Fixed here:
+
+- **Input recording** (`src\host\input_tape.cpp`): the bytes between the state's fields went to the file as whatever was on the stack, and made equal states compare different; an entry is now zeroed and filled field by field. A controller with a motion sensor changed the state on every read, so every read was an entry and a write on the game's thread: a change of the hands is still written at once, the sensor alone at most 20 times a second. Header `SSNTAPE2`; `SSNTAPE1` recordings (same layout) are still read. During a replay the real mouse no longer turns the camera (`src\host\gamepad.cpp`).
+- **Controllers** (`src\host\dualsense.cpp`): a Sony controller is chosen before one in Switch mode whatever the order Windows lists them in (the Switch-mode reader holds a device that never reports). The Switch-mode gyroscope step is Nintendo's 936 / 13371 degrees a second (it read 13% low). Nothing else goes into Switch mode: dropped by the owner.
+- **Notices** (`src\host\notice.cpp`): one asked for just before another program came in front is no longer shown over it for a moment.
+- A scripted swipe has its own finger number (`src\host\gamepad.cpp`).
+
+Checked: a 40-second recording has the new header, one entry a second at rest and zero in every filler byte; the same file replayed to its end. Not fixed here, passed to stage 4 of the interface job: the prompt picture's image is recreated on a change of hands (a short stall), and it is always sent as plain RGBA (wrong if the game's is sRGB). Left open: the recording's format check is its entry size only.
+
 ## 26/11/2026: a checking run's title does not show an FPS count
 
 - With `--vk_validation=1` the window's title says "checking run (slow on purpose)" where the FPS count sits (`src\host\presenter.cpp`). Vulkan's validation layer makes the game two to three times slower, and the owner, who watches the test windows, took 34 FPS for the port's speed. Checked: a 45-second run with the layer on showed the new text in every title.
