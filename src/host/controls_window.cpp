@@ -30,7 +30,7 @@ constexpr UINT_PTR kPadTimer = 1;
 constexpr UINT kPadMilliseconds = 30;
 // The controller's bits, as the PS4 numbers them (libs/pad.cpp, host/gamepad.cpp).
 constexpr u32 kUp = 0x10, kDown = 0x40, kCircle = 0x2000, kCross = 0x4000;
-constexpr int kWidth = 700, kMargin = 16, kButtonWidth = 180, kButtonHeight = 36, kTextHeight = 52;
+constexpr int kWidth = 700, kMargin = 16, kButtonWidth = 180, kButtonHeight = 36, kTextHeight = 76;
 constexpr int kRowHeight = 28, kListHeight = 17 * kRowHeight, kNameWidth = 360, kStatusHeight = 48;
 
 // A row of the list: the first key or mouse button bound to `control`, or (`way` 0..3: up, left,

@@ -13,7 +13,7 @@
 # Uses its own user folder (local\user-test) and logs (local\logs\tests).
 param([string]$Save = "03-comeco-do-jogo", [int]$Seconds = 60, [int[]]$At = @(), [int]$From = 0, [int]$Every = 0,
       [string]$Name = "shots", [string[]]$A = @(), [string]$Exe = "build\RelWithDebInfo\ssn.exe",
-      [switch]$Shared, [int]$Burst = 0, [int]$BurstMs = 100)
+      [switch]$Shared, [int]$Burst = 0, [int]$BurstMs = 100, [int]$ControlsAt = 0, [string[]]$ControlsKeys = @())
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $open = Get-Process ssn, ssn_a, ssn_b, ssn_c, shadPS4 -ErrorAction SilentlyContinue
@@ -82,6 +82,8 @@ public static class PortWindow {
     }
     public delegate bool EachWindow(IntPtr window, IntPtr data);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EachWindow each, IntPtr data);
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetClassNameW(IntPtr window, System.Text.StringBuilder name, int room);
     // The window of this kind (class) that the process opened, or zero.
@@ -122,6 +124,33 @@ $arguments = @("--window=1", "--gpu_view=1", "--timeout_seconds=$Seconds", "--us
 $game = Start-Process -FilePath $Exe -ArgumentList $arguments -PassThru -NoNewWindow `
     -RedirectStandardOutput "out\$Name.out" -RedirectStandardError "out\$Name.err"
 $started = Get-Date
+# -ControlsAt N: at second N, F1 is sent to the port's window (the controls window opens over it), then the
+# keys of -ControlsKeys one by one (LEFT, RIGHT, UP, DOWN), and its picture is kept as out\<Name>-controls.png.
+if ($ControlsAt -gt 0) {
+    $wait = $ControlsAt - ((Get-Date) - $started).TotalSeconds
+    if ($wait -gt 0) { Start-Sleep -Milliseconds ([int]($wait * 1000)) }
+    $game.Refresh()
+    [void][PortWindow]::PostMessageW($game.MainWindowHandle, 0x100, [IntPtr]0x70, [IntPtr]1) # WM_KEYDOWN, VK_F1
+    Start-Sleep -Milliseconds 1200
+    $controls = [PortWindow]::Find([uint32]$game.Id, "SecondSonNativeControls")
+    if ($controls -eq [IntPtr]::Zero) { "the controls window did not open" } else {
+        [void][PortWindow]::SetForegroundWindow($controls); Start-Sleep -Milliseconds 300
+        $codes = @{ LEFT = 0x25; UP = 0x26; RIGHT = 0x27; DOWN = 0x28 }
+        foreach ($key in $ControlsKeys) {
+            [void][PortWindow]::PostMessageW($controls, 0x100, [IntPtr]$codes[$key], [IntPtr]1)
+            Start-Sleep -Milliseconds 120
+        }
+        Start-Sleep -Milliseconds 400
+        $rect = New-Object PortWindow+RECT
+        [void][PortWindow]::GetWindowRect($controls, [ref]$rect)
+        $w = $rect.Right - $rect.Left; $h = $rect.Bottom - $rect.Top
+        [void][PortWindow]::SetForegroundWindow($controls); Start-Sleep -Milliseconds 300
+        $pixels = [PortWindow]::Picture($controls, $w, $h, 2)
+        $ok = Save-WindowPicture $pixels $w $h (Join-Path $root "out\$Name-controls.png")
+        "controls window: " + $(if ($ok) { "out\$Name-controls.png" } else { "no picture" })
+        [void][PortWindow]::PostMessageW($controls, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
+    }
+}
 foreach ($second in $At) {
     $wait = $second - ((Get-Date) - $started).TotalSeconds
     if ($wait -gt 0) { Start-Sleep -Milliseconds ([int]($wait * 1000)) }
