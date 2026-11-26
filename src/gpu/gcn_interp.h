@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <span>
 #include <vector>
 
 #include "base/types.h"
@@ -23,7 +24,7 @@ enum class RunStatus : u8 {
     BadMemory,          // the program read memory the game has not mapped
     StepLimit,          // it ran longer than any shader of the game should
     NoPosition,         // a vertex program ended without exporting a position
-    TooLarge,           // a compute run read more of the game's memory than its check holds
+    TooLarge,           // a shader run read more of the game's memory than its check holds
 };
 
 struct RunReport {
@@ -38,9 +39,11 @@ struct RunReport {
 // the subroutine that fetches the vertex's attributes, constant buffers, per-instance data.
 // `position` receives the exported clip-space position (x, y, z, w). `parameters`, when given,
 // receives the 32 parameters the program hands the pixel program (four numbers each), and
-// `parameter_mask` which of them it exported.
+// `parameter_mask` which of them it exported. With `memory`, capture the reads for the vertex check.
+struct ComputeMemory;
 RunReport RunVertexProgram(u64 program, const u32 user_data[16], u32 vertex_id, u32 instance_id,
-                           float position[4], float (*parameters)[4] = nullptr, u32* parameter_mask = nullptr);
+                           float position[4], float (*parameters)[4] = nullptr, u32* parameter_mask = nullptr,
+                           ComputeMemory* memory = nullptr);
 
 // How a value depends on float rounding, which the card and the CPU need not do alike: the
 // compute check compares such words more loosely (docs/compute-check.md, section 8).
@@ -54,9 +57,8 @@ enum class Rounding : u8 {
     Ordered, // depends on the threads' order: compared as a set (the same values, in any order)
 };
 
-// What a compute run sees of the game's memory (the compute check, docs/compute-check.md): its
-// reads come from a private copy of the game's pages, made one 4 KiB page at a time on first
-// read, and its writes go to an overlay. Nothing it does reaches the game.
+// The interpreter checks' private copy of the game's memory, made one 4 KiB page at a time on
+// first read. Compute writes go to an overlay. Nothing it does reaches the game.
 struct ComputeMemory {
     u64 low = 0, high = 0;           // the range the card sees; reads and writes outside it fail
     size_t most_pages = 4096;        // 16 MiB of inputs at most (TooLarge)
@@ -68,6 +70,9 @@ struct ComputeMemory {
         u64 read[16];      // a bit per word: the run read it
         u32 reader[1024];  // the writer number + 1 of the thread that read it, kManyReaders when
                            // more than one did; 0: none
+
+        // Index in `card` of the first differing word the interpreter read, or card.size().
+        size_t FirstDifferentWord(std::span<const u32> card, u32 first) const;
     };
     std::map<u64, std::unique_ptr<Page>> pages; // by page address
     struct Word {
@@ -130,8 +135,8 @@ struct ComputeRun {
 RunReport RunComputeThread(const ComputeRun& run, const u32 group[3], const u32 thread[3], u32 writer,
                            ComputeMemory& memory);
 
-// A read of the dispatch itself (an indirect dispatch's group counts) through `memory`: the words
-// count as read, like any input, but by no thread.
+// A read of fixed-function inputs (indirect dispatch counts or vertex indices) through `memory`.
+// The words count as read, like any input, but by no shader thread.
 RunStatus ReadComputeMemory(ComputeMemory& memory, u64 address, void* out, u32 bytes);
 
 const char* StatusName(RunStatus status);

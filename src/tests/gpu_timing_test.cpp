@@ -50,10 +50,48 @@ bool CheckInterruptedFailures() {
     const bool resumed = dlss.Record(4, 2'000'000);
     dlss.Reset(); // a successful evaluation
     const bool after_success = dlss.Record(5, 3'000'000);
-    const bool after_limit = dlss.Record(6, 3'966'666);
-    const bool passed = !first && !second && !resumed && !after_success && after_limit;
-    std::printf("%s: a frame without an evaluation or a successful evaluation starts a new failure interval\n",
+    const bool after_hitch = dlss.Record(6, 4'200'000);
+    bool early_disable = false;
+    for (u64 frame = 7; frame < 34; ++frame) {
+        early_disable |= dlss.Record(frame, 4'200'000 + (frame - 6) * 1000);
+    }
+    const bool sustained = dlss.Record(34, 4'228'000);
+    const bool after_gap = dlss.Record(36, 7'000'000);
+    const bool passed = !first && !second && !resumed && !after_success && !after_hitch &&
+                        !early_disable && sustained && !after_gap;
+    std::printf("%s: DLSS needs 30 consecutive failures as well as elapsed time\n",
                 passed ? "PASS" : "FAIL");
+    return passed;
+}
+
+bool CheckHiddenDrawRun(u64 hz) {
+    using Decision = HiddenDrawRun::Decision;
+    HiddenDrawRun run;
+    bool passed = run.Update(true, 16, 256, 0) == Decision::Show;
+    for (u64 frame = 0; frame < 8 * hz; ++frame) {
+        passed &= run.Update(true, frame == 0 ? 48 : 16, 256, frame * 1'000'000 / hz) == Decision::Hide;
+    }
+    passed &= run.Update(true, 16, 256, 8'000'000) == Decision::Expired;
+    passed &= run.Update(true, 48, 256, 9'000'000) == Decision::Show;
+    passed &= run.Update(true, 15, 256, 9'020'000) == Decision::Show;
+    passed &= run.Update(true, 48, 256, 9'040'000) == Decision::Hide;
+    passed &= run.Update(false, 48, 256, 9'060'000) == Decision::Show;
+    std::printf("%s: %llu FPS, incomplete frames are hidden for up to 8 seconds\n", passed ? "PASS" : "FAIL", hz);
+    return passed;
+}
+
+bool CheckPresentSkips() {
+    PresentSkips skips;
+    bool passed = skips.Total() == 0 && skips.Longest() == 0;
+    for (u64 frame : {2ull, 3ull, 4ull, 6ull, 9ull, 10ull}) {
+        skips.Record(frame);
+    }
+    passed &= skips.Total() == 6 && skips.Longest() == 3;
+    for (u64 frame : {11ull, 12ull}) {
+        skips.Record(frame);
+    }
+    passed &= skips.Total() == 8 && skips.Longest() == 4;
+    std::printf("%s: presentation misses preserve their total and longest consecutive run\n", passed ? "PASS" : "FAIL");
     return passed;
 }
 
@@ -61,8 +99,10 @@ bool CheckInterruptedFailures() {
 
 int main() {
     bool passed = CheckInterruptedFailures();
+    passed &= CheckPresentSkips();
     for (u64 hz : {30ull, 60ull, 144ull, 240ull}) {
         passed &= CheckRate(hz);
+        passed &= CheckHiddenDrawRun(hz);
     }
     return passed ? 0 : 1;
 }

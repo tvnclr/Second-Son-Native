@@ -16,7 +16,9 @@ Graphics startup now finds the shipped recipes' vertex fetch code in the game's 
 
 The streaming debug options record pack selections, file reads and texture uploads. F8 can capture the current game state for diagnosis. The first city-walk trace showed that the port puts a hi-res texture on the card about 12 ms after its first draw request; the comparison of frame time with the options off is still owed.
 
-Flip completion uses the same process clock as `sceKernelGetProcessTime`. Timed kernel waits use a per-thread high-resolution Windows timer where available. The DLSS failure limit and the texture cache's retry, idle and pending-sweep intervals use elapsed time, with durations taken from their previous 30 FPS behavior.
+Flip completion uses the same process clock as `sceKernelGetProcessTime`. Timed kernel waits use a per-thread high-resolution Windows timer where available and fall back to a state-word wait if the Windows event wait fails. Destroying a condition variable with active waiters returns busy. DLSS falls back after at least 30 consecutive failed evaluations spanning about 0.967 seconds. The texture cache's retry, idle and pending-sweep intervals also use elapsed time.
+
+Incomplete frames can be hidden for up to eight seconds while draws become ready. The window report includes the total and longest run of frames skipped for lack of a free image. The vertex translator check compares the input words used by the interpreter with the card's copy before recording a position difference.
 
 When it starts, the game:
 
@@ -232,6 +234,8 @@ To collect saves from any point of the game (cutscenes, sprays, powers), playing
 The program is `tools\save-capture\save_capture.cpp`, built together with the port (`build\RelWithDebInfo\save-capture.exe`); the shortcut uses a copy in `local\tools\`, so that a rebuild does not bump into it while the game is open.
 
 ## Next step
+
+Use the vertex and compute input reports to investigate any recurrence of the 720-line tunnel discrepancy. Establish the PS4 pad timestamp origin with a console trace if the need to align that clock arises.
 
 Capture the 150-second city walk with the three timeline options enabled and measure pack lead times. Compare the same walk with all four options off against the pipeline build before the debug layer.
 

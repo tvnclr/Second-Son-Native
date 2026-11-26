@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <atomic>
+
 #include "base/types.h"
 
 namespace Gpu::Timing {
@@ -20,23 +22,85 @@ constexpr bool TextureIdle(u64 now_us, u64 checked_us) {
 }
 
 // There are 29 intervals between the first and thirtieth failed evaluations at 30 FPS.
-inline constexpr u64 kDlssFailureUs = 29 * 1'000'000 / 30;
+inline constexpr u32 kDlssMinFailures = 30;
+inline constexpr u64 kDlssFailureUs = (kDlssMinFailures - 1) * 1'000'000 / 30;
 
 class DlssFailures {
 public:
     bool Record(u64 frame, u64 now_us) {
-        if (last_frame_ == 0 || frame - last_frame_ > 1) {
+        if (count_ == 0 || frame - last_frame_ != 1) {
             first_us_ = now_us;
+            count_ = 0;
+        }
+        if (count_ < kDlssMinFailures) {
+            ++count_;
         }
         last_frame_ = frame;
-        return now_us - first_us_ >= kDlssFailureUs;
+        return count_ == kDlssMinFailures && now_us - first_us_ >= kDlssFailureUs;
     }
 
-    void Reset() { last_frame_ = 0; }
+    void Reset() { count_ = 0; }
 
 private:
     u64 last_frame_ = 0;
     u64 first_us_ = 0;
+    u32 count_ = 0;
+};
+
+// Hide a run of incomplete frames for up to the old 240-frame limit at 30 FPS.
+inline constexpr u64 kHiddenDrawUs = 8'000'000;
+
+class HiddenDrawRun {
+public:
+    enum class Decision { Show, Hide, Expired };
+
+    Decision Update(bool enabled, u32 waiting, u32 asked, u64 now_us) {
+        const bool starts = waiting >= 48 && waiting * 8 >= asked;
+        if (!enabled || !(starts || (active_ && waiting >= 16))) {
+            active_ = expired_ = false;
+            return Decision::Show;
+        }
+        if (expired_) {
+            return Decision::Show;
+        }
+        if (!active_) {
+            active_ = true;
+            first_us_ = now_us;
+        }
+        if (now_us - first_us_ >= kHiddenDrawUs) {
+            expired_ = true;
+            return Decision::Expired;
+        }
+        return Decision::Hide;
+    }
+
+private:
+    u64 first_us_ = 0;
+    bool active_ = false;
+    bool expired_ = false;
+};
+
+// The renderer records one miss per frame. Frame numbers also break the run when a frame never
+// asks for a window image, e.g. because it is hidden while its draws are being prepared.
+class PresentSkips {
+public:
+    void Record(u64 frame) {
+        current_ = frame - last_frame_ == 1 ? current_ + 1 : 1;
+        last_frame_ = frame;
+        if (current_ > Longest()) {
+            longest_.store(current_, std::memory_order_relaxed);
+        }
+        total_.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    u64 Total() const { return total_.load(std::memory_order_relaxed); }
+    u64 Longest() const { return longest_.load(std::memory_order_relaxed); }
+
+private:
+    u64 last_frame_ = 0;
+    u64 current_ = 0;
+    std::atomic<u64> total_{0};
+    std::atomic<u64> longest_{0};
 };
 
 } // namespace Gpu::Timing

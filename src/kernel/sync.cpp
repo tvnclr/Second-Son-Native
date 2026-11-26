@@ -195,6 +195,7 @@ bool WaitSignal::Wait(u32 expected, u64 deadline) {
     }
 
     DWORD result = WAIT_TIMEOUT;
+    HANDLE armed_timer = nullptr;
     if (deadline == kNoDeadline) {
         result = WaitForSingleObject(event, INFINITE);
     } else {
@@ -203,29 +204,37 @@ bool WaitSignal::Wait(u32 expected, u64 deadline) {
         if (now < deadline) {
             const u64 remaining = deadline - now;
             if (timer != nullptr && ArmTimer(timer, remaining)) {
+                armed_timer = timer;
                 const HANDLE handles[] = {event, timer};
                 result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
-                if (result != WAIT_OBJECT_0 + 1) {
-                    CancelWaitableTimer(timer);
-                }
             } else {
                 result = WaitForSingleObject(event, TimeoutMilliseconds(remaining));
             }
         }
     }
+    const DWORD error = result == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
+    if (armed_timer != nullptr && result != WAIT_OBJECT_0 + 1) {
+        CancelWaitableTimer(armed_timer);
+    }
 
-    Guard guard(lock_);
-    for (Registration** link = &waiters_; *link != nullptr; link = &(*link)->next) {
-        if (*link == &registration) {
-            *link = registration.next;
-            if (*link == nullptr) {
-                tail_ = link;
+    {
+        Guard guard(lock_);
+        for (Registration** link = &waiters_; *link != nullptr; link = &(*link)->next) {
+            if (*link == &registration) {
+                *link = registration.next;
+                if (*link == nullptr) {
+                    tail_ = link;
+                }
+                break;
             }
-            break;
+        }
+        if (result != WAIT_FAILED) {
+            return result == WAIT_OBJECT_0 || value_.load() != expected ||
+                   deadline == kNoDeadline || MonotonicNs() < deadline;
         }
     }
-    return result == WAIT_OBJECT_0 || value_.load() != expected ||
-           deadline == kNoDeadline || MonotonicNs() < deadline;
+    LOG_WARN("kernel.sync", "wait for thread event failed (%lu); waiting on the state word", error);
+    return WaitWord(value_, expected, deadline);
 }
 
 void WaitSignal::SetAndWakeAll(u32 value) {

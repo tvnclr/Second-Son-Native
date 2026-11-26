@@ -1233,9 +1233,9 @@ s32 CondDestroy(Cond** handle) {
     if (value == kCondDestroyed) {
         return kEINVAL;
     }
-    if (cv->waiters.load() != 0) {
-        LOG_WARN(kLog, "condition variable \"%s\" destroyed with %u waiters", cv->name,
-                 cv->waiters.load());
+    if (const u32 waiters = cv->waiters.load(); waiters != 0) {
+        LOG_WARN(kLog, "cannot destroy condition variable \"%s\" with %u waiters", cv->name, waiters);
+        return kEBUSY;
     }
     *handle = reinterpret_cast<Cond*>(kCondDestroyed);
     delete cv;

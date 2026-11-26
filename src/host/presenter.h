@@ -70,9 +70,10 @@ struct Target {
 };
 // With gpu_present_wait off it does not wait (gpu_present_wait_us): no free image (the monitor
 // still shows the last ones) also gives false, and that frame is simply not shown.
-bool AcquireTarget(Target* out);
+bool AcquireTarget(u64 frame, Target* out);
 // Flips whose picture was not shown because no window image was free (gpu_present_wait off).
 u64 TargetsSkipped();
+u64 LongestTargetSkip();
 bool PresentTarget(const Target& target);
 // Text shown in the window's title after the program's name, while the renderer has the window.
 void SetStatus(const wchar_t* text);

@@ -127,6 +127,7 @@ constexpr u32 kSetDepthTest = 0, kSetDepthWrite = 3, kSetDepthCompare = 6, kSetS
 constexpr VkShaderStageFlags kAllStages =
     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 constexpr u32 kCheckVertices = 255; // vertices compared per program by translator_check
+constexpr u64 kCheckInputBytes = 16ull << 20; // pages read by a shader check
 // compute_check (docs/compute-check.md): the card's words copied for one check (the inputs the
 // interpreter read, and the words it wrote before and after the dispatch).
 constexpr u64 kComputeCheckBytes = 64ull << 20;
@@ -669,7 +670,9 @@ struct State {
     // translator_check
     VkBuffer capture = VK_NULL_HANDLE;
     const float* capture_data = nullptr;
-    u32 checked = 0, agreed = 0;
+    VkBuffer vertex_check_buffer = VK_NULL_HANDLE;
+    const u32* vertex_check_data = nullptr;
+    u32 checked = 0, agreed = 0, vertex_inputs_differed = 0;
     u64 checked_vertices = 0;
     double worst = 0;
 
@@ -716,7 +719,8 @@ struct State {
     // frames not shown because many of their draws were left out, and the waits for those jobs.
     std::atomic<u32> draw_jobs_queued{0}, draw_jobs_done{0};
     bool hide_frame = false;
-    u32 hidden_run = 0, frames_hidden = 0, draw_holds = 0, waiting_frame_notes = 0;
+    Timing::HiddenDrawRun hidden_draw_run;
+    u32 frames_hidden = 0, draw_holds = 0, waiting_frame_notes = 0;
     double draw_hold_ms = 0;
     u32 frame_nothing = 0, frame_other = 0, frame_stand_in = 0;
     u32 frame_submits = 0;      // batches of commands sent to the card and waited for
@@ -2347,6 +2351,11 @@ bool Init(State& s) {
                 return false;
             }
             s.capture_data = static_cast<const float*>(data);
+            if (!CreateHostBuffer(s, kCheckInputBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                  &s.vertex_check_buffer, &data, true)) {
+                return false;
+            }
+            s.vertex_check_data = static_cast<const u32*>(data);
         }
     }
     if (Config::Get().compute_check) {
@@ -5856,10 +5865,62 @@ void CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w,
         SubmitAndWait(s, s.sync, nullptr);
         s.stage_used = StageBase(s);
     }
+
+    // Record the input words the interpreter actually uses, including the indices the draw reads.
+    Gcn::ComputeMemory memory;
+    memory.low = s.memory_base;
+    memory.high = s.memory_base + s.memory_size;
+    memory.most_pages = kCheckInputBytes / 4096;
+    float expected[kCheckVertices][4];
+    Gcn::RunStatus status = Gcn::RunStatus::Ok;
+    for (u32 i = 0; i < count; ++i) {
+        u32 index = i;
+        if (draw.index_address != 0) {
+            index = 0;
+            status = Gcn::ReadComputeMemory(memory, draw.index_address + u64{i} * draw.index_bytes,
+                                            &index, draw.index_bytes);
+            if (status != Gcn::RunStatus::Ok) {
+                break;
+            }
+        }
+        status = Gcn::RunVertexProgram(draw.program, draw.user_data, index + static_cast<u32>(draw.index_offset),
+                                       0, expected[i], nullptr, nullptr, &memory).status;
+        if (status != Gcn::RunStatus::Ok) {
+            break;
+        }
+    }
+
+    std::vector<VkBufferCopy> input_copies;
+    u64 input_bytes = 0;
+    for (const auto& [address, page] : memory.pages) {
+        const u64 from = std::max(address, memory.low) - memory.low;
+        const u64 to = std::min(address + 4096, memory.high) - memory.low;
+        if (!input_copies.empty() && input_copies.back().srcOffset + input_copies.back().size == from) {
+            input_copies.back().size += to - from;
+        } else {
+            input_copies.push_back(VkBufferCopy{from, input_bytes, to - from});
+        }
+        input_bytes += to - from;
+    }
+
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Vk::vkResetCommandBuffer(s.side, 0);
     Vk::vkBeginCommandBuffer(s.side, &begin);
+    if (!input_copies.empty()) {
+        VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        Vk::vkCmdPipelineBarrier(s.side, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0, 1, &barrier, 0, nullptr, 0, nullptr);
+        // The copy and the capture see the same buffer contents in the same submission.
+        Vk::vkCmdCopyBuffer(s.side, s.memory, s.vertex_check_buffer, static_cast<u32>(input_copies.size()),
+                            input_copies.data());
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        Vk::vkCmdPipelineBarrier(s.side, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                                 0, 1, &barrier, 0, nullptr, 0, nullptr);
+    }
     VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
     rendering.renderArea = VkRect2D{{0, 0}, {1, 1}};
     rendering.layerCount = 1;
@@ -5894,37 +5955,43 @@ void CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w,
         return;
     }
 
+    // Only the words used by the interpreter matter. A stale index can change the whole set of
+    // shader reads, so test the input words before interpreting any difference in the positions.
+    const u32* card = s.vertex_check_data;
+    for (const auto& [address, page] : memory.pages) {
+        const u64 from = std::max(address, memory.low);
+        const u64 to = std::min(address + 4096, memory.high);
+        const u32 first = static_cast<u32>((from - address) / 4);
+        const size_t words = (to - from) / 4;
+        const size_t difference = page->FirstDifferentWord({card, words}, first);
+        if (difference != words) {
+            ++s.vertex_inputs_differed;
+            LOG_WARN(kLog, "translator check: program %#llx not compared: different inputs on the card "
+                           "(at %#llx: pages %08x, card %08x)",
+                     draw.program, from + 4 * difference, page->words[first + difference], card[difference]);
+            return;
+        }
+        card += words;
+    }
+    if (status != Gcn::RunStatus::Ok) {
+        LOG_WARN(kLog, "translator check: the interpreter cannot run the program at %#llx (%s)",
+                 draw.program, Gcn::StatusName(status));
+        return;
+    }
+
     double worst = 0;
     u32 worst_vertex = 0;
     for (u32 i = 0; i < count; ++i) {
-        u32 index = i;
-        if (draw.index_address != 0) {
-            if (draw.index_bytes == 2) {
-                u16 value;
-                std::memcpy(&value, reinterpret_cast<const void*>(draw.index_address + 2ull * i), 2);
-                index = value;
-            } else {
-                std::memcpy(&index, reinterpret_cast<const void*>(draw.index_address + 4ull * i), 4);
-            }
-        }
-        float expected[4];
-        const Gcn::RunReport report = Gcn::RunVertexProgram(
-            draw.program, draw.user_data, index + static_cast<u32>(draw.index_offset), 0, expected);
-        if (report.status != Gcn::RunStatus::Ok) {
-            LOG_WARN(kLog, "translator check: the interpreter cannot run the program at %#llx (%s)",
-                     draw.program, Gcn::StatusName(report.status));
-            return;
-        }
         const float* got = s.capture_data + 4ull * i;
         double size = 1.0;
         for (u32 k = 0; k < 4; ++k) {
-            const double magnitude = std::fabs(static_cast<double>(expected[k]));
+            const double magnitude = std::fabs(static_cast<double>(expected[i][k]));
             size = magnitude > size ? magnitude : size;
         }
         for (u32 k = 0; k < 4; ++k) {
-            const bool both_nan = std::isnan(expected[k]) && std::isnan(got[k]);
+            const bool both_nan = std::isnan(expected[i][k]) && std::isnan(got[k]);
             const double difference =
-                both_nan ? 0.0 : std::fabs(static_cast<double>(expected[k]) - got[k]) / size;
+                both_nan ? 0.0 : std::fabs(static_cast<double>(expected[i][k]) - got[k]) / size;
             if (!(difference <= worst)) { // also catches a NaN on one side only
                 worst = std::isnan(difference) ? 1.0e30 : difference;
                 worst_vertex = i;
@@ -8993,8 +9060,9 @@ bool RunDlss(State& s, Target& colour, u32 out_width, u32 out_height) {
     s.set_pipeline = VK_NULL_HANDLE;
     if (!ran) { // this frame gets the game's own last pass; DLSS is tried again in the next one
         if (s.dlss_failures.Record(s.frame, Log::Microseconds())) {
-            LOG_WARN(kLog, "DLSS evaluations failed for %.3f s: the game's own last pass from now on",
-                     Timing::kDlssFailureUs / 1'000'000.0);
+            LOG_WARN(kLog, "DLSS failed on at least %u consecutive frames over at least %.3f s: "
+                           "the game's own last pass from now on",
+                     Timing::kDlssMinFailures, Timing::kDlssFailureUs / 1'000'000.0);
             s.dlss_off = true;
         }
         return false;
@@ -10726,17 +10794,15 @@ void HoldForPrograms(State& s) {
 bool HoldForDraws(State& s) {
     const u32 asked = s.frame_draws + s.frame_waiting;
     const u32 waiting = s.frame_waiting_cause[0] + s.frame_waiting_cause[1] + s.frame_waiting_cause[3];
-    const bool starts = waiting >= 48 && waiting * 8 >= asked;
-    if (!Config::Get().gpu_draw_hold || !(starts || (s.hidden_run != 0 && waiting >= 16))) {
-        s.hidden_run = 0;
-        return false;
+    using Decision = Timing::HiddenDrawRun::Decision;
+    const bool hold = Config::Get().gpu_draw_hold;
+    const Decision decision = s.hidden_draw_run.Update(hold, waiting, asked, hold ? Log::Microseconds() : 0);
+    if (decision == Decision::Expired) {
+        LOG_WARN(kLog, "frame %llu: %.0f s of frames with many draws left out (%u of %u in this one); "
+                       "they are shown as they are from now on",
+                 s.frame, Timing::kHiddenDrawUs / 1'000'000.0, waiting, asked);
     }
-    if (++s.hidden_run > 240) { // never a dark screen for good: something keeps its draws waiting
-        if (s.hidden_run == 241) {
-            LOG_WARN(kLog, "frame %llu: 240 frames in a row with many draws left out (%u of %u in this one); "
-                           "they are shown as they are from now on",
-                     s.frame, waiting, asked);
-        }
+    if (decision != Decision::Hide) {
         return false;
     }
     ++s.frames_hidden;
@@ -10994,7 +11060,6 @@ struct ComputeCheck {
 
 constexpr u32 kCheckSteps = 200000;           // per thread
 constexpr u64 kCheckBudget = 50000000;        // steps per check, looked at between groups
-constexpr u64 kCheckInputBytes = 16ull << 20; // pages read; the words written take the rest, twice
 constexpr u64 kCheckWholeBytes = 8ull << 20;  // whole written buffers copied to find stray writes
 
 // Before the dispatch is recorded: waits for the card (everything before the dispatch has run and
@@ -12418,7 +12483,7 @@ bool FrameAhead(const State& s) {
 // gave 12.
 void PresentAhead(State& s) {
     Host::Presenter::Target window;
-    const bool show = !s.hide_frame && Host::Presenter::AcquireTarget(&window);
+    const bool show = !s.hide_frame && Host::Presenter::AcquireTarget(s.frame, &window);
     // gpu_watch_*: the watched part is read back with the frame too, into one of two buffers, and
     // looked at when the frame has run: at the next frame's end (the flicker test runs this way).
     const Config::Settings& settings = Config::Get();
@@ -12661,7 +12726,7 @@ void Present(State& s) {
         }
     }
     Host::Presenter::Target window;
-    const bool show = !s.hide_frame && Host::Presenter::AcquireTarget(&window);
+    const bool show = !s.hide_frame && Host::Presenter::AcquireTarget(s.frame, &window);
     if (!show && !save) {
         return;
     }
@@ -12868,8 +12933,9 @@ void LogReport() {
     if (!s.enabled) {
         return;
     }
-    LOG_INFO(kLog, "window: %llu frames were not shown because the monitor had no image free (the game went on)",
-             static_cast<unsigned long long>(Host::Presenter::TargetsSkipped()));
+    LOG_INFO(kLog, "window: %llu frames were not shown because the monitor had no image free "
+                   "(longest run: %llu frames)",
+             Host::Presenter::TargetsSkipped(), Host::Presenter::LongestTargetSkip());
     LOG_INFO(kLog, "GPU view: %llu frames, %llu draws by the card (%.0f a frame); translated: %u "
                    "vertex and %u pixel programs (not: %u and %u; %u vertex and %u pixel ones kept by earlier runs); %u "
                    "pipelines made on demand (%u draw lookups reused a ready pipeline), %u refused; %zu pictures "
@@ -12926,8 +12992,9 @@ void LogReport() {
              static_cast<double>(s.driver_microseconds.load()) / 1000.0, s.helpers);
     if (Config::Get().translator_check) {
         LOG_INFO(kLog, "translator check: %u programs compared with the interpreter over %llu "
-                       "vertices: %u agree, %u differ; largest difference %.2g of the position's size",
-                 s.checked, s.checked_vertices, s.agreed, s.checked - s.agreed, s.worst);
+                       "vertices: %u agree, %u differ; %u had different inputs on the card; "
+                       "largest difference %.2g of the position's size",
+                 s.checked, s.checked_vertices, s.agreed, s.checked - s.agreed, s.vertex_inputs_differed, s.worst);
     }
     if (s.check_buffer != VK_NULL_HANDLE) {
         const State::ComputeCheckTotals& c = s.compute_check;
@@ -13612,11 +13679,11 @@ void OnFlip() {
         LOG_INFO(kLog, "frame %llu: texture slots in use %u of %u flat and %u of %u volume (%u given back so far); "
                        "%zu textures seen, %llu MiB sent, %u without a slot or not readable; %u pipelines made; "
                        "%zu pictures drawn into; %zu compute programs; %u indirect draws and dispatches, %u not "
-                       "drawn; %llu frames not shown so far (no window image free)",
+                       "drawn; %llu frames not shown so far (no window image free, longest run: %llu frames)",
                  s.frame, use.flat, Gcn::kTextureSlots - 1, use.volume, Gcn::kVolumeTextureSlots - 1, use.given_back,
                  use.seen, use.bytes >> 20, use.refused, s.made.load(), s.targets.size(), s.compute_programs.size(),
                  s.frame_indirect, s.frame_indirect_left,
-                 static_cast<unsigned long long>(Host::Presenter::TargetsSkipped()));
+                 Host::Presenter::TargetsSkipped(), Host::Presenter::LongestTargetSkip());
         LARGE_INTEGER end, frequency;
         QueryPerformanceCounter(&end);
         QueryPerformanceFrequency(&frequency);

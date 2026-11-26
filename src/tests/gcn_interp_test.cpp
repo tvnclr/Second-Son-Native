@@ -161,6 +161,31 @@ int main() {
     using Gcn::RunStatus;
     namespace Mubufs = Gcn::Mubuf;
 
+    { // Reading a vertex index and a scalar input marks only their words in the snapshot.
+        const u64 data = block + 0x1000;
+        u32* words = reinterpret_cast<u32*>(data);
+        words[0] = 0x3F800000; // position x = 1.0 from a scalar load
+        words[2] = 0x00010002; // two 16-bit indices
+        const u32 user_data[16] = {static_cast<u32>(data), static_cast<u32>(data >> 32)};
+        constexpr u32 kExportX = (0b111110u << 26) | (12u << 4) | 1u;
+        const u64 program = Place({SLoadDword(4, 0, 0), Vop1(Gcn::Vop1::kVMovB32, 1, 4), kExportX, 1, kEnd});
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        u16 index = 0;
+        float position[4];
+        Expect(Gcn::ReadComputeMemory(memory, data + 10, &index, sizeof(index)) == RunStatus::Ok && index == 1,
+               "vertex check traces a 16-bit index");
+        Expect(Gcn::RunVertexProgram(program, user_data, index, 0, position, nullptr, nullptr, &memory).status ==
+                   RunStatus::Ok && position[0] == 1.0f,
+               "vertex check traces the scalar load and still exports its position");
+        const auto& page = *memory.pages.at(data);
+        u32 card[] = {words[0], 7, words[2]};
+        Expect(page.FirstDifferentWord(card, 0) == 3, "vertex input guard ignores an unread word");
+        card[2] = 0;
+        Expect(page.FirstDifferentWord(card, 0) == 2, "vertex input guard catches a stale index word");
+        card[0] = 0;
+        Expect(page.FirstDifferentWord(card, 0) == 0, "vertex input guard catches stale shader input");
+    }
+
     // ---- Step 2: entry, end, barrier, reads ----
     { // s_endpgm alone ends a compute thread well.
         Gcn::ComputeRun run;

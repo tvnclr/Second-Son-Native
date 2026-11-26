@@ -9,6 +9,7 @@
 
 #include "base/log.h"
 #include "core/runtime.h"
+#include "gpu/timing_limits.h"
 #include "host/dlss.h"
 #include "host/vk.h"
 #include "host/window.h"
@@ -57,7 +58,7 @@ struct Context {
     SRWLOCK queue_lock = SRWLOCK_INIT;
     std::atomic<bool> taken_over{false};
     std::atomic<u64> test_pictures{0}; // test-screen pictures presented (TakeOver's log line)
-    std::atomic<u64> targets_skipped{0}; // AcquireTarget found no free image and did not wait
+    Gpu::Timing::PresentSkips targets_skipped; // AcquireTarget found no free image
     SRWLOCK status_lock = SRWLOCK_INIT;
     wchar_t status[96] = {};
 };
@@ -826,7 +827,7 @@ void TakeOver() {
              finished == VK_SUCCESS ? "" : " (gave up waiting: its submission may have failed)");
 }
 
-bool AcquireTarget(Target* out) {
+bool AcquireTarget(u64 frame, Target* out) {
     Context& c = g_context;
     if (!c.started || Window::Minimized()) {
         return false;
@@ -842,7 +843,7 @@ bool AcquireTarget(Target* out) {
     const u64 wait = Config::Get().gpu_present_wait ? UINT64_MAX : 1000ull * Config::Get().gpu_present_wait_us;
     const VkResult result = Vk::vkAcquireNextImageKHR(c.device, c.swapchain, wait, acquired, VK_NULL_HANDLE, &index);
     if (result == VK_NOT_READY || result == VK_TIMEOUT) {
-        c.targets_skipped.fetch_add(1, std::memory_order_relaxed);
+        c.targets_skipped.Record(frame);
         return false;
     }
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
@@ -858,7 +859,8 @@ bool AcquireTarget(Target* out) {
     return true;
 }
 
-u64 TargetsSkipped() { return g_context.targets_skipped.load(std::memory_order_relaxed); }
+u64 TargetsSkipped() { return g_context.targets_skipped.Total(); }
+u64 LongestTargetSkip() { return g_context.targets_skipped.Longest(); }
 
 bool PresentTarget(const Target& target) {
     Context& c = g_context;

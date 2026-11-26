@@ -95,6 +95,12 @@ private:
 // A waiter blocks on either its thread's wake event or its high-resolution deadline.
 class WaitSignal {
 public:
+    WaitSignal() = default;
+    WaitSignal(const WaitSignal&) = delete;
+    WaitSignal& operator=(const WaitSignal&) = delete;
+    WaitSignal(WaitSignal&&) = delete;
+    WaitSignal& operator=(WaitSignal&&) = delete;
+
     u32 Load();
     bool Wait(u32 expected, u64 deadline);
     void SetAndWakeAll(u32 value);

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include <windows.h>
@@ -44,6 +45,9 @@ void Require(bool condition, const char* message) {
 }
 
 using Kernel::Sync::MonotonicNs;
+using Kernel::Sync::WaitSignal;
+static_assert(!std::is_copy_constructible_v<WaitSignal> && !std::is_copy_assignable_v<WaitSignal>);
+static_assert(!std::is_move_constructible_v<WaitSignal> && !std::is_move_assignable_v<WaitSignal>);
 constexpr u32 kTimeoutUs = 250;
 constexpr s32 kTimedOut = Kernel::SceError(Kernel::kETIMEDOUT);
 
@@ -113,6 +117,7 @@ int main() {
     using SyncCall = s32(PS4_ABI*)(void**);
     const auto init_mutex = Import<Init>("scePthreadMutexInit");
     const auto init_cond = Import<Init>("scePthreadCondInit");
+    const auto destroy_cond = Import<SyncCall>("scePthreadCondDestroy");
     const auto lock = Import<SyncCall>("scePthreadMutexLock");
     const auto unlock = Import<SyncCall>("scePthreadMutexUnlock");
     const auto signal_cond = Import<SyncCall>("scePthreadCondSignal");
@@ -190,5 +195,22 @@ int main() {
     untimed.join();
     Require(awake.load() == 2, "both condition waiters finished");
     std::puts("PASS: timed notifications, mixed condition signal and broadcast, mutex reacquisition");
+
+    std::atomic<bool> entering_wait{false};
+    std::thread during_destroy([&] {
+        Require(lock(&mutex) == 0, "lock before timed wait during destroy");
+        entering_wait.store(true);
+        entering_wait.notify_one();
+        Require(timedwait_cond(&cond, &mutex, 1'000'000) == kTimedOut, "condition still times out after busy destroy");
+        Require(unlock(&mutex) == 0, "timed wait during destroy reacquired the mutex");
+    });
+    entering_wait.wait(false);
+    // Taking the mutex proves the waiter released it and registered with the condition variable.
+    Require(lock(&mutex) == 0, "lock after the condition waiter registered");
+    Require(destroy_cond(&cond) == Kernel::SceError(Kernel::kEBUSY), "condition destroy with a waiter must be busy");
+    Require(unlock(&mutex) == 0, "unlock after busy condition destroy");
+    during_destroy.join();
+    Require(destroy_cond(&cond) == 0, "destroy condition after the waiter leaves");
+    std::puts("PASS: condition destroy preserves a timed waiter and succeeds after it leaves");
     return passed ? 0 : 1;
 }

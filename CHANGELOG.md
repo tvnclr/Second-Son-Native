@@ -4,6 +4,13 @@ One step per entry, with the date.
 
 ## Unreleased (branch `dev`)
 
+### 25/11/2026 — Review fixes for rendering and waits
+
+- Require at least 30 consecutive failed evaluations over at least 0.967 seconds before disabling DLSS for the session.
+- Use an eight-second deadline for hiding incomplete frames and log the longest run of frames skipped while no window image was free.
+- Return busy when destroying a condition variable with a waiter. Fall back to an address wait if the Windows event wait fails, and make wait signals explicitly noncopyable and nonmovable.
+- Check the vertex interpreter's input words, including indexed draw inputs, against the card's memory. Report different inputs separately from position differences.
+
 ### 25/11/2026 — The flip no longer waits for the monitor
 
 - With the card drawing fewer pixels, every setting stopped at exactly 10.0 ms a frame on the 100 Hz monitor: the flip waited for a free window image (`Presenter::AcquireTarget`), 0.6 to 1.2 ms a frame.

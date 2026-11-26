@@ -382,8 +382,8 @@ RunStatus MemoryWord(ComputeMemory& memory, u64 address, u32 reader, u32* value)
     return RunStatus::Ok;
 }
 
-bool ComputeWord(Machine& m, u64 address, u32* value) {
-    const RunStatus status = MemoryWord(*m.memory, address, m.writer + 1, value);
+bool ReadWord(Machine& m, u64 address, u32* value) {
+    const RunStatus status = MemoryWord(*m.memory, address, m.compute ? m.writer + 1 : 0, value);
     if (status != RunStatus::Ok) {
         m.fault = status;
         return false;
@@ -399,7 +399,7 @@ u32 ReaderOf(const ComputeMemory& memory, u64 address) {
 }
 
 // Every read of the game's memory a program makes (scalar loads, buffer loads) goes through here:
-// a compute run reads its own memory (ComputeWord). False, with the fault set, when the bytes are
+// a checked shader reads its own snapshot (ReadWord). False, with the fault set, when the bytes are
 // not all readable.
 bool ReadData(Machine& m, u64 address, void* out, u32 bytes) {
     if (m.memory == nullptr) {
@@ -416,7 +416,7 @@ bool ReadData(Machine& m, u64 address, void* out, u32 bytes) {
         const u32 shift = static_cast<u32>(at & 3);
         const u32 take = 4 - shift < bytes - i ? 4 - shift : bytes - i;
         u32 word = 0;
-        if (!ComputeWord(m, at & ~3ull, &word)) {
+        if (!ReadWord(m, at & ~3ull, &word)) {
             return false;
         }
         std::memcpy(to + i, reinterpret_cast<const u8*>(&word) + shift, take);
@@ -1937,13 +1937,15 @@ RunReport Run(Machine& m) {
 } // namespace
 
 RunReport RunVertexProgram(u64 program, const u32 user_data[16], u32 vertex_id, u32 instance_id,
-                           float position[4], float (*parameters)[4], u32* parameter_mask) {
+                           float position[4], float (*parameters)[4], u32* parameter_mask,
+                           ComputeMemory* memory) {
     RunReport report;
     if (!Readable(program, 8)) {
         report.status = RunStatus::BadMemory;
         return report;
     }
     Machine m;
+    m.memory = memory;
     std::memcpy(m.s, user_data, 16 * sizeof(u32));
     m.s[kExec] = 1;
     m.v[0] = vertex_id;
@@ -1958,6 +1960,16 @@ RunReport RunVertexProgram(u64 program, const u32 user_data[16], u32 vertex_id, 
         *parameter_mask = m.parameter_mask;
     }
     return report;
+}
+
+size_t ComputeMemory::Page::FirstDifferentWord(std::span<const u32> card, u32 first) const {
+    for (size_t i = 0; i < card.size(); ++i) {
+        const size_t index = first + i;
+        if ((read[index / 64] & (1ull << (index % 64))) != 0 && words[index] != card[i]) {
+            return i;
+        }
+    }
+    return card.size();
 }
 
 RunStatus ReadComputeMemory(ComputeMemory& memory, u64 address, void* out, u32 bytes) {
