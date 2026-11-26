@@ -1465,8 +1465,8 @@ std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const 
 
 // PromptLevels kept per picture (its content key), family and bindings (the keyboard's only: the
 // finger key), so that going back to hands seen before is a copy, not a decode and a paint (review
-// R5, 26/11/2026; written by the second session). About 1.4 MB for a 512x512 picture; dropped all
-// together past 24 (old bindings).
+// R5, 26/11/2026; written by the second session). About 2.8 MB for a 512x512 picture in 16-bit
+// float; dropped all together past 24 (old bindings), so at most about 67 MB.
 std::vector<LevelPixels> PromptLevelsKept(u64 key, const PromptPicture& p, u8 family, u32 bindings,
                                           const Description& d, const std::vector<LevelPixels>& game, bool* painted,
                                           bool* kept, bool half) {
@@ -1475,8 +1475,9 @@ std::vector<LevelPixels> PromptLevelsKept(u64 key, const PromptPicture& p, u8 fa
         std::vector<LevelPixels> levels;
     };
     static std::mutex mutex;
-    static std::map<std::tuple<u64, u8, u32>, Kept> kept_levels;
-    const auto id = std::make_tuple(key, family, family == kKeyboardFamily ? bindings : 0u);
+    static std::map<std::tuple<u64, u8, u32, bool>, Kept> kept_levels;
+    // (the format too: 16-bit float or 8-bit levels: ninth review, R3)
+    const auto id = std::make_tuple(key, family, family == kKeyboardFamily ? bindings : 0u, half);
     {
         std::lock_guard guard(mutex);
         if (const auto found = kept_levels.find(id); found != kept_levels.end()) {

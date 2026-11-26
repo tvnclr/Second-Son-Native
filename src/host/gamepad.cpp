@@ -194,15 +194,24 @@ void ReadController(Devices& d, State* out) {
     // from the game meanwhile); a short tap (under 250 ms, the stick left alone) = a press of the
     // pad on its right half for about 120 ms; d-pad up and View together = two fingers pressing
     // (the car scene with Reggie wants both halves held).
-    static ULONGLONG view_from = 0, press_until = 0;
-    static bool view_moved = false;
+    static ULONGLONG view_from = 0, press_until = 0, view_last = 0;
+    static bool view_moved = false, view_in_pair = false;
     static u8 view_id = 0;
+    static float view_x = 960.0f, view_y = 471.0f;
     const ULONGLONG now = GetTickCount64();
     const bool up = (g.wButtons & XINPUT_GAMEPAD_DPAD_UP) != 0, back = (g.wButtons & XINPUT_GAMEPAD_BACK) != 0;
     bool view_finger = false;
+    if (!back) {
+        view_in_pair = false;
+    }
     if (up && back) {
         TwoFingers(out);
         view_from = 0;
+        view_in_pair = true; // View held on from a pair is not a new hold, nor a tap (ninth review, B1)
+    } else if (back && view_in_pair) {
+        if (up) {
+            out->buttons |= kTouchPad;
+        }
     } else {
         if (up) {
             out->buttons |= kTouchPad;
@@ -212,9 +221,10 @@ void ReadController(Devices& d, State* out) {
         }
         if (back) {
             if (view_from == 0) {
-                view_from = now;
+                view_from = view_last = now;
                 view_moved = false;
                 view_id = NextFingerId();
+                view_x = 960.0f, view_y = 471.0f;
             }
             const auto unit = [](SHORT v) {
                 const float f = static_cast<float>(v) / 32767.0f;
@@ -222,9 +232,18 @@ void ReadController(Devices& d, State* out) {
             };
             const float fx = unit(g.sThumbRX), fy = -unit(g.sThumbRY); // the pad's y grows downwards
             view_moved = view_moved || fx != 0.0f || fy != 0.0f;
-            out->fingers = 1;
-            out->finger[0] = State::Finger{static_cast<u16>(960.0f + fx * 900.0f), static_cast<u16>(471.0f + fy * 440.0f),
-                                           view_id};
+            // The stick is the finger's speed, not its place: let go, the finger stays where it got
+            // to (a place would bring it back to the middle, and the game would see no swipe or one
+            // the other way: ninth review, R1). Full deflection crosses half the pad in a quarter
+            // of a second.
+            const float seconds = static_cast<float>(std::min<ULONGLONG>(now - view_last, 100)) / 1000.0f;
+            view_last = now;
+            view_x = std::clamp(view_x + fx * 3600.0f * seconds, 0.0f, 1919.0f);
+            view_y = std::clamp(view_y + fy * 1760.0f * seconds, 0.0f, 942.0f);
+            if (out->fingers == 0) { // a Sony controller's own fingers, when there are any, stay (B2)
+                out->fingers = 1;
+                out->finger[0] = State::Finger{static_cast<u16>(view_x), static_cast<u16>(view_y), view_id};
+            }
             view_finger = true;
         } else if (view_from != 0) {
             if (!view_moved && now - view_from < 250) {
@@ -1248,8 +1267,19 @@ void Read(State* out) {
         out->l2 = pad.l2;
         out->r2 = pad.r2;
         const u32 buttons = out->buttons;
+        const State sony_part = *out;
         ReadController(d, out);
         out->buttons |= buttons;
+        // An Xbox-style controller at rest takes nothing from the Sony one: its sticks only where
+        // they are pushed, the triggers the further pressed of the two (ninth review, B2).
+        if (out->left_x == 0x80 && out->left_y == 0x80) {
+            out->left_x = sony_part.left_x, out->left_y = sony_part.left_y;
+        }
+        if (out->right_x == 0x80 && out->right_y == 0x80) {
+            out->right_x = sony_part.right_x, out->right_y = sony_part.right_y;
+        }
+        out->l2 = std::max(out->l2, sony_part.l2);
+        out->r2 = std::max(out->r2, sony_part.r2);
     } else {
         ReadController(d, out);
     }
@@ -1296,12 +1326,22 @@ void Read(State* out) {
     const bool keys_used = keyboard_used || clicked || finger || sideways_held || shake_held;
     static bool sony_before = false, xbox_before = false, keys_before = false;
     const bool xbox_used = d.used;
+    // One controller seen twice (a Sony controller through DS4Windows or Steam Input is also an
+    // XInput one) reports a press on both, a frame or two apart: the other controller family can
+    // take over only 300 ms after a change (ninth review, R2).
+    static ULONGLONG family_at = 0;
+    const ULONGLONG family_now = GetTickCount64();
+    const Family family = IconFamily();
+    const bool settled = family_now - family_at >= 300;
     if (keys_used && !keys_before) {
         g_family.store(static_cast<u8>(Family::kKeyboardMouse), std::memory_order_relaxed);
-    } else if (sony_used && !sony_before) {
+        family_at = family_now;
+    } else if (sony_used && !sony_before && (family != Family::kXbox || settled)) {
         g_family.store(static_cast<u8>(Family::kSony), std::memory_order_relaxed);
-    } else if (xbox_used && !xbox_before) {
+        family_at = family_now;
+    } else if (xbox_used && !xbox_before && (family != Family::kSony || settled)) {
         g_family.store(static_cast<u8>(Family::kXbox), std::memory_order_relaxed);
+        family_at = family_now;
     }
     sony_before = sony_used;
     xbox_before = xbox_used;

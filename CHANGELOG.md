@@ -2,6 +2,16 @@
 
 One step per entry, with the date.
 
+## 26/11/2026: fixes from the ninth outside review (commits `262eb32` to `f286aa9`)
+
+The review (cloud, 0.98 dollars) found nothing that harms the game's memory, saves or Vulkan's memory. Fixed here (`src/host/gamepad.cpp`, `src/gpu/textures.cpp`):
+
+- **View on an Xbox-style controller:** after d-pad up + View (two fingers), letting go of d-pad up first no longer makes a stray tap of the pad. The right stick now moves the finger as a speed, not a place: letting the stick go leaves the finger where it got to (before, it went back to the middle and the game could see no swipe, or one the other way). With a Sony controller also connected, View no longer replaces the Sony controller's own fingers, and an Xbox-style controller at rest no longer centres the Sony controller's sticks or releases its triggers.
+- **Families:** one controller seen twice (a Sony controller through DS4Windows or Steam Input is also an XInput one) could flip the pictures between Sony and Xbox on each press; the other controller family now takes over only 300 ms after a change.
+- **Kept prompt levels:** the format is part of the key (an 8-bit and a 16-bit copy can no longer be mixed). They are about 2.8 MB each (16-bit), at most about 67 MB.
+
+Checked: build, and the hand scanner at save 36 still starts with a swipe. Not checked: any of it with a real Xbox-style controller. Left open: the stick's "used" thresholds have no hysteresis; the soft rim of the painted symbols is steeper than the comment says (kept: the owner wants them solid).
+
 ## 26/11/2026: the painted prompt symbols are white on the screen
 
 - The owner saw the scanner's T block grey ("deixa no tom branco, cinza fica dificil de enxergar"). Two causes. The sprayed pictures were light grey (222) with the symbol cut out as a hole: `tools/draw_spray_badges.ps1` now paints them white (255) and solid, with a solid dark symbol, and all 19 pictures are redrawn. And the game draws the scanner's plate dimmed (its pixel program multiplies the picture by a constant and the vertex colour): its own white dots reach about 60%, and a white block came out 138 of 255. The listed prompt pictures now go to the card as 16-bit float colour, and the painted symbols' colour is multiplied by 1.7 (`ToHalfLevels`, `kSymbolGain`, `src/gpu/textures.cpp`; the symbols' coverage comes from `ComposeScannerPlate`). Measured at the hand scanner (save 36): the block went from 138 to 233, the prompt's own text is 225; the plate and its dots are unchanged.
