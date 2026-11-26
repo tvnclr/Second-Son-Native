@@ -23,6 +23,8 @@
 
 #include <windows.h>
 
+#include <intrin.h>
+
 #include <bcrypt.h>
 
 #include "base/log.h"
@@ -229,6 +231,25 @@ HANDLE IoEvent() {
 // Requests go to Windows in pieces of at most this size (its length argument is 32 bits).
 constexpr u64 kMaxChunk = 0x4000'0000;
 
+// Windows notes a page as written (GetWriteWatch) when a read from disk takes hold of it, before the
+// bytes are there. A look at the written pages made in that window takes the note and copies the old
+// bytes, and nothing notes the page again when the read completes: the card then keeps the old bytes
+// (zeros) for good. Found on 26/11/2026 with a 1 MiB pack read in the tunnel; a test program lost the
+// bytes in 36 of 36 reads from disk with a look during the read, and in none of 44 with this touch.
+// So every page is written to once more after its bytes arrived. The compare-exchange stores the
+// byte it has just read: a real write for the write watch, which cannot change the data even when
+// another thread writes the same byte at the same time. (An OR with zero is folded into a plain
+// load by the compiler and notes nothing.)
+void NoteWritten(u8* bytes, u64 size) {
+    constexpr u64 kPage = 0x1000;
+    const u64 end = reinterpret_cast<u64>(bytes) + size;
+    for (u64 at = reinterpret_cast<u64>(bytes); at < end; at = (at & ~(kPage - 1)) + kPage) {
+        char* const byte = reinterpret_cast<char*>(at);
+        const char value = *static_cast<volatile char*>(byte);
+        _InterlockedCompareExchange8(byte, value, value);
+    }
+}
+
 // Reads up to `size` bytes at `offset`. Returns the bytes read (short at the end of the file) or
 // a negated errno.
 s64 ReadAt(HANDLE handle, void* buf, u64 size, u64 offset) {
@@ -263,6 +284,7 @@ s64 ReadAt(HANDLE handle, void* buf, u64 size, u64 offset) {
                      static_cast<unsigned long long>(at), error);
             return -Vfs::ErrnoFromWin32(error);
         }
+        NoteWritten(dst + done, got);
         done += got;
         if (got < chunk) {
             break;

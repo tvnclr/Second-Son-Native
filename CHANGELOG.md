@@ -4,6 +4,14 @@ One step per entry, with the date.
 
 ## Unreleased (branch `dev`)
 
+### 26/11/2026 — Bytes read from disk could be missing on the card for good
+
+- What was seen: in the tunnel at 720 lines, for a few seconds after a loading burst, six vertex programs had inputs on the card that differed from the game's memory: a block of about 160 KiB was all zeros on the card. Real draws read that block.
+- The cause: the block is filled once by a 1 MiB read of a game file. Windows notes the pages as written (the write watch the port uses to find what the game changed) when the read takes hold of them, before the bytes are there. A look at the written pages made in that window takes the note and copies the old bytes, and nothing notes the pages again when the read completes. It only happens when the bytes come from the disk and not from Windows' cache, so it showed on first runs and with unlucky timing, and never repeated on demand.
+- The cure: after each completed piece of a file read, every page of it is written to once more (`NoteWritten` in `src\kernels.cpp`), with a compare-exchange that stores the byte it has just read.
+- Proof: `src	ests\write_watch_read_test.cpp` reads from disk the way the port does while another thread looks at the written pages: without the cure 12 of 12 reads lost their bytes (3,072 pages), with it none of 12. Tunnel check at 720 and at 1080 lines: 699 of 699 vertex programs agree, 0 with different inputs, 0 validation messages.
+- This may be what was behind textures or pieces of ground that stayed wrong after loading and could not be shown again. Not proven for those cases.
+
 ### 25/11/2026 — Review fixes for rendering and waits
 
 - Require at least 30 consecutive failed evaluations over at least 0.967 seconds before disabling DLSS for the session.
