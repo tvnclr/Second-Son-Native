@@ -342,6 +342,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.render_height) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_foresee_always") {
         return ParseBool(value, &s.gpu_foresee_always) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_present_wait_us") {
+        return ParseU32(value, &s.gpu_present_wait_us) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_present_wait") {
         return ParseBool(value, &s.gpu_present_wait) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_submit_thread") {

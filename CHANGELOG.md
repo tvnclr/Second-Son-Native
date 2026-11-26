@@ -7,7 +7,7 @@ One step per entry, with the date.
 ### 25/11/2026 — The flip no longer waits for the monitor
 
 - With the card drawing fewer pixels, every setting stopped at exactly 10.0 ms a frame on the 100 Hz monitor: the flip waited for a free window image (`Presenter::AcquireTarget`), 0.6 to 1.2 ms a frame.
-- Now it waits half a millisecond at most. A frame the monitor still has no room for is not shown, and the game goes on. `--gpu_present_wait=1` brings the old wait back. The window gets one more spare image, and the log gives the present mode and, every ten seconds and at the end, how many frames were not shown.
+- Now it does not wait (`--gpu_present_wait_us`, 0 by default; a first version waited half a millisecond, and both measured the same). A frame the monitor has no room for is not shown, and the game goes on. `--gpu_present_wait=1` brings the old wait back. The window gets one more spare image, and the log gives the present mode and, every ten seconds and at the end, how many frames were not shown.
 - Measured, city standing still (save 10): at 720 lines 10.00 ms with the wait against 8.70 ms without (115 frames a second, card 6.3 ms); at 1080 lines no change (11.3 ms). In the scene itself, at 88 frames a second, no frame is skipped: the skipped ones are in the intro movie and the loading, which run faster than the monitor.
 - Tunnel with combat, checks on: translator check 700 of 700, compute differences only in rounding, 0 validation messages.
 - Seen in passing and not explained: with the test option `--render_height=720` and the old wait, one tunnel run gave 8 vertex programs that differ in the translator check; the same run at 1080 lines is clean.

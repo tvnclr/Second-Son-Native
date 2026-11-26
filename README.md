@@ -201,7 +201,7 @@ Keyboard and mouse icons: while the keyboard and mouse are the last controller u
 **Switches that turn off speed gains** (to compare)
 
 - `--gpu_pixel_memo=0`: every draw looks up the pixel program, the textures and the samplers again, even when they are the same as the previous one's.
-- `--gpu_present_wait=1`: the flip waits for a free window image, as before 25/11/2026 (then a monitor slower than the game holds the game at the monitor's rate).
+- `--gpu_present_wait=1`: the flip waits for a free window image, as before 25/11/2026 (then a monitor slower than the game holds the game at the monitor's rate). `--gpu_present_wait_us=N` lets the flip wait up to N microseconds instead of not at all.
 - `--gpu_target_memo=0`: every draw looks up the pictures it draws into again, even when they are the same as the previous one's.
 - `--gpu_pixel_memo_textures=0`: a draw with different data from the previous one but the same textures goes back to redoing the whole choice of the pixel program.
 - `--gpu_foresee_always=1`: the look ahead in the commands, for new compute programs, runs at each submission of the game even with all of them already prepared from the game's files (as before 21/11).

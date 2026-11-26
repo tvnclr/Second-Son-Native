@@ -459,9 +459,9 @@ bool CreateSwapchain(Context& c, std::string* error) {
     if (c.extent.width == 0xFFFFFFFFu) {
         c.extent = VkExtent2D{c.window.width, c.window.height};
     }
-    // Two spare images: with one, a flip that does not wait for the monitor (AcquireTarget) found no
-    // image free on more than a third of the frames even below the monitor's rate.
-    u32 image_count = caps.minImageCount + 2;
+    // Two spare images for the flip that does not wait for the monitor (AcquireTarget); one, as
+    // before 25/11/2026, when gpu_present_wait asks for the old behaviour.
+    u32 image_count = caps.minImageCount + (Config::Get().gpu_present_wait ? 1 : 2);
     if (caps.maxImageCount != 0 && image_count > caps.maxImageCount) {
         image_count = caps.maxImageCount;
     }
@@ -835,11 +835,11 @@ bool AcquireTarget(Target* out) {
     const VkSemaphore acquired = c.acquired_ring[c.acquired_next];
     // The game sets the pace. Waiting here for the monitor to give an image back held every frame
     // at the monitor's rate (10.0 ms on a 100 Hz screen, measured 25/11/2026) once the card was
-    // faster than that. Now it waits half a millisecond at most: with no wait at all a quarter of
-    // the frames found no image even at 88 frames a second, and were not shown. A frame the monitor
-    // still has no room for after that is not shown; the semaphore stays unsignalled and is used
-    // again by the next call.
-    const u64 wait = Config::Get().gpu_present_wait ? UINT64_MAX : 500'000;
+    // faster than that. Now it does not wait (gpu_present_wait_us, 0 by default): a frame the monitor
+    // has no room for is not shown; the semaphore stays unsignalled and is used again by the next
+    // call. The frames skipped are those made faster than the monitor shows them (the intro movie,
+    // loading, a scene above the monitor's rate); at 88 frames a second on a 100 Hz screen, none.
+    const u64 wait = Config::Get().gpu_present_wait ? UINT64_MAX : 1000ull * Config::Get().gpu_present_wait_us;
     const VkResult result = Vk::vkAcquireNextImageKHR(c.device, c.swapchain, wait, acquired, VK_NULL_HANDLE, &index);
     if (result == VK_NOT_READY || result == VK_TIMEOUT) {
         c.targets_skipped.fetch_add(1, std::memory_order_relaxed);
