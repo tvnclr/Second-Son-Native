@@ -1249,21 +1249,31 @@ struct PromptPicture {
     u64 key;
     u32 width, height, data_format, levels;
     PromptPaint paint;
+    // 16 of its bytes in the game's memory, at this offset from its address: a cheap first test,
+    // so that only the real picture leaves the card's path (thousands of textures share each
+    // shape). Chosen where no other texture of the shape in the 1.07 packs has the same bytes
+    // (the first 16 bytes are a transparent corner shared by dozens; stage3b, 26/11/2026).
+    u32 probe_offset;
+    u8 probe[16];
 };
 constexpr PromptPicture kPromptPictures[] = {
     // The hand scanner (stage3-scanner-tests.md: it wants a finger moving across the touch pad;
     // on the keyboard and mouse, the finger key held and the mouse moved).
-    {0xb07dfb8be256189cull, 256, 256, 37, 9, PromptPaint::kBlank},          // fingerprint, core_common 1605
-    {0x52dc738ea742fd7aull, 512, 512, 37, 10, PromptPaint::kScannerPlate},  // HUD plate, core_common 1606
+    {0xb07dfb8be256189cull, 256, 256, 37, 9, PromptPaint::kBlank, 0xfe0, // fingerprint, core_common 1605
+     {0x60, 0xf1, 0xb6, 0x6d, 0x23, 0xf6, 0x6e, 0xec, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
+    {0x52dc738ea742fd7aull, 512, 512, 37, 10, PromptPaint::kScannerPlate, 0xf20, // HUD plate, core_common 1606
+     {0x01, 0x06, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0x1b, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
 };
 
-// Whether a texture has the shape of one of kPromptPictures (and the setting is on).
+// Whether a texture may be one of kPromptPictures (and the setting is on): its shape, then its probe bytes.
 const PromptPicture* PromptShape(const Description& d) {
     if (!Config::Get().prompt_pictures || d.type != kTypeTwoDimensional || d.stored_layers != 1) {
         return nullptr;
     }
     for (const PromptPicture& p : kPromptPictures) {
-        if (d.width == p.width && d.height == p.height && d.data_format == p.data_format && d.levels == p.levels) {
+        if (d.width == p.width && d.height == p.height && d.data_format == p.data_format && d.levels == p.levels &&
+            Readable(d.address + p.probe_offset, sizeof(p.probe)) &&
+            std::memcmp(reinterpret_cast<const void*>(d.address + p.probe_offset), p.probe, sizeof(p.probe)) == 0) {
             return &p;
         }
     }

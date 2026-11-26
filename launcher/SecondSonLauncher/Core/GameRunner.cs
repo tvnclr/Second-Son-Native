@@ -23,7 +23,7 @@ public static class GameRunner
             "--moment_report=1",
             // The game's prompt pictures outside the glyph atlas painted for the keyboard and mouse (the hand
             // scanner's first): on for the owner to see in play; a controller keeps the game's own.
-            // Off again until its first test is cheap (owner, 26/11: no hitches): "--prompt_pictures=1",
+            "--prompt_pictures=1", // on again: only the real prompt pictures leave the card's path now
             "--log_file=" + AppPaths.PlayLog,
             // What the player does is kept (controller states and mouse turns), so that a test can walk
             // where the player walked: the file goes into the session's folder with the log.

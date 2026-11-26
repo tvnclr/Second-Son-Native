@@ -15,6 +15,7 @@ One step per entry, with the date.
 - The game's prompt pictures outside the glyph atlas can now be repainted for the hands used last. A picture is known by its content key (the one the F8 draw list prints with moment_keys); only textures of a listed shape are looked at, and those are put in order on the processor, decoded (BC1/BC3, new src\\gpu\\bc_decode.cpp with its unit test), painted and sent as 8-bit colour in the same slot, so the game's own draw, place and fade stay.
 - First use, the hand scanner (USE SCANNING STATION): it wants a finger moving across the touch pad, any direction, a press does nothing (runs of 26/11). With the keyboard and mouse the fingerprint is not drawn and the HUD plate gets a sprayed key block with the finger key (T) and a sprayed mouse with an arrow, in the look the owner chose (src\\gpu\\prompt_pictures.cpp, pictures from tools\\draw_spray_badges.ps1). A controller keeps the game's pictures. Only T has a block so far: with the finger key bound elsewhere the game's picture stays.
 - Test settings: icon_family=keyboard|sony forces the family; pad_walk_until=N stops the pad_walk walk; pad_script takes swipes (swipeleft/right/up/down, swipe=x0/y0/x1/y1).
+- Only the real prompt pictures leave the card's path: besides its shape, a texture must have 16 bytes the listed picture has at a chosen offset (about 3,000 textures in the 1.07 packs share the two shapes; none shares those bytes; the first 16 bytes would not do, a transparent corner shared by dozens).
 
 ### 26/11/2026 — Third review: condition-variable destruction
 
