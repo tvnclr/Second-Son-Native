@@ -10103,10 +10103,26 @@ void Draw(State& s, u64 index_address, u32 index_count) {
             s.moment_shifted ? ", shifted by DLSS" : "");
         s.moment_draws.append(line, static_cast<size_t>(std::min<int>(length, sizeof(line) - 1)));
         if (after[0] != before[0] || after[3] != before[3]) { // what its pixel program read
+            // Each texture's format, levels and content key (the key button_icons_find logs), so
+            // a prompt picture can be told by its key; one key per address and frame.
+            static std::map<u64, u64> keys;
+            static u64 keys_frame = ~0ull;
+            if (keys_frame != s.frame) {
+                keys.clear();
+                keys_frame = s.frame;
+            }
             for (const Gcn::TextureWords& texture : s.pixel_textures) {
                 const Textures::Shape shape = Textures::ShapeOf(texture);
-                char part[64];
-                const int size = std::snprintf(part, sizeof(part), " %llx:%ux%u", shape.address, shape.width, shape.height);
+                const auto known = keys.try_emplace(shape.address, 0);
+                // Only when asked (moment_keys): the key reads every byte of every texture of the
+                // frame, about a second in a city frame, which a player's F8 must not cost.
+                if (known.second && Config::Get().moment_keys) {
+                    known.first->second = Textures::ContentKey(texture);
+                }
+                char part[96];
+                const int size = std::snprintf(part, sizeof(part), " %llx:%ux%u/f%u/l%u/k%016llx", shape.address,
+                                               shape.width, shape.height, shape.data_format, shape.levels,
+                                               static_cast<unsigned long long>(known.first->second));
                 s.moment_draws.append(part, static_cast<size_t>(std::min<int>(size, sizeof(part) - 1)));
             }
         }

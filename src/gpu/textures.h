@@ -117,6 +117,10 @@ struct Shape {
 };
 Shape ShapeOf(const Gcn::TextureWords& texture);
 
+// The texture's content key as button_icons_find logs it (FNV-1a 64 of all its bytes in the
+// game's memory, every level and layer); 0 when they are not all readable. For the moment report.
+u64 ContentKey(const Gcn::TextureWords& texture);
+
 class Cache {
 public:
     static constexpr u32 kMarkPhases = 4;

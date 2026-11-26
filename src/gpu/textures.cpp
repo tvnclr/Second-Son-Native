@@ -1286,6 +1286,25 @@ Shape ShapeOf(const Gcn::TextureWords& texture) {
     return shape;
 }
 
+u64 ContentKey(const Gcn::TextureWords& texture) {
+    const Description d = Describe(texture);
+    const Layout layout = LayoutOf(d.data_format, d.number_format);
+    if (layout.format == VK_FORMAT_UNDEFINED || d.levels == 0) {
+        return 0;
+    }
+    const std::vector<Level> levels = LevelsOf(d, layout);
+    if (levels.empty()) {
+        return 0;
+    }
+    // The bytes Cache::PutInOrder reads (work.total), so the key is the one FindIcons logs.
+    const u32 last_slices = d.type == kTypeVolume ? std::max(d.depth >> (levels.size() - 1), 1u) : d.stored_layers;
+    const u64 total = levels.back().offset +
+                      levels.back().size * (d.type == kTypeCube && d.padded && levels.size() > 1
+                                                ? std::bit_ceil(d.stored_layers)
+                                                : last_slices);
+    return total <= kLargestTexture && Readable(d.address, total) ? IconKey(d.address, total) : 0;
+}
+
 Cache::Key Cache::KeyOf(const Gcn::TextureWords& t) {
     return Key{t.w[0], t.w[1] & 0x3FF0003F, t.w[2] & 0x0FFFFFFF, t.w[3], t.w[4] & 0x07FFFFFF, t.w[5]};
 }

@@ -9,6 +9,12 @@ One step per entry, with the date.
 - `scePthreadCondDestroy` invalidates the handle without notifying its waiters, following FreeBSD 9's behavior. The port logs one warning for an initialized condition variable destroyed with active waiters. The last waiter to finish with the old record frees it, and timed waiters can still expire and reacquire their mutex. The standalone test checks the timeout, immediate handle reuse and the warning count.
 - The worker measured 0.018 ms per frame waiting for the condition-variable lock during the city walk and 0.019 ms during tunnel combat. Both runs logged zero destroys with active waiters. The port keeps one lock and the measurement code was removed.
 
+### 26/11/2026 — The F8 draw list can name each texture by its content key
+
+- First piece of the interface job (the prompts follow the controller and the keys), done by the second session in a copy of its own and cross-checked here: with `--moment_keys=1` each texture in `moment-<frame>-draws.txt` reads `<address>:<w>x<h>/f<format>/l<levels>/k<key>`, the key being the one `button_icons_find` logs (`Textures::ContentKey`). Without the setting the key is 0: computing it reads every byte of every texture of the frame (the marked frame took 690 ms with it), which a player's F8 must not cost.
+- What it was for: the prompt pictures outside the glyph atlas are compressed and have several levels, so `button_icons_find` never saw them. At the hand scanner the prompt is the touch pad's plate (`core_seaport` entry 1065, key `67c9f21d339deb12`) and its swipe arrow (entry 1070, key `36571df893abb648`), each drawn twice, and nothing else: no finger, key or pad is drawn, which is why the owner saw a bare arrow.
+- Cross-check: five rows of the second session's inventory confirmed against the code, the run's draw list and the game's 1.07 pack; its run repeated here with the same keys; a run without the setting has no key computed.
+
 ### 26/11/2026 — Fixes from the seventh review (the F8 record, the limiter, the speeds)
 
 Cloud review of `fdffdd1`, `9144ce9`, `3330157` and `d82366e` (2.24 dollars; report in `cloud-researchelatorios6-11-26_1448-review-fdffdd1-d82366e`): nothing that corrupts a frame, the game's memory or its saves. Fixed:
