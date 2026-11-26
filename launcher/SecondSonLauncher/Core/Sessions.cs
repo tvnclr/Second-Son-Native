@@ -31,6 +31,10 @@ public static class Sessions
 
         var errors = 0;
         string? lastError = null;
+        // "health": what the port could not draw as the game asked (a warning each time a new thing
+        // shows up, and a line of totals every ten seconds; the last one is the session's).
+        var healthWarnings = 0;
+        string? healthTotals = null;
         if (File.Exists(AppPaths.PlayLog))
         {
             File.Copy(AppPaths.PlayLog, Path.Combine(folder, "ssn.log"), true);
@@ -43,6 +47,14 @@ public static class Sessions
                     ++errors;
                     lastError = line;
                 }
+                if (level > 0 && line.IndexOf(" health ", level, StringComparison.Ordinal) == level + 3)
+                {
+                    if (line[level + 2] == 'W')
+                        ++healthWarnings;
+                    var totals = line.IndexOf("totals at frame", StringComparison.Ordinal);
+                    if (totals > 0)
+                        healthTotals = line[totals..];
+                }
             }
         }
 
@@ -54,7 +66,11 @@ public static class Sessions
                 if (File.GetLastWriteTime(file) < started)
                     continue;
                 File.Copy(file, Path.Combine(folder, Path.GetFileName(file)), true);
-                ++marks;
+                // One F8 leaves several files (the game's state, what the frame drew, its pictures):
+                // the state file is the one counted.
+                var name = Path.GetFileName(file);
+                if (name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) && !name.EndsWith("-drawn.txt", StringComparison.OrdinalIgnoreCase))
+                    ++marks;
             }
         }
 
@@ -66,6 +82,9 @@ public static class Sessions
         text.AppendLine($"error lines in the log: {errors}");
         if (lastError != null)
             text.AppendLine($"last error: {lastError}");
+        text.AppendLine($"health warnings in the log: {healthWarnings}");
+        if (healthTotals != null)
+            text.AppendLine($"health {healthTotals}");
         text.AppendLine("arguments: " + string.Join(' ', arguments));
         File.WriteAllText(Path.Combine(folder, "session.txt"), text.ToString());
 

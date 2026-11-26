@@ -142,6 +142,8 @@ Keyboard and mouse icons: while the keyboard and mouse are the last controller u
 - `--pad_attack_every=3` presses the attack buttons by itself, one at a time, every 3 s.
 - `--pad_r2_every=10 --pad_r2_ms=4000` holds R2 (the charged shot) for 4 s every 10 s.
 - `--pad_script=40:options,43:triangle,46:down,49:cross` presses buttons at set seconds (250 ms each, or `second:button:ms`); `touch2` is two fingers pressing the touch pad.
+- `--moment_report=1`: F8 keeps the game's state, what the next frame drew and could not draw as asked, and the pictures of eight frames, in `local\captures\moment-*` (`--moment_at=N` presses it at second N, for test runs).
+- `--texture_views_old=1` (test runs) gives the view-slot rule from before 26/11/2026.
 - `--pad_turn_left=1` makes the camera turn of `--pad_turn` go left.
 - `--dlss_jitter_small=0` gives DLSS's old rule for small draws (flat objects of two triangles not shifted with the scene).
 - `--gpu_trace_brief=1`, with `--gpu_trace_pass`, logs one line a draw in every frame `--gpu_probe_frames` covers.

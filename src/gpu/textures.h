@@ -171,11 +171,12 @@ public:
         size_t seen;
         u32 given_back; // slots of textures not used for a while, given to others (Evict)
         double upload_ms; // time spent sending textures to the card, in all
+        u32 views_refused = 0, views_reused = 0; // AddView: views left without a slot; views in a slot given back
     };
     Use Usage() const {
         return Use{next_slot_ - 1 - static_cast<u32>(free_slots_.size()),
                    next_volume_slot_ - 1 - static_cast<u32>(free_volume_slots_.size()), refused_, bytes_,
-                   slots_.size(), given_back_, milliseconds_};
+                   slots_.size(), given_back_, milliseconds_, views_refused_, views_reused_};
     }
     // For the hitch lines: the parts of upload_ms, and the eviction it does not count, since the
     // start (the renderer takes the difference over a frame).

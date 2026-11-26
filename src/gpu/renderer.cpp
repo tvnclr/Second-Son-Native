@@ -743,6 +743,19 @@ struct State {
     u32 frames_hidden = 0, draw_holds = 0, waiting_frame_notes = 0;
     double draw_hold_ms = 0;
     u32 frame_nothing = 0, frame_other = 0, frame_stand_in = 0;
+    // The moment report (F8 with moment_report): the frame whose improvised parts are listed, the
+    // first frame of the pictures kept (that frame and the ones after it), and the list itself.
+    u64 moment_frame = 0, moment_first = 0;
+    u32 moment_marks = 0; // DebugMoment::Marks() as last seen
+    bool moment_due = false; // PresentAhead: the frame before this one has a picture to keep when it has run
+    struct MomentCount {
+        u32 count = 0, pass = 0;
+        u64 target = 0;
+    };
+    std::map<std::string, MomentCount> moment_notes;
+    // Health: each texture that reads as the stand-in, once in the log; totals for the periodic line.
+    std::set<std::array<u64, 3>> health_white;
+    u64 health_white_reads = 0, health_dispatches_left = 0;
     u32 frame_submits = 0;      // batches of commands sent to the card and waited for
     double frame_submit_ms = 0; // time spent sending them and waiting
     // gpu_times: where that time was spent, by the reason for waiting (State::wait_site, set by
@@ -7092,7 +7105,7 @@ bool FeedbackLoop(const State& s, const Target& target) {
 // The slot of a view made before. One that found no slot then (the cache had none left) asks
 // again, once a frame: the textures give slots back as they go unused.
 u32 SlotAgain(State& s, Target& target, TextureView& view, u64 key) {
-    if (view.slot != 0 || view.view == VK_NULL_HANDLE || view.asked == s.frame) {
+    if (view.slot != 0 || view.view == VK_NULL_HANDLE || view.asked == s.frame || Config::Get().texture_views_old) {
         return view.slot;
     }
     view.asked = s.frame;
@@ -8145,6 +8158,61 @@ void PrepareAtStart(State& s, const std::vector<Prepared*>& compute, const std::
 // since, gets the same answer without looking anything up: the variant, the texture and sampler
 // slots and the pictures read. Kept only when no texture of that draw was waited for. About 4 in 5
 // draws keep the pipeline of the draw before (the "pace, recording" line).
+constexpr u64 kMomentPictures = 8; // F8: the pictures of this many frames in a row are kept
+
+// Whether this frame's picture is one of those a moment report keeps.
+bool MomentPicture(const State& s) {
+    return s.moment_first != 0 && s.frame >= s.moment_first && s.frame - s.moment_first < kMomentPictures;
+}
+
+// F8 (moment_report): something the frame being reported did not draw as the game asked. The same
+// thing in many draws is one line with a count.
+void MomentNote(State& s, const std::string& what) {
+    if (s.frame != s.moment_frame ||
+        (s.moment_notes.size() >= 600 && s.moment_notes.find(what) == s.moment_notes.end())) {
+        return;
+    }
+    State::MomentCount& note = s.moment_notes[what];
+    if (note.count++ == 0) {
+        note.pass = s.pass_number;
+        note.target = static_cast<u64>(s.ctx[0x318]) << 8;
+    }
+}
+
+constexpr const char* kWhyWaiting = "its pixels were still being prepared (the draw was left out)";
+constexpr const char* kWhyView = "it is a picture the game draws and no texture slot was free for its view";
+constexpr const char* kWhyKind = "its format or arrangement cannot be read here";
+constexpr const char* kWhyRoom = "the texture cache had no slot for it, or could not read it";
+
+// A texture a program reads without getting its pixels: slot 0, the white stand-in. Once in the
+// log for each texture and reason ("health": such a thing is on the screen from that moment on),
+// and in the moment report's list. A texture still being prepared is not white on the screen (its
+// draw is left out): only the moment report lists it.
+void NoteStandIn(State& s, const Textures::Shape& shape, const char* why, const char* reader, u64 program) {
+    if (shape.address == 0) {
+        return; // nothing bound: the PS4 reads nothing there either
+    }
+    if (why != kWhyWaiting) {
+        ++s.health_white_reads;
+        const std::array<u64, 3> key{shape.address, (static_cast<u64>(shape.width) << 32) | shape.height,
+                                     reinterpret_cast<u64>(why)};
+        if (s.health_white.size() < 256 && s.health_white.insert(key).second) {
+            LOG_WARN("health", "frame %llu: the texture at %#llx (%ux%u, type %u, data format %u, number format %u) "
+                               "reads as the white stand-in in %s program %#llx: %s",
+                     s.frame, shape.address, shape.width, shape.height, shape.type, shape.data_format,
+                     shape.number_format, reader, program, why);
+        }
+    }
+    if (s.frame == s.moment_frame) {
+        char text[400];
+        std::snprintf(text, sizeof(text), "the texture at %#llx (%ux%u, type %u, formats %u/%u) gave no pixels to %s "
+                                          "program %#llx: %s",
+                      shape.address, shape.width, shape.height, shape.type, shape.data_format, shape.number_format,
+                      reader, program, why);
+        MomentNote(s, text);
+    }
+}
+
 struct PixelMemo {
     static constexpr u32 kRegisters[] = {0x1B3, 0x1B4, 0x1C5, 0x203, 0x2DC, 0x1E0}; // and 0x191..0x1B0
     bool valid = false;
@@ -8178,7 +8246,8 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     static const bool tracing = Config::Get().texture_timeline;
     static const bool memo_on = Config::Get().gpu_pixel_memo;
     ++s.pace_pixel_asks;
-    if (memo_on) {
+    const bool reported = s.frame == s.moment_frame; // the moment report lists what every draw reads: no memo
+    if (memo_on && !reported) {
         const u32* data = &s.sh[Pm4::kShPgmLoPs + 4];
         bool same = memo.valid && memo.address == address && memo.frame == s.frame &&
                     memo.submission == s.submission && memo.pass == s.pass && memo.changes == s.target_changes &&
@@ -8238,7 +8307,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     // per-object constants) but the program reads the same textures and samplers through them, with
     // the same registers, pictures and pass: everything PixelFor works out from here on is the same.
     static const bool memo_textures = Config::Get().gpu_pixel_memo_textures;
-    if (memo_on && memo_textures && memo.valid && memo.address == address && memo.frame == s.frame &&
+    if (memo_on && !reported && memo_textures && memo.valid && memo.address == address && memo.frame == s.frame &&
         memo.submission == s.submission && memo.pass == s.pass && memo.changes == s.target_changes &&
         memo.parameters == vertex.parameters && memo.colours == scope.colours &&
         memo.bias == s.sampler_bias && memo.textures.size() == textures.size() &&
@@ -8467,6 +8536,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             s.frame_signature.emplace_back(address, at);
         }
         u32 slot = 0;
+        bool waits = false;
         if (f.target != nullptr) {
             bool drawn = false;
             for (u32 n = 0; n < kMaxTargets; ++n) {
@@ -8501,9 +8571,18 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             if (slot == Textures::Cache::kWaiting) {
                 *textures_waiting = true; // a helper puts its pixels in order: the draw waits
                 slot = 0;
+                waits = true;
             }
         }
         constants->texture_slot[i] = static_cast<u16>(slot);
+        if (slot == 0 && (!waits || reported)) {
+            NoteStandIn(s, f.target != nullptr ? f.shape : Textures::ShapeOf(textures[i]),
+                        waits                                         ? kWhyWaiting
+                        : f.target != nullptr                         ? kWhyView
+                        : setup.texture_kind[i] == Gcn::kTextureNone ? kWhyKind
+                                                                      : kWhyRoom,
+                        "pixel", address);
+        }
     }
     part(3);
     for (size_t i = 0; i < samplers.size(); ++i) {
@@ -8571,7 +8650,14 @@ void VertexTextureSlots(State& s, Gcn::ShaderConstants* constants, std::vector<T
             if (slot == Textures::Cache::kWaiting) {
                 *textures_waiting = true; // a helper puts its pixels in order: the draw waits
                 slot = 0;
+                if (s.frame == s.moment_frame) {
+                    NoteStandIn(s, Textures::ShapeOf(s.vertex_textures[i]), kWhyWaiting, "vertex", 0);
+                }
             }
+        }
+        if (slot == 0 && (f.target != nullptr || !*textures_waiting)) {
+            NoteStandIn(s, f.target != nullptr ? f.shape : Textures::ShapeOf(s.vertex_textures[i]),
+                        f.target != nullptr ? kWhyView : kWhyRoom, "vertex", 0);
         }
         constants->vertex_texture_slot[i] = static_cast<u16>(slot);
     }
@@ -9784,6 +9870,22 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     PassWork(s, s.pass_number, false) += after[0] - before[0];
     for (u32 i = 0; i < 7; ++i) {
         s.trace_counts[i] += after[i] - before[i];
+    }
+    if (s.frame == s.moment_frame) { // the moment report: a draw that was not drawn, and why
+        static constexpr const char* kLeft[7] = {
+            nullptr, nullptr, nullptr, "was left out while a pipeline, a program or a texture was prepared",
+            "was left out: it has no vertex program the port can run", "was left out: its pixel program is not translated",
+            "was left out: the port does not draw it (see the log for the kind)"};
+        for (u32 i = 3; i < 7; ++i) {
+            if (after[i] != before[i]) {
+                char text[256];
+                std::snprintf(text, sizeof(text), "a draw %s; vs %#llx, ps %#llx", kLeft[i],
+                              (static_cast<u64>(s.sh[0x048]) << 8) | (static_cast<u64>(s.sh[0x049] & 0xFF) << 40),
+                              (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+                                  (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40));
+                MomentNote(s, text);
+            }
+        }
     }
     if (traced) {
         ProbePass(s, number);
@@ -12080,6 +12182,12 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     const bool tracing = s.frame == Chosen(s, Config::Get().gpu_trace);
     const auto leave = [&](const char* why) {
         ++s.frame_dispatches_left;
+        ++s.health_dispatches_left;
+        if (s.frame == s.moment_frame) {
+            char text[256];
+            std::snprintf(text, sizeof(text), "a dispatch of compute program %#llx was left out: %s", address, why);
+            MomentNote(s, text);
+        }
         if (tracing) {
             LOG_INFO(kLog, "trace     dispatch of %#llx over %ux%ux%u groups left out: %s", address, groups_x,
                      groups_y, groups_z, why);
@@ -12395,6 +12503,13 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             slot = s.textures.Slot(textures[i], false, trace_textures ? s.compute_descriptors[i] : 0);
             NoteTextureUse(s, textures[i]);
         }
+        if (slot == 0) {
+            NoteStandIn(s, f.target != nullptr ? f.shape : Textures::ShapeOf(textures[i]),
+                        f.target != nullptr                           ? kWhyView
+                        : setup.texture_kind[i] == Gcn::kTextureNone ? kWhyKind
+                                                                      : kWhyRoom,
+                        "compute", address);
+        }
         constants.texture_slot[i] = static_cast<u16>(slot);
     }
     for (size_t i = 0; i < samplers.size(); ++i) {
@@ -12576,27 +12691,103 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     }
 }
 
-// Writes what was read back as local\captures\gpu-<name>.png.
-void SavePicture(State& s, const std::wstring& name) {
-    std::vector<u32> pixels(static_cast<size_t>(kWidth) * kHeight);
-    const bool fourth = Config::Get().gpu_save_alpha; // the fourth channel as grey, instead of the colours
-    for (size_t i = 0; i < pixels.size(); ++i) {
-        const u8* p = s.readback_data + 4 * i;
+// Writes what was read back as local\captures\gpu-<name>.png (`moment`: moment-<name>.png, with
+// the files of the F8 report; `data`: the pixels, when not the readback buffer's).
+// `half`: at half the width and height (each pixel the mean of four), a quarter of the file.
+void SavePicture(State& s, const std::wstring& name, bool moment = false, const u8* data = nullptr, bool half = false) {
+    const u32 width = half ? kWidth / 2 : kWidth, height = half ? kHeight / 2 : kHeight;
+    std::vector<u32> pixels(static_cast<size_t>(width) * height);
+    const bool fourth = !moment && Config::Get().gpu_save_alpha; // the fourth channel as grey, instead of the colours
+    data = data != nullptr ? data : s.readback_data;
+    for (size_t i = 0; i < pixels.size() && !half; ++i) {
+        const u8* p = data + 4 * i;
         pixels[i] = fourth ? 0xFF000000u | (p[3] * 0x010101u)
                            : 0xFF000000u | (static_cast<u32>(p[0]) << 16) | (static_cast<u32>(p[1]) << 8) | p[2];
+    }
+    for (u32 y = 0; y < height && half; ++y) {
+        for (u32 x = 0; x < width; ++x) {
+            const u8* a = data + 4 * (static_cast<size_t>(2 * y) * kWidth + 2 * x);
+            const u8* b = a + 4ull * kWidth;
+            u32 sum[3];
+            for (u32 c = 0; c < 3; ++c) {
+                sum[c] = (a[c] + a[4 + c] + b[c] + b[4 + c] + 2u) / 4u;
+            }
+            pixels[static_cast<size_t>(y) * width + x] = 0xFF000000u | (sum[0] << 16) | (sum[1] << 8) | sum[2];
+        }
     }
     const std::wstring folder = Config::Get().root_dir + L"\\local\\captures";
     std::error_code ignored;
     std::filesystem::create_directories(folder, ignored);
     // Encoding and writing take about 0.6 s: on a thread of their own, so that test runs that
     // save pictures (gpu_save_every) do not show it as a hitch of the game.
-    std::thread([pixels = std::move(pixels), path = folder + L"\\gpu-" + name + L".png", frame = s.frame, name] {
-        if (Png::Write(path, pixels.data(), kWidth, kHeight)) {
-            LOG_INFO(kLog, "frame %llu saved as local\\captures\\gpu-%ls.png", frame, name.c_str());
+    const wchar_t* kind = moment ? L"moment-" : L"gpu-";
+    std::thread([pixels = std::move(pixels), path = folder + L"\\" + kind + name + L".png", frame = s.frame, name, kind,
+                 width, height] {
+        static std::mutex one_at_a_time; // a burst of pictures (F8) is encoded one after the other
+        std::lock_guard guard(one_at_a_time);
+        if (Png::Write(path, pixels.data(), width, height)) {
+            LOG_INFO(kLog, "frame %llu saved as local\\captures\\%ls%ls.png", frame, kind, name.c_str());
         } else {
             LOG_WARN(kLog, "the picture could not be saved");
         }
     }).detach();
+}
+
+// The name of a moment picture: <first frame>-p<n>, n counted from that frame.
+std::wstring MomentPictureName(const State& s, u64 frame) {
+    return std::to_wstring(s.moment_first) + L"-p" + std::to_wstring(frame - s.moment_first);
+}
+
+// F8 (moment_report): local\captures\moment-<frame>-drawn.txt, what this frame drew and what it did
+// not draw as the game asked. Called at the frame's end, with its counts still there.
+void WriteMoment(State& s) {
+    const std::wstring folder = Config::Get().root_dir + L"\\local\\captures";
+    std::error_code ignored;
+    std::filesystem::create_directories(folder, ignored);
+    const std::wstring path = folder + L"\\moment-" + std::to_wstring(s.frame) + L"-drawn.txt";
+    FILE* out = _wfopen(path.c_str(), L"wb");
+    if (out == nullptr) {
+        LOG_WARN("moment", "cannot write %ls", path.c_str());
+        return;
+    }
+    const Textures::Cache::Use use = s.textures.Usage();
+    const Target* shown = s.shown != nullptr ? s.shown : s.last_colour;
+    std::fprintf(out, "frame=%llu second=%.1f\n", s.frame, static_cast<double>(Log::Milliseconds()) / 1000.0);
+    std::fprintf(out, "draws=%u clears=%u dispatches=%u draws_that_draw_nothing=%u\n", s.frame_draws, s.frame_clears,
+                 s.frame_dispatches, s.frame_nothing);
+    std::fprintf(out, "left_out: waiting=%u (vertex program %u, pixel program %u, a texture's pixels %u, pipeline %u) "
+                      "no_vertex_program=%u no_pixel_program=%u other=%u dispatches=%u\n",
+                 s.frame_waiting, s.frame_waiting_cause[0], s.frame_waiting_cause[1], s.frame_waiting_cause[2],
+                 s.frame_waiting_cause[3], s.frame_no_vertex, s.frame_no_pixel, s.frame_other, s.frame_dispatches_left);
+    std::fprintf(out, "texture_slots_in_use=%u of %u; so far: %u views of pictures left without a slot, %u views in a "
+                      "slot a texture gave back, %u textures without a slot or not readable, %u slots given back\n",
+                 use.flat, Gcn::kTextureSlots - 1, use.views_refused, use.views_reused, use.refused, use.given_back);
+    std::fprintf(out, "pictures_drawn_into=%zu pipelines_made=%u compute_programs=%zu\n", s.targets.size(), s.made.load(),
+                 s.compute_programs.size());
+    std::fprintf(out, "dlss=%s draws_shifted_by_dlss=%u\n", Host::Dlss::Ready() ? "on" : "off",
+                 s.dlss_jittered_frame == s.frame ? s.dlss_jittered_draws : 0);
+    if (shown != nullptr) {
+        std::fprintf(out, "shown_picture=%#llx %ux%u vulkan_format=%d\n", shown->address, shown->width, shown->height,
+                     static_cast<int>(shown->format));
+    }
+    std::vector<std::pair<std::string, State::MomentCount>> notes(s.moment_notes.begin(), s.moment_notes.end());
+    std::sort(notes.begin(), notes.end(), [](const auto& a, const auto& b) { return a.second.count > b.second.count; });
+    std::fprintf(out, "\nNot drawn as the game asked (%zu kinds):\n", notes.size());
+    if (notes.empty()) {
+        std::fprintf(out, "nothing: every draw and dispatch of this frame had its programs, textures and pictures\n");
+    }
+    for (const auto& [what, note] : notes) {
+        std::fprintf(out, "%6u x  %s (first in pass %u, into the picture at %#llx)\n", note.count, what.c_str(), note.pass,
+                     note.target);
+    }
+    std::fprintf(out, "\nPictures: moment-%llu-p0.png to p%llu.png, this frame and the %llu after it as the game "
+                      "finished them (p0 at 1920x1080, the others at half that; before the window's size and the FPS "
+                      "counter)\n",
+                 s.frame, kMomentPictures - 1, kMomentPictures - 1);
+    std::fclose(out);
+    LOG_INFO("moment", "what frame %llu drew: %zu kinds of things not drawn as asked, in local\\captures\\moment-%llu-drawn.txt",
+             s.frame, notes.size(), s.frame);
+    s.moment_notes.clear();
 }
 
 // Final window and screenshot copies use the same gamma sampled once per frame. Raw target
@@ -12823,14 +13014,15 @@ void PresentAhead(State& s) {
                        settings.gpu_watch_x + settings.gpu_watch_w <= kWidth &&
                        settings.gpu_watch_y + settings.gpu_watch_h <= kHeight;
     const u32 slot = static_cast<u32>(s.frame & 1);
-    if (watch && s.watch_buffer[slot] == VK_NULL_HANDLE) {
+    const bool moment = MomentPicture(s); // F8: this frame's picture is kept, read back the same way
+    if ((watch || moment) && s.watch_buffer[slot] == VK_NULL_HANDLE) {
         void* data = nullptr;
         if (CreateHostBuffer(s, 4ull * kWidth * kHeight, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.watch_buffer[slot], &data,
                              true)) {
             s.watch_data[slot] = static_cast<const u8*>(data);
         }
     }
-    if (show || watch) {
+    if (show || watch || moment) {
         if (!s.recording) {
             BeginRecording(s);
         }
@@ -12844,7 +13036,7 @@ void PresentAhead(State& s) {
             const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             Vk::vkCmdClearColorImage(Direct(s), s.blank.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dark, 1, &whole);
         }
-        const bool readback = watch && s.watch_data[slot] != nullptr;
+        const bool readback = (watch || moment) && s.watch_data[slot] != nullptr;
         if (show || readback) {
             BlitPresentedFrame(s, Direct(s), *picture, show ? &window : nullptr,
                                readback ? VkExtent2D{kWidth, kHeight} : VkExtent2D{});
@@ -12876,11 +13068,20 @@ void PresentAhead(State& s) {
         }
     }
     ReleasePrevious(s);
+    if (s.moment_due && s.watch_data[slot ^ 1] != nullptr) { // the frame before this one has run: its picture
+        SavePicture(s, MomentPictureName(s, s.frame - 1), true, s.watch_data[slot ^ 1], s.frame - 1 != s.moment_first);
+    }
+    s.moment_due = false;
     if (s.flying.empty()) { // this frame was waited for after all: its watch is there too
         if (watch && s.watch_data[slot] != nullptr) {
             LogWatch(s.watch_data[slot], s.frame);
         }
+        if (moment && s.watch_data[slot] != nullptr) {
+            SavePicture(s, MomentPictureName(s, s.frame), true, s.watch_data[slot], s.frame != s.moment_first);
+        }
         s.watch_due = false;
+    } else {
+        s.moment_due = moment;
     }
     if (s.watch_due && s.watch_data[slot ^ 1] != nullptr) { // the frame before this one has run
         LogWatch(s.watch_data[slot ^ 1], s.frame - 1);
@@ -13042,7 +13243,15 @@ void Present(State& s) {
     const bool watch = settings.gpu_watch_w != 0 && settings.gpu_watch_h != 0 &&
                        settings.gpu_watch_x + settings.gpu_watch_w <= kWidth &&
                        settings.gpu_watch_y + settings.gpu_watch_h <= kHeight;
-    const bool save = by_number || by_time || watch;
+    const bool by_moment = MomentPicture(s); // F8: this frame's picture is kept
+    if (s.moment_due) { // the frame before this one went ahead (PresentAhead) and has run by now (Flush above)
+        const u32 before = static_cast<u32>((s.frame - 1) & 1);
+        if (s.watch_data[before] != nullptr) {
+            SavePicture(s, MomentPictureName(s, s.frame - 1), true, s.watch_data[before], s.frame - 1 != s.moment_first);
+        }
+        s.moment_due = false;
+    }
+    const bool save = by_number || by_time || watch || by_moment;
     if (save && s.readback == VK_NULL_HANDLE) {
         void* data = nullptr;
         if (CreateHostBuffer(s, 4ull * kWidth * kHeight, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.readback,
@@ -13107,6 +13316,9 @@ void Present(State& s) {
     }
     if (by_number && s.readback != VK_NULL_HANDLE) {
         SavePicture(s, std::to_wstring(s.frame));
+    }
+    if (by_moment && s.readback != VK_NULL_HANDLE) {
+        SavePicture(s, MomentPictureName(s, s.frame), true, nullptr, s.frame != s.moment_first);
     }
     if (by_time && s.readback != VK_NULL_HANDLE) {
         wchar_t name[32];
@@ -14000,6 +14212,13 @@ void OnFlip() {
                  use.seen, use.bytes >> 20, use.refused, s.made.load(), s.targets.size(), s.compute_programs.size(),
                  s.frame_indirect, s.frame_indirect_left,
                  Host::Presenter::TargetsSkipped(), Host::Presenter::LongestTargetSkip());
+        // One line the launcher copies into the session's summary: what went wrong so far, in all.
+        LOG_INFO("health", "totals at frame %llu: %llu draws left out while something was prepared (%llu of them into a "
+                           "picture not drawn again in the next frame), %llu dispatches left out, %u views of pictures "
+                           "without a slot, %u textures without a slot or not readable, %llu reads of the white "
+                           "stand-in by %zu textures, %u vertex and %u pixel programs not translated",
+                 s.frame, s.waiting_draws, s.waiting_lost, s.health_dispatches_left, use.views_refused, use.refused,
+                 s.health_white_reads, s.health_white.size(), s.vertex_failed, s.pixel_failed);
         LARGE_INTEGER end, frequency;
         QueryPerformanceCounter(&end);
         QueryPerformanceFrequency(&frequency);
@@ -14357,7 +14576,26 @@ void OnFlip() {
         LOG_INFO(kLog, "gpu_frame_at: second %u falls on frame %llu", Config::Get().gpu_frame_at,
                  s.timed_frame);
     }
+    if (s.moment_frame == s.frame) { // F8: what this frame drew, while its counts are still here
+        WriteMoment(s);
+        s.moment_frame = 0;
+    }
     s.frame += 1;
+    if (Config::Get().moment_report) { // F8 since the last frame: the next frame is the one reported
+        static bool asked = false; // moment_at (test runs): F8 by itself at that second
+        if (!asked && Config::Get().moment_at != 0 && Log::Milliseconds() / 1000 >= Config::Get().moment_at) {
+            asked = true;
+            DebugMoment::Request();
+        }
+        const u32 marks = DebugMoment::Marks();
+        if (marks != s.moment_marks) {
+            s.moment_marks = marks;
+            if (!MomentPicture(s) && !s.moment_due) { // not while the pictures of an earlier one are being kept
+                s.moment_frame = s.moment_first = s.frame;
+                s.moment_notes.clear();
+            }
+        }
+    }
     s.shown = nullptr;
     s.last_colour = nullptr;
     if (s.frame_waiting >= 16 && s.waiting_frame_notes < 80) { // the frames with draws left out, one line each

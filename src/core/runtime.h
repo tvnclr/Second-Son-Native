@@ -22,7 +22,8 @@ struct Settings {
     bool fs_timeline = false;    // log opens and read totals for /app0 files
     bool stream_log = false;     // trace changes to the 1.07 tile slots
     bool texture_timeline = false; // trace texture conversion, submission and draws
-    bool moment_report = false;  // F8 saves the current guest state
+    bool moment_report = false;  // F8 saves the current guest state, what the frame drew and its pictures
+    u32 moment_at = 0;           // test runs, with moment_report: as if F8 were pressed at this second
     u32 timeout_seconds = 0;     // watchdog: 0 = none
     bool load_only = false;      // stop after LoadGame and print what was mapped and bound
     bool stop_at_first_gpu_submit = false;
@@ -287,6 +288,8 @@ struct Settings {
     u32 pad_r2_ms = 3000;           // for this long (a charged shot: its effect stays on the screen)
     u32 pad_cross_every = 0;        // test runs: from this second on, cross is pressed for a quarter of a
                                     // second every that many seconds (0 = never)
+    bool texture_views_old = false; // test runs: a picture's view only takes a slot never used and never asks
+                                    // again, as before 26/11/2026 (to show what that fault looked like)
     u32 texture_slots = 0;          // test runs: the texture cache gives out only this many flat slots (0: all
                                     // 8,191), so that they run out within a short run
     u32 pad_speaker_volume = 35;    // percent: how loud the sounds the game plays on the controller's speaker

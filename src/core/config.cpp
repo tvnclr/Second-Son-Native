@@ -229,6 +229,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.stream_log) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"texture_timeline") {
         return ParseBool(value, &s.texture_timeline) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"moment_at") {
+        return ParseU32(value, &s.moment_at) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"moment_report") {
         return ParseBool(value, &s.moment_report) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"timeout_seconds") {
@@ -241,6 +243,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.trace_imports) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"frame_census") {
         return ParseU32(value, &s.frame_census) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"texture_views_old") {
+        return ParseBool(value, &s.texture_views_old) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"texture_slots") {
         return ParseU32(value, &s.texture_slots) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_speaker_volume") {

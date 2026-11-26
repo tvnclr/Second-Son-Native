@@ -37,6 +37,7 @@ constexpr char kStreamLog[] = "stream.log";
 
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_requested{false};
+std::atomic<u32> g_marks{0};
 SRWLOCK g_renderer_lock = SRWLOCK_INIT;
 struct RendererState {
     u64 frame = 0;
@@ -530,7 +531,12 @@ void Install(bool supported) {
     }
 }
 
+u32 Marks() {
+    return g_marks.load(std::memory_order_relaxed);
+}
+
 bool Request() {
+    g_marks.fetch_add(1, std::memory_order_relaxed);
     if (!g_installed.load(std::memory_order_acquire)) {
         try {
             WriteReport(Log::Microseconds(), false);

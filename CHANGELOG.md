@@ -9,6 +9,16 @@ One step per entry, with the date.
 - `scePthreadCondDestroy` invalidates the handle without notifying its waiters, following FreeBSD 9's behavior. The port logs one warning for an initialized condition variable destroyed with active waiters. The last waiter to finish with the old record frees it, and timed waiters can still expire and reacquire their mutex. The standalone test checks the timeout, immediate handle reuse and the warning count.
 - The worker measured 0.018 ms per frame waiting for the condition-variable lock during the city walk and 0.019 ms during tunnel combat. Both runs logged zero destroys with active waiters. The port keeps one lock and the measurement code was removed.
 
+### 26/11/2026 — F8 keeps what the player saw and what the frame could not draw
+
+- Asked for by the owner after a day of faults that took long to find: the F8 mark only held the game's streaming state, so each fault had to be reproduced by hand.
+- F8 (with `--moment_report=1`, which the launcher passes) now also writes, in `local\captures` and from there into the session's folder:
+  - `moment-<frame>-p0.png` to `p7.png`: the picture of the next frame and of the seven after it, as the game finished them (the first at 1920x1080, the others at half that), to see where on the screen the fault is and whether it changes from frame to frame. They are read back with the frame, without leaving the path that does not wait for the card.
+  - `moment-<frame>-drawn.txt`: that frame's counts (draws, dispatches, what was left out and why, texture slots, DLSS) and a list of everything not drawn as the game asked, one line a kind with a count: a texture that gave no pixels to a program and why (still being prepared, a picture whose view found no slot, a format that cannot be read, no slot), a draw or a dispatch left out.
+- The log says by itself when such a thing starts (`health` warnings: each texture that reads as the white stand-in, once, with its program and the reason) and writes a line of totals every ten seconds; the launcher copies the count of warnings and the last totals into `session.txt`, and counts one mark per F8.
+- Tests (infirmary save, `--moment_at=37` presses F8 by itself): a healthy frame gives "nothing" and the right pictures; with `--texture_slots=300` the list names the textures left without a slot (600 kinds, the cap) and the log warns of each as it happens; validation layer: 0 messages; no hitch line in the log at the F8.
+- For test runs: `--texture_views_old=1` gives the view-slot rule from before the fix of the white minimap.
+
 ### 26/11/2026 — With DLSS, flat sheets lying on each other no longer fight
 
 - Found by the owner playing: in the infirmary, the X-ray sheets at the left end of the table kept changing which one was on top.

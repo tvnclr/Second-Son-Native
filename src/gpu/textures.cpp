@@ -1632,6 +1632,8 @@ u32 Cache::AddView(VkImageView view, VkImageLayout layout, bool integer) {
     u32 slot = 0;
     if (integer) {
         slot = next_integer_slot_ < Gcn::kIntegerTextureSlots ? next_integer_slot_++ : 0;
+    } else if (Config::Get().texture_views_old) { // test: as before 26/11/2026, only a slot never used
+        slot = next_slot_ < FlatSlots() ? next_slot_++ : 0;
     } else {
         if (free_slots_.empty() && next_slot_ >= FlatSlots()) {
             Evict(false);
