@@ -4,6 +4,11 @@ One step per entry, with the date.
 
 ## Unreleased (branch `dev`)
 
+### 26/11/2026 — The vertex check tries again when its inputs differed
+
+- A vertex program whose inputs on the card differed from the game's pages was skipped by the check for good, and the last line still read "N of N agree" (second review, R1). It is now tried again on a later draw, three times at most and half a second of frames apart, and the last line gives how many times the inputs differed and how many programs were never compared. `AGENTS.md` asks for zero in both.
+- Tunnel at 720 and at 1080 lines: 699 of 699 agree, 0 times the inputs differed, 0 never compared, 0 validation messages. City at 720 lines 8.74 ms, no slow frames.
+
 ### 26/11/2026 — From the second review: DLSS failures counted once a frame; the read fix kept simple
 
 - DLSS is asked for twice in a frame, and the second failure started the count of failures again, so a DLSS that failed in every frame was never turned off (a fault of the 25/11 fix). A second failure in the same frame now counts as the first, and DLSS is not evaluated again in a frame where it already failed. `gpu_timing_test` has the case.
