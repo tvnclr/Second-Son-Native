@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <tuple>
 #include <string>
 #include <vector>
 
@@ -1391,6 +1392,38 @@ std::vector<LevelPixels> PromptLevels(const PromptPicture& p, u8 family, const D
     return out;
 }
 
+// PromptLevels kept per picture (its content key), family and bindings (the keyboard's only: the
+// finger key), so that going back to hands seen before is a copy, not a decode and a paint (review
+// R5, 26/11/2026; written by the second session). About 1.4 MB for a 512x512 picture; dropped all
+// together past 24 (old bindings).
+std::vector<LevelPixels> PromptLevelsKept(u64 key, const PromptPicture& p, u8 family, u32 bindings,
+                                          const Description& d, const std::vector<LevelPixels>& game, bool* painted,
+                                          bool* kept) {
+    struct Kept {
+        bool painted;
+        std::vector<LevelPixels> levels;
+    };
+    static std::mutex mutex;
+    static std::map<std::tuple<u64, u8, u32>, Kept> kept_levels;
+    const auto id = std::make_tuple(key, family, family == kKeyboardFamily ? bindings : 0u);
+    {
+        std::lock_guard guard(mutex);
+        if (const auto found = kept_levels.find(id); found != kept_levels.end()) {
+            *painted = found->second.painted;
+            *kept = true;
+            return found->second.levels;
+        }
+    }
+    std::vector<LevelPixels> levels = PromptLevels(p, family, d, game, painted);
+    *kept = false;
+    std::lock_guard guard(mutex);
+    if (kept_levels.size() >= 24) {
+        kept_levels.clear();
+    }
+    kept_levels.emplace(id, Kept{*painted, levels});
+    return levels;
+}
+
 // The family the prompt pictures are painted for: the test setting (icon_family), else the hands
 // used last.
 u8 PromptFamily(u8 family_last) {
@@ -2565,8 +2598,8 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
         LARGE_INTEGER paint_from, paint_to, paint_ticks;
         QueryPerformanceFrequency(&paint_ticks);
         QueryPerformanceCounter(&paint_from);
-        bool painted = false;
-        pixels = PromptLevels(*prompt, prompt_family, d, pixels, &painted);
+        bool painted = false, kept = false;
+        pixels = PromptLevelsKept(work.prompt_key, *prompt, prompt_family, icons_bindings_, d, pixels, &painted, &kept);
         QueryPerformanceCounter(&paint_to);
         const bool srgb = layout.format == VK_FORMAT_BC3_SRGB_BLOCK || layout.format == VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
         format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
@@ -2574,12 +2607,13 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
         static u32 painted_logged = 0;
         if (painted_logged < 16) {
             ++painted_logged;
-            LOG_INFO(kLog, "prompt pictures: %016llx at %#llx (%ux%u%s) sent as 8-bit colour, %s, in %.1f ms",
+            LOG_INFO(kLog, "prompt pictures: %016llx at %#llx (%ux%u%s) sent as 8-bit colour, %s, in %.1f ms%s",
                      static_cast<unsigned long long>(work.prompt_key), d.address, d.width, d.height, srgb ? ", sRGB" : "",
                      !painted                       ? "the game's own picture"
                      : prompt_family == kXboxFamily ? "painted for an Xbox-style controller"
                                                     : "painted for the keyboard and mouse",
-                     static_cast<double>(paint_to.QuadPart - paint_from.QuadPart) * 1000.0 / paint_ticks.QuadPart);
+                     static_cast<double>(paint_to.QuadPart - paint_from.QuadPart) * 1000.0 / paint_ticks.QuadPart,
+                     kept ? " (kept from before)" : "");
         }
     }
     LARGE_INTEGER ticks, from, to;

@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 26/11/2026: painted prompt pictures are kept per family
+
+- The 8-bit levels of a listed prompt picture are kept per picture, family and (for the keyboard) bindings (`PromptLevelsKept`, `src/gpu/textures.cpp`, from the second session's stage 4): going back to hands seen before is a copy, not a decode and a paint of 5 to 9 ms. At most 24 kept, about 1.4 MB each. Checked: the scanner run paints as before. Not checked in a run: the kept copy itself (it needs a change of hands, and no controller was at hand).
+
 ## 26/11/2026: the painted prompt symbols are solid
 
 - The key block and the bare symbol of a painted prompt plate let the scene show through: the sprayed pictures are part see-through and so is the middle of the game's plate (the owner saw it in a test window: "tem que estar por cima de tudo"). A symbol's pixel with alpha 90 or more is now painted solid before it is laid over the plate (`ComposeScannerPlate`, `src/gpu/prompt_pictures.cpp`); only the soft rim stays soft. Checked on save 36 at the hand scanner: the block hides the fence behind it.
