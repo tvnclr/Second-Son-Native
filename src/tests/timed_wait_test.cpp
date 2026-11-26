@@ -50,6 +50,7 @@ static_assert(!std::is_copy_constructible_v<WaitSignal> && !std::is_copy_assigna
 static_assert(!std::is_move_constructible_v<WaitSignal> && !std::is_move_assignable_v<WaitSignal>);
 constexpr u32 kTimeoutUs = 250;
 constexpr s32 kTimedOut = Kernel::SceError(Kernel::kETIMEDOUT);
+std::atomic<u32> g_cond_destroy_warnings{0};
 
 template <typename Call>
 bool CheckTimeout(const char* name, Call wait) {
@@ -83,7 +84,12 @@ void CheckWake(Wait wait, Wake wake) {
 
 void Hle::Register(const Export& entry) { Exports().push_back(entry); }
 bool Log::Enabled(Level) { return false; }
-void Log::Write(Level, const char*, const char*, ...) {}
+void Log::Write(Level level, const char* channel, const char* format, ...) {
+    if (level == Level::Warn && std::string_view(channel) == "kernel.thread" &&
+        std::string_view(format).starts_with("scePthreadCondDestroy(")) {
+        ++g_cond_destroy_warnings;
+    }
+}
 
 namespace GuestThread {
 Thread* Current() { return nullptr; }
@@ -196,33 +202,33 @@ int main() {
     Require(awake.load() == 2, "both condition waiters finished");
     std::puts("PASS: timed notifications, mixed condition signal and broadcast, mutex reacquisition");
 
-    for (bool broadcast_first : {false, true}) {
-        ready = 0;
-        awake = 0;
-        std::thread first(cond_waiter, true);
-        std::thread second(cond_waiter, false);
-        for (u32 seen = ready.load(); seen < 2; seen = ready.load()) {
-            ready.wait(seen);
-        }
-        // Acquiring the mutex proves both waiters registered. Holding it keeps them from
-        // returning until after destroy, including when a broadcast has already woken them.
-        Require(lock(&mutex) == 0, "lock after both condition waiters registered");
-        if (broadcast_first) {
-            Require(broadcast_cond(&cond) == 0, "broadcast before destroy");
-        }
-        Require(destroy_cond(&cond) == 0, "condition destroy succeeds with waiters");
-        const s32 invalid = Kernel::SceError(Kernel::kEINVAL);
-        Require(signal_cond(&cond) == invalid && destroy_cond(&cond) == invalid &&
-                    wait_cond(&cond, &mutex) == invalid,
-                "destroyed condition handle is invalid");
-        Require(awake.load() == 0 && init_cond(&cond, nullptr, "reused") == 0,
-                "the handle can be reused before old waiters return");
-        Require(unlock(&mutex) == 0, "unlock after condition destroy");
-        first.join();
-        second.join();
-        Require(awake.load() == 2, "both condition waiters returned and reacquired the mutex");
-    }
+    ready = 0;
+    constexpr u32 kDestroyTimeoutUs = 500'000;
+    std::thread old_waiter([&] {
+        Require(lock(&mutex) == 0, "condition waiter lock before destroy");
+        ready = 1;
+        ready.notify_one();
+        const u64 start = MonotonicNs();
+        Require(timedwait_cond(&cond, &mutex, kDestroyTimeoutUs) == kTimedOut,
+                "destroyed condition waiter timed out");
+        Require(MonotonicNs() - start >= kDestroyTimeoutUs * 1000ull,
+                "destroyed condition waiter waited until its deadline");
+        Require(unlock(&mutex) == 0, "destroyed condition waiter reacquired the mutex");
+    });
+    ready.wait(0);
+    // The waiter can release the mutex only after registering with the old condition.
+    Require(lock(&mutex) == 0, "lock after the condition waiter registered");
+    Require(destroy_cond(&cond) == 0, "condition destroy succeeds with a waiter");
+    const s32 invalid = Kernel::SceError(Kernel::kEINVAL);
+    Require(signal_cond(&cond) == invalid && destroy_cond(&cond) == invalid &&
+                wait_cond(&cond, &mutex) == invalid,
+            "destroyed condition handle is invalid");
+    Require(init_cond(&cond, nullptr, "reused") == 0 && broadcast_cond(&cond) == 0,
+            "reuse the condition handle while an old waiter is registered");
+    Require(unlock(&mutex) == 0, "unlock after condition destroy");
+    old_waiter.join();
     Require(destroy_cond(&cond) == 0, "destroy the reinitialized condition");
-    std::puts("PASS: condition destroy wakes existing waiters and permits immediate handle reuse");
+    Require(g_cond_destroy_warnings.load() == 1, "warn once when destroying with an active waiter");
+    std::puts("PASS: condition destroy leaves the old waiter to time out and permits handle reuse");
     return passed ? 0 : 1;
 }

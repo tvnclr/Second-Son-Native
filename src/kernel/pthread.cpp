@@ -1213,22 +1213,27 @@ s32 CondDestroy(Cond** handle) {
     if (handle == nullptr) {
         return kEINVAL;
     }
-    Guard guard(g_cond_lock);
-    Cond* cv = *handle;
-    const uintptr_t value = reinterpret_cast<uintptr_t>(cv);
-    if (value == kCondStatic) {
-        return 0;
-    }
-    if (value == kCondDestroyed) {
-        return kEINVAL;
-    }
-    *handle = reinterpret_cast<Cond*>(kCondDestroyed);
-    if (cv->waiters == 0) {
-        delete cv;
-    } else {
+    u32 waiters;
+    {
+        Guard guard(g_cond_lock);
+        Cond* cv = *handle;
+        const uintptr_t value = reinterpret_cast<uintptr_t>(cv);
+        if (value == kCondStatic) {
+            return 0;
+        }
+        if (value == kCondDestroyed) {
+            return kEINVAL;
+        }
+        *handle = reinterpret_cast<Cond*>(kCondDestroyed);
+        waiters = cv->waiters;
+        if (waiters == 0) {
+            delete cv;
+            return 0;
+        }
         cv->doomed = true;
-        cv->sequence.IncrementAndWake(true);
     }
+    LOG_WARN(kLog, "scePthreadCondDestroy(%p): %u active waiter(s)",
+             static_cast<void*>(handle), waiters);
     return 0;
 }
 
@@ -1656,7 +1661,8 @@ PS4_ABI s32 scePthreadCondInit(Cond** cond, const void* attr, const char* name) 
     return Sce(CondInit(cond));
 }
 
-// Destroy the handle immediately. Existing waiters wake as if broadcast and release it together.
+// Invalidate the handle without waking waiters, as in FreeBSD 9. Keep the record until the
+// last waiter finishes using it. Waits without a timeout may remain blocked indefinitely.
 PS4_ABI s32 scePthreadCondDestroy(Cond** cond) {
     return Sce(CondDestroy(cond));
 }
