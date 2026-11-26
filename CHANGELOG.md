@@ -9,6 +9,11 @@ One step per entry, with the date.
 - `scePthreadCondDestroy` invalidates the handle without notifying its waiters, following FreeBSD 9's behavior. The port logs one warning for an initialized condition variable destroyed with active waiters. The last waiter to finish with the old record frees it, and timed waiters can still expire and reacquire their mutex. The standalone test checks the timeout, immediate handle reuse and the warning count.
 - The worker measured 0.018 ms per frame waiting for the condition-variable lock during the city walk and 0.019 ms during tunnel combat. Both runs logged zero destroys with active waiters. The port keeps one lock and the measurement code was removed.
 
+### 26/11/2026 — The port's notices sit at the top left
+
+- Asked for by the owner: a notice of the port's own (today only "Controller motion sensor: ON / OFF") no longer shows in the middle of the picture near the top, but at the left, a quarter of the way down, under the game's own meter. The "F1 Keyboard controls" hint stays at the bottom left.
+- Checked with `--notice_at=N` (test runs: the notice is shown at that second, also when the window is not in front): the log says "notice shown at 88,189 (587x115) of the game's window, which is 1296x759". Not seen by the owner yet.
+
 ### 26/11/2026 — The F8 draw list can name each texture by its content key
 
 - First piece of the interface job (the prompts follow the controller and the keys), done by the second session in a copy of its own and cross-checked here: with `--moment_keys=1` each texture in `moment-<frame>-draws.txt` reads `<address>:<w>x<h>/f<format>/l<levels>/k<key>`, the key being the one `button_icons_find` logs (`Textures::ContentKey`). Without the setting the key is 0: computing it reads every byte of every texture of the frame (the marked frame took 690 ms with it), which a player's F8 must not cost.

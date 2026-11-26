@@ -29,6 +29,7 @@ struct Settings {
                                  // that F8 also has the two seconds before it (0: only what comes after)
     bool moment_keys = false;    // with moment_report: the draw list of the reported frame also has each texture's
                                  // content key (k0: not asked for, or not readable); it costs about a second
+    u32 notice_at = 0;           // test runs: the port's notice is shown at this second (to see where it sits)
     u32 moment_at = 0;           // test runs, with moment_report: as if F8 were pressed at this second
     u32 timeout_seconds = 0;     // watchdog: 0 = none
     bool load_only = false;      // stop after LoadGame and print what was mapped and bound

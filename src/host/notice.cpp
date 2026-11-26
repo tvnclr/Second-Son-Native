@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "base/log.h"
+#include "core/runtime.h"
 #include "host/notice.h"
 
 #include <mutex>
@@ -37,10 +39,13 @@ void Place(HWND hwnd, const std::wstring& text, bool hint) {
         GetWindowRect(owner, &game);
     }
     // A hint sits at the bottom left, on the line of the game's own button prompts ("Back" sits at
-    // the bottom right of the OPTIONS page); a notice near the top, in the middle.
+    // the bottom right of the OPTIONS page); a notice at the top left, under the game's own meter
+    // (owner, 26/11/2026: not in the middle of the picture, where it was until then).
     const int game_width = game.right - game.left, game_height = game.bottom - game.top;
-    const int x = hint ? game.left + game_width * 68 / 1000 : game.left + (game_width - width) / 2;
-    const int y = hint ? game.top + game_height * 873 / 1000 : game.top + game_height / 8;
+    const int x = game.left + game_width * 68 / 1000;
+    const int y = hint ? game.top + game_height * 873 / 1000 : game.top + game_height * 250 / 1000;
+    LOG_INFO("host.notice", "%s shown at %d,%d (%dx%d) of the game's window, which is %dx%d", hint ? "hint" : "notice",
+             x - game.left, y - game.top, width, height, game_width, game_height);
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     HRGN round = CreateRoundRectRgn(0, 0, width + 1, height + 1, 14, 14);
     SetWindowRgn(hwnd, round, TRUE); // the window owns the region from here
@@ -168,7 +173,8 @@ void Start() {
 
 void Show(const wchar_t* text, unsigned milliseconds) {
     // Only over the game: not while another program is in front.
-    if (text == nullptr || !Window::Focused()) {
+    // (notice_at: a test run's window is not in front, and its notice is shown all the same.)
+    if (text == nullptr || (!Window::Focused() && Config::Get().notice_at == 0)) {
         return;
     }
     Start();

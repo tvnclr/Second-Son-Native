@@ -1304,6 +1304,13 @@ void Read(State* out) {
     if (out->r2 >= kTriggerPressed) {
         out->buttons |= kR2;
     }
+    if (const u32 at = Config::Get().notice_at; at != 0) { // test runs: a notice at that second, to see where it sits
+        static std::atomic<bool> shown{false};
+        if (Log::Milliseconds() / 1000 >= at && !shown.exchange(true)) {
+            Notice::Show(L"Controller motion sensor: ON\nHold A = sideways, hold X = shake, right stick = aim\n"
+                         L"(L3 + R3 turns it off)", 6000);
+        }
+    }
     MouseCamera::SetFactor(SpeedFactor((out->buttons & kL2) != 0 ? 1 : 0));
     NoteRecent(*out);
 }

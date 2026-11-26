@@ -2,7 +2,7 @@
 #pragma once
 
 // A short notice over the game (src/host/notice.cpp): a small dark box with one or two lines of
-// text near the top of the game's window, gone after a moment. It never takes the focus, so the
+// text at the top left of the game's window, gone after a moment. It never takes the focus, so the
 // game keeps the keyboard and the controller; it also shows in fullscreen.
 namespace Host::Notice {
 
