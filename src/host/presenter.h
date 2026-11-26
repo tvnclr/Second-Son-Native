@@ -63,6 +63,8 @@ void TakeOver();
 // calls PresentTarget. False when the window cannot take a picture now (minimised, closing).
 struct Target {
     VkImage image = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
     VkExtent2D extent{};
     u32 index = 0;
     VkSemaphore acquired = VK_NULL_HANDLE;

@@ -43,6 +43,7 @@
 #include "gpu/gcn_interp.h"
 #include "gpu/gcn_spirv.h"
 #include "gpu/pipeline_list.h"
+#include "gpu/present_blit.h"
 #include "gpu/spirv.h"
 #include "gpu/textures.h"
 #include "gpu/timing_limits.h"
@@ -50,6 +51,7 @@
 #include "host/progress_window.h"
 #include "kernel/memory.h"
 #include "libs/gnm_pm4.h"
+#include "libs/videoout.h"
 #if __has_include("translator_stamp.h")
 #include "translator_stamp.h" // made by the build (tools/translator_stamp.cmake)
 #else
@@ -414,6 +416,8 @@ struct State {
     u64 detile_used = 0; // of detile_buffer, by the batch being recorded
     Target blank;           // shown when a frame has no draws
     Target capture_picture; // gpu_save: the shown picture as 8-bit colours
+    GammaBlit gamma_blit;
+    float last_output_gamma = 1.0f;
     Textures::Cache textures;
 
     // The game's memory as the card sees it.
@@ -12382,14 +12386,57 @@ void SavePicture(State& s, const std::wstring& name) {
     }).detach();
 }
 
-void Blit(VkCommandBuffer commands, VkImage from, VkExtent2D from_size, VkImage to, VkExtent2D to_size) {
-    VkImageBlit blit{};
-    blit.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    blit.srcOffsets[1] = VkOffset3D{static_cast<s32>(from_size.width), static_cast<s32>(from_size.height), 1};
-    blit.dstSubresource = blit.srcSubresource;
-    blit.dstOffsets[1] = VkOffset3D{static_cast<s32>(to_size.width), static_cast<s32>(to_size.height), 1};
-    Vk::vkCmdBlitImage(commands, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+// Final window and screenshot copies use the same gamma sampled once per frame. Raw target
+// dumps below still use Blit directly.
+void BlitPresentedFrame(State& s, VkCommandBuffer commands, Target& picture,
+                        const Host::Presenter::Target* window, VkExtent2D capture_extent) {
+    const bool capture = capture_extent.width != 0;
+    float gamma = VideoOut::OutputGamma();
+    VkPipeline window_pipeline = VK_NULL_HANDLE, capture_pipeline = VK_NULL_HANDLE;
+    if (gamma != 1.0f) {
+        if (window) {
+            window_pipeline = s.gamma_blit.Pipeline(s.g->device, window->format);
+        }
+        if (capture) {
+            capture_pipeline = s.gamma_blit.Pipeline(s.g->device, s.capture_picture.format);
+        }
+        if ((window && window_pipeline == VK_NULL_HANDLE) || (capture && capture_pipeline == VK_NULL_HANDLE)) {
+            gamma = 1.0f;
+        }
+    }
+    if (gamma != s.last_output_gamma) {
+        LOG_INFO(kLog, "VideoOut gamma applied: %.3f (frame %llu)", static_cast<double>(gamma), s.frame);
+        s.last_output_gamma = gamma;
+    }
+    ClearFresh(commands, picture);
+    // PresentAhead has finished frame N-2 by the time N is recorded. Present waits for its
+    // own copies, so both paths can use the same two descriptor slots without updating in use.
+    const u32 slot = static_cast<u32>(s.frame & 1);
+    if (gamma == 1.0f) {
+        MoveTo(commands, picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    } else {
+        MoveTo(commands, picture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        s.gamma_blit.SetSource(s.g->device, slot, picture.layer_views[0], picture.layout);
+    }
+    const VkImageLayout output_layout = gamma == 1.0f ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+                                                     : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    const auto copy = [&](VkImage image, VkImageView view, VkExtent2D extent, VkPipeline pipeline) {
+        if (gamma == 1.0f) {
+            Blit(commands, picture.image, VkExtent2D{picture.width, picture.height}, image, extent);
+        } else {
+            s.gamma_blit.Draw(commands, pipeline, slot, view, extent, gamma);
+        }
+    };
+    if (window) {
+        ImageBarrier(commands, window->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, output_layout);
+        copy(window->image, window->view, window->extent, window_pipeline);
+        ImageBarrier(commands, window->image, VK_IMAGE_ASPECT_COLOR_BIT, output_layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    }
+    if (capture) {
+        MoveTo(commands, s.capture_picture, output_layout, false);
+        copy(s.capture_picture.image, s.capture_picture.layer_views[0], capture_extent, capture_pipeline);
+        MoveTo(commands, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    }
 }
 
 // gpu_early_whole_look: the look at all of the game's memory for the next frame is asked on a
@@ -12573,22 +12620,15 @@ void PresentAhead(State& s) {
             const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             Vk::vkCmdClearColorImage(Direct(s), s.blank.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dark, 1, &whole);
         }
-        ClearFresh(Direct(s), *picture);
-        MoveTo(Direct(s), *picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        const bool readback = watch && s.watch_data[slot] != nullptr;
+        if (show || readback) {
+            BlitPresentedFrame(s, Direct(s), *picture, show ? &window : nullptr,
+                               readback ? VkExtent2D{kWidth, kHeight} : VkExtent2D{});
+        }
         if (show) {
-            ImageBarrier(Direct(s), window.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-            Blit(Direct(s), picture->image, VkExtent2D{picture->width, picture->height}, window.image,
-                 window.extent);
-            ImageBarrier(Direct(s), window.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                         VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
             s.present_target = &window; // the batch waits for the window's picture and says when it is filled
         }
-        if (watch && s.watch_data[slot] != nullptr) {
-            MoveTo(Direct(s), s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
-            Blit(Direct(s), picture->image, VkExtent2D{picture->width, picture->height}, s.capture_picture.image,
-                 VkExtent2D{kWidth, kHeight});
-            MoveTo(Direct(s), s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        if (readback) {
             VkBufferImageCopy region{};
             region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             region.imageExtent = VkExtent3D{kWidth, kHeight, 1};
@@ -12808,26 +12848,15 @@ void Present(State& s) {
         Vk::vkCmdClearColorImage(s.side, s.blank.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dark, 1,
                                  &whole);
     }
-    ClearFresh(s.side, *picture);
-    MoveTo(s.side, *picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    const VkExtent2D size{picture->width, picture->height};
-    if (show) {
-        ImageBarrier(s.side, window.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        Blit(s.side, picture->image, size, window.image, window.extent);
-        ImageBarrier(s.side, window.image, VK_IMAGE_ASPECT_COLOR_BIT,
-                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    const bool readback = save && s.readback != VK_NULL_HANDLE;
+    // gpu_save_window uses the window's size in the top left corner of the capture image.
+    const bool as_window = show && Config::Get().gpu_save_window && window.extent.width <= kWidth &&
+                           window.extent.height <= kHeight;
+    const VkExtent2D capture_extent = as_window ? window.extent : VkExtent2D{kWidth, kHeight};
+    if (show || readback) {
+        BlitPresentedFrame(s, s.side, *picture, show ? &window : nullptr, readback ? capture_extent : VkExtent2D{});
     }
-    if (save && s.readback != VK_NULL_HANDLE) {
-        // Through an 8-bit picture, whatever the format and size of the one shown.
-        MoveTo(s.side, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
-        // gpu_save_window: made as small as the window's copy, into the picture's top left corner (what
-        // the copy into the window makes of the picture, without asking the window for it).
-        const bool as_window = show && Config::Get().gpu_save_window && window.extent.width <= kWidth &&
-                               window.extent.height <= kHeight;
-        Blit(s.side, picture->image, size, s.capture_picture.image,
-             as_window ? window.extent : VkExtent2D{kWidth, kHeight});
-        MoveTo(s.side, s.capture_picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    if (readback) {
         VkBufferImageCopy region{};
         region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.imageExtent = VkExtent3D{kWidth, kHeight, 1};

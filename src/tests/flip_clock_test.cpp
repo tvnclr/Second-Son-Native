@@ -14,6 +14,7 @@
 #include "core/guest_thread.h"
 #include "core/runtime.h"
 #include "hle/hle.h"
+#include "libs/flip_cadence.h"
 #include "libs/videoout.h"
 
 namespace {
@@ -45,6 +46,25 @@ struct FlipStatus {
 };
 static_assert(sizeof(FlipStatus) == 64);
 
+Config::Settings g_settings;
+
+bool CheckPeriods() {
+    constexpr u32 hz[] = {60, 240, 480};
+    constexpr u64 unlimited[] = {16'683'350, 4'166'666, 2'083'333};
+    constexpr u64 kCapped = 33'366'700;
+    for (u32 i = 0; i < std::size(hz); ++i) {
+        if (VideoOut::FlipPeriodNs(hz[i], 0) != unlimited[i] ||
+            VideoOut::FlipPeriodNs(hz[i], 1) != kCapped ||
+            VideoOut::FlipPeriodNs(hz[i], 2) != 50'050'050) {
+            return false;
+        }
+    }
+    return VideoOut::NextCappedFlipNs(0, kCapped) == kCapped &&
+           VideoOut::NextCappedFlipNs(kCapped - 1, kCapped) == kCapped &&
+           VideoOut::NextCappedFlipNs(kCapped, kCapped) == 2 * kCapped &&
+           VideoOut::NextCappedFlipNs(5 * kCapped + 1, kCapped) == 6 * kCapped;
+}
+
 } // namespace
 
 void Hle::Register(const Export& entry) { Exports().push_back(entry); }
@@ -52,10 +72,7 @@ bool Log::Enabled(Level) { return false; }
 void Log::Write(Level, const char*, const char*, ...) {}
 s32* GuestThread::Errno() { static thread_local s32 error; return &error; }
 
-const Config::Settings& Config::Get() {
-    static const Settings settings{};
-    return settings;
-}
+const Config::Settings& Config::Get() { return g_settings; }
 
 u64 AddrSpace::ReserveRuntime(u64, u64) {
     static u64 labels[kPageSize / sizeof(u64)]{};
@@ -63,7 +80,14 @@ u64 AddrSpace::ReserveRuntime(u64, u64) {
 }
 bool AddrSpace::Commit(u64, u64, u32) { return true; }
 
-int main() {
+int main(int argc, char** argv) {
+    if (!CheckPeriods()) {
+        std::puts("FAIL: the native divider or rate-0 period was wrong");
+        return 1;
+    }
+    if (argc == 2) {
+        g_settings.vblank_hz = static_cast<u32>(std::atoi(argv[1]));
+    }
     const auto process_time = Import<u64(PS4_ABI*)()>("sceKernelGetProcessTime");
     const auto open = Import<s32(PS4_ABI*)(s32, s32, s32, const void*)>("sceVideoOutOpen");
     const auto register_buffers = Import<s32(PS4_ABI*)(s32, s32, const u64*, s32, const void*)>(
@@ -98,5 +122,54 @@ int main() {
                         before <= status.process_time && status.process_time <= after;
     std::printf("%s: count=%llu, process time before=%llu us, flip=%llu us, after=%llu us\n",
                 passed ? "PASS" : "FAIL", status.count, before, status.process_time, after);
-    return passed ? 0 : 1;
+    if (!passed) {
+        return 1;
+    }
+    if (argc != 2) {
+        return 0;
+    }
+
+    const auto set_rate = Import<s32(PS4_ABI*)(s32, s32)>("sceVideoOutSetFlipRate");
+    for (const int rate : {1, 0}) {
+        if (set_rate(handle, rate) != 0) {
+            return 2;
+        }
+        // Queue one flip at a time. A capped waiter must observe its own completion before
+        // returning. Rate zero has no such wait, so poll until the flip clock completes it.
+        u64 first = 0;
+        constexpr int kFlips = 10;
+        for (int i = 0; i < kFlips; ++i) {
+            const u64 expected = status.count + 1;
+            if (VideoOut::QueueFlip(handle, 0, 0, i) != 0) {
+                return 2;
+            }
+            VideoOut::FlipReady(true);
+            const u64 deadline = process_time() + 500'000;
+            do {
+                if (flip_status(handle, &status) != 0) {
+                    return 2;
+                }
+                if (status.count == expected) {
+                    break;
+                }
+                if (rate != 0 || process_time() >= deadline) {
+                    std::puts("FAIL: flip did not complete before the capped presentation returned");
+                    return 1;
+                }
+                Sleep(0);
+            } while (true);
+            if (i == 0) {
+                first = status.process_time;
+            }
+        }
+        const double average_us = static_cast<double>(status.process_time - first) / (kFlips - 1);
+        const double expected_us = VideoOut::FlipPeriodNs(g_settings.vblank_hz, rate) / 1000.0;
+        const bool cadence_ok = average_us >= 0.85 * expected_us && average_us <= 1.5 * expected_us;
+        std::printf("%s: %u Hz, rate %d, measured %.1f us, target %.1f us\n",
+                    cadence_ok ? "PASS" : "FAIL", g_settings.vblank_hz, rate, average_us, expected_us);
+        if (!cadence_ok) {
+            return 1;
+        }
+    }
+    return 0;
 }

@@ -2,6 +2,7 @@
 #include "core/runtime.h"
 
 #include <cstdio>
+#include <cwchar>
 #include <cwctype>
 #include <string>
 
@@ -479,6 +480,19 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_copy_trace) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"vblank_hz") {
         return ParseU32(value, &s.vblank_hz) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"video_gamma_override") {
+        wchar_t* end = nullptr;
+        const float gamma = std::wcstof(value.c_str(), &end);
+        if (end == value.c_str() || *end != 0 || !(gamma >= 0.1f && gamma <= 2.0f)) {
+            return SetResult::BadValue;
+        }
+        s.video_gamma_override = gamma;
+    } else if (key == L"video_flip_rate_override") {
+        u32 rate;
+        if (!ParseU32(value, &rate) || rate > 2) {
+            return SetResult::BadValue;
+        }
+        s.video_flip_rate_override = rate;
     } else if (key == L"pad_attack_every") {
         return ParseU32(value, &s.pad_attack_every) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_r2_every") {

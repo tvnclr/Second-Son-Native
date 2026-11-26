@@ -261,6 +261,8 @@ struct Settings {
     u64 gpu_trace_dispatch = 0;     // with gpu_trace: list the textures this compute program reads
     u32 gpu_copy_trace = 0;         // from this second on: the next 60 copies of the command streams that
                                     // make the walker wait for the card, one log line each
+    float video_gamma_override = 0.0f; // 0 uses the game's VideoOut gamma
+    u32 video_flip_rate_override = ~0u; // ~0u uses the game's VideoOut flip rate
     u32 vblank_hz = 240;            // vertical blanks a second (60 is the PS4's 59.94); 240 lets the game
                                     // show more frames a second (libs/videoout.cpp), as the legacy build
                                     // runs it. At 60 the game's motion blur came out far stronger than

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "libs/videoout.h"
 
+#include <atomic>
 #include <cstring>
 #include <deque>
 
@@ -14,6 +15,7 @@
 #include "kernel/equeue.h"
 #include "kernel/sync_internal.h"
 #include "kernel/time.h"
+#include "libs/flip_cadence.h"
 
 // libSceVideoOut: the PS4's display output. It keeps the books a game can observe (registered
 // buffers, flip counters, the pacing of flips at the display's refresh rate), so the game's frame
@@ -46,17 +48,8 @@ constexpr s32 kErrorFlipQueueFull = static_cast<s32>(0x80290012);
 
 constexpr s32 kHandle = 1;
 constexpr u32 kMaxPendingFlips = 16;
-constexpr u64 kVblankPeriodNs = 16'683'350; // 59.94 Hz, the PS4's
-
-// The time between two vertical blanks: the PS4's, or what the vblank_hz setting asks for. The
-// game shows a frame at the first blank after it is finished and takes the time between frames
-// from its own clock, so more blanks a second let it draw more frames a second (the build this
-// port is compared with is played with 240).
-u64 VblankPeriodNs() {
-    const u32 hz = Config::Get().vblank_hz;
-    return hz == 0 || hz == 60 ? kVblankPeriodNs : 1'000'000'000ull / (hz < 20 ? 20 : hz > 1000 ? 1000 : hz);
-}
 constexpr u64 kFlipEventIdent = 0x6;        // what a flip event carries as its identifier
+std::atomic<float> g_gamma{1.0f};
 
 struct BufferAttribute {
     u32 pixel_format;
@@ -96,12 +89,14 @@ struct PendingFlip {
     s64 argument;
     u64 submit_tsc;
     bool ready; // the GPU finished the frame
+    bool wait_for_presentation = false;
 };
 
 struct State {
     Kernel::Sync::Lock lock;
     bool open = false;
-    s32 flip_rate = 0;
+    u32 flip_rate = 0; // effective rate, including the test override
+    std::atomic<u64> presentation_flip{0}; // last completion with a window waiter
     Buffer buffers[kMaxBuffers];
     s32 next_group = 0;
     u64* labels = nullptr; // kMaxBuffers words in memory the game's command stream can address
@@ -115,18 +110,25 @@ State& GetState() {
     return *state;
 }
 
-// One vertical blank: shows the oldest flip whose frame is finished.
-void VerticalBlank() {
+// At an eligible slot, complete the oldest ready flip. A rate change invalidates the old slot.
+u32 VerticalBlank(u32 rate) {
     State& state = GetState();
     bool flipped = false;
     u64 process_time = 0;
+    u64 presentation_flip = 0;
     s64 argument = 0;
     {
         Kernel::Sync::Guard guard(state.lock);
+        if (state.flip_rate != rate) {
+            return state.flip_rate;
+        }
         if (!state.flips.empty() && state.flips.front().ready) {
             const PendingFlip flip = state.flips.front();
             state.flips.pop_front();
             state.status.count += 1;
+            if (flip.wait_for_presentation) {
+                presentation_flip = state.status.count;
+            }
             process_time = state.status.process_time = Kernel::Time::ProcessTimeUs();
             state.status.tsc = __rdtsc();
             state.status.submit_tsc = flip.submit_tsc;
@@ -149,21 +151,44 @@ void VerticalBlank() {
         Kernel::Equeue::Trigger(kFlipEventIdent, Kernel::Equeue::kFilterVideoOut,
                                 static_cast<s64>(data));
     }
+    if (presentation_flip != 0) {
+        state.presentation_flip.store(presentation_flip, std::memory_order_release);
+        state.presentation_flip.notify_all();
+    }
+    return rate;
 }
 
 DWORD WINAPI VblankThread(void*) {
     SetThreadDescription(GetCurrentThread(), L"vertical blank");
-    const u64 period = VblankPeriodNs();
-    u64 next = Kernel::Sync::MonotonicNs() + period;
+    const u32 hz = Config::Get().vblank_hz;
+    const u64 epoch = Kernel::Sync::MonotonicNs();
+    u32 rate;
+    {
+        State& state = GetState();
+        Kernel::Sync::Guard guard(state.lock);
+        rate = state.flip_rate;
+    }
+    u64 period = FlipPeriodNs(hz, rate);
+    u64 next = period;
     for (;;) {
-        const u64 now = Kernel::Sync::MonotonicNs();
+        const u64 now = Kernel::Sync::MonotonicNs() - epoch;
         if (next > now) {
             Kernel::Sync::SleepNs(next - now);
-        } else if (now - next > 10 * period) {
+            if (rate != 0 && Kernel::Sync::MonotonicNs() - epoch < next) {
+                continue;
+            }
+        } else if (rate == 0 && now - next > 10 * period) {
             next = now; // the process was stopped for a while: do not replay the missed blanks
         }
-        next += period;
-        VerticalBlank();
+        const u32 current_rate = VerticalBlank(rate);
+        if (current_rate == 0 && rate == 0) {
+            next += period;
+        } else {
+            rate = current_rate;
+            period = FlipPeriodNs(hz, rate);
+            const u64 elapsed = Kernel::Sync::MonotonicNs() - epoch;
+            next = rate == 0 ? elapsed + period : NextCappedFlipNs(elapsed, period);
+        }
     }
 }
 
@@ -196,15 +221,19 @@ PS4_ABI s32 sceVideoOutOpen(s32 user, s32 bus_type, s32 index, const void* param
     if (!EnsureLabels(state)) {
         return kErrorResourceBusy;
     }
-    state.open = true;
+    const Config::Settings& settings = Config::Get();
+    state.flip_rate = settings.video_flip_rate_override == ~0u ? 0 : settings.video_flip_rate_override;
     if (!state.vblank_thread_started) {
-        state.vblank_thread_started = true;
-        if (const HANDLE thread = CreateThread(nullptr, 0, &VblankThread, nullptr, 0, nullptr)) {
-            CloseHandle(thread);
+        const HANDLE thread = CreateThread(nullptr, 0, &VblankThread, nullptr, 0, nullptr);
+        if (thread == nullptr) {
+            return kErrorResourceBusy;
         }
+        CloseHandle(thread);
+        state.vblank_thread_started = true;
     }
+    state.open = true;
     LOG_INFO(kLog, "sceVideoOutOpen(user %#x, parameters %p) -> handle %d; flips are paced at %.2f Hz",
-             user, parameters, kHandle, 1e9 / static_cast<double>(VblankPeriodNs()));
+             user, parameters, kHandle, 1e9 / static_cast<double>(FlipPeriodNs(settings.vblank_hz, state.flip_rate)));
     return kHandle;
 }
 
@@ -215,6 +244,7 @@ PS4_ABI s32 sceVideoOutClose(s32 handle) {
         return kErrorInvalidHandle;
     }
     state.open = false;
+    g_gamma.store(1.0f, std::memory_order_relaxed);
     for (Buffer& buffer : state.buffers) {
         buffer = Buffer{};
     }
@@ -301,8 +331,8 @@ PS4_ABI s32 sceVideoOutUnregisterBuffers(s32 handle, s32 group) {
     return any ? 0 : kErrorInvalidIndex;
 }
 
-// PS4 sceVideoOutSetFlipRate(handle, rate): 0 = every blank, 1 = every second one, 2 = every
-// third. Recorded; flips are shown at the first blank after their frame is ready.
+// PS4 sceVideoOutSetFlipRate(handle, rate): 1 and 2 divide the native 59.94 Hz clock by 2 and 3.
+// Rate 0 retains the port's configurable blank rate. Only the main SDR output is supported.
 PS4_ABI s32 sceVideoOutSetFlipRate(s32 handle, s32 rate) {
     State& state = GetState();
     Kernel::Sync::Guard guard(state.lock);
@@ -312,8 +342,12 @@ PS4_ABI s32 sceVideoOutSetFlipRate(s32 handle, s32 rate) {
     if (rate < 0 || rate > 2) {
         return kErrorInvalidValue;
     }
-    state.flip_rate = rate;
-    LOG_INFO(kLog, "sceVideoOutSetFlipRate(%d)", rate);
+    const Config::Settings& settings = Config::Get();
+    state.flip_rate = settings.video_flip_rate_override == ~0u
+                          ? static_cast<u32>(rate)
+                          : settings.video_flip_rate_override;
+    LOG_INFO(kLog, "sceVideoOutSetFlipRate(%d): effective rate %u (%.2f Hz)", rate, state.flip_rate,
+             1e9 / static_cast<double>(FlipPeriodNs(settings.vblank_hz, state.flip_rate)));
     return 0;
 }
 
@@ -367,14 +401,14 @@ PS4_ABI s32 sceVideoOutColorSettingsSetGamma(ColorSettings* settings, float gamm
     if (settings == nullptr) {
         return kErrorInvalidAddress;
     }
-    if (gamma < 0.1f || gamma > 2.0f) {
+    if (!(gamma >= 0.1f && gamma <= 2.0f)) {
         return kErrorInvalidValue;
     }
     settings->gamma = gamma;
     return 0;
 }
 
-// PS4 sceVideoOutAdjustColor_(handle, settings): the gamma is recorded in the log only.
+// PS4 sceVideoOutAdjustColor_(handle, settings): publishes gamma for the final SDR copy.
 PS4_ABI s32 sceVideoOutAdjustColor(s32 handle, const ColorSettings* settings) {
     if (settings == nullptr) {
         return kErrorInvalidAddress;
@@ -382,8 +416,12 @@ PS4_ABI s32 sceVideoOutAdjustColor(s32 handle, const ColorSettings* settings) {
     if (handle != kHandle) {
         return kErrorInvalidHandle;
     }
-    LOG_INFO(kLog, "sceVideoOutAdjustColor: gamma %.3f (not applied: no picture yet)",
-             static_cast<double>(settings->gamma));
+    const float gamma = settings->gamma;
+    if (!(gamma >= 0.1f && gamma <= 2.0f)) {
+        return kErrorInvalidValue;
+    }
+    g_gamma.store(gamma, std::memory_order_relaxed);
+    LOG_INFO(kLog, "sceVideoOutAdjustColor: gamma %.3f", static_cast<double>(gamma));
     return 0;
 }
 
@@ -434,25 +472,50 @@ s32 QueueFlip(s32 handle, u32 buffer_index, u32 mode, s64 argument) {
     return 0;
 }
 
-void FlipReady() {
+void FlipReady(bool wait_for_presentation) {
     State& state = GetState();
-    Kernel::Sync::Guard guard(state.lock);
-    for (PendingFlip& flip : state.flips) {
-        if (!flip.ready) {
-            flip.ready = true;
-            if (state.status.gc_queue_num > 0) {
-                state.status.gc_queue_num -= 1;
+    u64 ticket = 0;
+    {
+        Kernel::Sync::Guard guard(state.lock);
+        u64 count = state.status.count;
+        for (PendingFlip& flip : state.flips) {
+            ++count;
+            if (!flip.ready) {
+                flip.ready = true;
+                if (state.status.gc_queue_num > 0) {
+                    state.status.gc_queue_num -= 1;
+                }
+                if (!wait_for_presentation || state.flip_rate == 0) {
+                    return;
+                }
+                flip.wait_for_presentation = true;
+                ticket = count;
+                break;
             }
-            return;
         }
     }
-    LOG_WARN(kLog, "the command stream reached a flip point, but no flip is queued");
+    if (ticket == 0) {
+        LOG_WARN(kLog, "the command stream reached a flip point, but no flip is queued");
+        return;
+    }
+    // The window may take this frame from the walker only when its VideoOut slot has arrived.
+    // The renderer still acquires a window image independently, with its usual timeout.
+    u64 completed = state.presentation_flip.load(std::memory_order_acquire);
+    while (completed < ticket) {
+        state.presentation_flip.wait(completed, std::memory_order_acquire);
+        completed = state.presentation_flip.load(std::memory_order_acquire);
+    }
 }
 
 u64 FlipCount() {
     State& state = GetState();
     Kernel::Sync::Guard guard(state.lock);
     return state.status.count;
+}
+
+float OutputGamma() {
+    const float override_gamma = Config::Get().video_gamma_override;
+    return override_gamma == 0.0f ? g_gamma.load(std::memory_order_relaxed) : override_gamma;
 }
 
 bool GetBuffer(u32 buffer_index, Buffer* out) {

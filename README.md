@@ -20,6 +20,8 @@ Flip completion uses the same process clock as `sceKernelGetProcessTime`. Timed 
 
 Incomplete frames can be hidden for up to eight seconds while draws become ready. The window report includes the total and longest run of frames skipped for lack of a free image. The vertex translator check compares the input words used by the interpreter with the card's copy before recording a position difference.
 
+The game's Brightness slider adjusts the final SDR picture and its captures. The game's 30fps limit uses every second blank of a 59.94 Hz clock, independently of the window's refresh rate and the `vblank_hz` setting.
+
 When it starts, the game:
 
 - is loaded into memory with every count matching the census (95,231 relocations, 3,616 reads of the thread pointer rewritten);
@@ -110,7 +112,8 @@ All four options default to off. Guest-state and pack-ownership readings require
 
 - `--window=1` opens a window; with `--gpu_view=1` it shows the game (the window shows the last picture the frame drew). The title shows the game's frames per second (0 when it freezes).
 - `--display=2` picks the second screen from the left (0 = the main one).
-- `--vblank_hz=N` sets the screen's pace. The default is 240, as in the old build: the game draws as many frames as it can and the motion blur looks as it does there. With 60 (the PS4's pace), the game is held at 60 frames per second and the blur comes out much stronger.
+- `--vblank_hz=N` sets the blank rate when the game's Frame Rate option is Unlimited. The default is 240, as in the old build: the game draws as many frames as it can and the motion blur looks as it does there. With 60 (the PS4's pace), the game is held at about 60 frames per second and the blur comes out much stronger.
+- `--video_gamma_override=G` forces a VideoOut gamma from 0.1 to 2.0. `--video_flip_rate_override=N` forces VideoOut rate 0, 1 or 2. Omit these to use the game's settings.
 - `--dlss=quality` (or `dlaa`, `balanced`, `performance`, `ultra_performance`) turns on DLSS through the `ssn_dlss.dll` bridge (NVIDIA RTX card; `nvngx_dlss.dll` in `--dlss_dir=` or next to the program): the 3D scene is drawn smaller (Quality 1280x720, Balanced 1112x624, Performance 952x536, Ultra performance 640x360) and DLSS completes it to 1920x1080; the interface stays sharp. With DLSS, the game's own camera jitter (SMAA T2x) is turned off and the port uses its own (Halton).
 - `--timeout_seconds=N` closes the port after N seconds (always use it in tests).
 - `--save_backups=10` how many copies of each save the port keeps before the game changes it, in `local\user\savedata-backup` (0 turns it off).
@@ -243,6 +246,8 @@ Capture the 150-second city walk with the three timeline options enabled and mea
 Run the before-and-after 150-second city walk (save 10, `--pad_walk=40`) with the GPU free. Compare draws skipped for pipeline preparation, keep window pictures and check the Vulkan and interpreter reports.
 
 Use the PS4 recordings to compare the durations of fades, effects and scene transitions at different frame rates.
+
+Compare the left, middle and right Brightness settings on the PS4 with port captures to confirm the VideoOut gamma exponent.
 
 **The owner's goal (21/11): the game smooth at 144 frames per second at least (6.9 ms per frame).** Today (21/11, morning): about 77 in the market at night (13.1 ms), 88 in the city standing still (11.4 ms), 80 on the rooftop (12.4 ms) and 86 in the tunnel with combat (11.7 ms). In all four, the card (9.2 to 10.2 ms) already works more than the reader (6.6 to 9.5 ms). It is not a limit of the PC (Ryzen 7 9800X3D, RTX 4060): the weight comes from translating. In the market (21/11, morning), the reader takes about 9.8 ms per frame inside the game's calls, the game's own work about 3.4 ms and the card 10.2 ms, at the same time; the look at the whole memory takes 2.15 ms on a helper.
 

@@ -81,10 +81,13 @@
     X(vkCreateShaderModule)                                                                        \
     X(vkDestroyShaderModule)                                                                       \
     X(vkCreateDescriptorSetLayout)                                                                 \
+    X(vkDestroyDescriptorSetLayout)                                                                \
     X(vkCreateDescriptorPool)                                                                      \
+    X(vkDestroyDescriptorPool)                                                                     \
     X(vkAllocateDescriptorSets)                                                                    \
     X(vkUpdateDescriptorSets)                                                                      \
     X(vkCreatePipelineLayout)                                                                      \
+    X(vkDestroyPipelineLayout)                                                                     \
     X(vkCreatePipelineCache)                                                                       \
     X(vkGetPipelineCacheData)                                                                      \
     X(vkCreateGraphicsPipelines)                                                                   \
@@ -101,6 +104,7 @@
     X(vkCmdBlitImage)                                                                              \
     X(vkCmdClearColorImage)                                                                        \
     X(vkCreateSampler)                                                                             \
+    X(vkDestroySampler)                                                                            \
     X(vkCmdCopyImageToBuffer)                                                                      \
     X(vkCmdCopyImage)                                                                              \
     X(vkCmdClearAttachments)                                                                       \

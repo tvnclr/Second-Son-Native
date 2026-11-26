@@ -371,7 +371,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
         case Pm4::kOpNop:
             if (body_words >= 1 && body[0] == Pm4::kMarkFlipPatched) {
                 state.flips.fetch_add(1, std::memory_order_relaxed);
-                VideoOut::FlipReady();
+                VideoOut::FlipReady(render);
                 if (census) {
                     Census::OnFlip();
                 }

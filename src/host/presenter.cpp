@@ -858,6 +858,8 @@ bool AcquireTarget(u64 frame, Target* out) {
     }
     c.acquired_next = (c.acquired_next + 1) % static_cast<u32>(std::size(c.acquired_ring));
     out->image = c.images[index];
+    out->view = c.views[index];
+    out->format = c.format;
     out->extent = c.extent;
     out->index = index;
     out->acquired = acquired;
