@@ -101,6 +101,9 @@ struct Settings {
                                  // offset (hexadecimal) left them; with gpu_debug_ps too (0: as the
                                  // pixel program ends)
     u32 gpu_trace = 0;           // log what the GPU view does with each pass of this frame
+    bool dlss_jitter_small = true; // DLSS: flat objects of two triangles are shifted with the scene (false: as
+                                   // before 26/11/2026, taken for full-screen passes)
+    bool gpu_trace_brief = false; // with gpu_trace_pass: one line a draw, in every frame gpu_probe_frames covers
     u32 gpu_trace_pass = 0;      // with gpu_trace: also log every draw of this pass (the registers
                                  // that decide what it does, and where its vertices end up)
     u32 gpu_trace_pass_to = 0;   // with gpu_trace_pass: every pass from that one to this one
@@ -317,6 +320,7 @@ struct Settings {
     u32 pad_tilt = 0;               // test runs: at this second the right stick is pushed fully down (or up,
     u32 pad_tilt_ms = 500;          // pad_tilt_down=0) for this long, once: the camera tilts and stays
     bool pad_tilt_down = true;
+    bool pad_turn_left = false;     // pad_turn pushes the stick fully left instead
     u32 pad_turn_every = 0;         // test runs: the turn of pad_turn again every this many seconds (0: once)
     bool gpu_early_whole_look = true; // the look at all of the game's memory for the next frame is
                                       // taken at the frame's end, while the card finishes it

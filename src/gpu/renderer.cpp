@@ -8735,6 +8735,17 @@ void SetDrawState(State& s, const Scope& scope) {
     if (differs(kSetDepthBias, s.ctx[0x2E1], s.ctx[0x2DF], s.ctx[0x2E0])) {
         NoteCommand(c, kRecDepthBias, std::array<float, 3>{F(s.ctx[0x2E1]), F(s.ctx[0x2DF]), F(s.ctx[0x2E0]) / 16.0f});
     }
+    if (bias_on != 0) { // each set of depth offset registers the game uses, once
+        static std::set<std::array<u32, 6>> seen;
+        const std::array<u32, 6> key{s.ctx[0x2DE], s.ctx[0x2DF], s.ctx[0x2E0], s.ctx[0x2E1], s.ctx[0x010] & 3,
+                                     (polygon >> 11) & 7};
+        if (seen.size() < 48 && seen.insert(key).second) {
+            LOG_INFO(kLog, "depth offset in use: format control %#x, clamp %g, slope scale %g (in 1/16), constant %g, "
+                           "back scale %g, back constant %g, depth format %u, enable bits %#x, frame %llu",
+                     s.ctx[0x2DE], F(s.ctx[0x2DF]), F(s.ctx[0x2E0]), F(s.ctx[0x2E1]), F(s.ctx[0x2E2]), F(s.ctx[0x2E3]),
+                     s.ctx[0x010] & 3, (polygon >> 11) & 7, s.frame);
+        }
+    }
     const bool blend_first = differs(kSetBlendConstants, s.ctx[0x105], s.ctx[0x106], s.ctx[0x107]);
     const bool blend_last = differs(kSetBlendConstants + 3, s.ctx[0x108]); // both keep what they see
     if (blend_first || blend_last) {
@@ -9033,15 +9044,33 @@ float Halton(u32 index, u32 base) {
 // pixel, another part each frame (Halton 2,3 minus a half, 8 x (output / render)^2 places, at least 8:
 // 18 at Quality), so that DLSS sees the scene's detail between the pixels. Only draws into the
 // scene's depth with the depth test on, before the motion pass of this frame (its vectors stay
-// without the shift), and not full-screen passes (6 indices or fewer, one instance). True when this
-// draw is shifted; `jitter` gets the shift in render pixels.
-bool DlssJitter(State& s, const Scope& scope, u32 index_count, u32 depth_control, float jitter[2]) {
+// without the shift), and not full-screen passes: 6 vertices or fewer, one instance, and either
+// no index buffer or a rectangle list. Until 26/11/2026 an index buffer did not count: a flat
+// object of two triangles (a sheet of paper on a table, a poster) was taken for a full-screen pass
+// and stayed in place while everything around it moved, so two sheets lying on each other, seen
+// at a low angle, changed which one was in front with every place of the shift (the owner saw
+// them fight). True when this draw is shifted; `jitter` gets the shift in render pixels.
+bool DlssJitter(State& s, const Scope& scope, u64 index_address, u32 index_count, u32 depth_control, float jitter[2]) {
+    const bool small = index_count <= 6 && s.instances <= 1 && s.indirect_args == 0;
+    const bool full_screen = small && (index_address == 0 || s.uconfig[0x242] == 0x11 ||
+                                       !Config::Get().dlss_jitter_small);
     if (s.dlss_scene_depth == 0 || s.dlss_off || scope.depth == nullptr ||
         scope.depth->address != s.dlss_scene_depth || scope.depth->width >= kWidth ||
-        s.dlss_motion_frame == s.frame || (depth_control & 2) == 0 ||
-        (index_count <= 6 && s.instances <= 1 && s.indirect_args == 0) ||
+        s.dlss_motion_frame == s.frame || (depth_control & 2) == 0 || full_screen ||
         (scope.colours[0] != nullptr && scope.colours[0]->format == VK_FORMAT_R16G16_SFLOAT)) {
         return false;
+    }
+    if (small) { // each vertex program such a draw comes with, once: is it an object?
+        static std::set<u64> seen;
+        const u64 vertex = (static_cast<u64>(s.sh[0x048]) << 8) | (static_cast<u64>(s.sh[0x049] & 0xFF) << 40);
+        if (seen.size() < 64 && seen.insert(vertex).second) {
+            LOG_INFO(kLog, "DLSS: a draw of %u indices with an index buffer is shifted as an object: vs %#llx, ps %#llx, "
+                           "primitive %#x, pass %u, %s, depth control %#x",
+                     index_count, vertex,
+                     (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) | (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40),
+                     s.uconfig[0x242], s.pass_number, scope.colours[0] != nullptr ? "with colour" : "depth only",
+                     depth_control);
+        }
     }
     if (s.dlss_jitter_frame != s.frame) {
         const float ratio = static_cast<float>(kWidth) / static_cast<float>(scope.depth->width);
@@ -9709,7 +9738,14 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     const u64 trace_target = Config::Get().gpu_trace_target;
     const u64 trace_target_to = std::max(Config::Get().gpu_trace_target_to, trace_target + 1);
     const u64 colour_address = static_cast<u64>(s.ctx[0x318]) << 8;
-    const bool traced_frame = s.frame == Chosen(s, Config::Get().gpu_trace);
+    // gpu_trace_brief: one line a draw, and in every frame gpu_probe_frames covers (to follow a
+    // pixel through the draws of a pass over many frames without the whole description of each).
+    const bool brief = Config::Get().gpu_trace_brief;
+    const u64 first_traced = Chosen(s, Config::Get().gpu_trace);
+    const bool traced_frame =
+        brief ? first_traced != 0 && s.frame >= first_traced &&
+                    s.frame < first_traced + std::max(1u, Config::Get().gpu_probe_frames)
+              : s.frame == first_traced;
     const bool traced = (traced_frame && trace_from != 0 && s.pass_number >= trace_from && s.pass_number <= trace_to) ||
                         ((traced_frame || Config::Get().gpu_trace == 0) && trace_target != 0 &&
                          colour_address >= trace_target && colour_address < trace_target_to &&
@@ -9718,7 +9754,15 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     for (u32 count : s.trace_counts) {
         number += count;
     }
-    if (traced) {
+    if (traced && brief) {
+        LOG_INFO(kLog, "brief draw %u of pass %u, frame %llu: %u indices at %#llx, %u instances, vs %#llx, ps %#llx, "
+                       "depth control %#x, polygon %#x, depth offset %g %g %g, vertex user data %08x %08x %08x %08x",
+                 number, s.pass_number, s.frame, index_count, index_address, s.instances,
+                 (static_cast<u64>(s.sh[0x048]) << 8) | (static_cast<u64>(s.sh[0x049] & 0xFF) << 40),
+                 (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) | (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40),
+                 s.ctx[0x200], s.ctx[0x205], F(s.ctx[0x2DF]), F(s.ctx[0x2E0]), F(s.ctx[0x2E1]), s.sh[0x04C], s.sh[0x04D],
+                 s.sh[0x04E], s.sh[0x04F]);
+    } else if (traced) {
         TraceDraw(s, index_address, index_count, number);
     }
     const u32 skip_from = Config::Get().gpu_skip_pass;
@@ -10137,7 +10181,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     // DLSS: a draw of the scene is shifted by part of a pixel (DlssJitter), and its textures are
     // read a little sharper.
     float jitter[2] = {};
-    const bool jittered = Host::Dlss::Ready() && DlssJitter(s, scope, index_count, depth_control, jitter);
+    const bool jittered = Host::Dlss::Ready() && DlssJitter(s, scope, index_address, index_count, depth_control, jitter);
     if (Host::Dlss::Ready() && scope.colours[0] != nullptr && scope.colours[0]->format == VK_FORMAT_R16G16_SFLOAT &&
         scope.colours[0]->width < kWidth && scope.depth != nullptr) {
         static bool noted = false; // the motion pass is not shifted: does it test the shifted depth?

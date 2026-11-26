@@ -271,6 +271,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_skip_pass_to) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_trace") {
         return ParseU32(value, &s.gpu_trace) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_jitter_small") {
+        return ParseBool(value, &s.dlss_jitter_small) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_trace_brief") {
+        return ParseBool(value, &s.gpu_trace_brief) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_trace_pass") {
         return ParseU32(value, &s.gpu_trace_pass) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_mirror") {
@@ -557,6 +561,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.pad_tilt_ms) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_tilt_down") {
         return ParseBool(value, &s.pad_tilt_down) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_turn_left") {
+        return ParseBool(value, &s.pad_turn_left) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_turn_every") {
         return ParseU32(value, &s.pad_turn_every) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_hitch_ms") {

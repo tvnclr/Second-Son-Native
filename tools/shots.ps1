@@ -4,6 +4,7 @@
 #
 #   .\tools\shots.ps1 -Save 10-f7-2026-11-16_00h59m46s -At 30,50,66 -Seconds 72 -Name city
 #   .\tools\shots.ps1 -Save 06-f7-2026-11-16_00h22m01s -From 20 -Every 5 -Seconds 90 -Name tunnel
+#   .\tools\shots.ps1 -Save 01-enfermaria-akomish -At 30 -Burst 24 -BurstMs 60 -Seconds 40 -Name burst
 #
 # The pictures go to out\<Name>-<second>.png and the log to out\<Name>.log. The window is asked
 # for its own content (PrintWindow): nothing else on the screen gets into the picture, whatever
@@ -12,7 +13,7 @@
 # Uses its own user folder (local\user-test) and logs (local\logs\tests).
 param([string]$Save = "03-comeco-do-jogo", [int]$Seconds = 60, [int[]]$At = @(), [int]$From = 0, [int]$Every = 0,
       [string]$Name = "shots", [string[]]$A = @(), [string]$Exe = "build\RelWithDebInfo\ssn.exe",
-      [switch]$Shared)
+      [switch]$Shared, [int]$Burst = 0, [int]$BurstMs = 100)
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $open = Get-Process ssn, ssn_a, ssn_b, ssn_c, shadPS4 -ErrorAction SilentlyContinue
@@ -152,6 +153,19 @@ foreach ($second in $At) {
                 "the port's question window gave no picture" })
         }
     }
+}
+# -Burst N: after the last picture, N more as fast as -BurstMs allows (out\<Name>-b<n>.png), to
+# see something that changes from frame to frame.
+for ($n = 1; $n -le $Burst -and -not $game.HasExited; $n++) {
+    $game.Refresh()
+    $window = $game.MainWindowHandle
+    $rect = New-Object PortWindow+RECT
+    [void][PortWindow]::GetClientRect($window, [ref]$rect)
+    $width = $rect.Right - $rect.Left; $height = $rect.Bottom - $rect.Top
+    if ($window -eq [IntPtr]::Zero -or $width -le 0 -or $height -le 0) { break }
+    $pixels = [PortWindow]::Picture($window, $width, $height, 3)
+    [void](Save-WindowPicture $pixels $width $height (Join-Path $root ("out\{0}-b{1:D2}.png" -f $Name, $n)))
+    Start-Sleep -Milliseconds $BurstMs
 }
 $game.WaitForExit()
 Copy-Item local\logs\tests\ssn.log "out\$Name.log" -Force

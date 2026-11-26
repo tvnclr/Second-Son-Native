@@ -9,6 +9,16 @@ One step per entry, with the date.
 - `scePthreadCondDestroy` invalidates the handle without notifying its waiters, following FreeBSD 9's behavior. The port logs one warning for an initialized condition variable destroyed with active waiters. The last waiter to finish with the old record frees it, and timed waiters can still expire and reacquire their mutex. The standalone test checks the timeout, immediate handle reuse and the warning count.
 - The worker measured 0.018 ms per frame waiting for the condition-variable lock during the city walk and 0.019 ms during tunnel combat. Both runs logged zero destroys with active waiters. The port keeps one lock and the measurement code was removed.
 
+### 26/11/2026 — With DLSS, flat sheets lying on each other no longer fight
+
+- Found by the owner playing: in the infirmary, the X-ray sheets at the left end of the table kept changing which one was on top.
+- Cause: DLSS's shift of the scene by part of a pixel (`DlssJitter`) leaves full-screen passes alone, and took every draw of 6 indices or fewer with one instance for one. A flat object of two triangles (a sheet of paper, a poster, a decal) is such a draw: it stayed in place while everything around it moved. Two sheets half a millimetre apart, seen at a low angle, then changed order with every place of the shift (a pixel followed through 222 frames: the sheet on top alternated in the 16-frame round of the shift).
+- Now only a draw without an index buffer, or a rectangle list, counts as a full-screen pass (`dlss_jitter_small`, on by default; off gives the old rule). Each vertex program that comes with such a small indexed draw is logged once.
+- Test (infirmary save, camera turned left and down by the test options, 24 pictures 40 ms apart, the table's left end): old rule, up to 20.11% of the samples differ by more than 24 levels between two pictures; new rule 0.00%, the same as without DLSS. City at DLSS Quality with the validation layer: 0 messages, the picture and its edges look right.
+- Not measured again: the far lights of 26/11 (their small quads are now shifted with the scene too).
+- The depth offset was a lead and is not the cause: the game sets the float format with -23 bits (`0x2DE` = `0x1E9`), which is what Vulkan does for a float depth picture; the sets of depth offset registers the game uses are now logged once each.
+- For test runs: `--pad_turn_left=1` (the turn of `pad_turn` goes left), `--gpu_trace_brief=1` (with `gpu_trace_pass`: one line a draw in every frame `gpu_probe_frames` covers, to follow a pixel through the draws over many frames), and `tools\shots.ps1 -Burst N -BurstMs M` (N more pictures in quick succession after the last one).
+
 ### 26/11/2026 — Pictures first read late in a long session are no longer white
 
 - Found by the owner playing: 31 minutes into a session the minimap came up white when the game first showed it (the GPS line on the walk to Seattle), and stayed so until the game was restarted; the first smoke shot, three minutes later, had white polygons.

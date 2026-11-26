@@ -1107,7 +1107,7 @@ void Read(State* out) {
         const u64 since = ms - 1000ull * turn;
         if (ms >= 1000ull * turn &&
             (again != 0 ? since % (1000ull * again) : since) < Config::Get().pad_turn_ms) {
-            out->right_x = 0xFF;
+            out->right_x = Config::Get().pad_turn_left ? 0x00 : 0xFF;
         }
     }
     const u32 tilt = Config::Get().pad_tilt; // test runs: tilt the camera once (to look at the water, say)
