@@ -21,6 +21,8 @@ public sealed class LauncherSettings
     /// Frames a second at most; 0: no limit.
     public int FrameLimit { get; set; }
     public bool Sound { get; set; } = true;
+    /// The frames-a-second number in the top right corner of the game's picture.
+    public bool ShowFps { get; set; } = true;
 
     public bool BackupBeforePlay { get; set; } = true;
     public bool AskAfterPlay { get; set; } = true;

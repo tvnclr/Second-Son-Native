@@ -9,6 +9,11 @@ One step per entry, with the date.
 - `scePthreadCondDestroy` invalidates the handle without notifying its waiters, following FreeBSD 9's behavior. The port logs one warning for an initialized condition variable destroyed with active waiters. The last waiter to finish with the old record frees it, and timed waiters can still expire and reacquire their mutex. The standalone test checks the timeout, immediate handle reuse and the warning count.
 - The worker measured 0.018 ms per frame waiting for the condition-variable lock during the city walk and 0.019 ms during tunnel combat. Both runs logged zero destroys with active waiters. The port keeps one lock and the measurement code was removed.
 
+### 26/11/2026 — A frame-rate counter in the corner
+
+- Asked for by the owner: with `--show_fps=1` the game's frames a second are drawn in the top right corner of the window's picture, white digits on a dark plate, the same number as in the window's title (`src\gpu\fps_counter.cpp`: one small program of the port's own, no texture). It is drawn over the window's image only; the pictures the tools read back stay as the game drew them. The launcher has a switch for it, on by default.
+- City at DLSS Quality with the validation layer: the number shows, 0 validation messages.
+
 ### 26/11/2026 — The steady bloom takes only the bloom's own draw
 
 - Fifth review, R1: the draw whose source the steady bloom replaces was found by a rule wider than the draw it means. It now has to draw into the bloom's first picture (480x270 at every scene size), and a second draw of the same frame that reads another picture keeps what it reads. The matched pixel program is logged once. Roof lamp at Balanced as before (mean 87.5, 0 validation messages).

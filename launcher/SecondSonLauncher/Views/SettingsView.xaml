@@ -74,6 +74,11 @@
                         <ComboBox ItemsSource="{Binding FrameLimits}" SelectedValuePath="Value" SelectedValue="{Binding FrameLimit}"/>
                     </ui:SettingRow>
 
+                    <ui:SettingRow Title="{core:T En='Show frames a second', Pt='Mostrar quadros por segundo'}"
+                                   Description="{core:T En='A small number in the top right corner of the game.', Pt='Um número pequeno no canto superior direito do jogo.'}">
+                        <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding ShowFps}"/>
+                    </ui:SettingRow>
+
                     <TextBlock Text="{core:T En='SOUND', Pt='SOM'}" Style="{StaticResource GroupHeader}"/>
                     <ui:SettingRow Title="{core:T En='Game sound', Pt='Som do jogo'}"
                                    Description="{core:T En='Off: the game runs silent.', Pt='Desligado: o jogo roda mudo.'}">

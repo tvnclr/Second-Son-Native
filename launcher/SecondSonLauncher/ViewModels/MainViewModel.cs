@@ -279,6 +279,19 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
+    public bool ShowFps
+    {
+        get => _settings.ShowFps;
+        set
+        {
+            if (value != _settings.ShowFps)
+            {
+                _settings.ShowFps = value;
+                Saved();
+            }
+        }
+    }
+
     public bool Sound
     {
         get => _settings.Sound;
@@ -393,7 +406,8 @@ public sealed class MainViewModel : ObservableObject
     void Saved()
     {
         _settings.Save();
-        RaiseAll(nameof(Display), nameof(Fullscreen), nameof(Dlss), nameof(FrameLimit), nameof(Sound), nameof(BackupBeforePlay),
+        RaiseAll(nameof(Display), nameof(Fullscreen), nameof(Dlss), nameof(FrameLimit), nameof(Sound), nameof(ShowFps),
+                 nameof(BackupBeforePlay),
                  nameof(AskAfterPlay), nameof(Language), nameof(PictureCard));
     }
 

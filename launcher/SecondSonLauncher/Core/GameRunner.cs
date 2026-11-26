@@ -16,6 +16,7 @@ public static class GameRunner
             "--display=" + s.Display,
             "--fullscreen=" + (s.Fullscreen ? 1 : 0),
             "--sound=" + (s.Sound ? 1 : 0),
+            "--show_fps=" + (s.ShowFps ? 1 : 0),
             // No limit: the port's own pace of 240 blanks a second.
             "--vblank_hz=" + (s.FrameLimit > 0 ? s.FrameLimit : 240),
             // F8 in the game saves what the port knows about that moment (a "mark" for the report).

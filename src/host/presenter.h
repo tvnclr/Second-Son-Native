@@ -75,6 +75,8 @@ struct Target {
 bool AcquireTarget(u64 frame, Target* out);
 // Flips whose picture was not shown because no window image was free (gpu_present_wait off).
 u64 TargetsSkipped();
+// The game's frames a second as last worked out for the window's title (every half second).
+u32 GameFps();
 u64 LongestTargetSkip();
 bool PresentTarget(const Target& target);
 // Text shown in the window's title after the program's name, while the renderer has the window.

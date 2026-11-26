@@ -43,6 +43,7 @@
 #include "gpu/gcn_interp.h"
 #include "gpu/gcn_spirv.h"
 #include "gpu/pipeline_list.h"
+#include "gpu/fps_counter.h"
 #include "gpu/present_blit.h"
 #include "gpu/steady_blend.h"
 #include "gpu/spirv.h"
@@ -421,6 +422,7 @@ struct State {
     Target blank;           // shown when a frame has no draws
     Target capture_picture; // gpu_save: the shown picture as 8-bit colours
     GammaBlit gamma_blit;
+    FpsCounter fps_counter;
     float last_output_gamma = 1.0f;
     Textures::Cache textures;
 
@@ -12569,7 +12571,18 @@ void BlitPresentedFrame(State& s, VkCommandBuffer commands, Target& picture,
     if (window) {
         ImageBarrier(commands, window->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, output_layout);
         copy(window->image, window->view, window->extent, window_pipeline);
-        ImageBarrier(commands, window->image, VK_IMAGE_ASPECT_COLOR_BIT, output_layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        VkImageLayout layout = output_layout;
+        static const bool show_fps = Config::Get().show_fps; // settings do not change while the game runs
+        if (show_fps) { // over the window's image only: the pictures the tools read back stay as the game drew them
+            if (layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+                ImageBarrier(commands, window->image, VK_IMAGE_ASPECT_COLOR_BIT, layout,
+                             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            }
+            s.fps_counter.Draw(s.g->device, commands, window->view, window->format, window->extent,
+                               Host::Presenter::GameFps());
+        }
+        ImageBarrier(commands, window->image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
     if (capture) {
         MoveTo(commands, s.capture_picture, output_layout, false);

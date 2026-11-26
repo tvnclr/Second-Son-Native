@@ -65,6 +65,7 @@ struct Context {
 };
 
 std::atomic<u32> g_validation_messages{0};
+std::atomic<u32> g_game_fps{0}; // the game's frames a second, as in the window's title
 
 Context g_context;
 
@@ -760,6 +761,7 @@ DWORD WINAPI PresentThread(void*) {
                                    ? static_cast<double>(flips - last_title_flips) * 1000.0 /
                                          static_cast<double>(now - last_title_time)
                                    : 0.0;
+            g_game_fps.store(static_cast<u32>(fps + 0.5), std::memory_order_relaxed);
             std::swprintf(title, std::size(title),
                           L"Second Son Native \u2014 %.0f FPS \u2014 %ls \u2014 game frame %llu", fps,
                           renderer_draws    ? status
@@ -866,6 +868,8 @@ bool AcquireTarget(u64 frame, Target* out) {
     out->rendered = c.rendered[index];
     return true;
 }
+
+u32 GameFps() { return g_game_fps.load(std::memory_order_relaxed); }
 
 u64 TargetsSkipped() { return g_context.targets_skipped.Total(); }
 u64 LongestTargetSkip() { return g_context.targets_skipped.Longest(); }

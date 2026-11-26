@@ -6,7 +6,7 @@ It is the way to play without a command line.
 ## What it does
 
 - **Play** starts `ssn.exe` with no console window, with the choices below as arguments. It never edits `local\ssn.cfg`.
-- **Screen and picture:** which monitor, full screen or a window, DLSS (off, Quality, Balanced, Performance), a frame limit, sound on or off.
+- **Screen and picture:** which monitor, full screen or a window, DLSS (off, Quality, Balanced, Performance), a frame limit, the frames-a-second number in the corner, sound on or off.
 - **Game and saves:** the game's folder and its update's (checked: `eboot.bin`, the right game, update 1.07, files that are not empty), a zip of the saves before each Play (the last 10), the saves folder.
 - **Sessions and reports:** each time the game is played, a folder in `local\logs\sessions\<date time>` gets the port's log, the marks made with F8 in the game (`moment-*.txt`, what the port knows about that moment), `session.txt` (length, exit code, error lines, the arguments) and, if the player writes it when the game closes, `what-i-saw.txt`. The last 30 sessions are kept.
 - English and Brazilian Portuguese.
