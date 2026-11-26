@@ -9,6 +9,10 @@ One step per entry, with the date.
 - `scePthreadCondDestroy` invalidates the handle without notifying its waiters, following FreeBSD 9's behavior. The port logs one warning for an initialized condition variable destroyed with active waiters. The last waiter to finish with the old record frees it, and timed waiters can still expire and reacquire their mutex. The standalone test checks the timeout, immediate handle reuse and the warning count.
 - The worker measured 0.018 ms per frame waiting for the condition-variable lock during the city walk and 0.019 ms during tunnel combat. Both runs logged zero destroys with active waiters. The port keeps one lock and the measurement code was removed.
 
+### 26/11/2026 — The steady bloom takes only the bloom's own draw
+
+- Fifth review, R1: the draw whose source the steady bloom replaces was found by a rule wider than the draw it means. It now has to draw into the bloom's first picture (480x270 at every scene size), and a second draw of the same frame that reads another picture keeps what it reads. The matched pixel program is logged once. Roof lamp at Balanced as before (mean 87.5, 0 validation messages).
+
 ### 26/11/2026 — A launcher for the port
 
 - `launcher\` (C# / WPF, .NET 8), adapted from the old build's launcher: a Home page with Play and settings for the monitor, full screen, DLSS, the frame limit, sound and the game's folders, in English and Brazilian Portuguese. Play starts `ssn.exe` with no console window, from a copy of the port in `local\play` that only `launcher\publish.ps1` refreshes.

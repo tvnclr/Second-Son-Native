@@ -881,6 +881,7 @@ struct State {
     std::unique_ptr<Target> steady_mean[3];
     u32 steady_index = 0;
     u64 steady_frame = ~0ull;
+    u64 steady_source = 0; // the lit scene (its address) the mean of this frame was made from
     // Draws over the scene at full size (DlssOverlay): the scene picture the last pass scales, a
     // depth picture of the full size for those draws, the frame the scene was written whole after
     // the motion pass (the anti-aliasing), the frame and answer of the per-frame decisions, and the
@@ -9206,7 +9207,12 @@ Target* OverlayDepth(State& s, const Target& like) {
 // a menu) the mean starts again from the lit scene as it is.
 Target* SteadyMean(State& s, Target& lit) {
     if (s.steady_frame == s.frame && s.steady_mean[2] != nullptr) {
-        return s.steady_mean[2].get();
+        // Once a frame, and only for the picture it was made from: a second draw that reads another
+        // picture of the same shape keeps what it reads (fifth review, R1).
+        return lit.address == s.steady_source ? s.steady_mean[2].get() : nullptr;
+    }
+    if (s.dlss_motion == nullptr) {
+        return nullptr;
     }
     Target& motion = *s.dlss_motion;
     if (lit.layer_views.empty() || motion.layer_views.empty() || !s.steady.Ready(s.g->device)) {
@@ -9262,12 +9268,15 @@ Target* SteadyMean(State& s, Target& lit) {
     s.state_is_set = s.view_is_set = false;
     s.set_pipeline = VK_NULL_HANDLE;
     if (s.steady_frame == ~0ull) {
-        LOG_INFO(kLog, "frame %llu: the bloom reads a running mean of the lit scene at %#llx (%ux%u) over about %u "
-                       "frames (dlss_steady_bloom)",
-                 s.frame, lit.address, lit.width, lit.height, Config::Get().dlss_steady_bloom);
+        LOG_INFO(kLog, "frame %llu: the bloom (pixel program %#llx) reads a running mean of the lit scene at %#llx "
+                       "(%ux%u) over about %u frames (dlss_steady_bloom)",
+                 s.frame, (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+                              (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40),
+                 lit.address, lit.width, lit.height, Config::Get().dlss_steady_bloom);
     }
     s.steady_index ^= 1;
     s.steady_frame = s.frame;
+    s.steady_source = lit.address;
     return &root;
 }
 
@@ -10128,8 +10137,11 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     }
     // dlss_steady_bloom: the bloom's first draw reads the running mean of the lit scene instead of the
     // lit scene (SteadyMean). That draw: one triangle, after the motion pass, that reads the lit scene
-    // (a float picture of the scene's size) into a smaller float picture; the bloom's is 480x270
-    // whatever the scene's size. The motion blur's own copy, exactly half the scene, is not it.
+    // (a float picture of the scene's size) into the bloom's first picture, which is 480x270 whatever
+    // the scene's size (measured at four scene sizes). Nothing else is taken for it: the motion
+    // blur's copies are half the scene, and a scene of exactly 960x540 would make that 480x270 too,
+    // which the sizes DLSS uses (720, 624, 536 and 360 lines) never are.
+    constexpr u32 kBloomWidth = 480, kBloomHeight = 270;
     static const bool steady_bloom = Config::Get().dlss_steady_bloom != 0;
     if (steady_bloom && pixel != nullptr && index_count == 3 && index_address == 0 &&
         s.dlss_motion_frame == s.frame && s.dlss_motion != nullptr && s.dlss_depth != nullptr &&
@@ -10139,8 +10151,8 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         for (const TextureUse& use : uses) {
             Target* lit = use.target;
             if (lit == nullptr || lit->format != VK_FORMAT_R16G16B16A16_SFLOAT || lit->width >= kWidth ||
-                lit->width != s.dlss_depth->width || lit->height != s.dlss_depth->height || to.width >= lit->width ||
-                (to.width == lit->width / 2 && to.height == lit->height / 2)) {
+                lit->width != s.dlss_depth->width || lit->height != s.dlss_depth->height ||
+                to.width != kBloomWidth || to.height != kBloomHeight) {
                 continue;
             }
             Target* mean = SteadyMean(s, *lit);
