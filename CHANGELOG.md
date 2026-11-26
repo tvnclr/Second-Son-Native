@@ -9,6 +9,20 @@ One step per entry, with the date.
 - `scePthreadCondDestroy` invalidates the handle without notifying its waiters, following FreeBSD 9's behavior. The port logs one warning for an initialized condition variable destroyed with active waiters. The last waiter to finish with the old record frees it, and timed waiters can still expire and reacquire their mutex. The standalone test checks the timeout, immediate handle reuse and the warning count.
 - The worker measured 0.018 ms per frame waiting for the condition-variable lock during the city walk and 0.019 ms during tunnel combat. Both runs logged zero destroys with active waiters. The port keeps one lock and the measurement code was removed.
 
+### 26/11/2026 — Fixes from the seventh review (the F8 record, the limiter, the speeds)
+
+Cloud review of `fdffdd1`, `9144ce9`, `3330157` and `d82366e` (2.24 dollars; report in `cloud-researchelatorios6-11-26_1448-review-fdffdd1-d82366e`): nothing that corrupts a frame, the game's memory or its saves. Fixed:
+
+- **The limiter went silent for good after one infinite sample** (the reviewer reproduced it): a sample that is no number now counts as silence. Two cases added to its test (an infinite and a not-a-number sample; the same sound in pieces of 256 frames), and the check that could not fail now compares the peak with the ceiling.
+- **The frame just before an F8 mark was never among its "before" pictures** (`b001` missing): the ring is handed over at the end of the marked frame, when that frame is in it. Checked: 240 pictures from `b001` on.
+- **The draw list could print the textures of the draw before**: they are cleared before every draw of the reported frame and taken from the memo when it answers.
+- F8's copy of the sound holds the sound lock only for two copies into room made beforehand (the game's sound threads wait on that lock).
+- F8's copy of the saves opens each file so that the game may write, replace or delete it meanwhile (a plain copy could have made the game's own save fail), and says how many files it could not read.
+- The ring of pictures takes its 124 MiB inside a `try` (no memory: the ring is given up, nothing is thrown across the game's code), and its spare is made at the first mark, not at the start.
+- W A S D on the pause panel is the full push for the first fifth of a second of a press, then the map speed: a tap still moves through the other pages.
+- What the controller read keeps between calls is atomic (three threads call it); the launcher's session closing also survives a file it may not touch; `moment-<frame>-drawn.txt` says the sharpness the pictures were taken with.
+- Open: the launcher's players all pay the ring (about 124 MiB and a copy a frame); the detached encoder threads; `ForegroundMenuId` is not tied to the executable's identity (harmless: on another executable it reads nothing).
+
 ### 26/11/2026 — Controllers in "Switch mode" are read, with their motion sensor (not tried on one yet)
 
 - The owner's controller is a GuliKit in Xbox mode over Bluetooth (Windows shows an Xbox One S controller): it has a gyroscope, but the Xbox protocol has no place for motion, so nothing reaches the PC. In its Switch mode (the Nintendo Switch Pro Controller's protocol) the motion is sent.

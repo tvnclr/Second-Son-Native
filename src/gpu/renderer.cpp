@@ -762,6 +762,8 @@ struct State {
     std::vector<u64> ring_frames;                      // the frame each place of `ring` holds (0: none)
     u32 ring_next = 0;
     bool ring_due = false; // PresentAhead: the frame before this one left a small picture, kept when it has run
+    bool ring_refused = false;      // no memory for the ring: not tried again
+    bool moment_before_due = false; // F8: MomentBefore runs when the frame before the mark is in the ring
     std::string moment_draws;    // the reported frame's passes and draws, one line each
     bool moment_shifted = false; // DrawOne: the draw just recorded was shifted by DLSS
     u32 frame_submits = 0;      // batches of commands sent to the card and waited for
@@ -8256,9 +8258,18 @@ bool RingOn() {
 // Keeps a frame's small picture, as it was read back, in the ring.
 void RingKeep(State& s, const u8* pixels, u64 frame) {
     if (s.ring == nullptr) {
-        s.ring = std::make_shared<std::vector<u8>>(kRingBytes * kRingFrames);
-        s.ring_spare = std::make_shared<std::vector<u8>>(kRingBytes * kRingFrames);
-        s.ring_frames.assign(kRingFrames, 0);
+        if (s.ring_refused) {
+            return;
+        }
+        try { // 124 MiB: on a PC short of memory the ring is given up, nothing is thrown across the game's code
+            s.ring = std::make_shared<std::vector<u8>>(kRingBytes * kRingFrames);
+            s.ring_frames.assign(kRingFrames, 0);
+        } catch (...) {
+            s.ring = nullptr;
+            s.ring_refused = true;
+            LOG_WARN("moment", "no memory for the pictures before a mark: F8 keeps only what comes after it");
+            return;
+        }
     }
     std::memcpy(s.ring->data() + kRingBytes * s.ring_next, pixels, kRingBytes);
     s.ring_frames[s.ring_next] = frame;
@@ -8275,13 +8286,23 @@ void MomentBefore(State& s) {
     std::shared_ptr<std::vector<u8>> pictures;
     std::vector<u64> frames;
     u32 next = 0;
-    if (s.ring != nullptr && !g_ring_writing.exchange(true)) { // the rings change places: nothing is copied
-        pictures = s.ring;
-        frames = s.ring_frames;
-        next = s.ring_next;
-        std::swap(s.ring, s.ring_spare);
-        std::fill(s.ring_frames.begin(), s.ring_frames.end(), 0);
-        s.ring_next = 0;
+    if (s.ring != nullptr && g_ring_writing.load()) {
+        LOG_INFO("moment", "the pictures before the last mark are still being written: this mark has none");
+    } else if (s.ring != nullptr) { // the rings change places: nothing is copied
+        try {
+            if (s.ring_spare == nullptr) { // made at the first mark
+                s.ring_spare = std::make_shared<std::vector<u8>>(kRingBytes * kRingFrames);
+            }
+            g_ring_writing.store(true);
+            pictures = s.ring;
+            frames = s.ring_frames;
+            next = s.ring_next;
+            std::swap(s.ring, s.ring_spare);
+            std::fill(s.ring_frames.begin(), s.ring_frames.end(), 0);
+            s.ring_next = 0;
+        } catch (...) {
+            LOG_WARN("moment", "no memory for a second ring of pictures: this mark has none from before it");
+        }
     }
     const u64 first = s.moment_first;
     const std::wstring saves = Config::Get().user_dir + L"\\savedata\\CUSA00004"; // the game's own folder only
@@ -8296,10 +8317,40 @@ void MomentBefore(State& s) {
                 std::fwrite(input.data(), 1, input.size(), out);
                 std::fclose(out);
             }
-            std::filesystem::create_directories(stem + L"-save", ignored); // copy() makes only the last folder
-            std::filesystem::copy(saves, stem + L"-save\\CUSA00004",
-                                  std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
-                                  ignored);
+            // The saves, file by file, each opened so that the game may write, replace or delete
+            // it meanwhile (a plain copy could make the game's own save fail while it reads).
+            u32 copied = 0, failed = 0;
+            for (std::filesystem::recursive_directory_iterator it(saves, ignored), end; !ignored && it != end;
+                 it.increment(ignored)) {
+                const std::filesystem::path to =
+                    std::filesystem::path(stem + L"-save\\CUSA00004") / std::filesystem::relative(it->path(), saves, ignored);
+                if (it->is_directory(ignored)) {
+                    std::filesystem::create_directories(to, ignored);
+                    continue;
+                }
+                std::filesystem::create_directories(to.parent_path(), ignored);
+                const HANDLE from = CreateFileW(it->path().c_str(), GENERIC_READ,
+                                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                FILE* out = from != INVALID_HANDLE_VALUE ? _wfopen(to.c_str(), L"wb") : nullptr;
+                if (out == nullptr) {
+                    ++failed;
+                } else {
+                    std::vector<u8> part(1u << 16);
+                    DWORD got = 0;
+                    while (ReadFile(from, part.data(), static_cast<DWORD>(part.size()), &got, nullptr) && got != 0) {
+                        std::fwrite(part.data(), 1, got, out);
+                    }
+                    std::fclose(out);
+                    ++copied;
+                }
+                if (from != INVALID_HANDLE_VALUE) {
+                    CloseHandle(from);
+                }
+            }
+            if (failed != 0 || copied == 0) {
+                LOG_WARN("moment", "the copy of the saves has %u files, %u could not be read", copied, failed);
+            }
             if (pictures != nullptr) {
                 std::vector<u32> pixels(static_cast<size_t>(kRingWidth) * kRingHeight);
                 u32 written = 0;
@@ -8327,7 +8378,9 @@ void MomentBefore(State& s) {
         }
     }).detach();
     } catch (...) { // no thread could be made: nothing may be thrown across the game's code
-        g_ring_writing.store(false);
+        if (pictures != nullptr) { // only the flag this mark set
+            g_ring_writing.store(false);
+        }
         LOG_WARN("moment", "could not keep what came before the mark: no thread");
     }
 }
@@ -8391,6 +8444,9 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             }
             for (size_t i = 0; reported && i < memo.notes.size(); ++i) {
                 NoteStandIn(s, memo.notes[i].first, memo.notes[i].second, "pixel", address);
+            }
+            if (reported) {
+                s.pixel_textures = memo.textures; // for the draw list
             }
             ++s.pace_pixel_reused;
             return memo.variant;
@@ -10017,6 +10073,9 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     }
     MarkTime(s, false);
     s.moment_shifted = false;
+    if (s.frame == s.moment_frame) {
+        s.pixel_textures.clear(); // the draw list prints them: a draw that never reaches PixelFor has none
+    }
     DrawOne(s, index_address, index_count);
     const u32 after[7] = {s.frame_draws, s.frame_clears, s.frame_nothing, s.frame_waiting,
                           s.frame_no_vertex, s.frame_no_pixel, s.frame_other};
@@ -12949,8 +13008,10 @@ void WriteMoment(State& s) {
                  use.flat, Gcn::kTextureSlots - 1, use.views_refused, use.views_reused, use.refused, use.given_back);
     std::fprintf(out, "pictures_drawn_into=%zu pipelines_made=%u compute_programs=%zu\n", s.targets.size(), s.made.load(),
                  s.compute_programs.size());
-    std::fprintf(out, "dlss=%s draws_shifted_by_dlss=%u\n", Host::Dlss::Ready() ? "on" : "off",
-                 s.dlss_jittered_frame == s.frame ? s.dlss_jittered_draws : 0);
+    std::fprintf(out, "dlss=%s draws_shifted_by_dlss=%u sharpness=%u (the pictures are as the player saw them: sharpened "
+                      "by that much, with the game's Brightness)\n",
+                 Host::Dlss::Ready() ? "on" : "off", s.dlss_jittered_frame == s.frame ? s.dlss_jittered_draws : 0,
+                 Config::Get().sharpness);
     if (shown != nullptr) {
         std::fprintf(out, "shown_picture=%#llx %ux%u vulkan_format=%d\n", shown->address, shown->width, shown->height,
                      static_cast<int>(shown->format));
@@ -13284,6 +13345,10 @@ void PresentAhead(State& s) {
         RingKeep(s, s.watch_data[slot ^ 1], s.frame - 1);
     }
     s.ring_due = false;
+    if (s.moment_before_due) { // F8: the frame before the mark is in the ring now
+        s.moment_before_due = false;
+        MomentBefore(s);
+    }
     if (s.flying.empty()) { // this frame was waited for after all: its watch is there too
         if (watch && s.watch_data[slot] != nullptr) {
             LogWatch(s.watch_data[slot], s.frame);
@@ -13460,6 +13525,11 @@ void Present(State& s) {
                        settings.gpu_watch_x + settings.gpu_watch_w <= kWidth &&
                        settings.gpu_watch_y + settings.gpu_watch_h <= kHeight;
     const bool by_moment = MomentPicture(s); // F8: this frame's picture is kept
+    if (s.moment_before_due) { // the path that waits for the frame: no ring is fed here, what there is goes out
+        s.moment_before_due = false;
+        s.ring_due = false;
+        MomentBefore(s);
+    }
     if (s.moment_due) { // the frame before this one went ahead (PresentAhead) and has run by now (Flush above)
         const u32 before = static_cast<u32>((s.frame - 1) & 1);
         if (s.watch_data[before] != nullptr) {
@@ -14812,7 +14882,7 @@ void OnFlip() {
                 s.moment_notes.clear();
                 s.moment_draws.clear();
                 s.moment_draws.reserve(4u << 20);
-                MomentBefore(s);
+                s.moment_before_due = true; // at this frame's end: the frame before it is in the ring by then
             } else {
                 LOG_INFO("moment", "F8 again while the pictures of the mark before it were still being kept: not a new mark");
             }

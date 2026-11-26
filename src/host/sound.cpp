@@ -102,17 +102,21 @@ static size_t g_recent_at = 0;
 static bool g_recent_full = false;
 
 bool SaveRecent(const std::wstring& path) {
-    std::vector<s16> samples;
+    std::vector<s16> samples(kRecentSamples); // its room is made before the lock: Play waits for the lock
+    size_t count = 0;
     {
         std::lock_guard guard(g_recent_lock);
         if (g_recent.empty() || (!g_recent_full && g_recent_at == 0)) {
             return false;
         }
         if (g_recent_full) { // the oldest part first
-            samples.assign(g_recent.begin() + static_cast<std::ptrdiff_t>(g_recent_at), g_recent.end());
+            count = kRecentSamples - g_recent_at;
+            std::memcpy(samples.data(), g_recent.data() + g_recent_at, count * sizeof(s16));
         }
-        samples.insert(samples.end(), g_recent.begin(), g_recent.begin() + static_cast<std::ptrdiff_t>(g_recent_at));
+        std::memcpy(samples.data() + count, g_recent.data(), g_recent_at * sizeof(s16));
+        count += g_recent_at;
     }
+    samples.resize(count);
     FILE* out = _wfopen(path.c_str(), L"wb");
     if (out == nullptr) {
         return false;

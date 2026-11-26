@@ -83,7 +83,7 @@ public static class Sessions
                 {
                     File.Move(file, Path.Combine(folder, name), true);
                 }
-                catch (IOException)
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
                     continue; // still being written: it stays where it is
                 }
@@ -100,7 +100,7 @@ public static class Sessions
                     foreach (var file in files)
                         File.Delete(file);
                 }
-                catch (IOException)
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
                 }
             }
@@ -115,7 +115,7 @@ public static class Sessions
                     ZipFile.CreateFromDirectory(saves, packed);
                     Directory.Delete(saves, true);
                 }
-                catch (IOException)
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
                 }
             }

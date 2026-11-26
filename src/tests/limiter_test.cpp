@@ -3,6 +3,7 @@
 //   .\tools\check.ps1 -Exe out\t\limiter_test.exe src\tests\limiter_test.cpp ; out\t\limiter_test.exe
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 #include "host/limiter.h"
@@ -77,7 +78,7 @@ int main() {
             peak = std::fmax(peak, std::fabs(out[2ull * f]));
             settled = f >= 4800 ? std::fmax(settled, std::fabs(out[2ull * f])) : settled;
         }
-        Check(peak <= 1.0, "a loud tone never passes full scale", peak);
+        Check(peak <= 0.93, "a loud tone stays near the ceiling from its first wave on", peak);
         Check(settled <= 0.93 && settled >= 0.80, "a loud tone settles near the ceiling", settled);
         const double distortion = Distortion(out, 4800, kFrames);
         Check(distortion < 0.03, "a loud tone stays a tone (distortion under 3 percent)", distortion);
@@ -113,6 +114,36 @@ int main() {
             late = std::fmax(late, std::fabs(out[2ull * f]));
         }
         Check(late > 0.29, "half a second after the loud part a quiet tone is back at its level", late);
+    }
+    // 5. A sample that is no number does not silence what follows (it did: review of 26/11/2026).
+    {
+        std::vector<float> out = Tone(0.3f, kFrames);
+        out[2000] = std::numeric_limits<float>::infinity();
+        out[2001] = std::numeric_limits<float>::quiet_NaN();
+        Host::Limiter limiter;
+        limiter.Run(out.data(), kFrames);
+        double late = 0;
+        bool numbers = true;
+        for (u32 f = 0; f < kFrames; ++f) {
+            numbers = numbers && std::isfinite(out[2ull * f]) && std::isfinite(out[2ull * f + 1]);
+            late = f >= kFrames / 2 ? std::fmax(late, std::fabs(out[2ull * f])) : late;
+        }
+        Check(numbers, "an infinite and a not-a-number sample come out as numbers", numbers ? 1 : 0);
+        Check(late > 0.29, "the tone after them is at its level", late);
+    }
+    // 6. The same sound in pieces of 256 frames comes out the same as in one piece.
+    {
+        std::vector<float> whole = Tone(2.2f, kFrames), pieces = whole;
+        Host::Limiter one, many;
+        one.Run(whole.data(), kFrames);
+        for (u32 f = 0; f < kFrames; f += 256) {
+            many.Run(pieces.data() + 2ull * f, std::min<u32>(256, kFrames - f));
+        }
+        double worst = 0;
+        for (size_t i = 0; i < whole.size(); ++i) {
+            worst = std::fmax(worst, std::fabs(whole[i] - pieces[i]));
+        }
+        Check(worst == 0.0, "pieces of 256 frames give the same as one piece", worst);
     }
     std::printf("%d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;

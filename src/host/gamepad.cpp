@@ -40,6 +40,7 @@ std::atomic<bool> g_keyboard_mouse_last{false};
 std::atomic<u64> g_menu_in_front{0};
 // The speeds of the controls window (Speeds), in percent; g_speeds_read: taken from the file.
 std::atomic<u32> g_speed[4] = {75, 50, 40, 35};
+std::atomic<ULONGLONG> g_keys_moving{0}; // when the movement keys were last seen held (GetTickCount64)
 std::once_flag g_speeds_read;
 constexpr const char* kSpeedNames[4] = {"mouse", "mouse_aim", "spray_stick", "map_keys"};
 
@@ -585,9 +586,18 @@ bool ReadKeyboard(State* out, const Bindings& bindings) {
     if (keys_x != 0 || keys_y != 0) {
         // On the pause menu's map a key is the stick pushed all the way, and the map flies (owner,
         // 26/11/2026): there the push is the "map" speed of the controls window.
-        const float full = g_menu_in_front.load(std::memory_order_relaxed) == DebugMoment::kMenuPausePanel
-                               ? 128.0f * std::min(SpeedFactor(3), 1.0f)
-                               : 128.0f;
+        // Only once a key has been held for a fifth of a second: a tap is still a full push, which
+        // is what the pause menu's other pages may need to move from one item to the next.
+        static std::atomic<ULONGLONG> held_since{0};
+        const ULONGLONG tick_now = GetTickCount64();
+        if (tick_now - g_keys_moving.load(std::memory_order_relaxed) > 100) {
+            held_since.store(tick_now, std::memory_order_relaxed); // the keys were up: a new press starts now
+        }
+        const ULONGLONG since = held_since.load(std::memory_order_relaxed);
+        g_keys_moving.store(tick_now, std::memory_order_relaxed);
+        const bool slow = g_menu_in_front.load(std::memory_order_relaxed) == DebugMoment::kMenuPausePanel &&
+                          tick_now - since >= 200;
+        const float full = slow ? 128.0f * std::min(SpeedFactor(3), 1.0f) : 128.0f;
         const float reach = keys_x != 0 && keys_y != 0 ? full * 0.70710678f : full;
         const auto place = [reach](s32 sign) -> u8 {
             const s32 value = 0x80 + static_cast<s32>(std::lround(static_cast<float>(sign) * reach));
@@ -1188,12 +1198,14 @@ void Read(State* out) {
     // every 50 ms): the pictures' addresses the renderer goes by change from session to session,
     // and the hint had stopped showing (owner, 26/11).
     {
-        static bool hint_shown = false;
-        static ULONGLONG menu_read = 0;
-        static bool menu_is_options = false;
+        // Read is called by the game, by the controls window and by the port's question windows,
+        // each on its own thread: what is kept between calls is atomic.
+        static std::atomic<bool> hint_shown{false};
+        static std::atomic<ULONGLONG> menu_read{0};
+        static std::atomic<bool> menu_is_options{false};
         const ULONGLONG tick = GetTickCount64();
-        if (tick - menu_read >= 50) {
-            menu_read = tick;
+        ULONGLONG read_before = menu_read.load(std::memory_order_relaxed);
+        if (tick - read_before >= 50 && menu_read.compare_exchange_strong(read_before, tick)) {
             const u64 menu = DebugMoment::ForegroundMenuId();
             const bool options_now = menu == DebugMoment::kMenuOptions || menu == DebugMoment::kMenuOptionsAlternate;
             if (options_now != menu_is_options) {

@@ -26,7 +26,10 @@ public:
     // `frames` pairs of left and right samples, changed in place.
     void Run(float* stereo, u32 frames) {
         for (u32 f = 0; f < frames; ++f) {
-            const float left = stereo[2ull * f], right = stereo[2ull * f + 1];
+            // A sample that is no number (infinite, or not a number at all) counts as silence: an
+            // infinite one would hold the level, and so the volume, at nothing for ever.
+            const float left = std::isfinite(stereo[2ull * f]) ? stereo[2ull * f] : 0.0f;
+            const float right = std::isfinite(stereo[2ull * f + 1]) ? stereo[2ull * f + 1] : 0.0f;
             const float size = std::max(std::fabs(left), std::fabs(right));
             level_ = size > level_ ? size : level_ * fall_;
             const float wanted = level_ > kCeiling ? kCeiling / level_ : 1.0f;
