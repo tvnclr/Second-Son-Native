@@ -569,6 +569,15 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.save_dialog_window) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_script") {
         s.pad_script = value;
+    } else if (key == L"prompt_pictures") {
+        return ParseBool(value, &s.prompt_pictures) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"icon_family") {
+        if (value != L"keyboard" && value != L"sony" && !value.empty()) {
+            return SetResult::BadValue;
+        }
+        s.icon_family = value;
+    } else if (key == L"pad_walk_until") {
+        return ParseU32(value, &s.pad_walk_until) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_walk") {
         return ParseU32(value, &s.pad_walk) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_tilt") {

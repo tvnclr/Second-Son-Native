@@ -4,6 +4,18 @@ One step per entry, with the date.
 
 ## Unreleased (branch `dev`)
 
+### 26/11/2026 — Cross-check of the prompt pictures (stage 3 of the interface job)
+
+- The entry below this one came from the second session as a diff; read line by line here, applied clean on `c1506db`, built. `bc_decode_test` passes here. The composition test needs the game's plate data, which was not at hand here: not run here.
+- One in-game run (save 36, the scripted walk, `--prompt_pictures=1 --icon_family=keyboard`, validation layer on): the log has both lines ("prompt pictures: 52dc738ea742fd7a ... painted for the keyboard and mouse in 7.1 ms" and the fingerprint's in 0.1 ms) and 0 validation messages, but the walk did not end at the scanner, so **the picture was not seen on the screen**. Not repeated (owner's rule on blind walks): the launcher turns `prompt_pictures` on, and the owner sees it at the scanner himself.
+- Known and open: with the setting on, every texture of the two shapes in the list (512x512 and 256x256, BC3) is put in row order by the processor instead of the card, whether it is a prompt or not; that was the slow path before 20/11 and may cost time when many such textures come at once. A cheaper first test (a few bytes of the texture) is the fix. The picture does not follow a finger key other than T (the game's own picture stays then), nor a change of hands in the middle of a session.
+
+### 26/11/2026 — The hand scanner's prompt shows the keyboard and mouse (prompt_pictures, off by default)
+
+- The game's prompt pictures outside the glyph atlas can now be repainted for the hands used last. A picture is known by its content key (the one the F8 draw list prints with moment_keys); only textures of a listed shape are looked at, and those are put in order on the processor, decoded (BC1/BC3, new src\\gpu\\bc_decode.cpp with its unit test), painted and sent as 8-bit colour in the same slot, so the game's own draw, place and fade stay.
+- First use, the hand scanner (USE SCANNING STATION): it wants a finger moving across the touch pad, any direction, a press does nothing (runs of 26/11). With the keyboard and mouse the fingerprint is not drawn and the HUD plate gets a sprayed key block with the finger key (T) and a sprayed mouse with an arrow, in the look the owner chose (src\\gpu\\prompt_pictures.cpp, pictures from tools\\draw_spray_badges.ps1). A controller keeps the game's pictures. Only T has a block so far: with the finger key bound elsewhere the game's picture stays.
+- Test settings: icon_family=keyboard|sony forces the family; pad_walk_until=N stops the pad_walk walk; pad_script takes swipes (swipeleft/right/up/down, swipe=x0/y0/x1/y1).
+
 ### 26/11/2026 — Third review: condition-variable destruction
 
 - `scePthreadCondDestroy` invalidates the handle without notifying its waiters, following FreeBSD 9's behavior. The port logs one warning for an initialized condition variable destroyed with active waiters. The last waiter to finish with the old record frees it, and timed waiters can still expire and reacquire their mutex. The standalone test checks the timeout, immediate handle reuse and the warning count.

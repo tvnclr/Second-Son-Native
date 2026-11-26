@@ -21,6 +21,9 @@ public static class GameRunner
             "--vblank_hz=" + (s.FrameLimit > 0 ? s.FrameLimit : 240),
             // F8 in the game saves what the port knows about that moment (a "mark" for the report).
             "--moment_report=1",
+            // The game's prompt pictures outside the glyph atlas painted for the keyboard and mouse (the hand
+            // scanner's first): on for the owner to see in play; a controller keeps the game's own.
+            "--prompt_pictures=1",
             "--log_file=" + AppPaths.PlayLog,
             // What the player does is kept (controller states and mouse turns), so that a test can walk
             // where the player walked: the file goes into the session's folder with the log.

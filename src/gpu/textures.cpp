@@ -21,6 +21,8 @@
 #include "base/png_read.h"
 #include "core/debug_moment.h"
 #include "core/runtime.h"
+#include "gpu/bc_decode.h"
+#include "gpu/prompt_pictures.h"
 #include "gpu/timing_limits.h"
 #include "host/gamepad.h"
 #include "kernel/memory.h"
@@ -1229,6 +1231,128 @@ void FindIcons(u64 key, const Description& d, const u8* pixels) {
              saved ? ", saved in local\\captures\\button-icons" : " (picture not saved)");
 }
 
+// ---- Prompt pictures (prompt_pictures): the game's own prompt pictures outside the glyph atlas,
+// painted for the hands used last ----
+// A prompt picture is known by its content key (IconKey over all its bytes: the key the F8 draw
+// list prints with moment_keys and button_icons_find logs), and looked at only when its shape is
+// one of the list's, so other textures cost a few comparisons. Such a texture is put in order on
+// the processor (not by the card), its first level decoded (BC1/BC3, gpu/bc_decode.cpp) and
+// painted for the keyboard and mouse, and it goes to the card as 8-bit colour with its levels
+// made by halving, in the same slot: the game's draw, place, fade and size stay its own. A Sony
+// controller (or any controller) keeps the game's pictures. Keys from the inventory of 26/11/2026
+// (local\handoff\work\secundario\stage1-inventory.md); the look approved by the owner the same day.
+enum class PromptPaint : u8 {
+    kBlank,        // drawn as nothing (the scanner's fingerprint: its plate says it all)
+    kScannerPlate, // the HUD touch pad plate with the finger key's block and the mouse (prompt_pictures.cpp)
+};
+struct PromptPicture {
+    u64 key;
+    u32 width, height, data_format, levels;
+    PromptPaint paint;
+};
+constexpr PromptPicture kPromptPictures[] = {
+    // The hand scanner (stage3-scanner-tests.md: it wants a finger moving across the touch pad;
+    // on the keyboard and mouse, the finger key held and the mouse moved).
+    {0xb07dfb8be256189cull, 256, 256, 37, 9, PromptPaint::kBlank},          // fingerprint, core_common 1605
+    {0x52dc738ea742fd7aull, 512, 512, 37, 10, PromptPaint::kScannerPlate},  // HUD plate, core_common 1606
+};
+
+// Whether a texture has the shape of one of kPromptPictures (and the setting is on).
+const PromptPicture* PromptShape(const Description& d) {
+    if (!Config::Get().prompt_pictures || d.type != kTypeTwoDimensional || d.stored_layers != 1) {
+        return nullptr;
+    }
+    for (const PromptPicture& p : kPromptPictures) {
+        if (d.width == p.width && d.height == p.height && d.data_format == p.data_format && d.levels == p.levels) {
+            return &p;
+        }
+    }
+    return nullptr;
+}
+
+const PromptPicture* PromptByKey(u64 key) {
+    for (const PromptPicture& p : kPromptPictures) {
+        if (p.key == key) {
+            return &p;
+        }
+    }
+    return nullptr;
+}
+
+// One of the sprayed symbols in assets\button-icons\spray (tools\draw_spray_badges.ps1), read
+// once; empty when it cannot be read.
+const Prompts::Image& SpraySymbol(const wchar_t* name) {
+    static std::mutex mutex;
+    static std::map<std::wstring, Prompts::Image> images;
+    std::lock_guard guard(mutex);
+    if (const auto known = images.find(name); known != images.end()) {
+        return known->second;
+    }
+    Prompts::Image& image = images[name];
+    std::string error;
+    const std::wstring& folder = IconFolder();
+    if (folder.empty() || !Png::Read(folder + L"\\spray\\" + name, &image.rgba, &image.width, &image.height, &error)) {
+        image = Prompts::Image{};
+        LOG_WARN(kLog, "prompt pictures: spray\\%ls could not be read (%s): the game's picture stays", name, error.c_str());
+    }
+    return image;
+}
+
+// The levels of a replaced prompt picture: level 0 the game's decoded picture painted (or blank),
+// the others made by halving it (each pixel the mean of four, colours weighed by alpha). Empty:
+// the game's picture stays (a symbol missing, or the finger key bound to another key: only "T"
+// has a sprayed block so far).
+std::vector<LevelPixels> PaintPrompt(const PromptPicture& p, const Description& d, const LevelPixels& level0,
+                                     size_t levels) {
+    std::vector<u8> rgba = Bc::DecodeLevel(level0.bytes.data(), d.width, d.height, d.data_format == 37);
+    if (p.paint == PromptPaint::kBlank) {
+        std::fill(rgba.begin(), rgba.end(), u8{0});
+    } else {
+        if (Host::Gamepad::IconName(Host::Gamepad::Control::kFinger) != "key_T") {
+            return {};
+        }
+        const Prompts::Image& key = SpraySymbol(L"white\\key_T.png");
+        const Prompts::Image& mouse = SpraySymbol(L"bare\\mouse.png");
+        if (key.width == 0 || mouse.width == 0 || d.width != d.height) {
+            return {};
+        }
+        Prompts::ComposeScannerPlate(rgba, d.width, key, mouse);
+    }
+    std::vector<LevelPixels> out;
+    out.push_back(LevelPixels{d.width, d.height, std::move(rgba)});
+    while (out.size() < levels) {
+        const LevelPixels& above = out.back();
+        const u32 w = std::max(1u, above.width / 2), h = std::max(1u, above.height / 2);
+        LevelPixels next{w, h, std::vector<u8>(4ull * w * h)};
+        for (u32 y = 0; y < h; ++y) {
+            for (u32 x = 0; x < w; ++x) {
+                u32 sum[4] = {}, alpha = 0;
+                for (u32 k = 0; k < 4; ++k) {
+                    const u32 sx = std::min(above.width - 1, 2 * x + (k & 1)), sy = std::min(above.height - 1, 2 * y + (k >> 1));
+                    const u8* px = above.bytes.data() + 4ull * (static_cast<u64>(sy) * above.width + sx);
+                    for (u32 c = 0; c < 3; ++c) {
+                        sum[c] += px[c] * px[3];
+                    }
+                    alpha += px[3];
+                }
+                u8* to = next.bytes.data() + 4ull * (static_cast<u64>(y) * w + x);
+                for (u32 c = 0; c < 3; ++c) {
+                    to[c] = static_cast<u8>(alpha != 0 ? sum[c] / alpha : 0);
+                }
+                to[3] = static_cast<u8>(alpha / 4);
+            }
+        }
+        out.push_back(std::move(next));
+    }
+    return out;
+}
+
+// The family the prompt pictures are painted for: the test setting, else the hands used last.
+bool PromptKeyboard(bool keyboard_last) {
+    const std::wstring& family = Config::Get().icon_family;
+    return family.empty() ? keyboard_last : family == L"keyboard";
+}
+
 } // namespace
 
 // A texture's pixels put in row order, by Cache::Straighten, on any thread: the part of sending
@@ -1245,6 +1369,7 @@ struct Cache::Straightened {
     double ms = 0;  // the time it took
     bool icon_candidate = false; // button icons: one the pictures may go into (IconCandidate)
     u64 icon_key = 0;            // and then its key (IconKey), from the bytes its pixels came from
+    u64 prompt_key = 0;          // prompt_pictures: its key when its shape is one of kPromptPictures'
 };
 
 u8 Kind(const Gcn::TextureWords& texture) {
@@ -1976,7 +2101,8 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
         const u32 slot = free.empty() ? next : free.back();
         // gpu_card_textures: the card puts its pixels in order, in the batch of the draw that asks
         // for it; nothing waits.
-        if (may_wait && !volume) {
+        // A prompt picture's shape goes the processor's way: its pixels may be painted (Send).
+        if (may_wait && !volume && PromptShape(d) == nullptr) {
             QueryPerformanceCounter(&start);
             const bool sent = CardUpload(texture, slot, &entry, descriptor, requested_at);
             QueryPerformanceCounter(&end);
@@ -2184,6 +2310,9 @@ void Cache::PutInOrder(Straightened& work) {
     if (work.icon_candidate) {
         work.icon_key = IconKey(d.address, work.total);
     }
+    if (PromptShape(d) != nullptr) {
+        work.prompt_key = IconKey(d.address, work.total);
+    }
     work.pixels.resize(levels.size());
     for (size_t n = 0; n < levels.size(); ++n) {
         LevelPixels& level = work.pixels[n];
@@ -2359,6 +2488,29 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
             }
         }
     }
+    // Prompt pictures: one of the list's, for the keyboard and mouse, painted and sent as 8-bit colour.
+    bool prompt_painted = false;
+    VkFormat format = layout.format;
+    if (const PromptPicture* prompt = work.prompt_key != 0 ? PromptByKey(work.prompt_key) : nullptr;
+        prompt != nullptr && PromptKeyboard(icons_keyboard_) && !pixels.empty()) {
+        LARGE_INTEGER paint_from, paint_to, paint_ticks;
+        QueryPerformanceFrequency(&paint_ticks);
+        QueryPerformanceCounter(&paint_from);
+        std::vector<LevelPixels> painted = PaintPrompt(*prompt, d, pixels[0], pixels.size());
+        QueryPerformanceCounter(&paint_to);
+        if (!painted.empty()) {
+            pixels = std::move(painted);
+            format = VK_FORMAT_R8G8B8A8_UNORM;
+            prompt_painted = true;
+            static u32 painted_logged = 0;
+            if (painted_logged < 16) {
+                ++painted_logged;
+                LOG_INFO(kLog, "prompt pictures: %016llx at %#llx (%ux%u) painted for the keyboard and mouse in %.1f ms",
+                         static_cast<unsigned long long>(work.prompt_key), d.address, d.width, d.height,
+                         static_cast<double>(paint_to.QuadPart - paint_from.QuadPart) * 1000.0 / paint_ticks.QuadPart);
+            }
+        }
+    }
     LARGE_INTEGER ticks, from, to;
     QueryPerformanceFrequency(&ticks);
     QueryPerformanceCounter(&from);
@@ -2386,7 +2538,7 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     const VkComponentMapping mapping{Component(d.select[0]), Component(d.select[1]),
                                      Component(d.select[2]), Component(d.select[3])};
     VkImageView view = VK_NULL_HANDLE;
-    if (entry->image != VK_NULL_HANDLE && entry->four_times != four_times) {
+    if (entry->image != VK_NULL_HANDLE && (entry->four_times != four_times || entry->prompt_painted != prompt_painted)) {
         // Its image has the other size (the atlas's bytes came after it was first sent, or went):
         // made anew. Rare: the queue is waited for, as in Evict, and the slot shows the stand-in
         // until the new image is in it.
@@ -2415,7 +2567,7 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     const bool created =
         again ? SendPixels(g, flight.commands, entry->image, pixels, volume ? 1 : d.stored_layers,
                            volume ? d.depth : 0, true, place)
-              : CreateImage(g, flight.commands, layout.format, pixels, volume ? 1 : d.stored_layers, d.first_level,
+              : CreateImage(g, flight.commands, format, pixels, volume ? 1 : d.stored_layers, d.first_level,
                             volume ? 0 : d.first_layer, volume ? 1 : d.layers, mapping, &view, place,
                             volume ? d.depth : 0, &entry->image, &entry->memory);
     QueryPerformanceCounter(&to);
@@ -2452,6 +2604,7 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     entry->bytes = total;
     std::copy(std::begin(marks), std::end(marks), std::begin(entry->marks));
     entry->four_times = four_times;
+    entry->prompt_painted = prompt_painted;
     entry->icons_shown = icons_shown;
     entry->icons_bindings = icons_bindings_;
     four_times_seen_ = four_times_seen_ || four_times;

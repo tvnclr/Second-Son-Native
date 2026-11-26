@@ -325,6 +325,11 @@ struct Settings {
                                     // with the usual answer, for test runs without hands)
     std::wstring pad_script;        // test runs: buttons pressed at given moments, "second:button[:ms]" separated
                                     // by commas ("40:options,41.5:down,42:cross:500"; 250 ms when not given)
+    u32 pad_walk_until = 0;         // test runs: the pad_walk walk stops at this second (0: it never stops)
+    // Prompt pictures outside the glyph atlas painted for the hands used last (textures.cpp,
+    // kPromptPictures). Off until the owner has chosen the look.
+    bool prompt_pictures = false;
+    std::wstring icon_family;            // tests: "keyboard" or "sony" forces the family; empty: the hands used last
     u32 pad_walk = 0;               // test runs: from this second on, the left stick is pushed forward
                                     // and the right one turns the camera slowly (0 = never)
     u32 pad_turn = 0;               // test runs: at this second the right stick is pushed fully right

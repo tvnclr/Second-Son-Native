@@ -209,6 +209,7 @@ private:
         u64 checked_us = 0;             // the time of that frame, for retry and eviction
         std::shared_ptr<Straightened> pending; // its slot is taken, its pixels not sent yet
         bool four_times = false;        // button icons: the glyph atlas, on the card at four times its size
+        bool prompt_painted = false;    // prompt_pictures: sent painted, as 8-bit colour (another format)
         bool options_page = false;      // one of the pictures only the game's OPTIONS page draws with
         u64 options_frame = 0;          // the frame it was last drawn with (options_this_frame_)
         bool icons_shown = false;       // sent with the icons of the bound keys

@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The hand scanner plate's composition (gpu/prompt_pictures.cpp) on the game's own plate, offline.
+// The plate's level-0 blocks come from the game's pack (core_common 1606, BC3 512x512, rows as the
+// game keeps them); they stay in local\, never in the repository.
+//   .\tools\check.ps1 -Exe out\t\prompt_pictures_test.exe src\tests\prompt_pictures_test.cpp
+//       src\gpu\prompt_pictures.cpp src\gpu\bc_decode.cpp src\base\png_read.cpp src\base\png.cpp
+//   out\t\prompt_pictures_test.exe <1606 blocks file> <assets\button-icons\spray> [out.png]
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "base/png.h"
+#include "base/png_read.h"
+#include "gpu/bc_decode.h"
+#include "gpu/prompt_pictures.h"
+
+#pragma comment(lib, "ole32.lib") // base/png_read.cpp reads through Windows' imaging component
+
+int main(int argc, char** argv) {
+    if (argc < 3) {
+        std::puts("usage: prompt_pictures_test <1606 blocks> <spray folder> [out.png]");
+        return 2;
+    }
+    std::vector<u8> blocks;
+    if (FILE* f = std::fopen(argv[1], "rb")) {
+        u8 buffer[65536];
+        for (size_t got; (got = std::fread(buffer, 1, sizeof(buffer), f)) > 0;) {
+            blocks.insert(blocks.end(), buffer, buffer + got);
+        }
+        std::fclose(f);
+    }
+    if (blocks.size() != 512 * 512) { // BC3: one byte a pixel
+        std::printf("FAIL: %zu bytes of blocks, want %u\n", blocks.size(), 512 * 512);
+        return 1;
+    }
+    const std::string folder = argv[2];
+    Gpu::Prompts::Image key, mouse;
+    std::string error;
+    const std::wstring wfolder(folder.begin(), folder.end());
+    if (!Png::Read(wfolder + L"\\white\\key_T.png", &key.rgba, &key.width, &key.height, &error) ||
+        !Png::Read(wfolder + L"\\bare\\mouse.png", &mouse.rgba, &mouse.width, &mouse.height, &error)) {
+        std::printf("FAIL: the symbols could not be read (%s)\n", error.c_str());
+        return 1;
+    }
+    std::vector<u8> plate = Gpu::Bc::DecodeLevel(blocks.data(), 512, 512, true);
+    const std::vector<u8> before = plate;
+    const auto start = std::chrono::steady_clock::now();
+    const u32 dots = Gpu::Prompts::ComposeScannerPlate(plate, 512, key, mouse);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    // The key block's middle (upright 0.33, 0.435 of the plate; the game's rows upside down) is
+    // the block's light grey now, where the plate was dark.
+    const size_t at = 4ull * ((511 - static_cast<u32>(0.435 * 512)) * 512 + static_cast<u32>(0.33 * 512));
+    const bool light = plate[at] > 150 && plate[at + 3] > 200 && before[at] < 100;
+    size_t changed = 0;
+    for (size_t i = 0; i < plate.size(); i += 4) {
+        changed += plate[i] != before[i] || plate[i + 1] != before[i + 1] || plate[i + 2] != before[i + 2] ||
+                   plate[i + 3] != before[i + 3];
+    }
+    std::printf("%s: %u dots painted over, %zu of %u pixels changed, block middle %u %u %u (was %u), %.1f ms\n",
+                dots > 0 && light ? "PASS" : "FAIL", dots, changed, 512 * 512, plate[at], plate[at + 1], plate[at + 2],
+                before[at], ms);
+    if (argc > 3) { // upright, over dark grey, for looking at
+        std::vector<u32> argb(512 * 512);
+        for (u32 y = 0; y < 512; ++y) {
+            for (u32 x = 0; x < 512; ++x) {
+                const u8* p = plate.data() + 4ull * ((511 - y) * 512 + x);
+                const auto over = [&](u32 c) { return (c * p[3] + 48u * (255u - p[3])) / 255u; };
+                argb[y * 512 + x] = 0xFF000000u | (over(p[0]) << 16) | (over(p[1]) << 8) | over(p[2]);
+            }
+        }
+        Png::Write(std::wstring(argv[3], argv[3] + std::strlen(argv[3])), argb.data(), 512, 512);
+    }
+    return dots > 0 && light ? 0 : 1;
+}

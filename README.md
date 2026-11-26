@@ -133,6 +133,8 @@ All four options default to off. Guest-state and pack-ownership readings require
 
 Keyboard and mouse icons: while the keyboard and mouse are the last controller used (a key, or a click with the mouse captured; moving the mouse does not count), the PS4 buttons the game draws (prompts, menus, tutorials) become the icons of the keys and mouse buttons bound to each PS4 button (Space on X, left Shift on circle, WASD on the left stick, the mouse on the right...); a controller button, or a stick or trigger past halfway, brings back the game's own. The icons are the project's own, in `assets\button-icons` (also looked for in `assets\button-icons` next to the program). The buttons' texture goes to the graphics card at 4 times the size (2048x2048), so the icons and the game's drawings stay sharp on 1080p screens or larger; the game still sees 512x512. `--button_icons=0` turns all this off. `--button_icons_find=1` shows in the log, and saves in `local\captures\button-icons\<key>.png`, the candidate textures, to find the buttons' texture again if it changes.
 
+Prompt pictures (--prompt_pictures=1, off until it is checked in game): the hand scanner's prompt shows the finger key and the mouse in the game's spray-paint look while the keyboard and mouse are used last (--icon_family=keyboard forces it in tests).
+
 **Simulated buttons (hands-free tests)**
 
 - `--pad_turn=22 --pad_turn_ms=1650` turns the camera at second 22 for 1.65 s and stops (a fixed view for tests); `--pad_turn_every=4` repeats the turn every 4 s.

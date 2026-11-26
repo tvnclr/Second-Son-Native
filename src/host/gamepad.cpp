@@ -870,10 +870,15 @@ void MakePose(State* out, bool key_sideways, bool key_shake, s32 mouse_dx, s32 m
 // pad_script: the presses it lists, read from the setting once. "touch2" is not a button: two
 // fingers on the touch pad, pressing it (the scenes that ask for both halves).
 constexpr u32 kScriptTwoFingers = 0x80000000;
+// A swipe: one finger on the touch pad (no press) moved in a straight line over the entry's time,
+// on the PS4's grid (0..1919 across, 0..942 down). "swipe=x0/y0/x1/y1" gives the line;
+// "swipeleft", "swiperight", "swipeup" and "swipedown" cross the whole pad through its middle.
+constexpr u32 kScriptSwipe = 0x40000000;
 struct Press {
     u64 from_ms, to_ms;
     u32 button;
     bool l2, r2;
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0; // a swipe's line
 };
 const std::vector<Press>& ScriptedPresses() {
     static const std::vector<Press> presses = [] {
@@ -887,6 +892,14 @@ const std::vector<Press>& ScriptedPresses() {
             {L"left", kLeft},   {L"right", kRight},   {L"l1", kL1},             {L"r1", kR1},
             {L"l2", kL2},       {L"r2", kR2},         {L"l3", kL3},             {L"r3", kR3},
             {L"touch2", kScriptTwoFingers}};
+        struct Line {
+            const wchar_t* name;
+            float x0, y0, x1, y1;
+        };
+        static constexpr Line kSwipes[] = {{L"swipeleft", 1700, 471, 200, 471},
+                                           {L"swiperight", 220, 471, 1720, 471},
+                                           {L"swipeup", 960, 860, 960, 80},
+                                           {L"swipedown", 960, 80, 960, 860}};
         std::vector<Press> list;
         const std::wstring& script = Config::Get().pad_script;
         size_t at = 0;
@@ -908,6 +921,23 @@ const std::vector<Press>& ScriptedPresses() {
                                                                      : second_colon - colon - 1);
             const double second = _wtof(entry.substr(0, colon).c_str());
             const u64 ms = second_colon == std::wstring::npos ? 250 : _wtoi(entry.substr(second_colon + 1).c_str());
+            const u64 from = static_cast<u64>(second * 1000.0);
+            Press swipe{from, from + ms, kScriptSwipe, false, false};
+            bool is_swipe = false;
+            for (const Line& line : kSwipes) {
+                if (button == line.name) {
+                    swipe.x0 = line.x0, swipe.y0 = line.y0, swipe.x1 = line.x1, swipe.y1 = line.y1;
+                    is_swipe = true;
+                }
+            }
+            if (button.starts_with(L"swipe=") &&
+                std::swscanf(button.c_str() + 6, L"%f/%f/%f/%f", &swipe.x0, &swipe.y0, &swipe.x1, &swipe.y1) == 4) {
+                is_swipe = true;
+            }
+            if (is_swipe) {
+                list.push_back(swipe);
+                continue;
+            }
             const Name* found = nullptr;
             for (const Name& n : kNames) {
                 found = found == nullptr && button == n.name ? &n : found;
@@ -916,7 +946,6 @@ const std::vector<Press>& ScriptedPresses() {
                 LOG_WARN("host.gamepad", "pad_script: unknown button '%ls'", button.c_str());
                 continue;
             }
-            const u64 from = static_cast<u64>(second * 1000.0);
             list.push_back(Press{from, from + ms, found->button, found->button == kL2, found->button == kR2});
         }
         if (!list.empty()) {
@@ -1233,7 +1262,9 @@ void Read(State* out) {
         MakePose(out, key_sideways, key_shake, taken_dx, taken_dy);
     }
     const u32 walk = Config::Get().pad_walk; // test runs without hands: walk and look around
-    if (walk != 0 && Log::Milliseconds() >= 1000ull * walk) {
+    const u32 walk_until = Config::Get().pad_walk_until; // ... and stop at this second (0: never)
+    if (walk != 0 && Log::Milliseconds() >= 1000ull * walk &&
+        (walk_until == 0 || Log::Milliseconds() < 1000ull * walk_until)) {
         out->left_y = 0x00;
         out->right_x = 0xB0;
     }
@@ -1285,6 +1316,15 @@ void Read(State* out) {
             if (ms >= press.from_ms && ms < press.to_ms) {
                 if (press.button == kScriptTwoFingers) {
                     TwoFingers(out);
+                    continue;
+                }
+                if (press.button == kScriptSwipe) { // one touch (id 0x70) along the swipe's line
+                    const float done = static_cast<float>(ms - press.from_ms) /
+                                       static_cast<float>(std::max<u64>(press.to_ms - press.from_ms, 1));
+                    const float x = press.x0 + (press.x1 - press.x0) * done, y = press.y0 + (press.y1 - press.y0) * done;
+                    out->fingers = 1;
+                    out->finger[0] = State::Finger{static_cast<u16>(std::clamp(x, 0.0f, 1919.0f)),
+                                                   static_cast<u16>(std::clamp(y, 0.0f, 942.0f)), 0x70};
                     continue;
                 }
                 out->buttons |= press.button;
