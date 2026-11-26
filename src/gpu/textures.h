@@ -210,6 +210,8 @@ private:
         std::shared_ptr<Straightened> pending; // its slot is taken, its pixels not sent yet
         bool four_times = false;        // button icons: the glyph atlas, on the card at four times its size
         bool prompt_painted = false;    // prompt_pictures: sent painted, as 8-bit colour (another format)
+        bool prompt_picture = false;    // prompt_pictures: one of the listed pictures (painted or not)
+        bool prompt_keyboard = false;   // and the hands it was sent for: the keyboard and mouse (else a controller)
         bool options_page = false;      // one of the pictures only the game's OPTIONS page draws with
         u64 options_frame = 0;          // the frame it was last drawn with (options_this_frame_)
         bool icons_shown = false;       // sent with the icons of the bound keys

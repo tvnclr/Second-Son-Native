@@ -16,6 +16,7 @@ One step per entry, with the date.
 - First use, the hand scanner (USE SCANNING STATION): it wants a finger moving across the touch pad, any direction, a press does nothing (runs of 26/11). With the keyboard and mouse the fingerprint is not drawn and the HUD plate gets a sprayed key block with the finger key (T) and a sprayed mouse with an arrow, in the look the owner chose (src\\gpu\\prompt_pictures.cpp, pictures from tools\\draw_spray_badges.ps1). A controller keeps the game's pictures. Only T has a block so far: with the finger key bound elsewhere the game's picture stays.
 - Test settings: icon_family=keyboard|sony forces the family; pad_walk_until=N stops the pad_walk walk; pad_script takes swipes (swipeleft/right/up/down, swipe=x0/y0/x1/y1).
 - Only the real prompt pictures leave the card's path: besides its shape, a texture must have 16 bytes the listed picture has at a chosen offset (about 3,000 textures in the 1.07 packs share the two shapes; none shares those bytes; the first 16 bytes would not do, a transparent corner shared by dozens).
+- A prompt picture follows the hands during play: when the keyboard and mouse give way to a controller or the other way round, or the finger key is rebound in the F1 window, it is sent again for what is in use now (as the glyph atlas is); with the finger key on anything but T the game's own picture comes back.
 
 ### 26/11/2026 — Third review: condition-variable destruction
 

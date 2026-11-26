@@ -1836,6 +1836,15 @@ bool Cache::Changed(Entry& entry) {
         (entry.icons_shown != icons_keyboard_ || (entry.icons_shown && entry.icons_bindings != icons_bindings_))) {
         return true;
     }
+    // Prompt pictures, the same way: sent for other hands, or (for the keyboard) other bindings (the
+    // finger key rebound in the F1 window): sent again for the hands in use now (owner, 26/11/2026:
+    // a short reload is fine, a wrong picture staying is not).
+    if (entry.prompt_picture) {
+        const bool keyboard = PromptKeyboard(icons_keyboard_);
+        if (entry.prompt_keyboard != keyboard || (keyboard && entry.icons_bindings != icons_bindings_)) {
+            return true;
+        }
+    }
     if (entry.checked == frame_) {
         return false;
     }
@@ -2615,6 +2624,8 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     std::copy(std::begin(marks), std::end(marks), std::begin(entry->marks));
     entry->four_times = four_times;
     entry->prompt_painted = prompt_painted;
+    entry->prompt_picture = work.prompt_key != 0 && PromptByKey(work.prompt_key) != nullptr;
+    entry->prompt_keyboard = PromptKeyboard(icons_keyboard_);
     entry->icons_shown = icons_shown;
     entry->icons_bindings = icons_bindings_;
     four_times_seen_ = four_times_seen_ || four_times;
