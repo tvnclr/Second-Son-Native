@@ -8296,6 +8296,7 @@ void MomentBefore(State& s) {
                 std::fwrite(input.data(), 1, input.size(), out);
                 std::fclose(out);
             }
+            std::filesystem::create_directories(stem + L"-save", ignored); // copy() makes only the last folder
             std::filesystem::copy(saves, stem + L"-save\\CUSA00004",
                                   std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
                                   ignored);
