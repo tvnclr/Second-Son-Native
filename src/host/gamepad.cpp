@@ -209,9 +209,7 @@ void ReadController(Devices& d, State* out) {
         view_from = 0;
         view_in_pair = true; // View held on from a pair is not a new hold, nor a tap (ninth review, B1)
     } else if (back && view_in_pair) {
-        if (up) {
-            out->buttons |= kTouchPad;
-        }
+        // View still held after the pair (d-pad up let go first): nothing until View goes up.
     } else {
         if (up) {
             out->buttons |= kTouchPad;
@@ -1333,15 +1331,25 @@ void Read(State* out) {
     const ULONGLONG family_now = GetTickCount64();
     const Family family = IconFamily();
     const bool settled = family_now - family_at >= 300;
+    // A press held while the hold-off rejects it takes over once it is over (tenth review, R5).
+    static bool sony_pending = false, xbox_pending = false;
+    sony_pending = sony_used && (!sony_before || sony_pending);
+    xbox_pending = xbox_used && (!xbox_before || xbox_pending);
+    const auto take = [&](Family to) {
+        if (family != to) { // the hold-off starts only on a real change
+            g_family.store(static_cast<u8>(to), std::memory_order_relaxed);
+            family_at = family_now;
+        }
+    };
     if (keys_used && !keys_before) {
-        g_family.store(static_cast<u8>(Family::kKeyboardMouse), std::memory_order_relaxed);
-        family_at = family_now;
-    } else if (sony_used && !sony_before && (family != Family::kXbox || settled)) {
-        g_family.store(static_cast<u8>(Family::kSony), std::memory_order_relaxed);
-        family_at = family_now;
-    } else if (xbox_used && !xbox_before && (family != Family::kSony || settled)) {
-        g_family.store(static_cast<u8>(Family::kXbox), std::memory_order_relaxed);
-        family_at = family_now;
+        take(Family::kKeyboardMouse);
+        sony_pending = xbox_pending = false;
+    } else if (sony_pending && (family != Family::kXbox || settled)) {
+        take(Family::kSony);
+        sony_pending = false;
+    } else if (xbox_pending && (family != Family::kSony || settled)) {
+        take(Family::kXbox);
+        xbox_pending = false;
     }
     sony_before = sony_used;
     xbox_before = xbox_used;

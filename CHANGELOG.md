@@ -2,6 +2,17 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: fixes from the tenth outside review (commits `f286aa9` to `f05c15d`)
+
+The review (cloud, 1.55 dollars) found no crash or memory bug. Fixed here:
+
+- **Depth of field with DLSS** (`src/gpu/renderer.cpp`): the draw that reads the steady scene must now also read the scene's depth (a picture of the scene's size that is neither float colour nor the motion picture), draw into a float picture, and the scene must be smaller than 1920 wide, as for the bloom; before, another half-size pass reading the lit scene could have been taken. The log names the setting of each chain. Checked: the circled light still does not blink (2 jumps in 20 s), and the log shows the same program, `0x10ece11400`.
+- **Coloured prompt pictures** (`src/gpu/prompt_pictures.cpp`): a pixel of the old symbol with nothing of the shape within reach (a stroke wider than about 16 pixels) takes the shape's own middle colour instead of keeping the old symbol's; the new glyph is laid with the shape's own alpha, so it can never reach past the shape.
+- **Icon families** (`src/host/gamepad.cpp`): the 300 ms hold-off between the Sony and Xbox families restarts only on a real change, and a press held while the hold-off rejected it takes over once it is over (before, it was not looked at again until let go). A line that could never run removed.
+- README: `dlss_steady_focus`.
+
+Left open: what the depth of field does with the steady scene behind moving objects (not measured with traffic or people walking past; the depth of field reads only the colour channels, so alpha is not involved); keys with no stencil glyph (arrows, punctuation, mouse 4 and 5, the wheel) keep the game's picture for a keyboard player; the controller's View statics are not reset when the controller is lost.
+
 ## 26/11/2026: the game's coloured prompt pictures follow the controls, in the game's colours (interface job, stage 6)
 
 Written by the second session (`local/handoff/work/secundario/stage6-report.md`), read and applied by the first. The owner: "qualquer coisa que seja vermelho, azul ou laranja no original tem que ficar na cor do original".

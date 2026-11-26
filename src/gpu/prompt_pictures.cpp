@@ -107,7 +107,10 @@ constexpr u32 kSolidFrom = 90; // a symbol's pixel at this alpha or above is pai
 
 // `symbol` laid over `layer` (side x side) with its top left at (left, top), alpha "over".
 // (`layer` is width x height; Lay below for a square one.)
-void LayOn(std::vector<u8>& layer, u32 width, u32 height, const Image& symbol, int left, int top) {
+// `keep_alpha`: the colour is blended and the layer's own alpha stays, so a symbol never reaches
+// past the shape it is laid on (the coloured prompts; tenth review, N3).
+void LayOn(std::vector<u8>& layer, u32 width, u32 height, const Image& symbol, int left, int top,
+           bool keep_alpha = false) {
     for (u32 y = 0; y < symbol.height; ++y) {
         for (u32 x = 0; x < symbol.width; ++x) {
             const int lx = left + static_cast<int>(x), ly = top + static_cast<int>(y);
@@ -121,9 +124,12 @@ void LayOn(std::vector<u8>& layer, u32 width, u32 height, const Image& symbol, i
                 continue;
             }
             for (int c = 0; c < 3; ++c) {
-                d[c] = static_cast<u8>((s[c] * a + d[c] * below) / out);
+                d[c] = keep_alpha ? static_cast<u8>((s[c] * a + d[c] * (255 - a)) / 255)
+                                  : static_cast<u8>((s[c] * a + d[c] * below) / out);
             }
-            d[3] = static_cast<u8>(out);
+            if (!keep_alpha) {
+                d[3] = static_cast<u8>(out);
+            }
         }
     }
 }
@@ -308,6 +314,15 @@ bool RepaintSymbol(std::vector<u8>& picture, u32 width, u32 height, SymbolKind k
     }
     std::nth_element(lights.begin(), lights.begin() + lights.size() / 2, lights.end());
     const double shape_light = lights[lights.size() / 2];
+    // The shape's middle colour (the opaque pixel of the median lightness), for a pixel of the old
+    // symbol with nothing of the shape within reach (tenth review, R3).
+    u8 shape_colour[3] = {};
+    for (int i = 0; i < n; ++i) {
+        if (px[4ull * i + 3] > kOpaque && std::abs(light(i) - shape_light) < 0.5) {
+            std::memcpy(shape_colour, px.data() + 4ull * i, 3);
+            break;
+        }
+    }
     std::vector<u8> symbol(n, 0);
     for (int i = 0; i < n; ++i) {
         if (px[4ull * i + 3] > kOpaque &&
@@ -402,6 +417,10 @@ bool RepaintSymbol(std::vector<u8>& picture, u32 width, u32 height, SymbolKind k
             for (int c = 0; c < 3; ++c) {
                 filled[4ull * i + c] = static_cast<u8>(sum[c] / around);
             }
+        } else { // inside a stroke wider than the reach: the shape's own middle colour, not the old symbol
+            for (int c = 0; c < 3; ++c) {
+                filled[4ull * i + c] = shape_colour[c];
+            }
         }
     }
     // The new symbol: as high as the old one, no wider than 1.15 times it (or 90% of the picture),
@@ -421,7 +440,7 @@ bool RepaintSymbol(std::vector<u8>& picture, u32 width, u32 height, SymbolKind k
         }
     }
     LayOn(filled, width, height, tinted, static_cast<int>(std::lround((x0 + x1 + 1) / 2.0 - new_w / 2.0)),
-          static_cast<int>(std::lround((y0 + y1 + 1) / 2.0 - new_h / 2.0)));
+          static_cast<int>(std::lround((y0 + y1 + 1) / 2.0 - new_h / 2.0)), true);
     for (int y = 0; y < h; ++y) {
         std::memcpy(picture.data() + 4ull * (h - 1 - y) * w, filled.data() + 4ull * y * w, 4ull * w);
     }

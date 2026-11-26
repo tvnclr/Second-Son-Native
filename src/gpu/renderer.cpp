@@ -9609,11 +9609,12 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
     s.set_pipeline = VK_NULL_HANDLE;
     if (c.frame == ~0ull) {
         LOG_INFO(kLog, "frame %llu: the %s (pixel program %#llx) reads a running mean of the lit scene at %#llx "
-                       "(%ux%u) over about %u frames (dlss_steady_bloom)", s.frame,
+                       "(%ux%u) over about %u frames (%s)", s.frame,
                  which == 0 ? "bloom" : "depth of field's half-size copy",
                  (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
                               (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40),
-                 lit.address, lit.width, lit.height, Config::Get().dlss_steady_bloom);
+                 lit.address, lit.width, lit.height, Config::Get().dlss_steady_bloom,
+                 which == 0 ? "dlss_steady_bloom" : "dlss_steady_focus");
     }
     c.index ^= 1;
     c.frame = s.frame;
@@ -10618,12 +10619,23 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     if (steady_focus && pixel != nullptr && index_count == 3 && index_address == 0 &&
         s.dlss_motion_frame == s.frame && s.dlss_motion != nullptr && s.dlss_depth != nullptr &&
         Host::Dlss::Ready() && !s.dlss_off && scope.colours[0] != nullptr && scope.colours[1] == nullptr &&
-        scope.depth == nullptr && uses.size() == 2) {
+        scope.depth == nullptr && uses.size() == 2 &&
+        scope.colours[0]->format == VK_FORMAT_R16G16B16A16_SFLOAT) {
         const Target& to = *scope.colours[0];
+        // The other picture it reads is the scene's depth (or a copy of its size that is not the
+        // motion picture): only the depth of field's first draw reads exactly these two (tenth
+        // review, R1; pixel program 0x10ece11400 in the city).
+        bool depth_too = false;
+        for (const TextureUse& use : uses) {
+            depth_too = depth_too || (use.target != nullptr && use.target != s.dlss_motion &&
+                                      use.target->format != VK_FORMAT_R16G16B16A16_SFLOAT &&
+                                      use.target->width == s.dlss_depth->width &&
+                                      use.target->height == s.dlss_depth->height);
+        }
         for (const TextureUse& use : uses) {
             Target* lit = use.target;
-            if (lit == nullptr || lit->format != VK_FORMAT_R16G16B16A16_SFLOAT ||
-                lit->width != s.dlss_depth->width || lit->height != s.dlss_depth->height ||
+            if (!depth_too || lit == nullptr || lit->format != VK_FORMAT_R16G16B16A16_SFLOAT ||
+                lit->width >= kWidth || lit->width != s.dlss_depth->width || lit->height != s.dlss_depth->height ||
                 to.width != lit->width / 2 || to.height != lit->height / 2) {
                 continue;
             }
