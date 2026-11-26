@@ -813,7 +813,9 @@ void MakePose(State* out, bool key_sideways, bool key_shake, s32 mouse_dx, s32 m
 
 } // namespace
 
-// pad_script: the presses it lists, read from the setting once.
+// pad_script: the presses it lists, read from the setting once. "touch2" is not a button: two
+// fingers on the touch pad, pressing it (the scenes that ask for both halves).
+constexpr u32 kScriptTwoFingers = 0x80000000;
 struct Press {
     u64 from_ms, to_ms;
     u32 button;
@@ -829,7 +831,8 @@ const std::vector<Press>& ScriptedPresses() {
             {L"cross", kCross}, {L"circle", kCircle}, {L"square", kSquare},     {L"triangle", kTriangle},
             {L"options", kOptions}, {L"touchpad", kTouchPad}, {L"up", kUp},  {L"down", kDown},
             {L"left", kLeft},   {L"right", kRight},   {L"l1", kL1},             {L"r1", kR1},
-            {L"l2", kL2},       {L"r2", kR2},         {L"l3", kL3},             {L"r3", kR3}};
+            {L"l2", kL2},       {L"r2", kR2},         {L"l3", kL3},             {L"r3", kR3},
+            {L"touch2", kScriptTwoFingers}};
         std::vector<Press> list;
         const std::wstring& script = Config::Get().pad_script;
         size_t at = 0;
@@ -1143,6 +1146,10 @@ void Read(State* out) {
         const u64 ms = Log::Milliseconds();
         for (const Press& press : ScriptedPresses()) {
             if (ms >= press.from_ms && ms < press.to_ms) {
+                if (press.button == kScriptTwoFingers) {
+                    TwoFingers(out);
+                    continue;
+                }
                 out->buttons |= press.button;
                 out->l2 = press.l2 ? 0xFF : out->l2;
                 out->r2 = press.r2 ? 0xFF : out->r2;

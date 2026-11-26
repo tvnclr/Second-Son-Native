@@ -1602,6 +1602,13 @@ bool Cache::Start(const Setup& setup) {
     return true;
 }
 
+// The flat slots the cache gives out: every one the programs' array has, or fewer in a test run
+// (texture_slots).
+u32 FlatSlots() {
+    const u32 test = Config::Get().texture_slots;
+    return test >= 64 && test < Gcn::kTextureSlots ? test : Gcn::kTextureSlots;
+}
+
 void Cache::ReplaceView(u32 slot, VkImageView view, VkImageLayout layout, bool integer) {
     VkDescriptorImageInfo image{};
     image.imageView = view;
@@ -1616,13 +1623,40 @@ void Cache::ReplaceView(u32 slot, VkImageView view, VkImageLayout layout, bool i
     Vk::vkUpdateDescriptorSets(setup_.graphics->device, 1, &write, 0, nullptr);
 }
 
+// A flat slot for a view comes from the same ones the textures use: one a texture gave back, a
+// new one, or, when all are taken, one of those Evict frees (as PlainSlot does for a texture).
+// Until 26/11/2026 only new ones were taken: once the slots had run out for the first time (about
+// nine minutes into a long session) every picture read for the first time got the stand-in for
+// the rest of the run (the minimap when the game first shows it: white).
 u32 Cache::AddView(VkImageView view, VkImageLayout layout, bool integer) {
-    u32& next = integer ? next_integer_slot_ : next_slot_;
-    if (next >= (integer ? Gcn::kIntegerTextureSlots : Gcn::kTextureSlots)) {
+    u32 slot = 0;
+    if (integer) {
+        slot = next_integer_slot_ < Gcn::kIntegerTextureSlots ? next_integer_slot_++ : 0;
+    } else {
+        if (free_slots_.empty() && next_slot_ >= FlatSlots()) {
+            Evict(false);
+        }
+        if (!free_slots_.empty()) {
+            slot = free_slots_.back();
+            free_slots_.pop_back();
+            if (++views_reused_ <= 4 || views_reused_ % 256 == 0) {
+                LOG_INFO(kLog, "a view of a picture the game draws took a slot a texture gave back (%u so far)",
+                         views_reused_);
+            }
+        } else if (next_slot_ < FlatSlots()) {
+            slot = next_slot_++;
+        }
+    }
+    if (slot == 0) { // the renderer asks again in a later frame
+        ++views_refused_;
+        if (views_refused_ <= 4 || views_refused_ % 256 == 0) {
+            LOG_WARN(kLog, "no %s slot left for a view of a picture the game draws: it reads as the stand-in (%u so far)",
+                     integer ? "integer texture" : "texture", views_refused_);
+        }
         return 0;
     }
-    ReplaceView(next, view, layout, integer);
-    return next++;
+    ReplaceView(slot, view, layout, integer);
+    return slot;
 }
 
 // Whether the texture's bytes in the game's memory are no longer what was sent to the card.
@@ -1737,7 +1771,7 @@ void Cache::Evict(bool volume) {
     std::sort(idle.begin(), idle.end());
     // An eighth of the slots when they ran out; and, past the budget, as many as bring the
     // pixels kept an eighth under it (so that this does not come back with every new texture).
-    const u32 limit = volume ? Gcn::kVolumeTextureSlots : Gcn::kTextureSlots;
+    const u32 limit = volume ? Gcn::kVolumeTextureSlots : FlatSlots();
     const bool slots_out = (volume ? next_volume_slot_ : next_slot_) >= limit &&
                            (volume ? free_volume_slots_ : free_slots_).empty();
     size_t count = slots_out ? limit / 8 : 0;
@@ -1903,7 +1937,7 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
     const bool volume = Kind(texture) == Gcn::kTexture3D;
     u32& next = volume ? next_volume_slot_ : next_slot_;
     std::vector<u32>& free = volume ? free_volume_slots_ : free_slots_;
-    const u32 limit = volume ? Gcn::kVolumeTextureSlots : Gcn::kTextureSlots;
+    const u32 limit = volume ? Gcn::kVolumeTextureSlots : FlatSlots();
     if (Kind(texture) != Gcn::kTextureNone && ((next >= limit && free.empty()) || resident_bytes_ > kTextureBudget)) {
         QueryPerformanceCounter(&start);
         Evict(volume);

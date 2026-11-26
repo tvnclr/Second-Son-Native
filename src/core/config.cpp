@@ -241,6 +241,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.trace_imports) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"frame_census") {
         return ParseU32(value, &s.frame_census) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"texture_slots") {
+        return ParseU32(value, &s.texture_slots) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_speaker_volume") {
         return ParseU32(value, &s.pad_speaker_volume) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"show_fps") {

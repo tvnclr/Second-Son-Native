@@ -284,6 +284,8 @@ struct Settings {
     u32 pad_r2_ms = 3000;           // for this long (a charged shot: its effect stays on the screen)
     u32 pad_cross_every = 0;        // test runs: from this second on, cross is pressed for a quarter of a
                                     // second every that many seconds (0 = never)
+    u32 texture_slots = 0;          // test runs: the texture cache gives out only this many flat slots (0: all
+                                    // 8,191), so that they run out within a short run
     u32 pad_speaker_volume = 35;    // percent: how loud the sounds the game plays on the controller's speaker
                                     // come out in the PC's speakers (100: as loud as the game's own sound)
     bool sound = true;              // the game's sound goes to the PC's speakers (0: silent test runs)

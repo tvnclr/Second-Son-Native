@@ -288,7 +288,8 @@ struct Prepared {
 // A view of a picture for reading it as a texture, and its slot in the texture array.
 struct TextureView {
     VkImageView view = VK_NULL_HANDLE;
-    u32 slot = 0;
+    u32 slot = 0;  // 0: the cache had no slot for it (it reads as the stand-in); asked for again
+    u64 asked = 0; // the frame the slot was last asked for
 };
 
 // A picture the game draws into, known by where it lies in the game's memory and by its size and
@@ -6839,6 +6840,9 @@ bool Grow(State& s, Target& target, u32 layers) {
     for (auto& [key, view] : target.texture_views) {
         const bool feedback = (key >> 63) != 0; // see TargetSlot
         view.view = MakeTextureView(s, target, key & ~(1ull << 63));
+        if (view.slot == 0) {
+            continue; // it has no slot yet (SlotAgain): slot 0 belongs to the stand-in
+        }
         s.textures.ReplaceView(view.slot, view.view,
                                feedback ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT : ReadLayout(target),
                                (key & 3) == kAspectStencil);
@@ -6874,6 +6878,9 @@ bool GrowKeeping(State& s, Target& target, u32 layers) {
     for (auto& [key, view] : target.texture_views) {
         const bool feedback = (key >> 63) != 0; // see TargetSlot
         view.view = MakeTextureView(s, target, key & ~(1ull << 63));
+        if (view.slot == 0) {
+            continue; // it has no slot yet (SlotAgain): slot 0 belongs to the stand-in
+        }
         s.textures.ReplaceView(view.slot, view.view,
                                feedback ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT : ReadLayout(target),
                                (key & 3) == kAspectStencil);
@@ -7082,6 +7089,23 @@ bool FeedbackLoop(const State& s, const Target& target) {
     return s.g->feedback_loop && Config::Get().gpu_feedback_loop && !target.depth && !target.general;
 }
 
+// The slot of a view made before. One that found no slot then (the cache had none left) asks
+// again, once a frame: the textures give slots back as they go unused.
+u32 SlotAgain(State& s, Target& target, TextureView& view, u64 key) {
+    if (view.slot != 0 || view.view == VK_NULL_HANDLE || view.asked == s.frame) {
+        return view.slot;
+    }
+    view.asked = s.frame;
+    Flush(s, 3); // the descriptor set changes: nothing recorded with it may be waiting
+    const bool feedback = (key >> 63) != 0;
+    view.slot = s.textures.AddView(view.view,
+                                   target.general ? VK_IMAGE_LAYOUT_GENERAL
+                                   : feedback     ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
+                                                  : ReadLayout(target),
+                                   (key & 3) == kAspectStencil);
+    return view.slot;
+}
+
 u32 TargetSlot(State& s, Target& target, const Textures::Shape& shape, u32 aspect, bool feedback = false) {
     const bool four = target.format != VK_FORMAT_R8_UNORM && target.format != VK_FORMAT_R16_UNORM &&
                       target.format != VK_FORMAT_R16_SFLOAT && target.format != VK_FORMAT_R32_SFLOAT &&
@@ -7105,7 +7129,7 @@ u32 TargetSlot(State& s, Target& target, const Textures::Shape& shape, u32 aspec
     key |= static_cast<u64>(feedback ? 1 : 0) << 63; // read while it is drawn into: another layout
     const auto found = target.texture_views.find(key);
     if (found != target.texture_views.end()) {
-        return found->second.slot;
+        return SlotAgain(s, target, found->second, key);
     }
     if (aspect == kAspectColour && shape.format != VK_FORMAT_UNDEFINED && shape.format != target.format) {
         // On the PS4 the texture's own format decides how the bytes are read; here the view has
@@ -7125,6 +7149,7 @@ u32 TargetSlot(State& s, Target& target, const Textures::Shape& shape, u32 aspec
                                                   : ReadLayout(target),
                                          aspect == kAspectStencil)
                     : 0;
+    view.asked = s.frame;
     target.texture_views[key] = view;
     return view.slot;
 }
@@ -9040,12 +9065,13 @@ u32 SlotWithKey(State& s, Target& target, u64 key) {
     key &= ~(1ull << 63); // not read while drawn into
     const auto found = target.texture_views.find(key);
     if (found != target.texture_views.end()) {
-        return found->second.slot;
+        return SlotAgain(s, target, found->second, key);
     }
     Flush(s, 3); // the descriptor set changes: nothing recorded with it may be waiting
     TextureView view;
     view.view = MakeTextureView(s, target, key);
     view.slot = view.view != VK_NULL_HANDLE ? s.textures.AddView(view.view, ReadLayout(target), false) : 0;
+    view.asked = s.frame;
     target.texture_views[key] = view;
     return view.slot;
 }
@@ -12105,7 +12131,9 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                 Flush(s); // its texture views were handed out with another layout
                 f.target->general = true;
                 for (auto& [view_key, view] : f.target->texture_views) {
-                    s.textures.ReplaceView(view.slot, view.view, VK_IMAGE_LAYOUT_GENERAL, false);
+                    if (view.slot != 0) { // slot 0 belongs to the stand-in
+                        s.textures.ReplaceView(view.slot, view.view, VK_IMAGE_LAYOUT_GENERAL, false);
+                    }
                 }
             }
         }

@@ -307,6 +307,8 @@ private:
     std::vector<u32> free_slots_, free_volume_slots_; // given back by Evict
     VkImageView stand_in_view_ = VK_NULL_HANDLE, stand_in_volume_view_ = VK_NULL_HANDLE;
     u32 given_back_ = 0;
+    u32 views_reused_ = 0;  // AddView: views that took a slot a texture had given back
+    u32 views_refused_ = 0; // AddView: views of pictures that found no slot (tried again by the renderer)
     u64 resident_bytes_ = 0; // the pixels of the textures that have a slot (their size in the game's memory)
     // For the end-of-run report: textures by format and arrangement.
     std::map<std::array<u32, 4>, u32> kinds_;

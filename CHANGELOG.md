@@ -9,6 +9,15 @@ One step per entry, with the date.
 - `scePthreadCondDestroy` invalidates the handle without notifying its waiters, following FreeBSD 9's behavior. The port logs one warning for an initialized condition variable destroyed with active waiters. The last waiter to finish with the old record frees it, and timed waiters can still expire and reacquire their mutex. The standalone test checks the timeout, immediate handle reuse and the warning count.
 - The worker measured 0.018 ms per frame waiting for the condition-variable lock during the city walk and 0.019 ms during tunnel combat. Both runs logged zero destroys with active waiters. The port keeps one lock and the measurement code was removed.
 
+### 26/11/2026 — Pictures first read late in a long session are no longer white
+
+- Found by the owner playing: 31 minutes into a session the minimap came up white when the game first showed it (the GPS line on the walk to Seattle), and stayed so until the game was restarted; the first smoke shot, three minutes later, had white polygons.
+- Cause: a picture the game draws and then reads as a texture gets a slot in the same array as the textures (`Textures::Cache::AddView`), and that only ever took a slot never used before. The textures give slots back and take them again, so once all 8,191 had been handed out for the first time (9 minutes 20 seconds into that session, by its log) every picture read for the first time got slot 0, the white stand-in, for the rest of the run. The renderer also kept that answer for good.
+- Now such a view takes a slot a texture gave back, makes the cache let idle textures go when none is free, and, if there is still none, asks again once a frame. A view without a slot is no longer written over the stand-in when its picture is made again.
+- Test (`--texture_slots=N` makes the cache give out only N flat slots, so they run out within a short run): the car save walked into the smoke tutorial with 1,250 slots, before the fix: 4 views refused, never asked for again. With the fix and 1,400 slots: the slots ran out at second 150, 4 views took slots given back, 0 refused, the pictures look right; another run with the validation layer: 0 messages.
+- For test runs: `--pad_script` takes `touch2` (two fingers pressing the touch pad).
+- Not confirmed yet by the owner in a long session; the smoke shot's white polygons and the bright columns seen in the same session are expected to be the same fault, not proven.
+
 ### 26/11/2026 — The controller-speaker sounds are no longer far too loud
 
 - Found by the owner playing: draining a core relay or a drone got very loud, above all at the end. Those sounds are the ones the game plays on the controller's speaker; the port mixed them into the main sound at full level on both sides and cut the sum hard at full scale (his sessions' logs show the loudest sample at 1.0 in those moments). They now come in at `pad_speaker_volume` percent (35 by default), and the cut at full scale is a limiter with a soft knee from 0.8 up.
