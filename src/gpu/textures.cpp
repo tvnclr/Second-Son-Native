@@ -1259,6 +1259,11 @@ enum class PromptPaint : u8 {
     kBlank,        // drawn as nothing (the scanner's fingerprint, the scene's arrow: the plate says it all)
     kScannerPlate, // a touch pad plate with the family's pair (prompt_pictures.cpp): the finger key's block
                    // and the mouse, or the View button's block and the right stick
+    // The game's coloured prompts (stage 6, owner 26/11/2026: "tem que ficar na cor do original"):
+    // its symbol painted out and the family's glyph (assets\button-icons\stencil) laid in its place
+    // in the symbol's own colour; the sprayed shape and its colour stay the game's.
+    kStencilText,  // a white stencil "R2" / "L2" on a red, orange or grey block
+    kCircleSymbol, // a blue triangle or a red square on a dark brush circle
 };
 struct PromptPicture {
     u64 key;
@@ -1270,6 +1275,9 @@ struct PromptPicture {
     // (the first 16 bytes are a transparent corner shared by dozens; stage3b, 26/11/2026).
     u32 probe_offset;
     u8 probe[16];
+    // The control the picture stands for (kStencilText, kCircleSymbol): its glyph's name is
+    // Host::Gamepad::XboxIconName or IconName of it.
+    Host::Gamepad::Control control = Host::Gamepad::Control::kCount;
 };
 constexpr PromptPicture kPromptPictures[] = {
     // The hand scanner (stage3-scanner-tests.md: it wants a finger moving across the touch pad;
@@ -1286,6 +1294,30 @@ constexpr PromptPicture kPromptPictures[] = {
      {0x01, 0x06, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0x1b, 0x20, 0x00, 0x00, 0x00, 0x55, 0x55, 0x55, 0xd5}},
     {0x36571df893abb648ull, 512, 256, 37, 10, PromptPaint::kBlank, 0x860, // arrow, core_seaport 1070
      {0x01, 0x06, 0xb6, 0x6d, 0xdb, 0x96, 0x6d, 0xd8, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
+    // The game's coloured prompts (stage 6): keys computed from the 1.07 packs with LevelsOf's rules
+    // (checked exact on the four above), probes unique among their shapes in every pack. The d-pad
+    // pictures (core_common 2906, 2907, 2910, 2919) are not listed: a d-pad stays a d-pad.
+    {0x50063efcac76e23aull, 128, 128, 37, 8, PromptPaint::kCircleSymbol, 0x10, // blue triangle, core_common 2206
+     {0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xdb, 0xc7, 0xfc, 0x02, 0xff, 0xff, 0xff, 0xff},
+     Host::Gamepad::Control::kTriangle},
+    {0x9ec6c8f85a7e4d9bull, 128, 128, 37, 8, PromptPaint::kCircleSymbol, 0x90, // red square, core_common 2207
+     {0x01, 0x06, 0xb6, 0x6d, 0xdb, 0xb6, 0x61, 0x00, 0x45, 0xc9, 0x45, 0xc1, 0x00, 0x00, 0x80, 0xa8},
+     Host::Gamepad::Control::kSquare},
+    {0x1a5f5613489f2243ull, 128, 256, 37, 9, PromptPaint::kStencilText, 0x150, // orange R2, core_seaport 1067
+     {0x09, 0x00, 0x49, 0x92, 0xa0, 0x49, 0x9f, 0x24, 0x60, 0xfc, 0xc6, 0xf7, 0xaa, 0xaa, 0xaa, 0xaa},
+     Host::Gamepad::Control::kR2},
+    {0xfa13e6dafc8776d5ull, 128, 256, 37, 9, PromptPaint::kStencilText, 0x0, // grey R2, core_seaport 1068
+     {0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0x49, 0x4a, 0xff, 0xff, 0xff, 0xff},
+     Host::Gamepad::Control::kR2},
+    {0x8a62379a088a0c9bull, 128, 256, 37, 9, PromptPaint::kStencilText, 0x150, // orange R2, core_seaport 1069
+     {0x01, 0x06, 0x36, 0x6c, 0x67, 0x36, 0x67, 0xc3, 0x60, 0xfc, 0xc6, 0xf7, 0xaa, 0xaa, 0xaa, 0xaa},
+     Host::Gamepad::Control::kR2},
+    {0x3fc7e388cfc58377ull, 64, 128, 37, 8, PromptPaint::kStencilText, 0x30, // red R2, a8 573 (30 copies)
+     {0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x88, 0x00, 0x00, 0x55, 0x55, 0x55, 0x15},
+     Host::Gamepad::Control::kR2},
+    {0x81261329a6873e62ull, 64, 128, 37, 8, PromptPaint::kStencilText, 0x30, // red L2, a8 574 (30 copies)
+     {0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0xb1, 0x00, 0x00, 0x55, 0x55, 0x55, 0x95},
+     Host::Gamepad::Control::kL2},
 };
 
 // Whether a texture may be one of kPromptPictures (and the setting is on): its shape, then its probe bytes.
@@ -1310,6 +1342,28 @@ const PromptPicture* PromptByKey(u64 key) {
         }
     }
     return nullptr;
+}
+
+// A glyph for the coloured prompts in assets\button-icons\stencil (tools\draw_stencil_glyphs.ps1),
+// by its icon name (xbox_rt, key_F, mouse_left ...), read once; empty when there is none (a key
+// with no glyph: the game's picture stays).
+const Prompts::Image& StencilGlyph(const std::string& name) {
+    static std::mutex mutex;
+    static std::map<std::string, Prompts::Image> images;
+    std::lock_guard guard(mutex);
+    if (const auto known = images.find(name); known != images.end()) {
+        return known->second;
+    }
+    Prompts::Image& image = images[name];
+    std::string error;
+    const std::wstring& folder = IconFolder();
+    if (name.empty() || folder.empty() ||
+        !Png::Read(folder + L"\\stencil\\" + std::wstring(name.begin(), name.end()) + L".png", &image.rgba, &image.width,
+                   &image.height, &error)) {
+        image = Prompts::Image{};
+        LOG_INFO(kLog, "prompt pictures: no stencil glyph for \"%s\": the game's picture stays", name.c_str());
+    }
+    return image;
 }
 
 // One of the sprayed symbols in assets\button-icons\spray (tools\draw_spray_badges.ps1), read
@@ -1416,6 +1470,15 @@ std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const 
     bool paint = family != kSonyFamily;
     if (paint && p.paint == PromptPaint::kBlank) {
         std::fill(rgba.begin(), rgba.end(), u8{0});
+    } else if (paint && (p.paint == PromptPaint::kStencilText || p.paint == PromptPaint::kCircleSymbol)) {
+        // No mask: the new symbol has the old one's colour and the game dims both alike.
+        const Prompts::Image& glyph = StencilGlyph(family == kXboxFamily ? Host::Gamepad::XboxIconName(p.control)
+                                                                         : Host::Gamepad::IconName(p.control));
+        paint = glyph.width != 0 &&
+                Prompts::RepaintSymbol(rgba, d.width, d.height,
+                                       p.paint == PromptPaint::kStencilText ? Prompts::SymbolKind::kLight
+                                                                            : Prompts::SymbolKind::kSaturated,
+                                       glyph);
     } else if (paint) {
         const bool xbox = family == kXboxFamily;
         const bool finger_key_t = Host::Gamepad::IconName(Host::Gamepad::Control::kFinger) == "key_T";

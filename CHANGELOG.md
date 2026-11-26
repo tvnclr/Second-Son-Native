@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 26/11/2026: the game's coloured prompt pictures follow the controls, in the game's colours (interface job, stage 6)
+
+Written by the second session (`local/handoff/work/secundario/stage6-report.md`), read and applied by the first. The owner: "qualquer coisa que seja vermelho, azul ou laranja no original tem que ficar na cor do original".
+
+- Seven of the game's coloured prompt pictures are listed in `kPromptPictures` (`src/gpu/textures.cpp`): the blue triangle (Heal) and the red square (Execute) in their dark brush circles, the orange and grey R2 blocks of the spray can, and the red stencil R2 and L2 blocks. For an Xbox-style controller and for the keyboard and mouse, `RepaintSymbol` (`src/gpu/prompt_pictures.cpp`) paints the game's own symbol out with the shape's colour around it and lays the family's glyph in its place, as tall as the old symbol and in its own colour: Y and F, X and C, RT and the left mouse button, LT and the right mouse button (the keyboard's glyph follows the binding; a key with no glyph keeps the game's picture). The shape and its colour stay the game's; a Sony controller keeps the game's pictures.
+- The glyphs are drawn by `tools/draw_stencil_glyphs.ps1` into `assets/button-icons/stencil` (84 pictures: the Xbox buttons, A to Z, digits, F keys, named keys, three mouse pictures).
+- Checked offline by the second session: `symbol_repaint_test` passes for the 7 pictures with both families (the shape unchanged to the pixel), the probes match their own copies and nothing else in every pack. Checked here: build, and the hand scanner as before. **Not seen on the screen yet**: no test save is at one of these prompts. Not done: the d-pad pictures (a d-pad stays a d-pad), and the "hand with a can on orange" the owner showed (not found yet).
+
 ## 26/11/2026: the far light the owner circled no longer blinks with DLSS
 
 - The owner circled a light beside the Poem Tree that blinked with DLSS. Measured on the final picture (20 s, standing still, DLSS Balanced): a 20x20 spot around it jumped by more than a level and came back 93 times, exactly once per round of the jitter's 24 places; without DLSS, 0 times. Found with the F8 ring's 240 small pictures and the per-pass probe: a light smaller than a pixel, drawn in one place of the round only, is picked up by the game's depth of field. Its first draw (pass 64 here, pixel program `0x10ece11400`) makes a half-size copy of the lit scene, each pixel the depth-weighed mean of four; the two blurs after it (pixel program `0x10ece0fa00`, weighed by alpha) spread that one bright pixel into a patch, and pass 67 adds it to the scene, in that one frame.

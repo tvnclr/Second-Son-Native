@@ -29,4 +29,19 @@ struct Image {
 u32 ComposeScannerPlate(std::vector<u8>& plate, u32 size, const Image& key, const Image& mouse,
                         std::vector<u8>* mask = nullptr);
 
+// The game's coloured prompt pictures (stage 6, 26/11/2026): a symbol on a sprayed shape whose
+// colour belongs to the game (the owner: red stays red, blue stays blue, orange stays orange).
+// How the game's own symbol stands out from its shape:
+enum class SymbolKind : u8 {
+    kLight,     // lighter than the shape and nearly grey: the white stencil "R2" / "L2" on a block
+    kSaturated, // strongly coloured on a dark shape: the blue triangle, the red square in a circle
+};
+// Paints the game's symbol out of `picture` (width x height, red green blue alpha, rows as the
+// game keeps them: upside down), each of its pixels taking the mean of the shape around it, and
+// lays `glyph` (white on transparent, rows from the top) where it was: as high as the old symbol
+// (narrower if it would grow much wider), centred on it, in the old symbol's own mean colour. The
+// picture goes through the game's own dimming as before, so the new symbol shows as the old one
+// did. False, and `picture` unchanged, when no symbol is found.
+bool RepaintSymbol(std::vector<u8>& picture, u32 width, u32 height, SymbolKind kind, const Image& glyph);
+
 } // namespace Gpu::Prompts
