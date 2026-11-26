@@ -28,6 +28,7 @@
 #include <bcrypt.h>
 
 #include "base/log.h"
+#include "core/addrspace.h"
 #include "core/guest_thread.h"
 #include "core/runtime.h"
 #include "hle/hle.h"
@@ -234,19 +235,23 @@ constexpr u64 kMaxChunk = 0x4000'0000;
 // Windows notes a page as written (GetWriteWatch) when a read from disk takes hold of it, before the
 // bytes are there. A look at the written pages made in that window takes the note and copies the old
 // bytes, and nothing notes the page again when the read completes: the card then keeps the old bytes
-// (zeros) for good. Found on 26/11/2026 with a 1 MiB pack read in the tunnel; a test program lost the
-// bytes in 36 of 36 reads from disk with a look during the read, and in none of 44 with this touch.
-// So every page is written to once more after its bytes arrived. The compare-exchange stores the
-// byte it has just read: a real write for the write watch, which cannot change the data even when
-// another thread writes the same byte at the same time. (An OR with zero is folded into a plain
-// load by the compiler and notes nothing.)
+// (zeros) for good. Found on 26/11/2026 with a 1 MiB pack read in the tunnel; the test program
+// src/tests/write_watch_read_test.cpp loses the bytes of every read from disk without this, and of
+// none with it. So every page is written to once more after its bytes arrived. The compare-exchange
+// with zero stores the byte's own value whatever it is (a zero stays zero, anything else fails the
+// comparison and is left alone): a real write for the write watch that cannot change the data, even
+// when another thread writes the same byte at that moment.
+// Known and accepted: if another game thread makes the buffer read-only or gives it back while this
+// read is still filling it, the touch faults. That would be a race in the game itself. Asking Windows
+// for the pages' state before each touch (VirtualQuery) was measured on 26/11/2026: over the game's
+// large arena it costs about 2 ms a frame and brings frames of hundreds of milliseconds (city at
+// 720 lines: 10.6 ms and 120 slow frames a minute, against 8.7 ms and none). A list of noted pages
+// kept by the port instead was tried too: pages nobody asks about would stay in it for good.
 void NoteWritten(u8* bytes, u64 size) {
     constexpr u64 kPage = 0x1000;
     const u64 end = reinterpret_cast<u64>(bytes) + size;
     for (u64 at = reinterpret_cast<u64>(bytes); at < end; at = (at & ~(kPage - 1)) + kPage) {
-        char* const byte = reinterpret_cast<char*>(at);
-        const char value = *static_cast<volatile char*>(byte);
-        _InterlockedCompareExchange8(byte, value, value);
+        _InterlockedCompareExchange8(reinterpret_cast<char*>(at), 0, 0);
     }
 }
 

@@ -79,11 +79,9 @@ int main(int argc, char** argv) {
         looker.join();
         if (touch) { // the fix: one atomic no-op write per page, after the read is done
             for (size_t p = 0; p < got; p += 4096) {
-                // OR with zero is folded into a plain load by the compiler; a compare-exchange of the
-                // same value is a locked write on x86 whether or not it succeeds.
-                volatile char* at = reinterpret_cast<volatile char*>(buf + p);
-                const char now = *at;
-                _InterlockedCompareExchange8(const_cast<char*>(at), now, now);
+                // OR with zero is folded into a plain load by the compiler; a compare-exchange is a
+                // locked write on x86 whether or not it succeeds. With zero it never changes the byte.
+                _InterlockedCompareExchange8(reinterpret_cast<char*>(buf + p), 0, 0); // as the port's NoteWritten
             }
         }
         if (argc >= 6 && std::strcmp(argv[5], "probe") == 0) { // what a later write to such a page does

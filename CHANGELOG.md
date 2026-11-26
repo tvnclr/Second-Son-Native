@@ -4,6 +4,13 @@ One step per entry, with the date.
 
 ## Unreleased (branch `dev`)
 
+### 26/11/2026 — From the second review: DLSS failures counted once a frame; the read fix kept simple
+
+- DLSS is asked for twice in a frame, and the second failure started the count of failures again, so a DLSS that failed in every frame was never turned off (a fault of the 25/11 fix). A second failure in the same frame now counts as the first, and DLSS is not evaluated again in a frame where it already failed. `gpu_timing_test` has the case.
+- The touch after a file read (`NoteWritten`, `src\kernel\fs.cpp`) now stores with a compare-exchange against zero, which needs no load first.
+- Tried and dropped, so nobody repeats it: (1) asking Windows for each page's state before touching it (`VirtualQuery`), to be safe against a buffer the game protects while reading into it: city at 720 lines went from 8.7 ms with no slow frame to 10.6 ms with 120 frames over 25 ms a minute; (2) keeping the noted pages in a list of the port's own instead of touching memory: it worked and passed its test, but pages nobody asks about would stay in the list for good. The small risk of the touch is written at the function.
+- Checked: tunnel at 720 lines 700 of 700 vertex programs agree, 0 with different inputs, 0 validation messages; city 11.3 ms at 1080 lines and 8.7 ms at 720, no slow frames. The read test loses 12 of 12 reads without the touch and none with it.
+
 ### 26/11/2026 — Bytes read from disk could be missing on the card for good
 
 - What was seen: in the tunnel at 720 lines, for a few seconds after a loading burst, six vertex programs had inputs on the card that differed from the game's memory: a block of about 160 KiB was all zeros on the card. Real draws read that block.

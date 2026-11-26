@@ -872,6 +872,7 @@ struct State {
     u64 dlss_depth_written_frame = ~0ull;
     VkImageView dlss_depth_view = VK_NULL_HANDLE;
     u64 dlss_frame = 0;
+    u64 dlss_failed_frame = ~0ull; // the frame in which RunDlss last failed
     u64 dlss_frames = 0;
     u64 dlss_time = 0; // GetTickCount64 at the last frame DLSS ran
     Timing::DlssFailures dlss_failures;
@@ -9001,6 +9002,9 @@ bool RunDlss(State& s, Target& colour, u32 out_width, u32 out_height) {
     if (s.dlss_frame == s.frame && s.dlss_output != nullptr) {
         return true;
     }
+    if (s.dlss_failed_frame == s.frame) {
+        return false; // it already failed in this frame: not evaluated a second time
+    }
     if (s.dlss_off || s.dlss_motion == nullptr || s.dlss_motion_frame != s.frame || s.dlss_depth == nullptr ||
         colour.layer_views.empty() || s.dlss_motion->layer_views.empty() ||
         !DlssOutput(s, colour, out_width, out_height)) {
@@ -9059,6 +9063,7 @@ bool RunDlss(State& s, Target& colour, u32 out_width, u32 out_height) {
     s.state_is_set = s.view_is_set = false;
     s.set_pipeline = VK_NULL_HANDLE;
     if (!ran) { // this frame gets the game's own last pass; DLSS is tried again in the next one
+        s.dlss_failed_frame = s.frame;
         if (s.dlss_failures.Record(s.frame, Log::Microseconds())) {
             LOG_WARN(kLog, "DLSS failed on at least %u consecutive frames over at least %.3f s: "
                            "the game's own last pass from now on",

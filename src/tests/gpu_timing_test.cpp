@@ -64,6 +64,27 @@ bool CheckInterruptedFailures() {
     return passed;
 }
 
+// DLSS is asked for twice in a frame. Two failures in each frame must count as one, and a DLSS that
+// fails in every frame must still be turned off (it never was while the second call restarted the run).
+bool CheckTwoFailuresAFrame() {
+    DlssFailures dlss;
+    bool off = false;
+    u64 off_frame = 0;
+    for (u64 frame = 1; frame <= 60 && !off; ++frame) {
+        const u64 now_us = frame * 1'000'000 / 30;
+        const bool first = dlss.Record(frame, now_us);
+        const bool second = dlss.Record(frame, now_us + 500);
+        if (first || second) {
+            off = true;
+            off_frame = frame;
+        }
+    }
+    const bool passed = off && off_frame == 30;
+    std::printf("%s: two failures a frame turn DLSS off on frame %llu (30 expected)\n", passed ? "PASS" : "FAIL",
+                static_cast<unsigned long long>(off_frame));
+    return passed;
+}
+
 bool CheckHiddenDrawRun(u64 hz) {
     using Decision = HiddenDrawRun::Decision;
     HiddenDrawRun run;
@@ -99,6 +120,7 @@ bool CheckPresentSkips() {
 
 int main() {
     bool passed = CheckInterruptedFailures();
+    passed &= CheckTwoFailuresAFrame();
     passed &= CheckPresentSkips();
     for (u64 hz : {30ull, 60ull, 144ull, 240ull}) {
         passed &= CheckRate(hz);

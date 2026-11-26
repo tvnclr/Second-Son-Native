@@ -27,7 +27,13 @@ inline constexpr u64 kDlssFailureUs = (kDlssMinFailures - 1) * 1'000'000 / 30;
 
 class DlssFailures {
 public:
+    // One failure a frame counts. DLSS is asked for twice in a frame (the first draw over the scene
+    // and the game's last pass): a second failure in the same frame must not start the run again,
+    // or a DLSS that fails every frame would never be turned off.
     bool Record(u64 frame, u64 now_us) {
+        if (count_ != 0 && frame == last_frame_) {
+            return count_ == kDlssMinFailures && now_us - first_us_ >= kDlssFailureUs;
+        }
         if (count_ == 0 || frame - last_frame_ != 1) {
             first_us_ = now_us;
             count_ = 0;
