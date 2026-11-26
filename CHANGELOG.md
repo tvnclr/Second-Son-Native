@@ -4,6 +4,17 @@ One step per entry, with the date.
 
 ## Unreleased (branch `dev`)
 
+### 26/11/2026 — Third review: condition-variable destruction
+
+- `scePthreadCondDestroy` invalidates the handle without notifying its waiters, following FreeBSD 9's behavior. The port logs one warning for an initialized condition variable destroyed with active waiters. The last waiter to finish with the old record frees it, and timed waiters can still expire and reacquire their mutex. The standalone test checks the timeout, immediate handle reuse and the warning count.
+- The worker measured 0.018 ms per frame waiting for the condition-variable lock during the city walk and 0.019 ms during tunnel combat. Both runs logged zero destroys with active waiters. The port keeps one lock and the measurement code was removed.
+
+### 26/11/2026 — A launcher for the port
+
+- `launcher\` (C# / WPF, .NET 8), adapted from the old build's launcher: a Home page with Play and settings for the monitor, full screen, DLSS, the frame limit, sound and the game's folders, in English and Brazilian Portuguese. Play starts `ssn.exe` with no console window, from a copy of the port in `local\play` that only `launcher\publish.ps1` refreshes.
+- Each session leaves a folder in `local\logs\sessions`: the port's log, the marks made with F8 in the game, a summary, and what the player writes when the game closes. The saves are zipped before each session (the last 10 are kept).
+- `launcher\shot.ps1` takes pictures of the launcher's own window for checking its screens.
+
 ### 26/11/2026 — Far lights no longer blink with DLSS
 
 - Found by the owner: with DLSS, the glow of distant lamps went on and off from frame to frame. A lamp smaller than a pixel of the small scene is drawn only in the frames where the jitter puts it on a pixel centre, and the game makes its bloom from that one frame.

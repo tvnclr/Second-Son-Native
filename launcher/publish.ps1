@@ -1,0 +1,53 @@
+# Builds the launcher (SecondSon.exe) and refreshes the play copy of the port: local\play gets the
+# launcher and a copy of the port as it is in build\RelWithDebInfo right now. The owner plays from
+# local\play, so a build in progress or a test never changes the game under them: run this only
+# when the port in build\ has been tested.
+#
+#   .\launcher\publish.ps1                 # the launcher and the port
+#   .\launcher\publish.ps1 -LauncherOnly   # only the launcher; the port's copy stays as it is
+#   .\launcher\publish.ps1 -GameIcon <ico> # build the given icon in (game art: your own copy only)
+param([switch]$LauncherOnly, [string]$GameIcon = "")
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+$project = Join-Path $PSScriptRoot "SecondSonLauncher\SecondSonLauncher.csproj"
+$play = Join-Path $root "local\play"
+$build = Join-Path $root "build\RelWithDebInfo"
+
+if (Get-Process ssn, SecondSon -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$play\*" }) {
+    throw "The game or the launcher is open from local\play. Close them first."
+}
+
+# app.ico (git-ignored) is what the project builds in when it exists; without it, SecondSonPC.ico.
+$projectIcon = Join-Path $PSScriptRoot "SecondSonLauncher\app.ico"
+if ($GameIcon) {
+    Copy-Item $GameIcon $projectIcon -Force
+}
+elseif (Test-Path $projectIcon) {
+    Remove-Item $projectIcon
+}
+
+$staging = Join-Path ([IO.Path]::GetTempPath()) "SecondSon-launcher-publish"
+dotnet publish $project -c Release -r win-x64 --self-contained false `
+    -p:PublishSingleFile=true -p:DebugType=none -o $staging -nologo -v q
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+New-Item -ItemType Directory -Force $play | Out-Null
+Copy-Item (Join-Path $staging "SecondSon.exe") $play -Force
+Remove-Item $staging -Recurse -Force
+Write-Host "SecondSon.exe -> $play"
+
+if (-not $LauncherOnly) {
+    foreach ($file in "ssn.exe", "ssn_dlss.dll") {
+        $from = Join-Path $build $file
+        if (Test-Path $from) {
+            Copy-Item $from $play -Force
+            Write-Host "$file -> $play"
+        }
+        elseif ($file -eq "ssn.exe") {
+            throw "No ssn.exe in ${build}: build the port first (.\build.ps1)."
+        }
+    }
+    $commit = (git -C $root rev-parse --short HEAD 2>$null)
+    Set-Content (Join-Path $play "version.txt") "port copied on $(Get-Date -Format 'yyyy-MM-dd HH:mm') from commit $commit"
+}

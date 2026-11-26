@@ -1,0 +1,5 @@
+# Game art made from the player's own copy of the game (publish.ps1 -GameIcon copies it in): never part of the repository.
+SecondSonLauncher/app.ico
+# Build output.
+bin/
+obj/

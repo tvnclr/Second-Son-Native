@@ -16,7 +16,7 @@ Graphics startup now finds the shipped recipes' vertex fetch code in the game's 
 
 The streaming debug options record pack selections, file reads and texture uploads. F8 can capture the current game state for diagnosis. The first city-walk trace showed that the port puts a hi-res texture on the card about 12 ms after its first draw request; the comparison of frame time with the options off is still owed.
 
-Flip completion uses the same process clock as `sceKernelGetProcessTime`. Timed kernel waits use a per-thread high-resolution Windows timer where available and fall back to a state-word wait if the Windows event wait fails. Destroying a condition variable with active waiters returns busy. DLSS falls back after at least 30 consecutive failed evaluations spanning about 0.967 seconds. The texture cache's retry, idle and pending-sweep intervals also use elapsed time.
+Flip completion uses the same process clock as `sceKernelGetProcessTime`. Timed kernel waits use a per-thread high-resolution Windows timer where available and fall back to a state-word wait if the Windows event wait fails. Destroying an initialized condition variable invalidates its handle without waking its waiters. The port logs a warning if waiters are active and keeps the old record until the final waiter is done with it. DLSS falls back after at least 30 consecutive failed evaluations spanning about 0.967 seconds. The texture cache's retry, idle and pending-sweep intervals also use elapsed time.
 
 Incomplete frames can be hidden for up to eight seconds while draws become ready. The window report includes the total and longest run of frames skipped for lack of a free image. The vertex translator check compares the input words used by the interpreter with the card's copy before recording a position difference; a program whose inputs differed is tried again later, and the check's last line counts the programs never compared and the ones still waiting for another try.
 
@@ -81,6 +81,10 @@ Needs Visual Studio 2022 (C++ tools) and LLVM (clang-cl).
 ```
 
 The result goes to `build\RelWithDebInfo\ssn.exe`.
+
+## How to play (the launcher)
+
+`local\play\SecondSon.exe` is a small launcher: a Play button, and settings for the screen, DLSS, the frame limit, sound and the game's folders. It starts the port with no console window, keeps a zip of the saves before each session, and keeps each session's log with the marks made with F8 in the game and what the player writes when the game closes (`local\logs\sessions\`). Build it and the copy of the port it runs with `.\launcher\publish.ps1` (needs the .NET 8 SDK); details in `launcher\README.md`.
 
 ## How to run
 
@@ -241,6 +245,8 @@ The program is `tools\save-capture\save_capture.cpp`, built together with the po
 ## Next step
 
 Use the vertex and compute input reports to investigate any recurrence of the 720-line tunnel discrepancy. If the new three-second window-image warning appears during play, trace acquisition and presentation around the reported frame. Establish the PS4 pad timestamp origin with a console trace if the need to align that clock arises.
+
+If a condition-variable destruction warning appears during play, trace the guest caller and its active waiters. A console trace would establish how Sony's libkernel handles that case.
 
 Capture the 150-second city walk with the three timeline options enabled and measure pack lead times. Compare the same walk with all four options off against the pipeline build before the debug layer.
 
