@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 26/11/2026: the painted prompt symbols are white on the screen
+
+- The owner saw the scanner's T block grey ("deixa no tom branco, cinza fica dificil de enxergar"). Two causes. The sprayed pictures were light grey (222) with the symbol cut out as a hole: `tools/draw_spray_badges.ps1` now paints them white (255) and solid, with a solid dark symbol, and all 19 pictures are redrawn. And the game draws the scanner's plate dimmed (its pixel program multiplies the picture by a constant and the vertex colour): its own white dots reach about 60%, and a white block came out 138 of 255. The listed prompt pictures now go to the card as 16-bit float colour, and the painted symbols' colour is multiplied by 1.7 (`ToHalfLevels`, `kSymbolGain`, `src/gpu/textures.cpp`; the symbols' coverage comes from `ComposeScannerPlate`). Measured at the hand scanner (save 36): the block went from 138 to 233, the prompt's own text is 225; the plate and its dots are unchanged.
+- The right stick of the Xbox pair is as tall as its arrow, with a larger R (owner: too small).
+- Tried and set aside tonight, no gain (diff in `local/handoff/work/a3-steady-lights-and-timer-tried.diff`): a steady copy of lone lights for the tone mapping, against the far light the owner saw blinking near the Poem Tree corner (frames that jump in 20 s: 113 before, 104 after, within run-to-run noise); and a setting asking Windows for its 1 ms timer (not measured).
+
 ## 26/11/2026: painted prompt pictures are kept per family
 
 - The 8-bit levels of a listed prompt picture are kept per picture, family and (for the keyboard) bindings (`PromptLevelsKept`, `src/gpu/textures.cpp`, from the second session's stage 4): going back to hands seen before is a copy, not a decode and a paint of 5 to 9 ms. At most 24 kept, about 1.4 MB each. Checked: the scanner run paints as before. Not checked in a run: the kept copy itself (it needs a change of hands, and no controller was at hand).

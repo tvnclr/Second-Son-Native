@@ -24,6 +24,9 @@ struct Image {
 // the dark around them), then the key block and the mouse at the approved layout: the pair
 // centred on the plate's box by what is painted. Returns how many dots were painted over. `key` is
 // the block (key_T or xbox_view), `mouse` the bare symbol (mouse or stick).
-u32 ComposeScannerPlate(std::vector<u8>& plate, u32 size, const Image& key, const Image& mouse);
+// `mask`, when given, gets the symbols' coverage (0..255 a pixel, the plate's row order): the game
+// draws the plate dimmed, and the symbols are sent brighter than white there (textures.cpp).
+u32 ComposeScannerPlate(std::vector<u8>& plate, u32 size, const Image& key, const Image& mouse,
+                        std::vector<u8>* mask = nullptr);
 
 } // namespace Gpu::Prompts

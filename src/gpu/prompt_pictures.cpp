@@ -95,7 +95,8 @@ void Lay(std::vector<u8>& layer, u32 side, const Image& symbol, int left, int to
 
 } // namespace
 
-u32 ComposeScannerPlate(std::vector<u8>& plate, u32 size, const Image& key, const Image& mouse) {
+u32 ComposeScannerPlate(std::vector<u8>& plate, u32 size, const Image& key, const Image& mouse,
+                        std::vector<u8>* mask) {
     if (key.width == 0 || mouse.width == 0 || plate.size() != 4ull * size * size) {
         return 0;
     }
@@ -225,6 +226,14 @@ u32 ComposeScannerPlate(std::vector<u8>& plate, u32 size, const Image& key, cons
     Lay(filled, size, Image{size, size, layer}, 0, 0);
     for (u32 y = 0; y < size; ++y) {
         std::memcpy(plate.data() + 4ull * (size - 1 - y) * size, filled.data() + 4ull * y * size, 4ull * size);
+    }
+    if (mask != nullptr) {
+        mask->assign(static_cast<size_t>(size) * size, 0);
+        for (u32 y = 0; y < size; ++y) {
+            for (u32 x = 0; x < size; ++x) {
+                (*mask)[static_cast<size_t>(size - 1 - y) * size + x] = layer[4ull * (y * size + x) + 3];
+            }
+        }
     }
     return dots;
 }

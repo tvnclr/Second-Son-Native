@@ -6,7 +6,7 @@
 #
 #   .\tools\draw_spray_badges.ps1 -Out assets\button-icons\spray
 # Writes 256x256 pictures (red, green, blue, alpha):
-#   white\key_T.png, white\mouse.png    a light grey block, the symbol cut out of it
+#   white\key_T.png, white\mouse.png    a white block, the symbol dark on it
 #   orange\key_T.png, orange\mouse.png  an orange block, the symbol in white
 param([string]$Out = 'assets\button-icons\spray', [string]$Key = 'T', [int]$Seed = 11, [string[]]$Only = @())
 Add-Type -AssemblyName System.Drawing
@@ -121,14 +121,15 @@ function Symbol([string]$what, [float]$x0, [float]$y0, [float]$x1, [float]$y1) {
             else { $g.DrawRectangle($pen, $r[0], $r[1], $r[2], $r[3]) } }
     } elseif ($what -eq 'stick') {
         # The right stick: a thick ring with a filled cap and an "R" cut in it, and an arrow up beside.
-        $d = $w * 0.52; $sx = $x0 + $w * 0.02; $sy = $y0 + ($h - $d) / 2
+        # The disc is as tall as the arrow (it was 60% of it, and its R too small to read: owner, 26/11/2026).
+        $d = $h * 0.96; $sx = $x0 - $w * 0.12; $sy = $y0 + ($h - $d) / 2
         $g.FillEllipse([Drawing.Brushes]::White, $sx, $sy, $d, $d)
-        $font = New-Object Drawing.Font 'Bahnschrift', ($d * 0.55), ([Drawing.FontStyle]::Bold), ([Drawing.GraphicsUnit]::Pixel)
+        $font = New-Object Drawing.Font 'Bahnschrift', ($d * 0.66), ([Drawing.FontStyle]::Bold), ([Drawing.GraphicsUnit]::Pixel)
         $fmt = New-Object Drawing.StringFormat; $fmt.Alignment = 'Center'; $fmt.LineAlignment = 'Center'
         $rp = New-Object Drawing.Drawing2D.GraphicsPath   # the R as a shape (text drawn with clear ink erases nothing)
-        $rp.AddString('R', $font.FontFamily, [int][Drawing.FontStyle]::Bold, $d * 0.55, (New-Object Drawing.RectangleF $sx, ($sy + $d * 0.03), $d, $d), $fmt)
+        $rp.AddString('R', $font.FontFamily, [int][Drawing.FontStyle]::Bold, $d * 0.66, (New-Object Drawing.RectangleF $sx, ($sy + $d * 0.03), $d, $d), $fmt)
         $g.CompositingMode = 'SourceCopy'; $g.FillPath($clear, $rp); $g.CompositingMode = 'SourceOver'
-        $ax = $x0 + $w * 0.66; $aw = $w * 0.3; $head = $h * 0.36
+        $ax = $sx + $d + $w * 0.08; $aw = $w * 0.3; $head = $h * 0.36
         $g.FillPolygon([Drawing.Brushes]::White, [Drawing.PointF[]]@((New-Object Drawing.PointF ($ax + $aw / 2), $y0),
             (New-Object Drawing.PointF ($ax + $aw), ($y0 + $head)), (New-Object Drawing.PointF $ax, ($y0 + $head))))
         $g.FillRectangle([Drawing.Brushes]::White, $ax + $aw * 0.3, $y0 + $head * 0.9, $aw * 0.4, $h - $head * 0.9)
@@ -193,7 +194,7 @@ function Badge([string]$what, [string]$style, [Random]$rng) {
     $sym = Paintify $sym $block $rng
     $symSoft = Blur $sym 5; $symNear = Blur $sym 16
     $grain = Noise2 5 $rng; $patch = Noise2 90 $rng
-    $paint = if ($style -eq 'white') { @(222, 222, 216) } else { @(242, 168, 20) }
+    $paint = if ($style -eq 'white') { @(255, 255, 252) } else { @(242, 168, 20) }   # white, not grey (owner, 26/11/2026: grey is hard to see)
     $raw = New-Object byte[] ($N * $N * 4)
     for ($i = 0; $i -lt $N * $N; $i++) {
         $x = $i % $N; $y = [int][Math]::Floor($i / $N)
@@ -212,15 +213,15 @@ function Badge([string]$what, [string]$style, [Random]$rng) {
                 if ($rng.NextDouble() -lt $near / 220.0) { $c = $paint; $raw[4 * $i] = $c[2]; $raw[4 * $i + 1] = $c[1]; $raw[4 * $i + 2] = $c[0]; $raw[4 * $i + 3] = 235 } }
             continue }
         # Paint with grain and patches (uneven density), a little darker near the edges of the patches.
-        $tone = 0.86 + 0.08 * $grain[$i] + 0.06 * $patch[$i]
-        $alpha = [Math]::Min(255, 205 + 50 * (0.5 + 0.5 * $patch[$i]))
+        $tone = if ($style -eq 'white') { 0.95 + 0.03 * $grain[$i] + 0.02 * $patch[$i] } else { 0.86 + 0.08 * $grain[$i] + 0.06 * $patch[$i] }
+        $alpha = if ($style -eq 'white') { 255 } else { [Math]::Min(255, 205 + 50 * (0.5 + 0.5 * $patch[$i])) }
         $r = $paint[0] * $tone; $gg = $paint[1] * $tone; $bb = $paint[2] * $tone
         # The symbol: sprayed white through the mask, its edge landing as dots, a little white mist around it.
         $ss = $symSoft[$i]
         $white = ($ss -ge 0.9) -or ($ss -gt 0.08 -and $rng.NextDouble() -lt [Math]::Pow($ss, 1.4)) -or
                  ($ss -le 0.08 -and $symNear[$i] -gt 0.03 -and $rng.NextDouble() -lt 0.04 * $symNear[$i])
         if ($white) {
-            if ($style -eq 'white') { $alpha = 0 }                      # cut out: the plate shows through
+            if ($style -eq 'white') { $r = 16; $gg = 16; $bb = 18; $alpha = 255 }   # the symbol: solid dark (it was a hole, and the scene showed through)
             else { $w8 = 0.94 + 0.06 * $grain[$i]; $r = 252 * $w8; $gg = 250 * $w8; $bb = 244 * $w8; $alpha = 255 }
         }
         $raw[4 * $i] = [byte][Math]::Min(255, $bb); $raw[4 * $i + 1] = [byte][Math]::Min(255, $gg)

@@ -1331,6 +1331,64 @@ const Prompts::Image& SpraySymbol(const wchar_t* name) {
     return image;
 }
 
+// How much brighter than white the painted symbols are sent. The game draws the scanner's plate
+// dimmed (its pixel program multiplies the picture by a constant and the vertex colour): its own
+// white dots reach about 60% on the screen, and a white block of ours came out grey, 138 of 255
+// (owner, 26/11/2026: "deixa no tom branco, cinza fica dificil de enxergar"). 1.7 brings it to
+// about 235, as white as the prompt's own text (225).
+constexpr float kSymbolGain = 1.7f;
+
+// A float in 0..some as a 16-bit float (round to nearest; tiny values become 0).
+u16 HalfOf(float value) {
+    if (!(value > 6.1e-5f)) {
+        return 0;
+    }
+    u32 bits;
+    std::memcpy(&bits, &value, 4);
+    const s32 exponent = static_cast<s32>((bits >> 23) & 0xFF) - 127 + 15;
+    if (exponent >= 31) {
+        return 0x7BFF; // the largest half
+    }
+    u32 half = (static_cast<u32>(exponent) << 10) | ((bits >> 13) & 0x3FF);
+    half += (bits >> 12) & 1; // round
+    return static_cast<u16>(half);
+}
+
+// 8-bit levels as 16-bit float ones, the colour of the painted symbols (`mask`, level 0's coverage,
+// halved along) multiplied by kSymbolGain. The format of every listed prompt picture, painted or
+// not, so that a change of hands never makes its image anew.
+void ToHalfLevels(std::vector<LevelPixels>& levels, std::vector<u8> mask) {
+    for (size_t n = 0; n < levels.size(); ++n) {
+        LevelPixels& level = levels[n];
+        const size_t count = static_cast<size_t>(level.width) * level.height;
+        if (n > 0 && !mask.empty()) { // the coverage of this level: the mean of four of the one above
+            const u32 above_w = levels[n - 1].width, above_h = levels[n - 1].height;
+            std::vector<u8> next(count);
+            for (u32 y = 0; y < level.height; ++y) {
+                for (u32 x = 0; x < level.width; ++x) {
+                    u32 sum = 0;
+                    for (u32 k = 0; k < 4; ++k) {
+                        const u32 sx = std::min(above_w - 1, 2 * x + (k & 1)), sy = std::min(above_h - 1, 2 * y + (k >> 1));
+                        sum += mask[static_cast<size_t>(sy) * above_w + sx];
+                    }
+                    next[static_cast<size_t>(y) * level.width + x] = static_cast<u8>(sum / 4);
+                }
+            }
+            mask = std::move(next);
+        }
+        std::vector<u8> bytes(count * 8);
+        for (size_t i = 0; i < count; ++i) {
+            const float gain = mask.size() == count ? 1.0f + (kSymbolGain - 1.0f) * (mask[i] / 255.0f) : 1.0f;
+            for (u32 c = 0; c < 4; ++c) {
+                const float v = level.bytes[4 * i + c] / 255.0f * (c < 3 ? gain : 1.0f);
+                const u16 h = HalfOf(v);
+                std::memcpy(bytes.data() + 8 * i + 2 * c, &h, 2);
+            }
+        }
+        level.bytes = std::move(bytes);
+    }
+}
+
 // The levels of a listed prompt picture as 8-bit colour, for `family`, from the game's levels
 // (`game`, blocks in row order). The keyboard and mouse or an Xbox-style controller: level 0 the
 // game's decoded picture painted (or blank), the others made by halving it (each pixel the mean of
@@ -1338,8 +1396,21 @@ const Prompts::Image& SpraySymbol(const wchar_t* name) {
 // finger key bound to another key (only "T" has a sprayed block so far): each of the game's levels
 // decoded as it is, `painted` false. The swipe on an Xbox-style controller is View held and the
 // right stick pushed (host/gamepad.cpp).
+std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const Description& d,
+                                       const std::vector<LevelPixels>& game, bool* painted, std::vector<u8>* mask);
+
 std::vector<LevelPixels> PromptLevels(const PromptPicture& p, u8 family, const Description& d,
-                                      const std::vector<LevelPixels>& game, bool* painted) {
+                                      const std::vector<LevelPixels>& game, bool* painted, bool half) {
+    std::vector<u8> mask;
+    std::vector<LevelPixels> out = PromptLevels8(p, family, d, game, painted, &mask);
+    if (half) {
+        ToHalfLevels(out, *painted ? std::move(mask) : std::vector<u8>{});
+    }
+    return out;
+}
+
+std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const Description& d,
+                                       const std::vector<LevelPixels>& game, bool* painted, std::vector<u8>* mask) {
     const bool bc3 = d.data_format == 37;
     std::vector<u8> rgba = Bc::DecodeLevel(game[0].bytes.data(), d.width, d.height, bc3);
     bool paint = family != kSonyFamily;
@@ -1352,7 +1423,7 @@ std::vector<LevelPixels> PromptLevels(const PromptPicture& p, u8 family, const D
         const Prompts::Image& bare = SpraySymbol(xbox ? L"bare\\stick.png" : L"bare\\mouse.png");
         paint = (xbox || finger_key_t) && block.width != 0 && bare.width != 0 && d.width == d.height;
         if (paint) {
-            Prompts::ComposeScannerPlate(rgba, d.width, block, bare);
+            Prompts::ComposeScannerPlate(rgba, d.width, block, bare, mask);
         }
     }
     *painted = paint;
@@ -1398,7 +1469,7 @@ std::vector<LevelPixels> PromptLevels(const PromptPicture& p, u8 family, const D
 // together past 24 (old bindings).
 std::vector<LevelPixels> PromptLevelsKept(u64 key, const PromptPicture& p, u8 family, u32 bindings,
                                           const Description& d, const std::vector<LevelPixels>& game, bool* painted,
-                                          bool* kept) {
+                                          bool* kept, bool half) {
     struct Kept {
         bool painted;
         std::vector<LevelPixels> levels;
@@ -1414,7 +1485,7 @@ std::vector<LevelPixels> PromptLevelsKept(u64 key, const PromptPicture& p, u8 fa
             return found->second.levels;
         }
     }
-    std::vector<LevelPixels> levels = PromptLevels(p, family, d, game, painted);
+    std::vector<LevelPixels> levels = PromptLevels(p, family, d, game, painted, half);
     *kept = false;
     std::lock_guard guard(mutex);
     if (kept_levels.size() >= 24) {
@@ -2599,17 +2670,21 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
         QueryPerformanceFrequency(&paint_ticks);
         QueryPerformanceCounter(&paint_from);
         bool painted = false, kept = false;
-        pixels = PromptLevelsKept(work.prompt_key, *prompt, prompt_family, icons_bindings_, d, pixels, &painted, &kept);
+        const bool srgb_game = layout.format == VK_FORMAT_BC3_SRGB_BLOCK || layout.format == VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+        pixels = PromptLevelsKept(work.prompt_key, *prompt, prompt_family, icons_bindings_, d, pixels, &painted, &kept,
+                                  !srgb_game);
         QueryPerformanceCounter(&paint_to);
         const bool srgb = layout.format == VK_FORMAT_BC3_SRGB_BLOCK || layout.format == VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
-        format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+        // 16-bit float, so that the painted symbols can be brighter than white (ToHalfLevels); an sRGB
+        // picture of the game's (none of the four listed is) stays 8-bit sRGB, not brightened.
+        format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R16G16B16A16_SFLOAT;
         prompt_rgba = true;
         static u32 painted_logged = 0;
         if (painted_logged < 16) {
             ++painted_logged;
-            LOG_INFO(kLog, "prompt pictures: %016llx at %#llx (%ux%u%s) sent as 8-bit colour, %s, in %.1f ms%s",
+            LOG_INFO(kLog, "prompt pictures: %016llx at %#llx (%ux%u%s) sent as %s, %s, in %.1f ms%s",
                      static_cast<unsigned long long>(work.prompt_key), d.address, d.width, d.height, srgb ? ", sRGB" : "",
-                     !painted                       ? "the game's own picture"
+                     srgb ? "8-bit colour" : "16-bit float colour", !painted                      ? "the game's own picture"
                      : prompt_family == kXboxFamily ? "painted for an Xbox-style controller"
                                                     : "painted for the keyboard and mouse",
                      static_cast<double>(paint_to.QuadPart - paint_from.QuadPart) * 1000.0 / paint_ticks.QuadPart,
