@@ -10,12 +10,14 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cmath>
 #include <deque>
 #include <mutex>
 #include <vector>
 
 #include "base/log.h"
 #include "base/types.h"
+#include "core/runtime.h"
 #include "hle/hle.h"
 #include "host/sound.h"
 #include "libs/syslib_util.h"
@@ -155,7 +157,11 @@ void ToSpeakers(s32 slot, const Port& port, const void* data) {
                               : static_cast<float>(static_cast<const s16*>(data)[index]) / 32768.0f) *
                          static_cast<float>(port.volume[c]) / static_cast<float>(kVolume0Db);
             }
-            g_pad_samples.push_back(value / static_cast<float>(format.channels));
+            // The controller's speaker is small and quiet; at full level in the PC's speakers its sounds
+            // (the drain of a core relay, above all its end) came out far louder than the game's own
+            // (owner, 26/11/2026). pad_speaker_volume, in percent.
+            static const float level = static_cast<float>(Config::Get().pad_speaker_volume) / 100.0f;
+            g_pad_samples.push_back(level * value / static_cast<float>(format.channels));
         }
         while (g_pad_samples.size() > 2ull * port.frames) {
             g_pad_samples.pop_front();
@@ -202,10 +208,20 @@ void ToSpeakers(s32 slot, const Port& port, const void* data) {
             g_pad_samples.pop_front();
         }
     }
+    // A limiter with a soft knee in place of a hard cut at full scale: up to 0.8 the sound is as it
+    // is; above, it bends towards 1 and never reaches it, so a loud moment (several channels folded
+    // into two, plus the controller's speaker) does not turn into harsh clipping.
+    const auto limit = [](float value) {
+        const float size = value < 0.0f ? -value : value;
+        if (size <= 0.8f) {
+            return value;
+        }
+        const float bent = 0.8f + 0.2f * std::tanh((size - 0.8f) / 0.2f);
+        return value < 0.0f ? -bent : bent;
+    };
     for (u32 f = 0; f < port.frames; ++f) {
-        const float left = stereo[2ull * f], right = stereo[2ull * f + 1];
-        stereo[2ull * f] = left < -1.0f ? -1.0f : left > 1.0f ? 1.0f : left;
-        stereo[2ull * f + 1] = right < -1.0f ? -1.0f : right > 1.0f ? 1.0f : right;
+        stereo[2ull * f] = limit(stereo[2ull * f]);
+        stereo[2ull * f + 1] = limit(stereo[2ull * f + 1]);
     }
     Host::Sound::Play(stereo.data(), port.frames);
 }

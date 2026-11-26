@@ -9,6 +9,11 @@ One step per entry, with the date.
 - `scePthreadCondDestroy` invalidates the handle without notifying its waiters, following FreeBSD 9's behavior. The port logs one warning for an initialized condition variable destroyed with active waiters. The last waiter to finish with the old record frees it, and timed waiters can still expire and reacquire their mutex. The standalone test checks the timeout, immediate handle reuse and the warning count.
 - The worker measured 0.018 ms per frame waiting for the condition-variable lock during the city walk and 0.019 ms during tunnel combat. Both runs logged zero destroys with active waiters. The port keeps one lock and the measurement code was removed.
 
+### 26/11/2026 — The controller-speaker sounds are no longer far too loud
+
+- Found by the owner playing: draining a core relay or a drone got very loud, above all at the end. Those sounds are the ones the game plays on the controller's speaker; the port mixed them into the main sound at full level on both sides and cut the sum hard at full scale (his sessions' logs show the loudest sample at 1.0 in those moments). They now come in at `pad_speaker_volume` percent (35 by default), and the cut at full scale is a limiter with a soft knee from 0.8 up.
+- Not heard by anyone yet: built, and a run with sound plays as before (0 frames dropped).
+
 ### 26/11/2026 — A frame-rate counter in the corner
 
 - Asked for by the owner: with `--show_fps=1` the game's frames a second are drawn in the top right corner of the window's picture, white digits on a dark plate, the same number as in the window's title (`src\gpu\fps_counter.cpp`: one small program of the port's own, no texture). It is drawn over the window's image only; the pictures the tools read back stay as the game drew them. The launcher has a switch for it, on by default.
