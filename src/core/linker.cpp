@@ -450,6 +450,28 @@ void PatchMotionPass(Modules::Module* module) {
     LOG_INFO("linker", "dlss: the game's motion pass runs every frame (cut-scenes too)");
 }
 
+// With DLSS the game's anti-aliasing pass does no anti-aliasing at all (dlss_skip_fxaa, on by
+// default), so DLSS gets the tone-mapped scene as drawn and not softened by the FXAA first (city,
+// 26/11/2026: far detail 27% less sharp than 1080 lines with the FXAA, 1% without). The small function
+// at eboot.bin+0x1901a0 sets a byte (+0xe86e3d) every frame to "a flag at 0x801D0CBD5 is set and
+// the SMAA T2x byte is 0"; with that byte set the pass at +0x1929c0 leaves both the T2x resolve and
+// the FXAA out. `and cl, al` becomes `mov cl, al`: with the T2x byte held at 0 (PatchGameJitter) the
+// byte is then always 1. This is the game's own path without anti-aliasing: the tone mapping then
+// writes straight to the scene's picture. The byte's two other readers (around +0x195880) are in
+// code that only runs with that flag set, which it is not here.
+void PatchGameFxaa(Modules::Module* module) {
+    constexpr u64 kOffset = 0x1901ce;
+    const u8 was[] = {0x0F, 0x95, 0xC1, 0x20, 0xC1, 0x88, 0x8A}; // setne cl; and cl, al; mov [rdx + ...], cl
+    if (kOffset + 4 > module->size ||
+        std::memcmp(reinterpret_cast<const void*>(module->base + kOffset - 3), was, sizeof(was)) != 0) {
+        LOG_WARN("linker", "dlss_skip_fxaa: eboot.bin+%#llx is not what update 1.07 has there: the FXAA stays", kOffset);
+        return;
+    }
+    const u8 now[] = {0x88, 0xC1}; // mov cl, al
+    std::memcpy(reinterpret_cast<void*>(module->base + kOffset), now, sizeof(now));
+    LOG_INFO("linker", "dlss_skip_fxaa: the game's anti-aliasing pass only tone-maps (no FXAA before DLSS)");
+}
+
 void PatchRenderSize(Modules::Module* module) {
     if (module->name != "eboot.bin") {
         return;
@@ -457,6 +479,9 @@ void PatchRenderSize(Modules::Module* module) {
     if (Config::Get().dlss >= 2 && Config::Get().dlss_files) {
         PatchGameJitter(module);
         PatchMotionPass(module);
+        if (Config::Get().dlss_skip_fxaa) {
+            PatchGameFxaa(module);
+        }
     }
     const u32 scene = Config::Get().render_scene_height & ~7u; // a multiple of 8
     const u32 whole = Config::Get().render_height & ~7u;

@@ -4,6 +4,12 @@ One step per entry, with the date.
 
 ## Unreleased (branch `dev`)
 
+### 26/11/2026 — DLSS gets the scene before the game's FXAA
+
+- With DLSS the game's anti-aliasing pass ran its FXAA on the small scene and DLSS completed the softened picture: far detail was 27% less sharp than at 1080 lines (the owner's "far things blurry"). The game has its own path with no anti-aliasing (a byte it sets every frame at executable + `0xe86e3d`); one instruction of the function that sets it is changed (+ `0x1901ce`), so with DLSS the pass only tone-maps. Setting `dlss_skip_fxaa`, on by default; 0 puts the FXAA back. Details in `docs/dlss.md`.
+- City standing still at Quality, against 1080 lines: the far tree -1% (was -27%), the far sign +1% (was -14%), the near ground -5% (was -18%). Speed unchanged (9.66 against 9.68 ms). Tunnel with combat and every check: 689 of 689 agree, 0 validation messages.
+- Not checked: shimmer on thin things in motion.
+
 ### 26/11/2026 — Third review: the vertex check's pending and gave-up states, the disk-read touch
 
 - A vertex program still waiting for another try of the translator check when the run ended (or never drawn again) was not reported: the last line could read "0 never compared" for a program that was not compared (third review, bug 1). It now counts as waiting from its first failed try until it is compared or its tries run out, and the last line gives that number too. `AGENTS.md` asks for zero there as well.
