@@ -9,6 +9,12 @@ One step per entry, with the date.
 - `scePthreadCondDestroy` invalidates the handle without notifying its waiters, following FreeBSD 9's behavior. The port logs one warning for an initialized condition variable destroyed with active waiters. The last waiter to finish with the old record frees it, and timed waiters can still expire and reacquire their mutex. The standalone test checks the timeout, immediate handle reuse and the warning count.
 - The worker measured 0.018 ms per frame waiting for the condition-variable lock during the city walk and 0.019 ms during tunnel combat. Both runs logged zero destroys with active waiters. The port keeps one lock and the measurement code was removed.
 
+### 26/11/2026 — A sharpness setting
+
+- For the soft far view the owner reported (the entry below: it is the game's haze, the same with and without DLSS). `--sharpness=N` (percent, 0 by default; the launcher has a "Sharpness" choice, Medium = 50 by default): in the pass that copies the finished picture to the window, each pixel is pushed away from the mean of its four neighbours and kept between the darkest and the lightest of the five, so edges get steeper without a line beside them. The same pass as the Brightness gamma (`src\gpu\present_blit.cpp`); the F8 pictures show it too.
+- Seattle street on the owner's save, window pictures: the far banner's edges 8 percent steeper at 50 and 13 percent at 100, the near road 8 and 10; no halo seen; validation layer 0 messages at 0, 50 and 100. It does not remove the fog.
+- Not seen by the owner yet.
+
 ### 26/11/2026 — Sound no longer blown out in loud moments; speeds in the controls window; the F1 hint is back
 
 Found by the owner in a 28-minute session, with the F8 record of the entry below (three marks; every file was written, and the white-minimap fix held through three rounds of the texture slots running out).

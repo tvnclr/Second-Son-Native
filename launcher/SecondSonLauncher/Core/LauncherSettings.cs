@@ -20,6 +20,9 @@ public sealed class LauncherSettings
     public string Dlss { get; set; } = "quality";
     /// Frames a second at most; 0: no limit.
     public int FrameLimit { get; set; }
+
+    /// Percent: how much the final picture is sharpened (0: as the game draws it).
+    public int Sharpness { get; set; } = 50;
     public bool Sound { get; set; } = true;
     /// The frames-a-second number in the top right corner of the game's picture.
     public bool ShowFps { get; set; } = true;

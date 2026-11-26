@@ -49,15 +49,45 @@ std::vector<u32> GammaFragment() {
     m.Decorate(uv, spv::DecorationLocation, {0});
     const Id output = m.Global(t_vec4, spv::StorageClassOutput);
     m.Decorate(output, spv::DecorationLocation, {0});
-    const Id t_push = m.Struct({t_float});
+    // The push constants: the gamma exponent, the sharpening strength (0: none), and the size of a
+    // pixel of the source in texture coordinates.
+    const Id t_push = m.Struct({t_float, t_float, t_float, t_float});
     m.Decorate(t_push, spv::DecorationBlock);
-    m.MemberDecorate(t_push, 0, spv::DecorationOffset, {0});
+    for (u32 member = 0; member < 4; ++member) {
+        m.MemberDecorate(t_push, member, spv::DecorationOffset, {4 * member});
+    }
     const Id push = m.Global(t_push, spv::StorageClassPushConstant);
 
     const Id main = m.BeginFunction(m.Void());
-    const Id color = m.Op(spv::OpImageSampleImplicitLod, t_vec4, {m.Load(t_sampler, source), m.Load(t_vec2, uv)});
-    const Id rgb = m.Op(spv::OpVectorShuffle, t_vec3, {color, color, 0, 1, 2});
+    const auto pushed = [&](u32 member) {
+        return m.Load(t_float, m.Op(spv::OpAccessChain, m.Pointer(spv::StorageClassPushConstant, t_float),
+                                    {push, m.ConstU(member)}));
+    };
+    const Id here = m.Load(t_vec2, uv);
+    const Id color = m.Op(spv::OpImageSampleImplicitLod, t_vec4, {m.Load(t_sampler, source), here});
+    const Id centre = m.Op(spv::OpVectorShuffle, t_vec3, {color, color, 0, 1, 2});
     const Id alpha = m.Op(spv::OpCompositeExtract, t_float, {color, 3});
+    // Sharpening: the pixel is pushed away from the mean of its four neighbours, by `strength`
+    // times their difference, and then kept between the darkest and the lightest of the five, so
+    // that an edge gets steeper without a bright or dark line beside it.
+    const Id strength = pushed(1), step_x = pushed(2), step_y = pushed(3);
+    const auto neighbour = [&](Id dx, Id dy) {
+        const Id at = m.Op(spv::OpFAdd, t_vec2, {here, m.Op(spv::OpCompositeConstruct, t_vec2, {dx, dy})});
+        const Id read = m.Op(spv::OpImageSampleImplicitLod, t_vec4, {m.Load(t_sampler, source), at});
+        return m.Op(spv::OpVectorShuffle, t_vec3, {read, read, 0, 1, 2});
+    };
+    const Id nothing = m.ConstF(0.0f);
+    const Id left = neighbour(m.Op(spv::OpFNegate, t_float, {step_x}), nothing), right = neighbour(step_x, nothing);
+    const Id up = neighbour(nothing, m.Op(spv::OpFNegate, t_float, {step_y})), down = neighbour(nothing, step_y);
+    const Id sum = m.Op(spv::OpFAdd, t_vec3, {m.Op(spv::OpFAdd, t_vec3, {left, right}), m.Op(spv::OpFAdd, t_vec3, {up, down})});
+    const Id mean = m.Op(spv::OpVectorTimesScalar, t_vec3, {sum, m.ConstF(0.25f)});
+    const Id pushed_away = m.Op(spv::OpFAdd, t_vec3, {centre, m.Op(spv::OpVectorTimesScalar, t_vec3,
+                                                                   {m.Op(spv::OpFSub, t_vec3, {centre, mean}), strength})});
+    const Id darkest = m.Ext(GLSLstd450NMin, t_vec3, {centre, m.Ext(GLSLstd450NMin, t_vec3,
+                                 {m.Ext(GLSLstd450NMin, t_vec3, {left, right}), m.Ext(GLSLstd450NMin, t_vec3, {up, down})})});
+    const Id lightest = m.Ext(GLSLstd450NMax, t_vec3, {centre, m.Ext(GLSLstd450NMax, t_vec3,
+                                 {m.Ext(GLSLstd450NMax, t_vec3, {left, right}), m.Ext(GLSLstd450NMax, t_vec3, {up, down})})});
+    const Id rgb = m.Ext(GLSLstd450NClamp, t_vec3, {pushed_away, darkest, lightest});
     const Id zero = m.ConstComposite(t_vec3, {m.ConstF(0.0f), m.ConstF(0.0f), m.ConstF(0.0f)});
     const Id one = m.ConstComposite(t_vec3, {m.ConstF(1.0f), m.ConstF(1.0f), m.ConstF(1.0f)});
     const Id clipped = m.Ext(GLSLstd450NClamp, t_vec3, {rgb, zero, one});
@@ -119,7 +149,7 @@ bool GammaBlit::Init(VkDevice device) {
     const VkDescriptorSetLayoutBinding binding{0, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     const VkDescriptorSetLayoutCreateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                                     nullptr, 0, 1, &binding};
-    const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float)};
+    const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4 * sizeof(float)};
     const VkPipelineLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0,
                                                   1, &set_layout_, 1, &push};
     const VkDescriptorPoolSize count{kType, static_cast<u32>(sets_.size())};
@@ -212,7 +242,7 @@ void GammaBlit::SetSource(VkDevice device, u32 slot, VkImageView view, VkImageLa
 }
 
 void GammaBlit::Draw(VkCommandBuffer commands, VkPipeline pipeline, u32 slot, VkImageView to,
-                     VkExtent2D extent, float gamma) const {
+                     VkExtent2D extent, float gamma, float sharpness, VkExtent2D source) const {
     VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     attachment.imageView = to;
     attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -225,11 +255,12 @@ void GammaBlit::Draw(VkCommandBuffer commands, VkPipeline pipeline, u32 slot, Vk
     rendering.pColorAttachments = &attachment;
     const VkViewport viewport{0.0f, 0.0f, static_cast<float>(extent.width),
                               static_cast<float>(extent.height), 0.0f, 1.0f};
-    const float exponent = kUseReciprocalGamma ? 1.0f / gamma : gamma;
+    const float pushed[4] = {kUseReciprocalGamma ? 1.0f / gamma : gamma, sharpness,
+                             1.0f / static_cast<float>(source.width), 1.0f / static_cast<float>(source.height)};
     Vk::vkCmdBeginRendering(commands, &rendering);
     Vk::vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &sets_[slot], 0, nullptr);
-    Vk::vkCmdPushConstants(commands, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(exponent), &exponent);
+    Vk::vkCmdPushConstants(commands, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pushed), pushed);
     Vk::vkCmdSetViewport(commands, 0, 1, &viewport);
     Vk::vkCmdSetScissor(commands, 0, 1, &rendering.renderArea);
     Vk::vkCmdDraw(commands, 3, 1, 0, 0);

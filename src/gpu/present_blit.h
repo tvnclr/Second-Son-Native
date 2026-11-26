@@ -14,7 +14,7 @@ inline constexpr bool kUseReciprocalGamma = false;
 // The normal final copy and the copy used for raw render-target dumps.
 void Blit(VkCommandBuffer commands, VkImage from, VkExtent2D from_size, VkImage to, VkExtent2D to_size);
 
-// Final SDR brightness. Objects are created on first use and have renderer/device lifetime.
+// Final SDR brightness and sharpening. Objects are created on first use and have renderer/device lifetime.
 class GammaBlit {
 public:
     GammaBlit() = default;
@@ -24,8 +24,10 @@ public:
     VkPipeline Pipeline(VkDevice device, VkFormat format);
     // The caller owns the two slots and may update one only after its previous commands finish.
     void SetSource(VkDevice device, u32 slot, VkImageView view, VkImageLayout layout);
+    // `sharpness`: how far each pixel is pushed away from the mean of its neighbours (0: not at
+    // all); `source`: the size of the picture read.
     void Draw(VkCommandBuffer commands, VkPipeline pipeline, u32 slot, VkImageView to,
-              VkExtent2D extent, float gamma) const;
+              VkExtent2D extent, float gamma, float sharpness, VkExtent2D source) const;
 
 private:
     bool Init(VkDevice device);

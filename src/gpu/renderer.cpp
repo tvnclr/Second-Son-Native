@@ -12982,8 +12982,12 @@ void BlitPresentedFrame(State& s, VkCommandBuffer commands, Target& picture,
                         const Host::Presenter::Target* window, VkExtent2D capture_extent) {
     const bool capture = capture_extent.width != 0;
     float gamma = VideoOut::OutputGamma();
+    // sharpness (percent): the final picture's pixels pushed away from their neighbours' mean; the
+    // same pass as the gamma's.
+    static const float sharpness_set = static_cast<float>(std::min<u32>(Config::Get().sharpness, 200)) / 100.0f;
+    float sharpness = sharpness_set;
     VkPipeline window_pipeline = VK_NULL_HANDLE, capture_pipeline = VK_NULL_HANDLE;
-    if (gamma != 1.0f) {
+    if (gamma != 1.0f || sharpness > 0.0f) {
         if (window) {
             window_pipeline = s.gamma_blit.Pipeline(s.g->device, window->format);
         }
@@ -12992,8 +12996,10 @@ void BlitPresentedFrame(State& s, VkCommandBuffer commands, Target& picture,
         }
         if ((window && window_pipeline == VK_NULL_HANDLE) || (capture && capture_pipeline == VK_NULL_HANDLE)) {
             gamma = 1.0f;
+            sharpness = 0.0f;
         }
     }
+    const bool plain = gamma == 1.0f && sharpness == 0.0f; // a plain copy
     if (gamma != s.last_output_gamma) {
         LOG_INFO(kLog, "VideoOut gamma applied: %.3f (frame %llu)", static_cast<double>(gamma), s.frame);
         s.last_output_gamma = gamma;
@@ -13002,19 +13008,20 @@ void BlitPresentedFrame(State& s, VkCommandBuffer commands, Target& picture,
     // PresentAhead has finished frame N-2 by the time N is recorded. Present waits for its
     // own copies, so both paths can use the same two descriptor slots without updating in use.
     const u32 slot = static_cast<u32>(s.frame & 1);
-    if (gamma == 1.0f) {
+    if (plain) {
         MoveTo(commands, picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     } else {
         MoveTo(commands, picture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         s.gamma_blit.SetSource(s.g->device, slot, picture.layer_views[0], picture.layout);
     }
-    const VkImageLayout output_layout = gamma == 1.0f ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
-                                                     : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    const VkImageLayout output_layout = plain ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+                                              : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     const auto copy = [&](VkImage image, VkImageView view, VkExtent2D extent, VkPipeline pipeline) {
-        if (gamma == 1.0f) {
+        if (plain) {
             Blit(commands, picture.image, VkExtent2D{picture.width, picture.height}, image, extent);
         } else {
-            s.gamma_blit.Draw(commands, pipeline, slot, view, extent, gamma);
+            s.gamma_blit.Draw(commands, pipeline, slot, view, extent, gamma, sharpness,
+                              VkExtent2D{picture.width, picture.height});
         }
     };
     if (window) {

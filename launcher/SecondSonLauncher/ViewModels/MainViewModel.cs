@@ -258,6 +258,28 @@ public sealed class MainViewModel : ObservableObject
 
     public Brush DlssStatusBrush => _dlss.Ready ? Good : Warn;
 
+    public IReadOnlyList<Option> SharpnessLevels { get; } = new[]
+    {
+        new Option("0", Lang.Pick("Off (as the game draws it)", "Desligada (como o jogo desenha)")),
+        new Option("25", Lang.Pick("Light", "Leve")),
+        new Option("50", Lang.Pick("Medium (recommended)", "Média (recomendado)")),
+        new Option("75", Lang.Pick("Strong", "Forte")),
+        new Option("100", Lang.Pick("Very strong", "Muito forte")),
+    };
+
+    public string Sharpness
+    {
+        get => _settings.Sharpness.ToString();
+        set
+        {
+            if (int.TryParse(value, out var n) && n != _settings.Sharpness)
+            {
+                _settings.Sharpness = n;
+                Saved();
+            }
+        }
+    }
+
     public IReadOnlyList<Option> FrameLimits { get; } = new[]
     {
         new Option("0", Lang.Pick("No limit (recommended)", "Sem limite (recomendado)")),
@@ -406,7 +428,7 @@ public sealed class MainViewModel : ObservableObject
     void Saved()
     {
         _settings.Save();
-        RaiseAll(nameof(Display), nameof(Fullscreen), nameof(Dlss), nameof(FrameLimit), nameof(Sound), nameof(ShowFps),
+        RaiseAll(nameof(Display), nameof(Fullscreen), nameof(Dlss), nameof(Sharpness), nameof(FrameLimit), nameof(Sound), nameof(ShowFps),
                  nameof(BackupBeforePlay),
                  nameof(AskAfterPlay), nameof(Language), nameof(PictureCard));
     }

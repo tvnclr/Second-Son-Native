@@ -23,6 +23,8 @@ public static class GameRunner
             "--moment_report=1",
             "--log_file=" + AppPaths.PlayLog,
         };
+        if (s.Sharpness > 0)
+            args.Add("--sharpness=" + s.Sharpness);
         if (s.Dlss != "off")
             args.Add("--dlss=" + s.Dlss);
         if (!string.IsNullOrWhiteSpace(s.GameFolder))
