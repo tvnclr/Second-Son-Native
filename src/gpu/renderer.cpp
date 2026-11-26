@@ -8208,6 +8208,20 @@ void NoteStandIn(State& s, const Textures::Shape& shape, const char* why, const 
     if (shape.address == 0) {
         return; // nothing bound: the PS4 reads nothing there either
     }
+    // Words that are no texture at all: a type the PS4 has no texture for, or an address outside
+    // the game's memory (the owner's session of 26/11: 209 "textures" of 16x1, type 2, at addresses
+    // like 0x104aabd80000, all read by one pixel program in the city). The program declares a
+    // texture it is handed something else for; said once per program, and not counted as a white
+    // read.
+    if (shape.type < 8 || shape.address < s.memory_base || shape.address >= s.memory_base + s.memory_size) {
+        static std::set<u64> said;
+        if (said.size() < 64 && said.insert(program).second) {
+            LOG_INFO("health", "frame %llu: %s program %#llx is handed words that are not a texture where it declares one "
+                               "(type %u, address %#llx, %ux%u): read as the stand-in, said once for this program",
+                     s.frame, reader, program, shape.type, shape.address, shape.width, shape.height);
+        }
+        return;
+    }
     if (why != kWhyWaiting) {
         ++s.health_white_reads;
         const std::array<u64, 3> key{shape.address, (static_cast<u64>(shape.width) << 32) | shape.height,
@@ -8270,7 +8284,7 @@ void MomentBefore(State& s) {
         s.ring_next = 0;
     }
     const u64 first = s.moment_first;
-    const std::wstring saves = Config::Get().user_dir + L"\\savedata";
+    const std::wstring saves = Config::Get().user_dir + L"\\savedata\\CUSA00004"; // the game's own folder only
     try {
     std::thread([folder, stem, pictures, frames, next, first, saves] {
         try {
@@ -8282,7 +8296,7 @@ void MomentBefore(State& s) {
                 std::fwrite(input.data(), 1, input.size(), out);
                 std::fclose(out);
             }
-            std::filesystem::copy(saves, stem + L"-save",
+            std::filesystem::copy(saves, stem + L"-save\\CUSA00004",
                                   std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
                                   ignored);
             if (pictures != nullptr) {
