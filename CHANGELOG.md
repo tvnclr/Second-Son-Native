@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 26/11/2026: the far light the owner circled no longer blinks with DLSS
+
+- The owner circled a light beside the Poem Tree that blinked with DLSS. Measured on the final picture (20 s, standing still, DLSS Balanced): a 20x20 spot around it jumped by more than a level and came back 93 times, exactly once per round of the jitter's 24 places; without DLSS, 0 times. Found with the F8 ring's 240 small pictures and the per-pass probe: a light smaller than a pixel, drawn in one place of the round only, is picked up by the game's depth of field. Its first draw (pass 64 here, pixel program `0x10ece11400`) makes a half-size copy of the lit scene, each pixel the depth-weighed mean of four; the two blurs after it (pixel program `0x10ece0fa00`, weighed by alpha) spread that one bright pixel into a patch, and pass 67 adds it to the scene, in that one frame.
+- The cure (`src/gpu/renderer.cpp`, setting `dlss_steady_focus`, on by default; off with `--dlss_steady_focus=0`): that first draw of the depth of field reads the running mean of the lit scene, the same steady picture the bloom reads since 26/11 (`dlss_steady_bloom`), made a second time at that point of the frame, after the scene got its see-through draws. The steady pass keeps two chains now (`SteadyChain`), with eight descriptor sets.
+- Measured, same place and method: 93 jumps before, 2 after; the spot is a little brighter (141.6 to 145.9: the light is now there in every frame, faintly, instead of fully in one). The whole picture, the sky, the far street, the ground and the tree within one level of before. Camera turning (`speed.ps1 -Scene turn`): frame 8.62 and 8.67 ms, card 6.66 and 6.71 ms, no frame over 25 ms. With Vulkan's checker and the camera turning: 0 messages.
+
 ## 26/11/2026: fixes from the ninth outside review (commits `262eb32` to `f286aa9`)
 
 The review (cloud, 0.98 dollars) found nothing that harms the game's memory, saves or Vulkan's memory. Fixed here (`src/host/gamepad.cpp`, `src/gpu/textures.cpp`):

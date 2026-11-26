@@ -111,6 +111,8 @@ struct Settings {
                                  // offset (hexadecimal) left them; with gpu_debug_ps too (0: as the
                                  // pixel program ends)
     u32 gpu_trace = 0;           // log what the GPU view does with each pass of this frame
+    bool dlss_steady_focus = true;  // with dlss_steady_bloom: the depth of field's half-size copy of the scene reads
+                                    // the running mean too (a light smaller than a pixel no longer blinks)
     bool dlss_jitter_small = true; // DLSS: flat objects of two triangles are shifted with the scene (false: as
                                    // before 26/11/2026, taken for full-screen passes)
     bool gpu_trace_brief = false; // with gpu_trace_pass: one line a draw, in every frame gpu_probe_frames covers

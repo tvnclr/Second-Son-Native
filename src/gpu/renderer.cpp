@@ -903,11 +903,15 @@ struct State {
     // dlss_steady_bloom: the running mean of the lit scene's squares (two pictures in turns: the one
     // written last is steady_index), its root, which the game's bloom reads (the third picture), and
     // the frame they were last brought up to date.
+    // Two such chains: [0] for the bloom, [1] for the depth of field's half-size copy of the scene
+    // (dlss_steady_focus), made later in the frame, after the lit scene got its see-through draws.
     SteadyBlend steady;
-    std::unique_ptr<Target> steady_mean[3];
-    u32 steady_index = 0;
-    u64 steady_frame = ~0ull;
-    u64 steady_source = 0; // the lit scene (its address) the mean of this frame was made from
+    struct SteadyChain {
+        std::unique_ptr<Target> mean[3];
+        u32 index = 0;
+        u64 frame = ~0ull;
+        u64 source = 0; // the lit scene (its address) the mean of this frame was made from
+    } steady_chain[2];
     // Draws over the scene at full size (DlssOverlay): the scene picture the last pass scales, a
     // depth picture of the full size for those draws, the frame the scene was written whole after
     // the motion pass (the anti-aliasing), the frame and answer of the per-frame decisions, and the
@@ -9540,11 +9544,12 @@ Target* OverlayDepth(State& s, const Target& like) {
 // the picture the bloom reads (nullptr: it cannot be made). The mean of the frame before is looked
 // up where each pixel was then, by the motion picture DLSS gets; after a frame without it (a cut,
 // a menu) the mean starts again from the lit scene as it is.
-Target* SteadyMean(State& s, Target& lit) {
-    if (s.steady_frame == s.frame && s.steady_mean[2] != nullptr) {
+Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
+    State::SteadyChain& c = s.steady_chain[which];
+    if (c.frame == s.frame && c.mean[2] != nullptr) {
         // Once a frame, and only for the picture it was made from: a second draw that reads another
         // picture of the same shape keeps what it reads (fifth review, R1).
-        return lit.address == s.steady_source ? s.steady_mean[2].get() : nullptr;
+        return lit.address == c.source ? c.mean[2].get() : nullptr;
     }
     if (s.dlss_motion == nullptr) {
         return nullptr;
@@ -9554,7 +9559,7 @@ Target* SteadyMean(State& s, Target& lit) {
         return nullptr;
     }
     bool fresh = false;
-    for (std::unique_ptr<Target>& picture : s.steady_mean) {
+    for (std::unique_ptr<Target>& picture : c.mean) {
         if (picture == nullptr || picture->width != lit.width || picture->height != lit.height) {
             auto made = std::make_unique<Target>();
             made->width = lit.width;
@@ -9568,9 +9573,9 @@ Target* SteadyMean(State& s, Target& lit) {
             fresh = true;
         }
     }
-    const bool follows = !fresh && s.steady_frame + 1 == s.frame;
-    Target& before = *s.steady_mean[s.steady_index];
-    Target& to = *s.steady_mean[s.steady_index ^ 1];
+    const bool follows = !fresh && c.frame + 1 == s.frame;
+    Target& before = *c.mean[c.index];
+    Target& to = *c.mean[c.index ^ 1];
     if (!s.recording) {
         BeginRecording(s);
     }
@@ -9581,11 +9586,11 @@ Target* SteadyMean(State& s, Target& lit) {
     MoveTo(commands, lit, ReadLayout(lit));
     MoveTo(commands, before, ReadLayout(before));
     MoveTo(commands, motion, ReadLayout(motion));
-    Target& root = *s.steady_mean[2];
+    Target& root = *c.mean[2];
     MoveTo(commands, to, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, false);
     MoveTo(commands, root, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, false);
     to.fresh = root.fresh = false;
-    const u32 slot = static_cast<u32>(s.frame & 3); // the commands of four frames ago have run
+    const u32 slot = which * 4 + static_cast<u32>(s.frame & 3); // the commands of four frames ago have run
     const VkImageView views[3] = {lit.layer_views[0], before.layer_views[0], motion.layer_views[0]};
     const VkImageLayout layouts[3] = {ReadLayout(lit), ReadLayout(before), ReadLayout(motion)};
     s.steady.SetSources(slot, views, layouts);
@@ -9602,16 +9607,17 @@ Target* SteadyMean(State& s, Target& lit) {
     Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
     s.state_is_set = s.view_is_set = false;
     s.set_pipeline = VK_NULL_HANDLE;
-    if (s.steady_frame == ~0ull) {
-        LOG_INFO(kLog, "frame %llu: the bloom (pixel program %#llx) reads a running mean of the lit scene at %#llx "
-                       "(%ux%u) over about %u frames (dlss_steady_bloom)",
-                 s.frame, (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+    if (c.frame == ~0ull) {
+        LOG_INFO(kLog, "frame %llu: the %s (pixel program %#llx) reads a running mean of the lit scene at %#llx "
+                       "(%ux%u) over about %u frames (dlss_steady_bloom)", s.frame,
+                 which == 0 ? "bloom" : "depth of field's half-size copy",
+                 (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
                               (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40),
                  lit.address, lit.width, lit.height, Config::Get().dlss_steady_bloom);
     }
-    s.steady_index ^= 1;
-    s.steady_frame = s.frame;
-    s.steady_source = lit.address;
+    c.index ^= 1;
+    c.frame = s.frame;
+    c.source = lit.address;
     return &root;
 }
 
@@ -10586,6 +10592,42 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
                 continue;
             }
             Target* mean = SteadyMean(s, *lit);
+            if (mean != nullptr) {
+                for (u32 i = 0; i < Gcn::kMaxProgramTextures; ++i) {
+                    for (const auto& [key, view] : lit->texture_views) {
+                        if (view.slot != 0 && constants.texture_slot[i] == view.slot) {
+                            const u32 slot = SlotWithKey(s, *mean, key);
+                            if (slot != 0) {
+                                constants.texture_slot[i] = static_cast<u16>(slot);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            break;
+        }
+    }
+    // dlss_steady_focus: the depth of field's first draw reads the running mean of the lit scene
+    // too. That draw: one triangle into a picture of half the scene's size, after the motion pass,
+    // that reads the lit scene (a float picture of the scene's size) and a second picture. It takes
+    // the mean of each 2x2 of the scene weighed by depth, so a light smaller than a pixel, drawn in
+    // one place of the jitter's round only, made a large blurred patch in that one frame: the blink
+    // the owner circled beside the Poem Tree (26/11/2026; docs/dlss.md).
+    static const bool steady_focus = steady_bloom && Config::Get().dlss_steady_focus;
+    if (steady_focus && pixel != nullptr && index_count == 3 && index_address == 0 &&
+        s.dlss_motion_frame == s.frame && s.dlss_motion != nullptr && s.dlss_depth != nullptr &&
+        Host::Dlss::Ready() && !s.dlss_off && scope.colours[0] != nullptr && scope.colours[1] == nullptr &&
+        scope.depth == nullptr && uses.size() == 2) {
+        const Target& to = *scope.colours[0];
+        for (const TextureUse& use : uses) {
+            Target* lit = use.target;
+            if (lit == nullptr || lit->format != VK_FORMAT_R16G16B16A16_SFLOAT ||
+                lit->width != s.dlss_depth->width || lit->height != s.dlss_depth->height ||
+                to.width != lit->width / 2 || to.height != lit->height / 2) {
+                continue;
+            }
+            Target* mean = SteadyMean(s, *lit, 1);
             if (mean != nullptr) {
                 for (u32 i = 0; i < Gcn::kMaxProgramTextures; ++i) {
                     for (const auto& [key, view] : lit->texture_views) {

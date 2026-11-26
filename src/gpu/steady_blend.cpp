@@ -167,7 +167,10 @@ bool SteadyBlend::Ready(VkDevice device) {
         !Check(Vk::vkCreateDescriptorPool(device, &pool_info, nullptr, &pool_), "descriptor pool")) {
         return false;
     }
-    const VkDescriptorSetLayout layouts[4] = {set_layout_, set_layout_, set_layout_, set_layout_};
+    VkDescriptorSetLayout layouts[8];
+    for (VkDescriptorSetLayout& layout : layouts) {
+        layout = set_layout_;
+    }
     const VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, pool_,
                                                 static_cast<u32>(sets_.size()), layouts};
     if (!Check(Vk::vkAllocateDescriptorSets(device, &allocate, sets_.data()), "descriptor sets")) {

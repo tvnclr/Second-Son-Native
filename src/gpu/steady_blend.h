@@ -32,7 +32,8 @@ public:
     SteadyBlend& operator=(const SteadyBlend&) = delete;
     // False when the objects could not be made (logged once).
     bool Ready(VkDevice device);
-    // One of four slots: the caller uses a slot again only when the commands that used it have run.
+    // One of eight slots (four frames of two chains): the caller uses a slot again only when the
+    // commands that used it have run.
     // The three pictures read: the lit scene now, the mean before, the motion values; each with its layout.
     void SetSources(u32 slot, const VkImageView views[3], const VkImageLayout layouts[3]);
     // Draws mean = mix(before at (uv - motion * scale), now squared at uv, w) into `mean` and its root
@@ -49,7 +50,7 @@ private:
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
-    std::array<VkDescriptorSet, 4> sets_{};
+    std::array<VkDescriptorSet, 8> sets_{};
 };
 
 } // namespace Gpu
