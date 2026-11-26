@@ -70,6 +70,11 @@ namespace Gpu::Textures {
 namespace {
 
 constexpr const char* kLog = "gpu.texture";
+
+// The hands the pictures of the controls are for (Host::Gamepad::Family), as kept in the entries.
+constexpr u8 kKeyboardFamily = static_cast<u8>(Host::Gamepad::Family::kKeyboardMouse);
+constexpr u8 kSonyFamily = static_cast<u8>(Host::Gamepad::Family::kSony);
+constexpr u8 kXboxFamily = static_cast<u8>(Host::Gamepad::Family::kXbox);
 constexpr u32 kTypeOneDimensional = 8;
 constexpr u32 kTypeTwoDimensional = 9;
 constexpr u32 kTypeVolume = 10;
@@ -971,7 +976,7 @@ const std::wstring& IconFolder() {
     return folder;
 }
 
-// An icon by name (key_Space, mouse_left, move_WASD...): keys\ or mouse\ in IconFolder, its @4x
+// An icon by name (key_Space, mouse_left, move_WASD, xbox_a...): keys\, mouse\ or xbox\ in IconFolder, its @4x
 // picture (the plain one when that is missing). Read once, on first use; null when it cannot be.
 const IconPicture* IconOf(const std::string& name) {
     static std::mutex mutex;
@@ -985,7 +990,10 @@ const IconPicture* IconOf(const std::string& name) {
     if (folder.empty()) {
         return nullptr;
     }
-    const std::wstring path = folder + (name.starts_with("mouse_") ? L"\\mouse\\" : L"\\keys\\") +
+    const std::wstring path = folder +
+                              (name.starts_with("xbox_")    ? L"\\xbox\\"
+                               : name.starts_with("mouse_") ? L"\\mouse\\"
+                                                            : L"\\keys\\") +
                               std::wstring(name.begin(), name.end());
     std::string error;
     if (!Png::Read(path + L"@4x.png", &icon.rgba, &icon.width, &icon.height, &error) &&
@@ -1110,14 +1118,17 @@ std::vector<u8> FitIcon(const IconPicture& icon, u32 width, u32 height) {
     return cell;
 }
 
-// The icons of the current bindings over their cells of the enlarged atlas (`pixels`: rows as the
-// game keeps them, four bytes a pixel); a control with no icon keeps the game's glyph. Each of an
+// The icons of `family` over their cells of the enlarged atlas (`pixels`: rows as the game keeps
+// them, four bytes a pixel): for the keyboard and mouse those of the current bindings, for an
+// Xbox-style controller its buttons (assets\button-icons\xbox); a control with no icon keeps the
+// game's glyph. Each of an
 // icon's channels goes to the byte the texture shows in that channel (`select`): a texture that
 // stores blue first shows that byte as its red, so it gets the icon's red there and the icon's blue
 // in its third byte. A channel the texture shows as a constant is left alone.
-void PaintIcons(const u32 select[4], u8* pixels) {
+void PaintIcons(u8 family, const u32 select[4], u8* pixels) {
     for (const GlyphCell& cell : kGlyphCells) {
-        const std::string name = Host::Gamepad::IconName(cell.control);
+        const std::string name = family == kXboxFamily ? Host::Gamepad::XboxIconName(cell.control)
+                                                       : Host::Gamepad::IconName(cell.control);
         const IconPicture* icon = name.empty() ? nullptr : IconOf(name);
         if (icon == nullptr) {
             continue;
@@ -1236,14 +1247,17 @@ void FindIcons(u64 key, const Description& d, const u8* pixels) {
 // A prompt picture is known by its content key (IconKey over all its bytes: the key the F8 draw
 // list prints with moment_keys and button_icons_find logs), and looked at only when its shape is
 // one of the list's, so other textures cost a few comparisons. Such a texture is put in order on
-// the processor (not by the card), its first level decoded (BC1/BC3, gpu/bc_decode.cpp) and
-// painted for the keyboard and mouse, and it goes to the card as 8-bit colour with its levels
-// made by halving, in the same slot: the game's draw, place, fade and size stay its own. A Sony
-// controller (or any controller) keeps the game's pictures. Keys from the inventory of 26/11/2026
+// the processor (not by the card), decoded (BC1/BC3, gpu/bc_decode.cpp) and sent to the card as
+// 8-bit colour in the same slot (sRGB when the game's is): the game's draw, place, fade and size
+// stay its own. For the keyboard and mouse or an Xbox-style controller its first level is painted
+// and the others made by halving it; for a Sony controller each of the game's levels goes as it
+// is (the game's picture). Always 8-bit colour, so a change of hands sends new pixels into the
+// same image (Changed): decoded and painted once per change, never an image made anew. Keys from the inventory of 26/11/2026
 // (local\handoff\work\secundario\stage1-inventory.md); the look approved by the owner the same day.
 enum class PromptPaint : u8 {
-    kBlank,        // drawn as nothing (the scanner's fingerprint: its plate says it all)
-    kScannerPlate, // the HUD touch pad plate with the finger key's block and the mouse (prompt_pictures.cpp)
+    kBlank,        // drawn as nothing (the scanner's fingerprint, the scene's arrow: the plate says it all)
+    kScannerPlate, // a touch pad plate with the family's pair (prompt_pictures.cpp): the finger key's block
+                   // and the mouse, or the View button's block and the right stick
 };
 struct PromptPicture {
     u64 key;
@@ -1263,6 +1277,14 @@ constexpr PromptPicture kPromptPictures[] = {
      {0x60, 0xf1, 0xb6, 0x6d, 0x23, 0xf6, 0x6e, 0xec, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
     {0x52dc738ea742fd7aull, 512, 512, 37, 10, PromptPaint::kScannerPlate, 0xf20, // HUD plate, core_common 1606
      {0x01, 0x06, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0x1b, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
+    // The scan's swipe hint in the scene, beside the scanner's screen during the close-up: the same
+    // touch pad plate (no fingerprint) and a sprayed arrow across it. The plate gets the family's
+    // pair (whose bare symbol carries its own arrow), the arrow goes. Three equal copies each, in
+    // core_seaport, msn_vor and msn_smi (stage 4, 26/11/2026).
+    {0x67c9f21d339deb12ull, 512, 512, 37, 10, PromptPaint::kScannerPlate, 0xf20, // plate, core_seaport 1065
+     {0x01, 0x06, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0x1b, 0x20, 0x00, 0x00, 0x00, 0x55, 0x55, 0x55, 0xd5}},
+    {0x36571df893abb648ull, 512, 256, 37, 10, PromptPaint::kBlank, 0x860, // arrow, core_seaport 1070
+     {0x01, 0x06, 0xb6, 0x6d, 0xdb, 0x96, 0x6d, 0xd8, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
 };
 
 // Whether a texture may be one of kPromptPictures (and the setting is on): its shape, then its probe bytes.
@@ -1308,29 +1330,41 @@ const Prompts::Image& SpraySymbol(const wchar_t* name) {
     return image;
 }
 
-// The levels of a replaced prompt picture: level 0 the game's decoded picture painted (or blank),
-// the others made by halving it (each pixel the mean of four, colours weighed by alpha). Empty:
-// the game's picture stays (a symbol missing, or the finger key bound to another key: only "T"
-// has a sprayed block so far).
-std::vector<LevelPixels> PaintPrompt(const PromptPicture& p, const Description& d, const LevelPixels& level0,
-                                     size_t levels) {
-    std::vector<u8> rgba = Bc::DecodeLevel(level0.bytes.data(), d.width, d.height, d.data_format == 37);
-    if (p.paint == PromptPaint::kBlank) {
+// The levels of a listed prompt picture as 8-bit colour, for `family`, from the game's levels
+// (`game`, blocks in row order). The keyboard and mouse or an Xbox-style controller: level 0 the
+// game's decoded picture painted (or blank), the others made by halving it (each pixel the mean of
+// four, colours weighed by alpha), and `painted` true. A Sony controller, a symbol missing, or the
+// finger key bound to another key (only "T" has a sprayed block so far): each of the game's levels
+// decoded as it is, `painted` false. The swipe on an Xbox-style controller is View held and the
+// right stick pushed (host/gamepad.cpp).
+std::vector<LevelPixels> PromptLevels(const PromptPicture& p, u8 family, const Description& d,
+                                      const std::vector<LevelPixels>& game, bool* painted) {
+    const bool bc3 = d.data_format == 37;
+    std::vector<u8> rgba = Bc::DecodeLevel(game[0].bytes.data(), d.width, d.height, bc3);
+    bool paint = family != kSonyFamily;
+    if (paint && p.paint == PromptPaint::kBlank) {
         std::fill(rgba.begin(), rgba.end(), u8{0});
-    } else {
-        if (Host::Gamepad::IconName(Host::Gamepad::Control::kFinger) != "key_T") {
-            return {};
+    } else if (paint) {
+        const bool xbox = family == kXboxFamily;
+        const bool finger_key_t = Host::Gamepad::IconName(Host::Gamepad::Control::kFinger) == "key_T";
+        const Prompts::Image& block = SpraySymbol(xbox ? L"white\\xbox_view.png" : L"white\\key_T.png");
+        const Prompts::Image& bare = SpraySymbol(xbox ? L"bare\\stick.png" : L"bare\\mouse.png");
+        paint = (xbox || finger_key_t) && block.width != 0 && bare.width != 0 && d.width == d.height;
+        if (paint) {
+            Prompts::ComposeScannerPlate(rgba, d.width, block, bare);
         }
-        const Prompts::Image& key = SpraySymbol(L"white\\key_T.png");
-        const Prompts::Image& mouse = SpraySymbol(L"bare\\mouse.png");
-        if (key.width == 0 || mouse.width == 0 || d.width != d.height) {
-            return {};
-        }
-        Prompts::ComposeScannerPlate(rgba, d.width, key, mouse);
     }
+    *painted = paint;
     std::vector<LevelPixels> out;
     out.push_back(LevelPixels{d.width, d.height, std::move(rgba)});
-    while (out.size() < levels) {
+    if (!paint) {
+        for (size_t n = 1; n < game.size(); ++n) {
+            out.push_back(LevelPixels{game[n].width, game[n].height,
+                                      Bc::DecodeLevel(game[n].bytes.data(), game[n].width, game[n].height, bc3)});
+        }
+        return out;
+    }
+    while (out.size() < game.size()) {
         const LevelPixels& above = out.back();
         const u32 w = std::max(1u, above.width / 2), h = std::max(1u, above.height / 2);
         LevelPixels next{w, h, std::vector<u8>(4ull * w * h)};
@@ -1357,10 +1391,14 @@ std::vector<LevelPixels> PaintPrompt(const PromptPicture& p, const Description& 
     return out;
 }
 
-// The family the prompt pictures are painted for: the test setting, else the hands used last.
-bool PromptKeyboard(bool keyboard_last) {
+// The family the prompt pictures are painted for: the test setting (icon_family), else the hands
+// used last.
+u8 PromptFamily(u8 family_last) {
     const std::wstring& family = Config::Get().icon_family;
-    return family.empty() ? keyboard_last : family == L"keyboard";
+    return family == L"keyboard" ? kKeyboardFamily
+           : family == L"xbox"   ? kXboxFamily
+           : family == L"sony"   ? kSonyFamily
+                                 : family_last;
 }
 
 } // namespace
@@ -1560,20 +1598,26 @@ void Cache::NewFrame() {
     // Button icons: the hands used last and the bindings are taken once a frame, so that every look
     // at a texture in the frame agrees (Changed, Send). After a change, the glyph atlas is sent
     // again the next time a draw asks for it.
-    const bool keyboard = Host::Gamepad::KeyboardMouseLast();
+    // (icon_family forces it in a test run: the glyph atlas and the prompt pictures alike.)
+    const u8 family = PromptFamily(static_cast<u8>(Host::Gamepad::IconFamily()));
+    const bool keyboard = family == kKeyboardFamily;
     const u32 bindings = Host::Gamepad::BindingsVersion();
-    if (four_times_seen_ && (keyboard != icons_keyboard_ || (keyboard && bindings != icons_bindings_))) {
+    if (four_times_seen_ && (family != icons_family_ || (keyboard && bindings != icons_bindings_))) {
         size_t matched = 0;
         for (const auto& slot : slots_) {
             matched += slot.second.four_times ? 1 : 0;
         }
         LOG_INFO(kLog, "button icons: %s: %zu glyph atlas texture(s) to be sent again with %s",
-                 keyboard == icons_keyboard_ ? "the bindings changed"
-                 : keyboard                  ? "the keyboard and mouse used last"
-                                             : "a controller used last",
-                 matched, keyboard ? "the icons of the bound keys" : "the game's own glyphs");
+                 family == icons_family_ ? "the bindings changed"
+                 : keyboard              ? "the keyboard and mouse used last"
+                 : family == kXboxFamily ? "an Xbox-style controller used last"
+                                         : "a Sony controller used last",
+                 matched,
+                 keyboard                ? "the icons of the bound keys"
+                 : family == kXboxFamily ? "the Xbox-style icons"
+                                         : "the game's own glyphs");
     }
-    icons_keyboard_ = keyboard;
+    icons_family_ = family;
     icons_bindings_ = bindings;
     for (Flight& flight : flights_) {
         Land(flight, false);
@@ -1833,15 +1877,16 @@ bool Cache::Changed(Entry& entry) {
     // Button icons: the glyph atlas was sent for other hands (with the icons, or with the game's own
     // glyphs), or with icons of other bindings: sent again, whatever its bytes say.
     if (entry.four_times &&
-        (entry.icons_shown != icons_keyboard_ || (entry.icons_shown && entry.icons_bindings != icons_bindings_))) {
+        (entry.icons_family != icons_family_ ||
+         (icons_family_ == kKeyboardFamily && entry.icons_bindings != icons_bindings_))) {
         return true;
     }
     // Prompt pictures, the same way: sent for other hands, or (for the keyboard) other bindings (the
     // finger key rebound in the F1 window): sent again for the hands in use now (owner, 26/11/2026:
     // a short reload is fine, a wrong picture staying is not).
     if (entry.prompt_picture) {
-        const bool keyboard = PromptKeyboard(icons_keyboard_);
-        if (entry.prompt_keyboard != keyboard || (keyboard && entry.icons_bindings != icons_bindings_)) {
+        const u8 family = PromptFamily(icons_family_);
+        if (entry.prompt_family != family || (family == kKeyboardFamily && entry.icons_bindings != icons_bindings_)) {
             return true;
         }
     }
@@ -2484,9 +2529,10 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     const u64 total = work.total;
     const auto& marks = work.marks;
     // Button icons: a candidate's own pixels go to button_icons_find; the glyph atlas goes to the
-    // card at four times its size, with the icons of the bound keys while the keyboard and mouse
-    // were used last (as this frame sees it).
-    bool four_times = false, icons_shown = false;
+    // card at four times its size, with the icons of the hands used last (as this frame sees it):
+    // the bound keys, the Xbox-style buttons, or (a Sony controller) the game's own glyphs.
+    bool four_times = false;
+    const u8 icons_family = icons_family_;
     if (work.icon_candidate) {
         if (Config::Get().button_icons_find) {
             FindIcons(work.icon_key, d, pixels[0].bytes.data());
@@ -2494,40 +2540,46 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
         four_times = Config::Get().button_icons && work.icon_key == kAtlasKey;
         if (four_times) {
             LevelPixels large{kAtlasCardSide, kAtlasCardSide, Enlarge(pixels[0].bytes.data(), d.width, d.height)};
-            icons_shown = icons_keyboard_;
-            if (icons_shown) {
-                PaintIcons(d.select, large.bytes.data());
+            if (icons_family != kSonyFamily) {
+                PaintIcons(icons_family, d.select, large.bytes.data());
             }
             pixels[0] = std::move(large);
             static u32 sent_logged = 0;
             if (sent_logged < 8) {
                 ++sent_logged;
                 LOG_INFO(kLog, "button icons: glyph atlas at %#llx sent at %ux%u, %s", d.address, kAtlasCardSide,
-                         kAtlasCardSide, icons_shown ? "with the icons of the bound keys" : "with the game's own glyphs");
+                         kAtlasCardSide,
+                         icons_family == kKeyboardFamily ? "with the icons of the bound keys"
+                         : icons_family == kXboxFamily   ? "with the Xbox-style icons"
+                                                         : "with the game's own glyphs");
             }
         }
     }
-    // Prompt pictures: one of the list's, for the keyboard and mouse, painted and sent as 8-bit colour.
-    bool prompt_painted = false;
+    // Prompt pictures: one of the list's, sent as 8-bit colour, painted for the keyboard and mouse
+    // or an Xbox-style controller, as the game has it for a Sony controller.
+    bool prompt_rgba = false;
+    const u8 prompt_family = PromptFamily(icons_family_);
     VkFormat format = layout.format;
     if (const PromptPicture* prompt = work.prompt_key != 0 ? PromptByKey(work.prompt_key) : nullptr;
-        prompt != nullptr && PromptKeyboard(icons_keyboard_) && !pixels.empty()) {
+        prompt != nullptr && !pixels.empty()) {
         LARGE_INTEGER paint_from, paint_to, paint_ticks;
         QueryPerformanceFrequency(&paint_ticks);
         QueryPerformanceCounter(&paint_from);
-        std::vector<LevelPixels> painted = PaintPrompt(*prompt, d, pixels[0], pixels.size());
+        bool painted = false;
+        pixels = PromptLevels(*prompt, prompt_family, d, pixels, &painted);
         QueryPerformanceCounter(&paint_to);
-        if (!painted.empty()) {
-            pixels = std::move(painted);
-            format = VK_FORMAT_R8G8B8A8_UNORM;
-            prompt_painted = true;
-            static u32 painted_logged = 0;
-            if (painted_logged < 16) {
-                ++painted_logged;
-                LOG_INFO(kLog, "prompt pictures: %016llx at %#llx (%ux%u) painted for the keyboard and mouse in %.1f ms",
-                         static_cast<unsigned long long>(work.prompt_key), d.address, d.width, d.height,
-                         static_cast<double>(paint_to.QuadPart - paint_from.QuadPart) * 1000.0 / paint_ticks.QuadPart);
-            }
+        const bool srgb = layout.format == VK_FORMAT_BC3_SRGB_BLOCK || layout.format == VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+        format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+        prompt_rgba = true;
+        static u32 painted_logged = 0;
+        if (painted_logged < 16) {
+            ++painted_logged;
+            LOG_INFO(kLog, "prompt pictures: %016llx at %#llx (%ux%u%s) sent as 8-bit colour, %s, in %.1f ms",
+                     static_cast<unsigned long long>(work.prompt_key), d.address, d.width, d.height, srgb ? ", sRGB" : "",
+                     !painted                       ? "the game's own picture"
+                     : prompt_family == kXboxFamily ? "painted for an Xbox-style controller"
+                                                    : "painted for the keyboard and mouse",
+                     static_cast<double>(paint_to.QuadPart - paint_from.QuadPart) * 1000.0 / paint_ticks.QuadPart);
         }
     }
     LARGE_INTEGER ticks, from, to;
@@ -2557,7 +2609,7 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     const VkComponentMapping mapping{Component(d.select[0]), Component(d.select[1]),
                                      Component(d.select[2]), Component(d.select[3])};
     VkImageView view = VK_NULL_HANDLE;
-    if (entry->image != VK_NULL_HANDLE && (entry->four_times != four_times || entry->prompt_painted != prompt_painted)) {
+    if (entry->image != VK_NULL_HANDLE && (entry->four_times != four_times || entry->prompt_rgba != prompt_rgba)) {
         // Its image has the other size (the atlas's bytes came after it was first sent, or went):
         // made anew. Rare: the queue is waited for, as in Evict, and the slot shows the stand-in
         // until the new image is in it.
@@ -2623,10 +2675,10 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     entry->bytes = total;
     std::copy(std::begin(marks), std::end(marks), std::begin(entry->marks));
     entry->four_times = four_times;
-    entry->prompt_painted = prompt_painted;
+    entry->prompt_rgba = prompt_rgba;
     entry->prompt_picture = work.prompt_key != 0 && PromptByKey(work.prompt_key) != nullptr;
-    entry->prompt_keyboard = PromptKeyboard(icons_keyboard_);
-    entry->icons_shown = icons_shown;
+    entry->prompt_family = prompt_family;
+    entry->icons_family = icons_family;
     entry->icons_bindings = icons_bindings_;
     four_times_seen_ = four_times_seen_ || four_times;
     if (Config::Get().gpu_dump_texture != 0 && Config::Get().gpu_dump_texture == d.address) {

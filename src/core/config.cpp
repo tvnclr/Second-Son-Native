@@ -572,7 +572,7 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
     } else if (key == L"prompt_pictures") {
         return ParseBool(value, &s.prompt_pictures) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"icon_family") {
-        if (value != L"keyboard" && value != L"sony" && !value.empty()) {
+        if (value != L"keyboard" && value != L"xbox" && value != L"sony" && !value.empty()) {
             return SetResult::BadValue;
         }
         s.icon_family = value;

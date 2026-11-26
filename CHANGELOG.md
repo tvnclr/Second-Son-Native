@@ -2,6 +2,19 @@
 
 One step per entry, with the date.
 
+## 26/11/2026: the pictures of the controls follow three families; the touch pad on an Xbox-style controller (interface job, stage 4)
+
+Written by the second session, read line by line, applied and tested by the first (`local\handoff\work\secundario\stage4-report.md`).
+
+- **Three families** (`Host::Gamepad::Family`, `IconFamily()`): keyboard and mouse, Sony, Xbox-style. Which one is decided by the device a press started on (a Sony controller's own reading, the raw XInput state, the keys). A Sony controller keeps the game's own pictures. A Switch-mode controller counts as Sony; nothing more is done for it.
+- **Xbox-style icons** in the approved sprayed look (`assets\button-icons\xbox`, 17 pictures drawn by `tools\draw_spray_badges.ps1 -Only xbox-icons`): they go into the glyph atlas while such a controller was used last.
+- **The touch pad on an Xbox-style controller** (owner's gesture): View held is a finger resting on the pad, and the right stick moves it while View is held (the stick is kept from the game meanwhile), so a swipe is View held and the stick pushed; a tap of View under 250 ms is a press of the pad's right half; d-pad up and View are two fingers; d-pad up alone is still a press of the left half. A held press of the right half is no longer reachable.
+- **Prompt pictures**: the hand scanner's plate shows the View block and the right stick with its arrow for the Xbox family. The same plate in the scene (`core_seaport` 1065, the sign beside the turnstile) is painted the same way and its arrow (1070) is drawn as nothing, for keyboard and Xbox.
+- From the eighth review: a listed prompt picture always goes to the card as 8-bit colour, also the game's own for Sony, so a change of hands sends new pixels into the same image and never makes it anew; the format is sRGB when the game's is (these four are not: the log says so).
+- `icon_family=keyboard|xbox|sony` forces the family in a test run, for the glyph atlas too.
+
+Checked: `bc_decode_test` passes; save 36 at the hand scanner with `--icon_family=xbox`: the HUD plate and the scene's sign show the View block and the stick, the atlas is sent "with the Xbox-style icons", a scripted swipe starts the scan; the same run with nothing forced and no controller paints for the keyboard and mouse as before. **Not checked: any of it with a real Xbox-style controller** (the gesture, the change of family during play).
+
 ## 26/11/2026: fixes from the eighth outside review (commits `9d211bc` to `1726eaf`)
 
 The review (cloud, 1.91 dollars) found nothing that harms the game's memory, saves or picture. Fixed here:

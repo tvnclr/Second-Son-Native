@@ -209,12 +209,12 @@ private:
         u64 checked_us = 0;             // the time of that frame, for retry and eviction
         std::shared_ptr<Straightened> pending; // its slot is taken, its pixels not sent yet
         bool four_times = false;        // button icons: the glyph atlas, on the card at four times its size
-        bool prompt_painted = false;    // prompt_pictures: sent painted, as 8-bit colour (another format)
+        bool prompt_rgba = false;       // prompt_pictures: sent as 8-bit colour (painted, or the game's own decoded)
         bool prompt_picture = false;    // prompt_pictures: one of the listed pictures (painted or not)
-        bool prompt_keyboard = false;   // and the hands it was sent for: the keyboard and mouse (else a controller)
+        u8 prompt_family = 1;           // and the hands it was sent for (Host::Gamepad::Family; 1 = Sony)
         bool options_page = false;      // one of the pictures only the game's OPTIONS page draws with
         u64 options_frame = 0;          // the frame it was last drawn with (options_this_frame_)
-        bool icons_shown = false;       // sent with the icons of the bound keys
+        u8 icons_family = 1;            // the glyph atlas: the hands its icons are for (1 = Sony: the game's own)
         u32 icons_bindings = 0;         // the bindings those icons came from (Host::Gamepad::BindingsVersion)
         std::shared_ptr<Trace> trace;
         u64 owner_checked = 0;
@@ -250,7 +250,7 @@ private:
     u64 fingerprints_ = 0, fingerprint_changes_ = 0, quiet_skips_ = 0; // Changed(): marks made, changes
                                                                          // they found, marks spared
     u32 dumped_ = 0; // gpu_dump_textures: textures read back so far
-    bool icons_keyboard_ = false; // button icons: the keyboard and mouse were used last (taken in NewFrame)
+    u8 icons_family_ = 1;         // button icons: the hands used last (Host::Gamepad::Family, taken in NewFrame)
     u32 icons_bindings_ = 0;      // and the bindings' version (Host::Gamepad::BindingsVersion)
     bool four_times_seen_ = false; // a glyph atlas was sent at four times its size (Slot looks then)
     bool Changed(Entry& entry);

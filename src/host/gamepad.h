@@ -73,6 +73,11 @@ bool AtRestForGame(const State& now);
 // starts as the controller; the test inputs (pad_* settings) do not count. The texture cache shows
 // keyboard and mouse pictures over the game's button glyphs while it is true (button_icons).
 bool KeyboardMouseLast();
+// The hands used last, for the pictures of the controls: the keyboard and mouse, a Sony controller
+// (the game's own pictures; a Switch-mode controller comes through the same reader and counts as
+// one), or an Xbox-style controller (XInput). Decided by which device a press started on.
+enum class Family : u8 { kKeyboardMouse, kSony, kXbox };
+Family IconFamily();
 // The renderer saw the game draw its OPTIONS page (the controller picture's programs) this frame:
 // the pause menu's F1 hint shows only while that page is on the screen. Any thread.
 void NoteOptionsPageDrawn();
@@ -146,5 +151,7 @@ bool SaveBindings(const Bindings& bindings);
 // back to its key among the whole d-pad's four. Empty when none has an icon (the game's own glyph
 // stays).
 std::string IconName(Control control);
+// The picture name of a control for the Xbox-style family (assets\button-icons\xbox), or empty.
+std::string XboxIconName(Control control);
 
 } // namespace Host::Gamepad

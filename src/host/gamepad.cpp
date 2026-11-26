@@ -36,7 +36,7 @@ constexpr u32 kCross = 0x4000, kSquare = 0x8000, kTouchPad = 0x100000;
 constexpr u8 kTriggerPressed = 30; // of 255: below it a trigger counts as released
 
 // The hands used last (Read): true the keyboard and mouse, false a controller (KeyboardMouseLast).
-std::atomic<bool> g_keyboard_mouse_last{false};
+std::atomic<u8> g_family{static_cast<u8>(Family::kSony)}; // IconFamily
 // The id of the menu the game has in front (DebugMoment::ForegroundMenuId), 0: none; read by Read.
 std::atomic<u64> g_menu_in_front{0};
 // The speeds of the controls window (Speeds), in percent; g_speeds_read: taken from the file.
@@ -85,6 +85,7 @@ struct Devices {
     SetStateFunction set_state = nullptr;
     u8 large = 0, small = 0; // what the Xbox-style controller's motors were last told
     bool loaded = false;
+    bool used = false;       // the Xbox-style controller was used in this read (ReadController)
     s32 slot = -1;           // the controller in use, -1 none
     ULONGLONG next_look = 0; // asking about empty slots is slow: not every read
 };
@@ -130,6 +131,8 @@ void TwoFingers(State* out) {
     out->buttons |= kTouchPad;
 }
 
+u8 NextFingerId(); // below, with the pose
+
 void ReadController(Devices& d, State* out) {
     if (!d.loaded) {
         d.loaded = true;
@@ -144,6 +147,7 @@ void ReadController(Devices& d, State* out) {
         LOG_INFO("host.gamepad", "Xbox-style controllers: %s; the keyboard works while the window has the focus",
                  d.get_state != nullptr ? "read through XInput" : "XInput is missing");
     }
+    d.used = false;
     if (d.get_state == nullptr) {
         return;
     }
@@ -170,6 +174,9 @@ void ReadController(Devices& d, State* out) {
         }
     }
     const XINPUT_GAMEPAD& g = state.Gamepad;
+    const auto beyond_half = [](SHORT v) { return v < -16384 || v > 16384; };
+    d.used = g.wButtons != 0 || g.bLeftTrigger >= 0x80 || g.bRightTrigger >= 0x80 || beyond_half(g.sThumbLX) ||
+             beyond_half(g.sThumbLY) || beyond_half(g.sThumbRX) || beyond_half(g.sThumbRY);
     const struct {
         WORD xbox;
         u32 ps4;
@@ -177,23 +184,60 @@ void ReadController(Devices& d, State* out) {
                     {XINPUT_GAMEPAD_X, kSquare},         {XINPUT_GAMEPAD_Y, kTriangle},
                     {XINPUT_GAMEPAD_LEFT_SHOULDER, kL1}, {XINPUT_GAMEPAD_RIGHT_SHOULDER, kR1},
                     {XINPUT_GAMEPAD_LEFT_THUMB, kL3},    {XINPUT_GAMEPAD_RIGHT_THUMB, kR3},
-                    {XINPUT_GAMEPAD_START, kOptions},    {XINPUT_GAMEPAD_BACK, kTouchPad},
+                    {XINPUT_GAMEPAD_START, kOptions},
                     {XINPUT_GAMEPAD_DPAD_UP, kUp},       {XINPUT_GAMEPAD_DPAD_RIGHT, kRight},
                     {XINPUT_GAMEPAD_DPAD_DOWN, kDown},   {XINPUT_GAMEPAD_DPAD_LEFT, kLeft}};
-    // The touch pad, as in the legacy build (the owner liked it): d-pad up also puts a finger on
-    // its left half and presses it (draining smoke, neon, ... at any time; it stays d-pad up too),
-    // Back on its right half; both at once are two fingers (the car scene with Reggie wants both
-    // halves held).
+    // The touch pad. d-pad up, as in the legacy build (the owner liked it): a finger on its left half
+    // pressing it (draining smoke, neon, ... at any time; it stays d-pad up too). View (Back), the
+    // owner's gesture of 26/11/2026: held = a finger resting on the pad (no press) that the right
+    // stick moves while it is held, so a swipe is View held and the stick pushed (the stick is kept
+    // from the game meanwhile); a short tap (under 250 ms, the stick left alone) = a press of the
+    // pad on its right half for about 120 ms; d-pad up and View together = two fingers pressing
+    // (the car scene with Reggie wants both halves held).
+    static ULONGLONG view_from = 0, press_until = 0;
+    static bool view_moved = false;
+    static u8 view_id = 0;
+    const ULONGLONG now = GetTickCount64();
     const bool up = (g.wButtons & XINPUT_GAMEPAD_DPAD_UP) != 0, back = (g.wButtons & XINPUT_GAMEPAD_BACK) != 0;
-    if (up || back) {
-        out->buttons |= kTouchPad;
-    }
+    bool view_finger = false;
     if (up && back) {
         TwoFingers(out);
-    } else if (up && out->touch == kNoTouch) {
-        out->touch = kTouchLeft;
-    } else if (back && out->touch == kNoTouch) {
-        out->touch = kTouchRight;
+        view_from = 0;
+    } else {
+        if (up) {
+            out->buttons |= kTouchPad;
+            if (out->touch == kNoTouch) {
+                out->touch = kTouchLeft;
+            }
+        }
+        if (back) {
+            if (view_from == 0) {
+                view_from = now;
+                view_moved = false;
+                view_id = NextFingerId();
+            }
+            const auto unit = [](SHORT v) {
+                const float f = static_cast<float>(v) / 32767.0f;
+                return std::fabs(f) < 0.2f ? 0.0f : std::clamp(f, -1.0f, 1.0f);
+            };
+            const float fx = unit(g.sThumbRX), fy = -unit(g.sThumbRY); // the pad's y grows downwards
+            view_moved = view_moved || fx != 0.0f || fy != 0.0f;
+            out->fingers = 1;
+            out->finger[0] = State::Finger{static_cast<u16>(960.0f + fx * 900.0f), static_cast<u16>(471.0f + fy * 440.0f),
+                                           view_id};
+            view_finger = true;
+        } else if (view_from != 0) {
+            if (!view_moved && now - view_from < 250) {
+                press_until = now + 120;
+            }
+            view_from = 0;
+        }
+        if (now < press_until) {
+            out->buttons |= kTouchPad;
+            if (out->touch == kNoTouch) {
+                out->touch = kTouchRight;
+            }
+        }
     }
     for (const auto& b : kButtons) {
         if ((g.wButtons & b.xbox) != 0) {
@@ -202,6 +246,9 @@ void ReadController(Devices& d, State* out) {
     }
     StickPair(g.sThumbLX, g.sThumbLY, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE, &out->left_x, &out->left_y);
     StickPair(g.sThumbRX, g.sThumbRY, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE, &out->right_x, &out->right_y);
+    if (view_finger) { // the right stick is the finger while View is held
+        out->right_x = out->right_y = 0x80;
+    }
     out->l2 = g.bLeftTrigger;
     out->r2 = g.bRightTrigger;
 }
@@ -984,8 +1031,35 @@ void NoteOptionsPageDrawn() {
     g_options_page_drawn.store(GetTickCount64(), std::memory_order_relaxed);
 }
 
+Family IconFamily() {
+    return static_cast<Family>(g_family.load(std::memory_order_relaxed));
+}
+
+std::string XboxIconName(Control control) {
+    switch (control) {
+    case Control::kCross: return "xbox_a";
+    case Control::kCircle: return "xbox_b";
+    case Control::kSquare: return "xbox_x";
+    case Control::kTriangle: return "xbox_y";
+    case Control::kL1: return "xbox_lb";
+    case Control::kR1: return "xbox_rb";
+    case Control::kL2: return "xbox_lt";
+    case Control::kR2: return "xbox_rt";
+    case Control::kL3: case Control::kLeftStick: return "xbox_ls";
+    case Control::kR3: case Control::kRightStick: return "xbox_rs";
+    case Control::kOptions: return "xbox_menu";
+    case Control::kTouchPad: return "xbox_view";
+    case Control::kDpad: return "xbox_dpad";
+    case Control::kUp: return "xbox_up";
+    case Control::kDown: return "xbox_down";
+    case Control::kLeft: return "xbox_left";
+    case Control::kRight: return "xbox_right";
+    default: return {};
+    }
+}
+
 bool KeyboardMouseLast() {
-    return g_keyboard_mouse_last.load(std::memory_order_relaxed);
+    return IconFamily() == Family::kKeyboardMouse;
 }
 
 Bindings CurrentBindings() {
@@ -1146,6 +1220,15 @@ void Read(State* out) {
     DualSense::Reading pad;
     bool sensor = false;
     const bool sony = DualSense::Read(&pad);
+    // Whether the Sony controller itself was used (before an Xbox-style one adds to the state).
+    State sony_state{};
+    if (sony) {
+        sony_state.buttons = pad.buttons;
+        sony_state.left_x = pad.left_x, sony_state.left_y = pad.left_y;
+        sony_state.right_x = pad.right_x, sony_state.right_y = pad.right_y;
+        sony_state.l2 = pad.l2, sony_state.r2 = pad.r2;
+    }
+    const bool sony_used = sony && (PadUsed(sony_state) || pad.fingers != 0);
     if (sony) { // a Sony controller first; an Xbox-style controller adds its buttons
         out->buttons = pad.buttons;
         if (pad.motion) {
@@ -1170,15 +1253,13 @@ void Read(State* out) {
     } else {
         ReadController(d, out);
     }
-    const bool pad_used = PadUsed(*out);
     // At the first read: with no controller at all (no Sony controller read, no Xbox-style one in a
     // slot), the keys are what the player has, so their pictures show from the start.
     static bool first_read = true;
     if (first_read) {
         first_read = false;
-        if (!sony && d.slot < 0) {
-            g_keyboard_mouse_last.store(true, std::memory_order_relaxed);
-        }
+        const Family first = sony ? Family::kSony : d.slot >= 0 ? Family::kXbox : Family::kKeyboardMouse;
+        g_family.store(static_cast<u8>(first), std::memory_order_relaxed);
     }
     const Bindings bindings = CurrentBindings();
     const bool keyboard_used = ReadKeyboard(out, bindings);
@@ -1213,13 +1294,17 @@ void Read(State* out) {
     // that starts on one side switches to it, so something still held on the other does not fight
     // it. Moving the mouse does not count: a resting mouse would fight the controller.
     const bool keys_used = keyboard_used || clicked || finger || sideways_held || shake_held;
-    static bool pad_before = false, keys_before = false;
+    static bool sony_before = false, xbox_before = false, keys_before = false;
+    const bool xbox_used = d.used;
     if (keys_used && !keys_before) {
-        g_keyboard_mouse_last.store(true, std::memory_order_relaxed);
-    } else if (pad_used && !pad_before) {
-        g_keyboard_mouse_last.store(false, std::memory_order_relaxed);
+        g_family.store(static_cast<u8>(Family::kKeyboardMouse), std::memory_order_relaxed);
+    } else if (sony_used && !sony_before) {
+        g_family.store(static_cast<u8>(Family::kSony), std::memory_order_relaxed);
+    } else if (xbox_used && !xbox_before) {
+        g_family.store(static_cast<u8>(Family::kXbox), std::memory_order_relaxed);
     }
-    pad_before = pad_used;
+    sony_before = sony_used;
+    xbox_before = xbox_used;
     keys_before = keys_used;
     // The pause menu's OPTIONS page (owner, 21/11/2026: the key rebinding belongs where the game's
     // own options are, and only there). The renderer tells when the game draws that page (the
@@ -1251,7 +1336,7 @@ void Read(State* out) {
         // match other textures that land on them: the hint showed in the middle of play (owner,
         // 26/11/2026, at the D.U.P. checkpoint).
         const bool options_page = menu_is_options;
-        const bool want = options_page && g_keyboard_mouse_last.load(std::memory_order_relaxed);
+        const bool want = options_page && KeyboardMouseLast();
         if (want != hint_shown) {
             if (want) {
                 Notice::ShowHint(L"F1   Keyboard controls");

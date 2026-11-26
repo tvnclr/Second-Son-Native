@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The hand scanner plate's composition (gpu/prompt_pictures.cpp) on the game's own plate, offline.
-// The plate's level-0 blocks come from the game's pack (core_common 1606, BC3 512x512, rows as the
-// game keeps them); they stay in local\, never in the repository.
+// The hand scanner plate's composition (gpu/prompt_pictures.cpp) on the game's own plate, offline,
+// for the keyboard and mouse (key_T + mouse) or an Xbox-style controller (xbox_view + stick). The
+// plate's level-0 blocks come from the game's pack (core_common 1606, or the scene's core_seaport
+// 1065: BC3 512x512, rows as the game keeps them); they stay in local\, never in the repository.
 //   .\tools\check.ps1 -Exe out\t\prompt_pictures_test.exe src\tests\prompt_pictures_test.cpp
 //       src\gpu\prompt_pictures.cpp src\gpu\bc_decode.cpp src\base\png_read.cpp src\base\png.cpp
-//   out\t\prompt_pictures_test.exe <1606 blocks file> <assets\button-icons\spray> [out.png]
+//   out\t\prompt_pictures_test.exe <1606 or 1065 blocks> <assets\button-icons\spray> [out.png|-] [xbox]
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -20,7 +21,7 @@
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::puts("usage: prompt_pictures_test <1606 blocks> <spray folder> [out.png]");
+        std::puts("usage: prompt_pictures_test <1606 or 1065 blocks> <spray folder> [out.png|-] [xbox]");
         return 2;
     }
     std::vector<u8> blocks;
@@ -39,8 +40,11 @@ int main(int argc, char** argv) {
     Gpu::Prompts::Image key, mouse;
     std::string error;
     const std::wstring wfolder(folder.begin(), folder.end());
-    if (!Png::Read(wfolder + L"\\white\\key_T.png", &key.rgba, &key.width, &key.height, &error) ||
-        !Png::Read(wfolder + L"\\bare\\mouse.png", &mouse.rgba, &mouse.width, &mouse.height, &error)) {
+    const bool xbox = argc > 4 && std::strcmp(argv[4], "xbox") == 0;
+    if (!Png::Read(wfolder + (xbox ? L"\\white\\xbox_view.png" : L"\\white\\key_T.png"), &key.rgba, &key.width,
+                   &key.height, &error) ||
+        !Png::Read(wfolder + (xbox ? L"\\bare\\stick.png" : L"\\bare\\mouse.png"), &mouse.rgba, &mouse.width,
+                   &mouse.height, &error)) {
         std::printf("FAIL: the symbols could not be read (%s)\n", error.c_str());
         return 1;
     }
@@ -58,10 +62,10 @@ int main(int argc, char** argv) {
         changed += plate[i] != before[i] || plate[i + 1] != before[i + 1] || plate[i + 2] != before[i + 2] ||
                    plate[i + 3] != before[i + 3];
     }
-    std::printf("%s: %u dots painted over, %zu of %u pixels changed, block middle %u %u %u (was %u), %.1f ms\n",
-                dots > 0 && light ? "PASS" : "FAIL", dots, changed, 512 * 512, plate[at], plate[at + 1], plate[at + 2],
-                before[at], ms);
-    if (argc > 3) { // upright, over dark grey, for looking at
+    std::printf("%s (%s): %u dots painted over, %zu of %u pixels changed, block middle %u %u %u (was %u), %.1f ms\n",
+                dots > 0 && light ? "PASS" : "FAIL", xbox ? "xbox" : "keyboard", dots, changed, 512 * 512, plate[at],
+                plate[at + 1], plate[at + 2], before[at], ms);
+    if (argc > 3 && std::strcmp(argv[3], "-") != 0) { // upright, over dark grey, for looking at
         std::vector<u32> argb(512 * 512);
         for (u32 y = 0; y < 512; ++y) {
             for (u32 x = 0; x < 512; ++x) {

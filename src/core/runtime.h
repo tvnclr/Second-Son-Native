@@ -329,7 +329,8 @@ struct Settings {
     // Prompt pictures outside the glyph atlas painted for the hands used last (textures.cpp,
     // kPromptPictures). Off until the owner has chosen the look.
     bool prompt_pictures = false;
-    std::wstring icon_family;            // tests: "keyboard" or "sony" forces the family; empty: the hands used last
+    std::wstring icon_family;            // tests: "keyboard", "xbox" or "sony" forces the prompt pictures' family;
+                                         // empty: the hands used last
     u32 pad_walk = 0;               // test runs: from this second on, the left stick is pushed forward
                                     // and the right one turns the camera slowly (0 = never)
     u32 pad_turn = 0;               // test runs: at this second the right stick is pushed fully right

@@ -8,7 +8,7 @@
 # Writes 256x256 pictures (red, green, blue, alpha):
 #   white\key_T.png, white\mouse.png    a light grey block, the symbol cut out of it
 #   orange\key_T.png, orange\mouse.png  an orange block, the symbol in white
-param([string]$Out = 'assets\button-icons\spray', [string]$Key = 'T', [int]$Seed = 11)
+param([string]$Out = 'assets\button-icons\spray', [string]$Key = 'T', [int]$Seed = 11, [string[]]$Only = @())
 Add-Type -AssemblyName System.Drawing
 $root = Split-Path -Parent $PSScriptRoot
 $dir = if ([IO.Path]::IsPathRooted($Out)) { $Out } else { Join-Path $root $Out }
@@ -92,6 +92,47 @@ function Symbol([string]$what, [float]$x0, [float]$y0, [float]$x1, [float]$y1) {
         $g.DrawString($Key, $font, [Drawing.Brushes]::White, (New-Object Drawing.RectangleF $x0, ($y0 + $h * 0.04), $w, $h), $fmt)
         # The stencil bridge: a thin gap where the stem meets the bar.
         $g.CompositingMode = 'SourceCopy'; $g.FillRectangle($clear, $x0, $y0 + $h * 0.36, $w, $h * 0.045); $g.CompositingMode = 'SourceOver'
+    } elseif ($what.StartsWith('text:')) {
+        # A button's letters (A, LB, ...): one letter large, two a little smaller.
+        $label = $what.Substring(5)
+        $size = if ($label.Length -eq 1) { $h * 0.86 } else { $h * 0.62 }
+        $font = New-Object Drawing.Font 'Bahnschrift', $size, ([Drawing.FontStyle]::Bold), ([Drawing.GraphicsUnit]::Pixel)
+        $fmt = New-Object Drawing.StringFormat; $fmt.Alignment = 'Center'; $fmt.LineAlignment = 'Center'
+        $g.DrawString($label, $font, [Drawing.Brushes]::White, (New-Object Drawing.RectangleF $x0, ($y0 + $h * 0.04), $w, $h), $fmt)
+    } elseif ($what -eq 'view') {
+        # View: two overlapping squares (thick outlines).
+        $pen = New-Object Drawing.Pen ([Drawing.Color]::White), ($w * 0.09)
+        $s = $w * 0.46
+        $g.DrawRectangle($pen, $x0 + $w * 0.14, $y0 + $h * 0.12, $s, $s)
+        $g.FillRectangle([Drawing.Brushes]::White, $x0 + $w * 0.4, $y0 + $h * 0.38, $s, $s)
+    } elseif ($what -eq 'menu') {
+        # Menu: three thick lines.
+        foreach ($k in 0..2) { $g.FillRectangle([Drawing.Brushes]::White, $x0 + $w * 0.14, $y0 + $h * (0.16 + 0.27 * $k), $w * 0.72, $h * 0.15) }
+    } elseif ($what.StartsWith('dpad')) {
+        # The d-pad: a plus; a direction has its arm filled and the others outlined.
+        $arm = $w * 0.3; $cx = $x0 + $w / 2; $cy = $y0 + $h / 2; $len = $w * 0.46
+        $arms = @{ up = @(($cx - $arm / 2), ($cy - $len), $arm, ($len - $arm / 2)); down = @(($cx - $arm / 2), ($cy + $arm / 2), $arm, ($len - $arm / 2))
+                   left = @(($cx - $len), ($cy - $arm / 2), ($len - $arm / 2), $arm); right = @(($cx + $arm / 2), ($cy - $arm / 2), ($len - $arm / 2), $arm) }
+        $dir = if ($what -eq 'dpad') { '' } else { $what.Substring(5) }
+        $pen = New-Object Drawing.Pen ([Drawing.Color]::White), ($w * 0.05)
+        $g.FillRectangle([Drawing.Brushes]::White, $cx - $arm / 2, $cy - $arm / 2, $arm, $arm)
+        foreach ($k in $arms.Keys) { $r = $arms[$k]
+            if ($dir -eq '' -or $dir -eq $k) { $g.FillRectangle([Drawing.Brushes]::White, $r[0], $r[1], $r[2], $r[3]) }
+            else { $g.DrawRectangle($pen, $r[0], $r[1], $r[2], $r[3]) } }
+    } elseif ($what -eq 'stick') {
+        # The right stick: a thick ring with a filled cap and an "R" cut in it, and an arrow up beside.
+        $d = $w * 0.52; $sx = $x0 + $w * 0.02; $sy = $y0 + ($h - $d) / 2
+        $g.FillEllipse([Drawing.Brushes]::White, $sx, $sy, $d, $d)
+        $font = New-Object Drawing.Font 'Bahnschrift', ($d * 0.55), ([Drawing.FontStyle]::Bold), ([Drawing.GraphicsUnit]::Pixel)
+        $fmt = New-Object Drawing.StringFormat; $fmt.Alignment = 'Center'; $fmt.LineAlignment = 'Center'
+        $rp = New-Object Drawing.Drawing2D.GraphicsPath   # the R as a shape (text drawn with clear ink erases nothing)
+        $rp.AddString('R', $font.FontFamily, [int][Drawing.FontStyle]::Bold, $d * 0.55, (New-Object Drawing.RectangleF $sx, ($sy + $d * 0.03), $d, $d), $fmt)
+        $g.CompositingMode = 'SourceCopy'; $g.FillPath($clear, $rp); $g.CompositingMode = 'SourceOver'
+        $ax = $x0 + $w * 0.66; $aw = $w * 0.3; $head = $h * 0.36
+        $g.FillPolygon([Drawing.Brushes]::White, [Drawing.PointF[]]@((New-Object Drawing.PointF ($ax + $aw / 2), $y0),
+            (New-Object Drawing.PointF ($ax + $aw), ($y0 + $head)), (New-Object Drawing.PointF $ax, ($y0 + $head))))
+        $g.FillRectangle([Drawing.Brushes]::White, $ax + $aw * 0.3, $y0 + $head * 0.9, $aw * 0.4, $h - $head * 0.9)
+        $g.CompositingMode = 'SourceCopy'; $g.FillRectangle($clear, $ax, $y0 + $head + $h * 0.02, $aw, $h * 0.04); $g.CompositingMode = 'SourceOver'
     } else {
         # A mouse (filled body, the two buttons parted by a bridge, the wheel cut) and an arrow up.
         $mw = $w * 0.5; $mh = $h * 0.92; $mx = $x0 + $w * 0.02; $my = $y0 + $h * 0.06
@@ -147,7 +188,7 @@ function Badge([string]$what, [string]$style, [Random]$rng) {
     $body = Block $rng $bx0 $by0 $bx1 $by1
     $drips = Drips $rng $bx0 $bx1 $by1
     $block = New-Object byte[] ($N * $N); for ($i = 0; $i -lt $block.Length; $i++) { $block[$i] = [Math]::Max($body[$i], $drips[$i]) }
-    $sym = if ($what -eq 'key') { Symbol $what ($N * 0.22) ($N * 0.18) ($N * 0.78) ($N * 0.66) } else { Symbol $what ($N * 0.28) ($N * 0.23) ($N * 0.72) ($N * 0.6) }
+    $sym = if ($what -ne 'mouse') { Symbol $what ($N * 0.22) ($N * 0.18) ($N * 0.78) ($N * 0.66) } else { Symbol $what ($N * 0.28) ($N * 0.23) ($N * 0.72) ($N * 0.6) }
     $soft = Blur $body 22
     $sym = Paintify $sym $block $rng
     $symSoft = Blur $sym 5; $symNear = Blur $sym 16
@@ -211,14 +252,23 @@ function Save([byte[]]$raw, [string]$path) {
     $g.DrawImage($big, 0, 0, 256, 256); $g.Dispose(); New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
     $small.Save($path, [Drawing.Imaging.ImageFormat]::Png); $small.Dispose(); $big.Dispose() }
 
-foreach ($what in 'key', 'mouse') {
-    $name = if ($what -eq 'key') { "key_$Key" } else { 'mouse' }
-    Save (Bare $what (New-Object Random ($Seed + $what.Length * 7))) (Join-Path $dir "bare\$name.png"); "drew bare\$name.png"
+# What is drawn (-Only picks a set): the keyboard's scanner pair (spray\white\key_<Key>.png and
+# spray\bare\mouse.png), the Xbox-style controller's scanner pair (spray\white\xbox_view.png and
+# spray\bare\stick.png), and the Xbox-style icons for the glyph atlas (xbox\xbox_*.png).
+$sets = if ($Only) { $Only } else { @('keyboard', 'xbox-scanner', 'xbox-icons') }
+if ($sets -contains 'keyboard') {
+    Save (Badge 'key' 'white' (New-Object Random ($Seed + 21))) (Join-Path $dir "white\key_$Key.png"); "drew white\key_$Key.png"
+    Save (Bare 'mouse' (New-Object Random ($Seed + 35))) (Join-Path $dir 'bare\mouse.png'); 'drew bare\mouse.png'
 }
-foreach ($style in 'orange', 'white') {
-    foreach ($what in 'key', 'mouse') {
-        $rng = New-Object Random ($Seed + $what.Length * 7)
-        $name = if ($what -eq 'key') { "key_$Key" } else { 'mouse' }
-        Save (Badge $what $style $rng) (Join-Path $dir "$style\$name.png"); "drew $style\$name.png"
-    }
+if ($sets -contains 'xbox-scanner') {
+    Save (Badge 'view' 'white' (New-Object Random ($Seed + 41))) (Join-Path $dir 'white\xbox_view.png'); 'drew white\xbox_view.png'
+    Save (Bare 'stick' (New-Object Random ($Seed + 35))) (Join-Path $dir 'bare\stick.png'); 'drew bare\stick.png'
+}
+if ($sets -contains 'xbox-icons') {
+    $xbox = Join-Path (Split-Path $dir) 'xbox'
+    $icons = [ordered]@{ xbox_a = 'text:A'; xbox_b = 'text:B'; xbox_x = 'text:X'; xbox_y = 'text:Y'; xbox_lb = 'text:LB'; xbox_rb = 'text:RB'
+                         xbox_lt = 'text:LT'; xbox_rt = 'text:RT'; xbox_ls = 'text:LS'; xbox_rs = 'text:RS'; xbox_view = 'view'; xbox_menu = 'menu'
+                         xbox_dpad = 'dpad'; xbox_up = 'dpad_up'; xbox_down = 'dpad_down'; xbox_left = 'dpad_left'; xbox_right = 'dpad_right' }
+    $k = 0
+    foreach ($name in $icons.Keys) { Save (Badge $icons[$name] 'white' (New-Object Random ($Seed + 50 + $k))) (Join-Path $xbox "$name.png"); "drew xbox\$name.png"; $k++ }
 }
