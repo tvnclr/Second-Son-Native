@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 26/11/2026: a checking run's title does not show an FPS count
+
+- With `--vk_validation=1` the window's title says "checking run (slow on purpose)" where the FPS count sits (`src\host\presenter.cpp`). Vulkan's validation layer makes the game two to three times slower, and the owner, who watches the test windows, took 34 FPS for the port's speed. Checked: a 45-second run with the layer on showed the new text in every title.
+- Switch-mode controllers: the owner no longer has one and dropped them (26/11/2026). The reader in `src\host\dualsense.cpp` stays, untested; no more work goes into it.
+
 ## Unreleased (branch `dev`)
 
 ### 26/11/2026 — Cross-check of the prompt pictures (stage 3 of the interface job)
@@ -47,7 +52,8 @@ One step per entry, with the date.
 
 ### 26/11/2026 — Fixes from the seventh review (the F8 record, the limiter, the speeds)
 
-Cloud review of `fdffdd1`, `9144ce9`, `3330157` and `d82366e` (2.24 dollars; report in `cloud-researchelatorios6-11-26_1448-review-fdffdd1-d82366e`): nothing that corrupts a frame, the game's memory or its saves. Fixed:
+Cloud review of `fdffdd1`, `9144ce9`, `3330157` and `d82366e` (2.24 dollars; report in `cloud-research
+elatorios6-11-26_1448-review-fdffdd1-d82366e`): nothing that corrupts a frame, the game's memory or its saves. Fixed:
 
 - **The limiter went silent for good after one infinite sample** (the reviewer reproduced it): a sample that is no number now counts as silence. Two cases added to its test (an infinite and a not-a-number sample; the same sound in pieces of 256 frames), and the check that could not fail now compares the peak with the ceiling.
 - **The frame just before an F8 mark was never among its "before" pictures** (`b001` missing): the ring is handed over at the end of the marked frame, when that frame is in it. Checked: 240 pictures from `b001` on.

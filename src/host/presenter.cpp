@@ -762,8 +762,16 @@ DWORD WINAPI PresentThread(void*) {
                                          static_cast<double>(now - last_title_time)
                                    : 0.0;
             g_game_fps.store(static_cast<u32>(fps + 0.5), std::memory_order_relaxed);
-            std::swprintf(title, std::size(title),
-                          L"Second Son Native \u2014 %.0f FPS \u2014 %ls \u2014 game frame %llu", fps,
+            // With Vulkan's validation layer on the count says nothing about the game's speed (it
+            // is two to three times lower): the title says so in its place (owner, 26/11/2026,
+            // after a test window showed 34 FPS).
+            wchar_t speed[40];
+            if (Config::Get().vk_validation) {
+                std::swprintf(speed, std::size(speed), L"checking run (slow on purpose)");
+            } else {
+                std::swprintf(speed, std::size(speed), L"%.0f FPS", fps);
+            }
+            std::swprintf(title, std::size(title), L"Second Son Native \u2014 %ls \u2014 %ls \u2014 game frame %llu", speed,
                           renderer_draws    ? status
                           : c.have_picture ? L"game geometry (no textures)"
                                            : L"loading",
