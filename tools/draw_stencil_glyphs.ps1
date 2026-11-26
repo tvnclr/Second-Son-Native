@@ -107,6 +107,13 @@ $named = @{ Space = 'SPACE'; Tab = 'TAB'; Enter = 'ENTER'; NumEnter = 'ENTER'; L
             LCtrl = 'CTRL'; RCtrl = 'CTRL'; LAlt = 'ALT'; RAlt = 'ALT'; Esc = 'ESC'; Caps = 'CAPS'; Backspace = 'BKSP'
             Delete = 'DEL'; Insert = 'INS'; Home = 'HOME'; End = 'END'; PageUp = 'PGUP'; PageDown = 'PGDN' }
 foreach ($k in $named.Keys) { $labels["key_$k"] = $named[$k] }
+# The rest of the keys and mouse buttons a binding can show (tenth review, R4: with no glyph a
+# keyboard player saw the game's PlayStation symbol).
+$more = @{ key_Up = 'UP'; key_Down = 'DOWN'; key_Left = 'LEFT'; key_Right = 'RIGHT'; key_Minus = '-'; key_Equals = '='
+           key_Comma = ','; key_Period = '.'; key_Slash = '/'; key_Semicolon = ';'; key_Quote = "'"; key_LBracket = '['
+           key_RBracket = ']'; key_Backslash = '\'; key_Grave = '`'; key_NumPlus = 'N+'; key_NumMinus = 'N-'
+           mouse_4 = 'M4'; mouse_5 = 'M5'; mouse_wheel_up = 'WHL+'; mouse_wheel_down = 'WHL-' }
+foreach ($k in $more.Keys) { $labels[$k] = $more[$k] }
 $i = 0
 foreach ($name in $labels.Keys) {
     $bmp = TextGlyph $labels[$name] (New-Object Random ($Seed + $i))

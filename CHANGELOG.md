@@ -11,7 +11,9 @@ The review (cloud, 1.55 dollars) found no crash or memory bug. Fixed here:
 - **Icon families** (`src/host/gamepad.cpp`): the 300 ms hold-off between the Sony and Xbox families restarts only on a real change, and a press held while the hold-off rejected it takes over once it is over (before, it was not looked at again until let go). A line that could never run removed.
 - README: `dlss_steady_focus`.
 
-Left open: what the depth of field does with the steady scene behind moving objects (not measured with traffic or people walking past; the depth of field reads only the colour channels, so alpha is not involved); keys with no stencil glyph (arrows, punctuation, mouse 4 and 5, the wheel) keep the game's picture for a keyboard player; the controller's View statics are not reset when the controller is lost.
+- Stencil glyphs for the rest of the keys and mouse buttons a binding can show (arrows, punctuation, NumPlus/NumMinus, mouse 4 and 5, the wheel): `tools/draw_stencil_glyphs.ps1` draws 105 now (21 more; the named keys and mouse pictures were drawn again, with other random roughness). Before, such a binding kept the game's PlayStation symbol for a keyboard player.
+
+Left open: what the depth of field does with the steady scene behind moving objects (not measured with traffic or people walking past; the depth of field reads only the colour channels, so alpha is not involved); the controller's View statics are not reset when the controller is lost.
 
 ## 26/11/2026: the game's coloured prompt pictures follow the controls, in the game's colours (interface job, stage 6)
 
