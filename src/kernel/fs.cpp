@@ -237,10 +237,13 @@ constexpr u64 kMaxChunk = 0x4000'0000;
 // bytes, and nothing notes the page again when the read completes: the card then keeps the old bytes
 // (zeros) for good. Found on 26/11/2026 with a 1 MiB pack read in the tunnel; the test program
 // src/tests/write_watch_read_test.cpp lost the bytes of 12 of 12 reads without this touch and 0 of 12
-// with it. So every page is written to once more after its bytes arrived. The compare-exchange
-// with zero stores the byte's own value whatever it is (a zero stays zero, anything else fails the
-// comparison and is left alone): a real write for the write watch that cannot change the data, even
-// when another thread writes the same byte at that moment.
+// with it. So every page is written to once more after its bytes arrived: the first byte of the
+// page is read and then compare-exchanged with itself. That is a real store of the byte's own value
+// (the comparison succeeds), and it cannot change the data: if another thread changed the byte in
+// between, the comparison fails and the byte is left alone (and that thread's store noted the page).
+// A compare-exchange against a fixed zero was used for a day; it fails on every page whose first
+// byte is not zero, and whether a failed locked compare-exchange counts as a write for the write
+// watch on every processor was never shown (third review, 26/11/2026).
 // Known and accepted: if another game thread makes the buffer read-only or gives it back while this
 // read is still filling it, the touch faults. That would be a race in the game itself. Asking Windows
 // for the pages' state before each touch (VirtualQuery) was measured on 26/11/2026: over the game's
@@ -251,7 +254,8 @@ void NoteWritten(u8* bytes, u64 size) {
     constexpr u64 kPage = 0x1000;
     const u64 end = reinterpret_cast<u64>(bytes) + size;
     for (u64 at = reinterpret_cast<u64>(bytes); at < end; at = (at & ~(kPage - 1)) + kPage) {
-        _InterlockedCompareExchange8(reinterpret_cast<char*>(at), 0, 0);
+        const char value = *reinterpret_cast<volatile char*>(at);
+        _InterlockedCompareExchange8(reinterpret_cast<char*>(at), value, value);
     }
 }
 

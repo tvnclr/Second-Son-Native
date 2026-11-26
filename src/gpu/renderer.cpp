@@ -130,6 +130,8 @@ constexpr VkShaderStageFlags kAllStages =
     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 constexpr u32 kCheckVertices = 255; // vertices compared per program by translator_check
 constexpr u64 kVertexCheckRetryFrames = 30;
+constexpr u8 kVertexCheckTries = 3;     // further tries of a variant whose inputs on the card differed
+constexpr u8 kVertexCheckGaveUp = 0xFF; // VertexVariant::check_tries once those ran out: not tried again
 constexpr u64 kCheckInputBytes = 16ull << 20; // pages read by a shader check
 // compute_check (docs/compute-check.md): the card's words copied for one check (the inputs the
 // interpreter read, and the words it wrote before and after the dispatch).
@@ -145,6 +147,7 @@ enum : u8 { kTranslating, kTranslated, kNotTranslated };
 struct VertexVariant {
     // translator_check: tries left for a variant whose inputs on the card differed from the game's
     // pages when it was checked (a copy of memory that was late), and the frame of the last try.
+    // Zero: not waiting for a try (never tried, or compared). kVertexCheckGaveUp: every try failed.
     mutable u8 check_tries = 0;
     mutable u64 check_frame = 0;
     std::atomic<u8> state{kTranslating};
@@ -685,6 +688,7 @@ struct State {
     u64 vertex_check_stale_program = 0;
     u32 checked = 0, agreed = 0, vertex_inputs_differed = 0;
     u32 vertex_never_compared = 0; // variants whose inputs differed at every try of the check
+    u32 vertex_check_pending = 0;  // variants whose inputs differed and that still wait for another try
     u64 checked_vertices = 0;
     double worst = 0;
 
@@ -5981,6 +5985,7 @@ bool CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w,
         std::span<const u32> card_words{card, words};
         size_t difference = page->FirstDifferentWord(card_words, first);
         std::array<u32, 1024> stale;
+        bool injected = false;
         if (difference == words && first_try != nullptr && Config::Get().translator_check_stale_once &&
             s.vertex_check_stale_variant == nullptr && status == Gcn::RunStatus::Ok && count != 0) {
             for (size_t i = 0; i < words; ++i) {
@@ -5995,13 +6000,14 @@ bool CompareWithInterpreter(State& s, const DrawCall& draw, bool z_minus_w_to_w,
                 difference = page->FirstDifferentWord(card_words, first);
                 s.vertex_check_stale_variant = first_try;
                 s.vertex_check_stale_program = draw.program;
+                injected = true;
                 LOG_INFO(kLog, "translator check test: injected one stale input for program %#llx on frame %llu",
                          draw.program, s.frame);
                 break;
             }
         }
         if (difference != words) {
-            ++s.vertex_inputs_differed;
+            s.vertex_inputs_differed += injected ? 0 : 1; // the test's own mismatch is not a finding
             LOG_WARN(kLog, "translator check: program %#llx not compared: different inputs on the card "
                            "(at %#llx: pages %08x, card %08x)",
                      draw.program, from + 4 * difference, page->words[first + difference], card_words[difference]);
@@ -6613,9 +6619,11 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
         return state == kTranslated ? &variant : nullptr;
     };
     // A variant whose inputs differed is tried again on a later draw, three times at most and not
-    // before half a second of frames has passed; one that never got compared is counted as such.
+    // before half a second of frames has passed. From its first failed try until it is compared or
+    // its tries run out it counts as pending (the run may end, or the variant may never be drawn
+    // again, before that); one whose tries ran out counts as never compared and is left alone.
     const auto check = [&](const VertexVariant& variant) {
-        if (!Config::Get().translator_check) {
+        if (!Config::Get().translator_check || variant.check_tries == kVertexCheckGaveUp) {
             return;
         }
         const bool again = variant.check_tries != 0;
@@ -6625,20 +6633,26 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
             if (again && s.vertex_check_stale_variant == &variant && s.checked != compared) {
                 LOG_INFO(kLog, "translator check test: compared variant of program %#llx on attempt %u "
                                "(frame %llu, draw program %#llx)",
-                         s.vertex_check_stale_program, 5u - variant.check_tries, s.frame, draw.program);
+                         s.vertex_check_stale_program, kVertexCheckTries + 2u - variant.check_tries, s.frame,
+                         draw.program);
             }
+            s.vertex_check_pending -= again ? 1 : 0;
             variant.check_tries = 0;
             return;
         }
         variant.check_frame = s.frame;
-        variant.check_tries = again ? variant.check_tries - 1 : 3;
-        if (variant.check_tries == 0) {
+        if (!again) {
+            variant.check_tries = kVertexCheckTries;
+            ++s.vertex_check_pending;
+        } else if (--variant.check_tries == 0) {
+            variant.check_tries = kVertexCheckGaveUp;
+            --s.vertex_check_pending;
             ++s.vertex_never_compared;
         }
     };
     if (const auto found = program.variants.find(key); found != program.variants.end()) {
         const VertexVariant* result = note(*found->second);
-        if (result != nullptr && result->check_tries != 0 &&
+        if (result != nullptr && result->check_tries != 0 && result->check_tries != kVertexCheckGaveUp &&
             s.frame - result->check_frame >= kVertexCheckRetryFrames) {
             check(*result);
         }
@@ -13083,10 +13097,10 @@ void LogReport() {
     if (Config::Get().translator_check) {
         LOG_INFO(kLog, "translator check: %u programs compared with the interpreter over %llu "
                        "vertices: %u agree, %u differ; %u times the inputs on the card differed, %u programs "
-                       "never compared; "
+                       "never compared, %u still waiting for another try; "
                        "largest difference %.2g of the position's size",
                  s.checked, s.checked_vertices, s.agreed, s.checked - s.agreed, s.vertex_inputs_differed,
-                 s.vertex_never_compared, s.worst);
+                 s.vertex_never_compared, s.vertex_check_pending, s.worst);
     }
     if (s.check_buffer != VK_NULL_HANDLE) {
         const State::ComputeCheckTotals& c = s.compute_check;

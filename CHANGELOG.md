@@ -4,6 +4,15 @@ One step per entry, with the date.
 
 ## Unreleased (branch `dev`)
 
+### 26/11/2026 — Third review: the vertex check's pending and gave-up states, the disk-read touch
+
+- A vertex program still waiting for another try of the translator check when the run ended (or never drawn again) was not reported: the last line could read "0 never compared" for a program that was not compared (third review, bug 1). It now counts as waiting from its first failed try until it is compared or its tries run out, and the last line gives that number too. `AGENTS.md` asks for zero there as well.
+- A variant whose tries ran out could start a new round through another program address with the same content and be counted twice (bug 2). It now has an end state of its own and is left alone.
+- The mismatch that the test setting `translator_check_stale_once` injects is no longer counted in "times the inputs on the card differed".
+- `NoteWritten` (the touch of each page after a read from disk) goes back to reading the byte and compare-exchanging it with itself, a store that succeeds. The compare-exchange against zero of f5a5068 failed on every page whose first byte is not zero, and nothing showed that a failed one counts as a write for the write watch on every processor (risk 5). `write_watch_read_test` prints how many touched pages had a first byte that is not zero: 12 of 12 reads lost without the touch, 0 of 12 with it, 3,024 of 3,072 touched pages not zero.
+- Tunnel at 1080 and at 720 lines: 699 and 700 programs compared, all agree, 0 times the inputs differed, 0 never compared, 0 still waiting, 0 validation messages. With the test setting the injected program was compared on its second try and the line ends the same. City: 11.21 ms at 1080 lines and 8.61 and 8.72 ms at 720 (one frame of 32 ms in the first 720 run, none in the second).
+- Left for a later step: `scePthreadCondDestroy` waking its waiters (FreeBSD leaves them asleep) and the cost of the one lock for all condition variables (risks 3 and 4).
+
 ### 26/11/2026 — Second review follow-up
 
 - Condition-variable destruction succeeds with waiters. It invalidates the handle and wakes the waiters, and the last waiter releases the old record.

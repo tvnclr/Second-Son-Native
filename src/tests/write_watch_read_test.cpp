@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     int total_pending = 0, total_lost_trials = 0;
-    size_t total_lost = 0, total_taken_early = 0;
+    size_t total_lost = 0, total_taken_early = 0, total_touched = 0, total_touched_nonzero = 0;
     for (int t = 0; t < trials; ++t, offset += bytes) {
         unsigned char* buf = static_cast<unsigned char*>(
             VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE));
@@ -79,9 +79,12 @@ int main(int argc, char** argv) {
         looker.join();
         if (touch) { // the fix: one atomic no-op write per page, after the read is done
             for (size_t p = 0; p < got; p += 4096) {
-                // OR with zero is folded into a plain load by the compiler; a compare-exchange is a
-                // locked write on x86 whether or not it succeeds. With zero it never changes the byte.
-                _InterlockedCompareExchange8(reinterpret_cast<char*>(buf + p), 0, 0); // as the port's NoteWritten
+                // OR with zero is folded into a plain load by the compiler. As the port's NoteWritten:
+                // the byte is compare-exchanged with itself, a store that succeeds and changes nothing.
+                const char value = *reinterpret_cast<volatile char*>(buf + p);
+                _InterlockedCompareExchange8(reinterpret_cast<char*>(buf + p), value, value);
+                ++total_touched;
+                total_touched_nonzero += value != 0 ? 1 : 0;
             }
         }
         if (argc >= 6 && std::strcmp(argv[5], "probe") == 0) { // what a later write to such a page does
@@ -136,6 +139,10 @@ int main(int argc, char** argv) {
     }
     std::printf("summary: %d trials, %d went pending, %zu pages taken during reads, %d trials lost bytes, %zu pages lost\n",
                 trials, total_pending, total_taken_early, total_lost_trials, total_lost);
+    if (touch) {
+        std::printf("touched %zu pages, %zu of them with a first byte that is not zero\n", total_touched,
+                    total_touched_nonzero);
+    }
     CloseHandle(file);
     return total_lost ? 1 : 0;
 }

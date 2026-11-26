@@ -18,7 +18,7 @@ The streaming debug options record pack selections, file reads and texture uploa
 
 Flip completion uses the same process clock as `sceKernelGetProcessTime`. Timed kernel waits use a per-thread high-resolution Windows timer where available and fall back to a state-word wait if the Windows event wait fails. Destroying a condition variable with active waiters returns busy. DLSS falls back after at least 30 consecutive failed evaluations spanning about 0.967 seconds. The texture cache's retry, idle and pending-sweep intervals also use elapsed time.
 
-Incomplete frames can be hidden for up to eight seconds while draws become ready. The window report includes the total and longest run of frames skipped for lack of a free image. The vertex translator check compares the input words used by the interpreter with the card's copy before recording a position difference.
+Incomplete frames can be hidden for up to eight seconds while draws become ready. The window report includes the total and longest run of frames skipped for lack of a free image. The vertex translator check compares the input words used by the interpreter with the card's copy before recording a position difference; a program whose inputs differed is tried again later, and the check's last line counts the programs never compared and the ones still waiting for another try.
 
 The game's Brightness slider adjusts the final SDR picture and its captures. The game's 30fps limit uses every second blank of a 59.94 Hz clock, independently of the window's refresh rate and the `vblank_hz` setting.
 
