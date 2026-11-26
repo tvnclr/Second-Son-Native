@@ -69,6 +69,8 @@ void Painted(const Image& image, double box[4]) {
     box[2] = static_cast<double>(x1) / image.width, box[3] = static_cast<double>(y1) / image.width;
 }
 
+constexpr u32 kSolidFrom = 90; // a symbol's pixel at this alpha or above is painted solid
+
 // `symbol` laid over `layer` (side x side) with its top left at (left, top), alpha "over".
 void Lay(std::vector<u8>& layer, u32 side, const Image& symbol, int left, int top) {
     for (u32 y = 0; y < symbol.height; ++y) {
@@ -211,6 +213,13 @@ u32 ComposeScannerPlate(std::vector<u8>& plate, u32 size, const Image& key, cons
             }
             filled[4ull * p + 3] = 255;
         }
+    }
+    // The symbols are solid: the sprayed pictures are part see-through, and so is the middle of the
+    // game's plate, so the scene showed through the block (owner, 26/11/2026: "tem que estar por
+    // cima de tudo"). Only their soft rim stays soft.
+    for (size_t p = 0; p < layer.size(); p += 4) {
+        const u32 a = layer[p + 3];
+        layer[p + 3] = static_cast<u8>(a >= kSolidFrom ? 255 : a * 255 / kSolidFrom);
     }
     // The symbols over the plate, and back to the game's row order.
     Lay(filled, size, Image{size, size, layer}, 0, 0);

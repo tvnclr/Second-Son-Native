@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 26/11/2026: the painted prompt symbols are solid
+
+- The key block and the bare symbol of a painted prompt plate let the scene show through: the sprayed pictures are part see-through and so is the middle of the game's plate (the owner saw it in a test window: "tem que estar por cima de tudo"). A symbol's pixel with alpha 90 or more is now painted solid before it is laid over the plate (`ComposeScannerPlate`, `src/gpu/prompt_pictures.cpp`); only the soft rim stays soft. Checked on save 36 at the hand scanner: the block hides the fence behind it.
+
 ## 26/11/2026: the pictures of the controls follow three families; the touch pad on an Xbox-style controller (interface job, stage 4)
 
 Written by the second session, read line by line, applied and tested by the first (`local\handoff\work\secundario\stage4-report.md`).
