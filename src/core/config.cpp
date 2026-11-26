@@ -375,6 +375,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_times) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"cpu_samples") {
         return ParseU32(value, &s.cpu_samples) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"full_speed") {
+        return ParseBool(value, &s.full_speed) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"cpu_samples_at") {
         return ParseU32(value, &s.cpu_samples_at) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_trace_buffers") {

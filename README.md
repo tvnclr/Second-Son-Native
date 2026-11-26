@@ -116,6 +116,7 @@ All four options default to off. Guest-state and pack-ownership readings require
 - `--video_gamma_override=G` forces a VideoOut gamma from 0.1 to 2.0. `--video_flip_rate_override=N` forces VideoOut rate 0, 1 or 2. Omit these to use the game's settings.
 - `--dlss=quality` (or `dlaa`, `balanced`, `performance`, `ultra_performance`) turns on DLSS through the `ssn_dlss.dll` bridge (NVIDIA RTX card; `nvngx_dlss.dll` in `--dlss_dir=` or next to the program): the 3D scene is drawn smaller (Quality 1280x720, Balanced 1112x624, Performance 952x536, Ultra performance 640x360) and DLSS completes it to 1920x1080; the interface stays sharp. With DLSS, the game's own camera jitter (SMAA T2x) is turned off and the port uses its own (Halton), and the game's FXAA is left out so that DLSS gets the scene before it is softened (`--dlss_skip_fxaa=0` puts the FXAA back).
 - `--timeout_seconds=N` closes the port after N seconds (always use it in tests).
+- `--full_speed=0` lets Windows slow the port down to save power when its window is not in front and no sound plays (on by default: the port opts out, which was worth 1.3 ms a frame in test runs without sound).
 - `--save_backups=10` how many copies of each save the port keeps before the game changes it, in `local\user\savedata-backup` (0 turns it off).
 - `--sound=0` makes the port silent (test runs).
 

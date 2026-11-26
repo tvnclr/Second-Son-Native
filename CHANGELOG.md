@@ -4,6 +4,12 @@ One step per entry, with the date.
 
 ## Unreleased (branch `dev`)
 
+### 26/11/2026 — Windows no longer slows the port down to save power
+
+- Windows 11 throttles a process whose window is not in front and that plays no sound (lower processor speed, coarse timers). Every test run with `--sound=0` on the second monitor was measured that way: the city walk took 10.8 to 11.1 ms a frame, against 9.5 to 9.8 ms with sound. The port now opts out at the start (`SetProcessInformation`, power throttling off; setting `full_speed`, on by default, 0 leaves it to Windows). With it, the same run without sound takes 9.5 to 9.8 ms.
+- Asking for a finer timer resolution alone (1 ms, 0.5 ms) changed nothing and is not done.
+- Speed numbers in the docs taken before this with `--sound=0` (the tunnel's, mostly) are about a tenth too slow. Where the card is the limit it does not show in the frame: the tunnel at 1080 lines takes 11.64 ms with the opt-out and 11.63 without, though the walker's part drops from 7.70 to 6.93 ms. New baseline without sound: city 11.25 ms at 1080 lines, 8.51 at 720, 9.71 with DLSS Quality; tunnel with combat 11.64 at 1080 lines, 9.01 with DLSS Quality. A player with the window in front and sound on was never slowed.
+
 ### 26/11/2026 — DLSS gets the scene before the game's FXAA
 
 - With DLSS the game's anti-aliasing pass ran its FXAA on the small scene and DLSS completed the softened picture: far detail was 27% less sharp than at 1080 lines (the owner's "far things blurry"). The game has its own path with no anti-aliasing (a byte it sets every frame at executable + `0xe86e3d`); one instruction of the function that sets it is changed (+ `0x1901ce`), so with DLSS the pass only tone-maps. Setting `dlss_skip_fxaa`, on by default; 0 puts the FXAA back. Details in `docs/dlss.md`.

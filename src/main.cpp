@@ -109,6 +109,17 @@ int wmain(int argc, wchar_t** argv) {
     }
     Log::Init(config.log_file.empty() ? nullptr : config.log_file.c_str(),
               ParseLevel(config.log_level));
+    // Windows 11 slows a process down to save power (lower processor speed, coarse timers) when its
+    // window is not in front and it plays no sound. A game is not background work: opt out.
+    if (config.full_speed) {
+        PROCESS_POWER_THROTTLING_STATE state{};
+        state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+        state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+        state.StateMask = 0;
+        const BOOL done = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
+        LOG_INFO("runtime", "full_speed: power throttling of the process turned off: %s (error %lu)",
+                 done ? "yes" : "no", done ? 0ul : GetLastError());
+    }
 
     if (!config.pipeline_list_out.empty()) { // a tool: the player's list of pipelines into the shipped one
         const int code = Gpu::PipelineList::Merge(config.pipeline_list_out);

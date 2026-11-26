@@ -323,6 +323,9 @@ struct Settings {
                                  // thread is and, at the end, log the functions it was found in
                                  // most (core/sampler.cpp; 0 = off)
     u32 cpu_samples_at = 0;      // the looks start at this second of the run (0: at the first frame)
+    bool full_speed = true;      // Windows is told not to slow this process down to save power. It did when the
+                                 // window was not in front and no sound played: the city walk took 10.9 ms a
+                                 // frame instead of 9.6 (26/11/2026; 0: as before, Windows decides)
     bool gpu_stand_in = false;   // draw with the stand-in pixel program instead of the game's
     bool gpu_compute = true;     // run the game's compute programs on the card
     bool translator_check = false; // compare each translated vertex program with the interpreter
