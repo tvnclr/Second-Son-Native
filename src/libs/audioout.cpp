@@ -20,6 +20,7 @@
 #include "base/types.h"
 #include "core/runtime.h"
 #include "hle/hle.h"
+#include "host/limiter.h"
 #include "host/sound.h"
 #include "libs/syslib_util.h"
 
@@ -201,28 +202,39 @@ void ToSpeakers(s32 slot, const Port& port, const void* data) {
         stereo[2ull * f] = left;
         stereo[2ull * f + 1] = right;
     }
+    // What this buffer holds before anything is done to it, for the levels line below.
+    static float game_peak = 0.0f, pad_peak = 0.0f, lowest_gain = 1.0f;
+    for (u32 i = 0; i < 2 * port.frames; ++i) {
+        game_peak = std::max(game_peak, std::fabs(stereo[i]));
+    }
     {
         std::lock_guard guard(g_pad_lock); // the controller's speaker, on both sides
         for (u32 f = 0; f < port.frames && !g_pad_samples.empty(); ++f) {
             stereo[2ull * f] += g_pad_samples.front();
             stereo[2ull * f + 1] += g_pad_samples.front();
+            pad_peak = std::max(pad_peak, std::fabs(g_pad_samples.front()));
             g_pad_samples.pop_front();
         }
     }
-    // A limiter with a soft knee in place of a hard cut at full scale: up to 0.8 the sound is as it
-    // is; above, it bends towards 1 and never reaches it, so a loud moment (several channels folded
-    // into two, plus the controller's speaker) does not turn into harsh clipping.
-    const auto limit = [](float value) {
-        const float size = value < 0.0f ? -value : value;
-        if (size <= 0.8f) {
-            return value;
+    // A limiter (host/limiter.h). The eight channels folded into two add up to more than full scale
+    // in the game's loud moments (the hand scanner, the drain of a relay: 0.99 after the curve that
+    // was here until 26/11/2026, which bent every sample by itself and so distorted what it held
+    // back: the owner heard it as blown-out sound). The sound plays 5 ms later for it.
+    static Host::Limiter limiter;
+    limiter.Run(stereo.data(), port.frames);
+    lowest_gain = std::min(lowest_gain, limiter.TakeLowest());
+    // Every ten seconds in which the sound came near full scale: who was loud, and what was done.
+    static u64 next_line = 0;
+    const u64 now = SysLib::NowMicros();
+    if (now >= next_line) {
+        if (next_line != 0 && (game_peak >= 0.8f || pad_peak >= 0.4f || lowest_gain < 0.99f)) {
+            LOG_INFO(kChannel, "sound levels in the last 10 s: the game's eight channels folded to two peaked at %.2f, "
+                               "the controller's speaker at %.2f; the limiter turned the volume down to %.0f%% at most",
+                     game_peak, pad_peak, 100.0f * lowest_gain);
         }
-        const float bent = 0.8f + 0.2f * std::tanh((size - 0.8f) / 0.2f);
-        return value < 0.0f ? -bent : bent;
-    };
-    for (u32 f = 0; f < port.frames; ++f) {
-        stereo[2ull * f] = limit(stereo[2ull * f]);
-        stereo[2ull * f + 1] = limit(stereo[2ull * f + 1]);
+        next_line = now + 10'000'000;
+        game_peak = pad_peak = 0.0f;
+        lowest_gain = 1.0f;
     }
     Host::Sound::Play(stereo.data(), port.frames);
 }

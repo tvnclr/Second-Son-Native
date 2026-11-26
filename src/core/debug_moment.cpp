@@ -555,6 +555,18 @@ void RendererFrame(u64 frame, size_t pipelines_pending, size_t textures_pending)
     ReleaseSRWLockExclusive(&g_renderer_lock);
 }
 
+u64 ForegroundMenuId() {
+    const auto menu = Read<u64>(0x801D1F800);
+    if (!menu || *menu == 0) {
+        return 0;
+    }
+    const auto data = Read<u64>(*menu + 0x28);
+    if (!data || *data == 0) {
+        return 0;
+    }
+    return Read<u64>(*data + 0x18).value_or(0);
+}
+
 u64 TextureOwner(u64 address, u32 width, u32 height) {
     Owners* owners = g_owners.load(std::memory_order_acquire);
     if (owners && address != 0) {

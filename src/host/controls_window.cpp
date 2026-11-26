@@ -3,6 +3,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cwchar>
 #include <iterator>
@@ -69,6 +70,17 @@ constexpr Row kRows[] = {
     {L"Look right (right stick)", Control::kRightStick, 3},
 };
 constexpr int kRowCount = static_cast<int>(std::size(kRows));
+
+// The list starts with the speeds (Gamepad::Speeds), one item each; the rows of kRows follow.
+constexpr const wchar_t* kSpeedRows[] = {
+    L"Mouse speed (camera)",
+    L"Mouse speed while aiming or spraying",
+    L"Right stick speed when spraying",
+    L"W A S D speed on the map",
+};
+constexpr int kSpeedCount = static_cast<int>(std::size(kSpeedRows));
+constexpr int kItemCount = kSpeedCount + kRowCount;
+constexpr u32 kPadLeft = 0x80, kPadRight = 0x20;
 
 using List = std::array<Binding, Gamepad::kMostBindings>;
 
@@ -430,13 +442,29 @@ void Finish(Dialog& d) {
     DestroyWindow(d.window);
 }
 
+// Changes the speed of a speed item by `steps` of five percent, at once.
+void ChangeSpeed(Dialog& d, int item, int steps) {
+    if (item < 0 || item >= kSpeedCount || steps == 0) {
+        return;
+    }
+    Gamepad::Speeds speeds = Gamepad::CurrentSpeeds();
+    u32* const values[] = {&speeds.mouse, &speeds.mouse_aim, &speeds.spray_stick, &speeds.map_keys};
+    const int value = static_cast<int>(*values[item]) + 5 * steps;
+    *values[item] = static_cast<u32>(std::clamp(value, static_cast<int>(Gamepad::kSpeedLowest),
+                                                static_cast<int>(Gamepad::kSpeedHighest)));
+    Gamepad::SetSpeeds(speeds);
+    SetWindowTextW(d.status, L"Speeds work at once. Left and right change them (or a click on either half of the bar).");
+    InvalidateRect(d.list, nullptr, TRUE);
+}
+
+// `row`: of kRows (the list item less the speeds before it).
 void StartWaiting(Dialog& d, int row, bool by_mouse) {
     if (row < 0 || row >= kRowCount) {
         return;
     }
     d.waiting = row;
     d.mouse_from = GetTickCount64() + (by_mouse ? GetDoubleClickTime() : 0);
-    SendMessageW(d.list, LB_SETCURSEL, static_cast<WPARAM>(row), 0);
+    SendMessageW(d.list, LB_SETCURSEL, static_cast<WPARAM>(row + kSpeedCount), 0);
     Say(d, std::wstring(L"Press the new key or mouse button for ") + kRows[row].name +
                L". Esc (or circle) cancels.");
     InvalidateRect(d.list, nullptr, TRUE);
@@ -503,8 +531,9 @@ void Caught(Dialog& d, const Binding& input) {
 void Restore(Dialog& d) {
     StopWaiting(d);
     d.bindings = Gamepad::DefaultBindings();
+    Gamepad::SetSpeeds(Gamepad::Speeds{});
     Apply(d);
-    Say(d, L"The default keys are back.");
+    Say(d, L"The default keys and speeds are back.");
     LOG_INFO(kLog, "default bindings restored");
 }
 
@@ -523,6 +552,8 @@ void LookAtPad(Dialog& d) {
     u32 buttons = pad.buttons;
     buttons |= pad.left_y < 0x40 ? kUp : 0;
     buttons |= pad.left_y > 0xC0 ? kDown : 0;
+    buttons |= pad.left_x < 0x40 ? kPadLeft : 0;
+    buttons |= pad.left_x > 0xC0 ? kPadRight : 0;
     const u32 pressed = buttons & ~d.buttons_before;
     d.buttons_before = buttons;
     const HWND focus = GetFocus(); // in step with the keyboard and the mouse (Tab, a click)
@@ -536,9 +567,11 @@ void LookAtPad(Dialog& d) {
     }
     if ((pressed & kCircle) != 0) {
         Finish(d);
+    } else if ((pressed & (kPadLeft | kPadRight)) != 0 && d.place == 0) {
+        ChangeSpeed(d, Selected(d), (pressed & kPadRight) != 0 ? 1 : -1);
     } else if ((pressed & kCross) != 0) {
         if (d.place == 0) {
-            StartWaiting(d, Selected(d), false);
+            StartWaiting(d, Selected(d) - kSpeedCount, false);
         } else if (d.place == 1) {
             Restore(d);
         } else {
@@ -548,7 +581,7 @@ void LookAtPad(Dialog& d) {
         const bool down = (pressed & kDown) != 0;
         if (d.place == 0) {
             const int at = Selected(d);
-            if (down && at >= kRowCount - 1) {
+            if (down && at >= kItemCount - 1) {
                 SetPlace(d, 1);
             } else {
                 const int next = at + (down ? 1 : -1);
@@ -563,10 +596,11 @@ void LookAtPad(Dialog& d) {
 }
 
 void DrawRow(const Dialog& d, const DRAWITEMSTRUCT& item) {
-    if (item.itemID >= static_cast<UINT>(kRowCount)) {
+    if (item.itemID >= static_cast<UINT>(kItemCount)) {
         return;
     }
-    const Row& row = kRows[item.itemID];
+    const bool speed = item.itemID < static_cast<UINT>(kSpeedCount);
+    const int row_number = static_cast<int>(item.itemID) - kSpeedCount;
     const bool selected = (item.itemState & ODS_SELECTED) != 0;
     const HDC dc = item.hDC;
     FillRect(dc, &item.rcItem, GetSysColorBrush(selected ? COLOR_HIGHLIGHT : COLOR_WINDOW));
@@ -577,13 +611,32 @@ void DrawRow(const Dialog& d, const DRAWITEMSTRUCT& item) {
     RECT name = item.rcItem;
     name.left += 8;
     name.right = name.left + kNameWidth < item.rcItem.right ? name.left + kNameWidth : item.rcItem.right;
-    DrawTextW(dc, row.name, -1, &name, kFormat);
-    const std::wstring keys =
-        d.waiting == static_cast<int>(item.itemID) ? std::wstring(L"press the new key…") : RowText(d.bindings, row);
+    DrawTextW(dc, speed ? kSpeedRows[item.itemID] : kRows[row_number].name, -1, &name, kFormat);
     RECT place = item.rcItem;
     place.left = name.right + 8;
     place.right -= 8;
-    DrawTextW(dc, keys.c_str(), -1, &place, kFormat);
+    if (speed) { // a bar from 5 to 300 percent with a mark at 100, and the number
+        const Gamepad::Speeds speeds = Gamepad::CurrentSpeeds();
+        const u32 values[] = {speeds.mouse, speeds.mouse_aim, speeds.spray_stick, speeds.map_keys};
+        const u32 value = values[item.itemID];
+        RECT bar{place.left, item.rcItem.top + 9, place.right - 64, item.rcItem.bottom - 9};
+        const int width = bar.right - bar.left;
+        FrameRect(dc, &bar, GetSysColorBrush(selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+        RECT fill{bar.left + 1, bar.top + 1,
+                  bar.left + 1 + (width - 2) * static_cast<int>(value) / static_cast<int>(Gamepad::kSpeedHighest),
+                  bar.bottom - 1};
+        FillRect(dc, &fill, GetSysColorBrush(selected ? COLOR_HIGHLIGHTTEXT : COLOR_HIGHLIGHT));
+        RECT mark{bar.left + width * 100 / static_cast<int>(Gamepad::kSpeedHighest), bar.top - 3,
+                  bar.left + width * 100 / static_cast<int>(Gamepad::kSpeedHighest) + 1, bar.bottom + 3};
+        FillRect(dc, &mark, GetSysColorBrush(selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
+        const std::wstring number = std::to_wstring(value) + L"%";
+        RECT text{place.right - 56, item.rcItem.top, place.right, item.rcItem.bottom};
+        DrawTextW(dc, number.c_str(), -1, &text, kFormat | DT_RIGHT);
+    } else {
+        const std::wstring keys =
+            d.waiting == row_number ? std::wstring(L"press the new key…") : RowText(d.bindings, kRows[row_number]);
+        DrawTextW(dc, keys.c_str(), -1, &place, kFormat);
+    }
     SelectObject(dc, font_before);
     if ((item.itemState & ODS_FOCUS) != 0) {
         DrawFocusRect(dc, &item.rcItem);
@@ -609,7 +662,7 @@ LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM w, LPARAM l) {
             } else if (id == IDCANCEL) {
                 Finish(*d);
             } else if (id == IDOK) {
-                StartWaiting(*d, Selected(*d), false);
+                StartWaiting(*d, Selected(*d) - kSpeedCount, false);
             }
         }
         return 0;
@@ -653,8 +706,12 @@ bool Intercept(Dialog& d, const MSG& message) {
             }
             return true;
         }
+        if ((key == VK_LEFT || key == VK_RIGHT) && GetFocus() == d.list && Selected(d) < kSpeedCount) {
+            ChangeSpeed(d, Selected(d), key == VK_RIGHT ? 1 : -1); // held: it repeats
+            return true;
+        }
         if (fresh && key == VK_RETURN && GetFocus() == d.list) {
-            StartWaiting(d, Selected(d), false);
+            StartWaiting(d, Selected(d) - kSpeedCount, false);
             return true;
         }
         if (fresh && (key == VK_ESCAPE || key == VK_F1)) {
@@ -676,8 +733,16 @@ bool Intercept(Dialog& d, const MSG& message) {
     if (message.hwnd == d.list && button.code[0] == Gamepad::kMouseLeft) {
         DispatchMessageW(&message); // the list box chooses the row
         const LRESULT item = SendMessageW(d.list, LB_ITEMFROMPOINT, 0, message.lParam);
-        if (HIWORD(item) == 0) {
-            StartWaiting(d, LOWORD(item), true);
+        if (HIWORD(item) == 0 && LOWORD(item) < kSpeedCount) { // a speed: the bar's left half lowers it, the right raises
+            RECT area{};
+            GetClientRect(d.list, &area);
+            const int x = static_cast<short>(LOWORD(message.lParam));
+            const int middle = (8 + kNameWidth + 8 + area.right - 72) / 2;
+            if (x > 8 + kNameWidth) {
+                ChangeSpeed(d, LOWORD(item), x >= middle ? 1 : -1);
+            }
+        } else if (HIWORD(item) == 0) {
+            StartWaiting(d, LOWORD(item) - kSpeedCount, true);
         }
         return true;
     }
@@ -734,15 +799,15 @@ void Run(bool take_mouse_back) {
         return made;
     };
     child(L"STATIC",
-          L"Choose a control and press Enter (or click it); then press the new key or mouse button. "
-          L"On the controller: cross chooses, circle closes.",
+          L"Speeds: left and right change them. Keys: choose a control and press Enter (or click it), then "
+          L"press the new key or mouse button. On the controller: cross chooses, circle closes.",
           SS_LEFT, kMargin, kMargin, kWidth - 2 * kMargin, kTextHeight, kText);
     int top = kMargin + kTextHeight;
     d.list = child(L"LISTBOX", L"",
                    LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, kMargin, top,
                    kWidth - 2 * kMargin, kListHeight, kList, WS_EX_CLIENTEDGE);
-    for (int r = 0; r < kRowCount; ++r) {
-        SendMessageW(d.list, LB_ADDSTRING, 0, static_cast<LPARAM>(r)); // owner-drawn: the row's number
+    for (int r = 0; r < kItemCount; ++r) {
+        SendMessageW(d.list, LB_ADDSTRING, 0, static_cast<LPARAM>(r)); // owner-drawn: the item's number
     }
     SendMessageW(d.list, LB_SETCURSEL, 0, 0);
     top += kListHeight + 8;

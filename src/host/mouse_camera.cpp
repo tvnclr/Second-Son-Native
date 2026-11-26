@@ -50,6 +50,7 @@ static_assert(sizeof(std::atomic<u64>) == 8 && std::atomic<u64>::is_always_lock_
 Mailbox* g_mailbox = nullptr;
 u64 g_base = 0;
 std::atomic<float> g_degrees_per_100{5.12f};
+std::atomic<float> g_factor{1.0f}; // SetFactor
 std::atomic<u32> g_seen_updates{0};
 std::atomic<u64> g_seen_at_ms{0};
 
@@ -188,7 +189,7 @@ void AddMotion(s32 dx, s32 dy) {
         return;
     }
     const auto byte_at = [](u64 offset) { return *reinterpret_cast<const volatile u8*>(g_base + offset); };
-    const float radians = g_degrees_per_100.load() / 100.0f * 3.14159265f / 180.0f;
+    const float radians = g_degrees_per_100.load() * g_factor.load(std::memory_order_relaxed) / 100.0f * 3.14159265f / 180.0f;
     float pan = -static_cast<float>(dx) * radians;
     float tilt = static_cast<float>(dy) * radians; // the mouse pushed up looks up with the game's "Normal"
     pan = byte_at(kInvertX) != 0 ? -pan : pan;
@@ -210,6 +211,10 @@ void AddMotion(s32 dx, s32 dy) {
             break;
         }
     }
+}
+
+void SetFactor(float factor) {
+    g_factor.store(factor, std::memory_order_relaxed);
 }
 
 float ScaleSpeed(float factor) {

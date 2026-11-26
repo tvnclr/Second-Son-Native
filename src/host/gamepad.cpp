@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "base/log.h"
+#include "core/debug_moment.h"
 #include "core/runtime.h"
 #include "host/dualsense.h"
 #include "host/mouse_camera.h"
@@ -35,6 +36,41 @@ constexpr u8 kTriggerPressed = 30; // of 255: below it a trigger counts as relea
 
 // The hands used last (Read): true the keyboard and mouse, false a controller (KeyboardMouseLast).
 std::atomic<bool> g_keyboard_mouse_last{false};
+// The id of the menu the game has in front (DebugMoment::ForegroundMenuId), 0: none; read by Read.
+std::atomic<u64> g_menu_in_front{0};
+// The speeds of the controls window (Speeds), in percent; g_speeds_read: taken from the file.
+std::atomic<u32> g_speed[4] = {75, 50, 40, 35};
+std::once_flag g_speeds_read;
+constexpr const char* kSpeedNames[4] = {"mouse", "mouse_aim", "spray_stick", "map_keys"};
+
+std::wstring SpeedsPath() {
+    return Config::Get().user_dir + L"\\speeds.ini";
+}
+
+void ReadSpeeds() {
+    std::call_once(g_speeds_read, [] {
+        std::FILE* file = _wfopen(SpeedsPath().c_str(), L"rb");
+        if (file == nullptr) {
+            return;
+        }
+        char line[128];
+        while (std::fgets(line, sizeof(line), file) != nullptr) {
+            for (u32 i = 0; i < 4; ++i) {
+                const size_t length = std::strlen(kSpeedNames[i]);
+                if (std::strncmp(line, kSpeedNames[i], length) == 0 && line[length] == '=') {
+                    const u32 value = static_cast<u32>(std::atoi(line + length + 1));
+                    g_speed[i].store(std::clamp(value, kSpeedLowest, kSpeedHighest), std::memory_order_relaxed);
+                }
+            }
+        }
+        std::fclose(file);
+    });
+}
+
+float SpeedFactor(u32 which) {
+    ReadSpeeds();
+    return static_cast<float>(g_speed[which].load(std::memory_order_relaxed)) / 100.0f;
+}
 // When the game last drew its OPTIONS page (GetTickCount64; NoteOptionsPageDrawn).
 std::atomic<ULONGLONG> g_options_page_drawn{0};
 
@@ -547,7 +583,12 @@ bool ReadKeyboard(State* out, const Bindings& bindings) {
     const s32 keys_x = (move[3] ? 1 : 0) - (move[1] ? 1 : 0);
     const s32 keys_y = (move[2] ? 1 : 0) - (move[0] ? 1 : 0);
     if (keys_x != 0 || keys_y != 0) {
-        const float reach = keys_x != 0 && keys_y != 0 ? 128.0f * 0.70710678f : 128.0f;
+        // On the pause menu's map a key is the stick pushed all the way, and the map flies (owner,
+        // 26/11/2026): there the push is the "map" speed of the controls window.
+        const float full = g_menu_in_front.load(std::memory_order_relaxed) == DebugMoment::kMenuPausePanel
+                               ? 128.0f * std::min(SpeedFactor(3), 1.0f)
+                               : 128.0f;
+        const float reach = keys_x != 0 && keys_y != 0 ? full * 0.70710678f : full;
         const auto place = [reach](s32 sign) -> u8 {
             const s32 value = 0x80 + static_cast<s32>(std::lround(static_cast<float>(sign) * reach));
             return static_cast<u8>(value < 0 ? 0 : value > 0xFF ? 0xFF : value);
@@ -768,8 +809,10 @@ void MakePose(State* out, bool key_sideways, bool key_shake, s32 mouse_dx, s32 m
     }
     constexpr float kRadiansPerCount = 2.5f * kPi / 180.0f / 100.0f; // the mouse: 2.5 degrees per 100 counts
     constexpr float kRadiansPerSecond = 35.0f * kPi / 180.0f;        // the stick, pushed all the way
-    p.yaw -= kRadiansPerCount * static_cast<float>(mouse_dx) + kRadiansPerSecond * aim_x * dt;
-    p.pitch -= kRadiansPerCount * static_cast<float>(mouse_dy) + kRadiansPerSecond * aim_y * dt;
+    // The speeds of the controls window: the mouse as when aiming, the stick its own.
+    const float by_mouse = kRadiansPerCount * SpeedFactor(1), by_stick = kRadiansPerSecond * SpeedFactor(2);
+    p.yaw -= by_mouse * static_cast<float>(mouse_dx) + by_stick * aim_x * dt;
+    p.pitch -= by_mouse * static_cast<float>(mouse_dy) + by_stick * aim_y * dt;
     p.pitch = p.pitch < -1.4f ? -1.4f : p.pitch > 1.4f ? 1.4f : p.pitch;
     if (p.yaw > kPi) {
         p.yaw -= 2.0f * kPi;
@@ -907,6 +950,25 @@ Bindings CurrentBindings() {
     BindingTable& table = Table();
     std::lock_guard guard(table.lock);
     return table.bindings;
+}
+
+Speeds CurrentSpeeds() {
+    ReadSpeeds();
+    return Speeds{g_speed[0].load(), g_speed[1].load(), g_speed[2].load(), g_speed[3].load()};
+}
+
+void SetSpeeds(const Speeds& speeds) {
+    ReadSpeeds();
+    const u32 values[4] = {speeds.mouse, speeds.mouse_aim, speeds.spray_stick, speeds.map_keys};
+    std::string text = "# Second Son Native: the speeds chosen in the controls window (F1), in percent.\n";
+    for (u32 i = 0; i < 4; ++i) {
+        g_speed[i].store(std::clamp(values[i], kSpeedLowest, kSpeedHighest), std::memory_order_relaxed);
+        text += std::string(kSpeedNames[i]) + "=" + std::to_string(g_speed[i].load()) + "\n";
+    }
+    if (std::FILE* file = _wfopen(SpeedsPath().c_str(), L"wb")) {
+        std::fwrite(text.data(), 1, text.size(), file);
+        std::fclose(file);
+    }
 }
 
 void SetBindings(const Bindings& bindings) {
@@ -1122,9 +1184,27 @@ void Read(State* out) {
     // programs of its controller picture, NoteOptionsPageDrawn), so the hint follows the screen
     // itself, whatever led there. While it is on the screen and the keyboard and mouse were used
     // last, a hint at the bottom left names F1 (the controls window).
+    // Since 26/11/2026 the game's own menu state says it too (the id of the menu in front, read
+    // every 50 ms): the pictures' addresses the renderer goes by change from session to session,
+    // and the hint had stopped showing (owner, 26/11).
     {
         static bool hint_shown = false;
-        const bool options_page = GetTickCount64() - g_options_page_drawn.load(std::memory_order_relaxed) < 250;
+        static ULONGLONG menu_read = 0;
+        static bool menu_is_options = false;
+        const ULONGLONG tick = GetTickCount64();
+        if (tick - menu_read >= 50) {
+            menu_read = tick;
+            const u64 menu = DebugMoment::ForegroundMenuId();
+            const bool options_now = menu == DebugMoment::kMenuOptions || menu == DebugMoment::kMenuOptionsAlternate;
+            if (options_now != menu_is_options) {
+                LOG_INFO("host.gamepad", "the game's OPTIONS page %s (menu id %#llx)", options_now ? "is in front" : "closed",
+                         menu);
+            }
+            menu_is_options = options_now;
+            g_menu_in_front.store(menu, std::memory_order_relaxed);
+        }
+        const bool options_page = menu_is_options ||
+                                  tick - g_options_page_drawn.load(std::memory_order_relaxed) < 250;
         const bool want = options_page && g_keyboard_mouse_last.load(std::memory_order_relaxed);
         if (want != hint_shown) {
             if (want) {
@@ -1212,6 +1292,7 @@ void Read(State* out) {
     if (out->r2 >= kTriggerPressed) {
         out->buttons |= kR2;
     }
+    MouseCamera::SetFactor(SpeedFactor((out->buttons & kL2) != 0 ? 1 : 0));
     NoteRecent(*out);
 }
 

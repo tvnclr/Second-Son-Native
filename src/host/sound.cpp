@@ -95,7 +95,7 @@ bool Open(Device& d) {
 
 // The last seconds handed to Play, for SaveRecent: left and right 16-bit samples, written round
 // and round.
-constexpr size_t kRecentSamples = 2 * 48000 * 5;
+constexpr size_t kRecentSamples = 2 * 48000 * 30; // half a minute
 static std::mutex g_recent_lock;
 static std::vector<s16> g_recent;
 static size_t g_recent_at = 0;

@@ -144,6 +144,7 @@ Keyboard and mouse icons: while the keyboard and mouse are the last controller u
 - `--pad_script=40:options,43:triangle,46:down,49:cross` presses buttons at set seconds (250 ms each, or `second:button:ms`); `touch2` is two fingers pressing the touch pad.
 - `--moment_report=1`: F8 keeps, in `local\captures\moment-*`, the game's state, what the next frame drew and could not draw as asked, every draw of that frame, the pictures of eight frames, and what came before the mark: 240 small pictures, five seconds of sound, the controller and a copy of the saves (`--moment_ring=0`: without the small pictures, which cost a copy of every frame; `--moment_at=N` presses F8 at second N, for test runs).
 - `--texture_views_old=1` (test runs) gives the view-slot rule from before 26/11/2026.
+- The controls window (F1) also holds four speeds (mouse, mouse while aiming, right stick when spraying, W A S D on the map), kept in `local\user\speeds.ini`.
 - `--pad_turn_left=1` makes the camera turn of `--pad_turn` go left.
 - `--dlss_jitter_small=0` gives DLSS's old rule for small draws (flat objects of two triangles not shifted with the scene).
 - `--gpu_trace_brief=1`, with `--gpu_trace_pass`, logs one line a draw in every frame `--gpu_probe_frames` covers.

@@ -22,5 +22,7 @@ void AddMotion(s32 dx, s32 dy);
 
 // - and = while playing: multiplies the speed; returns the new degrees per 100 counts.
 float ScaleSpeed(float factor);
+// The speed is multiplied by this from now on (the controls window's speeds; the controller read sets it).
+void SetFactor(float factor);
 
 } // namespace Host::MouseCamera

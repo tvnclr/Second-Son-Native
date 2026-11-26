@@ -14,5 +14,11 @@ bool Request();
 u32 Marks();
 void RendererFrame(u64 frame, size_t pipelines_pending, size_t textures_pending);
 u64 TextureOwner(u64 address, u32 width, u32 height);
+// The resource id of the menu the game has in front (the 1.07 executable: the pointer at
+// 0x801D1F800, its data at +0x28, the id at +0x18), or 0: no menu, or it could not be read. Any
+// thread. Ids of the interface sheet: the OPTIONS page is kMenuOptions or kMenuOptionsAlternate.
+u64 ForegroundMenuId();
+inline constexpr u64 kMenuOptions = 0x98AB50B6F86CB2E9ull, kMenuOptionsAlternate = 0xAFD29C6E627DF6F4ull;
+inline constexpr u64 kMenuPausePanel = 0x0DB7E58F9DC7B9E7ull;
 
 } // namespace DebugMoment

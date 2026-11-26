@@ -120,6 +120,18 @@ using Bindings = std::array<std::array<Binding, kMostBindings>, kControls>; // b
 Bindings DefaultBindings();
 // A copy of the bindings in use (any thread).
 Bindings CurrentBindings();
+// Speeds the player sets in the controls window (F1), in percent of the port's own, kept in
+// <user_dir>\speeds.ini: the mouse turning the camera, the same while aiming (L2 held) and while
+// the spray can is aimed, the right stick aiming the spray can, and W A S D (the left stick from
+// keys) on the pause menu's map.
+struct Speeds {
+    u32 mouse = 75, mouse_aim = 50, spray_stick = 40, map_keys = 35;
+};
+inline constexpr u32 kSpeedLowest = 5, kSpeedHighest = 300;
+Speeds CurrentSpeeds();
+// Puts them in use at once and writes the file (any thread).
+void SetSpeeds(const Speeds& speeds);
+
 // Puts other bindings in use and raises BindingsVersion (any thread).
 void SetBindings(const Bindings& bindings);
 // A number that goes up each time the bindings change (the texture cache paints the button icons

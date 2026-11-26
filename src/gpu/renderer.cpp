@@ -12960,7 +12960,7 @@ void WriteMoment(State& s) {
                  s.frame, kMomentPictures - 1, kMomentPictures - 1);
     std::fprintf(out, "Every pass and draw of this frame: moment-%llu-draws.txt (draws the game sends as indirect "
                       "draws are not in it)\nBefore the mark: moment-%llu-b<n>.png (the picture n frames before, 480x270), "
-                      "-sound.wav (the last 5 s), -input.txt (the controller), -save (the saves at that moment)\n",
+                      "-sound.wav (the last 30 s), -input.txt (the controller), -save (the saves at that moment)\n",
                  s.frame, s.frame);
     std::fclose(out);
     if (!s.moment_draws.empty()) {
