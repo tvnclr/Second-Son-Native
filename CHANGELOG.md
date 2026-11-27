@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: a test for the far lights with DLSS (task 40, item 9)
+
+- `tools/lights_test.ps1` (with `tools/light_flips.py`): standing still at the Poem Tree corner (save 10), DLSS Balanced, the brightness of the three parts of the picture the owner saw blink (the glass front, the roof lamp, the small lamp he circled) is logged every frame for 20 seconds; it passes when none jumps away by more than a level and comes back more than 4 times. About 2.5 minutes.
+- Proved on `ffc3916`: as it is, PASS (glass 0, roof lamp 0, circled lamp 2); with `--dlss_steady_bloom=0` (which also turns off the depth of field's steady copy), FAIL (glass 1, roof lamp 570, circled lamp 110).
+
 ## 27/11/2026: a picture check after each change (task 35)
 
 - `tools/pictures.ps1` runs six still scenes of the fixed saves (infirmary, pier, city, tunnel before the fight, market, rooftop), keeps one picture of each through `tools/shots.ps1`, and compares it with the one kept as good (`local/captures/reference`, never in the repository): `tools/picture_compare.py` cuts both into 16 by 9 tiles and gives "same", "changed a little" or "changed a lot", with a sheet (kept, new, difference) in `out/` when not the same. `-Accept -Runs 5` keeps the pictures of this build and learns from four more runs how much each tile moves by itself (Delsin breathing, rain, traffic: up to 20 levels in a tile of the tunnel), so only a change beyond that counts.
