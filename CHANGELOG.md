@@ -2,6 +2,15 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: the walker's pixel-program memory made cheaper to look up
+
+Built and measured by a helper session (`local/handoff/work/mt/memo-report.md`, "Round 2"), applied by the main session as delivered (`memo2.diff`).
+
+- `gpu_wide_memo` (`src/gpu/renderer.cpp`): a dense array of tags is checked before an entry, entries are packed, the key is hashed with CRC32, and only the attribute inputs the program really reads are part of the key (more draws now find their answer: market 2,773 a frame, from 2,264).
+- Checked by the helper: check mode 180 s each on the city, the market and the tunnel with combat, 0 differences; pictures (only moving people, Delsin's pose, rain, smoke differ), lights test PASS, tunnel with combat with Vulkan's checker (translator 697/697, 0 messages), flicker test PASS. Market, 3 alternating 5-minute pairs against the build before: 11.93 -> 11.73 ms, frames over 25 ms 7 -> 3, the card equal at 7.63 ms. Not built and run here (the helper holds the card); the diff is the one it built and tested on `86f9496`.
+- Tried and left out: the same kind of memory for vertex programs (0.06 ms, kept in `work/mt/vertex-memo.diff`) and a cheaper state lookup (no gain).
+- Also on 27/11, read-only research (task 44, `local/handoff/answers/44-stop-points.md`, 47 agents with two skeptics per finding): of the ~150 stop packets a frame only ~15 end a batch, 2 of the 16 "the game was about to see a write" cuts are really needed; all the safe cuts together are worth 0.15-0.4 ms a frame; the walker's big cost is drawing (5 of its 9 ms).
+
 ## 27/11/2026: the walker remembers its pixel-program answers across draws and frames; the multi-core work closed
 
 Built and measured by a helper session (`local/handoff/work/mt/`), read and applied by the main session.
