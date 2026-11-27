@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: one look into the texture cache for a texture that has not changed (speed job A3-W)
+
+Found and measured by the second session (`local/handoff/work/secundario/a3w-report.md`), read and applied by the first.
+
+- The city records about 4,700 draws a frame (not 1,300), so the walker's `DrawOne` costs about 0.54 microseconds a draw. A texture a program reads that is already on the card, with nothing pending and unchanged, now takes its slot with one look into the cache instead of three (`Cache::SteadySlot`, `src/gpu/textures.cpp`; `TextureSlot` in `src/gpu/renderer.cpp`; setting `gpu_texture_steady`, on by default, README line). The other cases (pending, no room, changed, the OPTIONS page's pictures, tracing) go the long way as before.
+- `MakeSigned` uses tables made once with the same formula (the bytes are identical): a biased texture sent again every frame cost 0.1 ms a frame in `lround` calls.
+- Measured, DLSS Balanced, with sound, two rounds each (frame, walker): city 9.38/9.34 ms (6.57/6.66) before, 9.34/9.31 (6.50/6.44) after; tunnel with combat 8.50/8.47 (5.64/5.74) before, 8.45/8.46 (5.63/5.58) after. The walker is 0.1 to 0.15 ms faster, but the frame gains only 0.03 to 0.04 ms: the game waits that much longer for its particle results behind the card (7.0 ms). Checked here: build, and the hand scanner's painted prompt as before.
+
 ## 27/11/2026: fixes from the tenth outside review (commits `f286aa9` to `f05c15d`)
 
 The review (cloud, 1.55 dollars) found no crash or memory bug. Fixed here:

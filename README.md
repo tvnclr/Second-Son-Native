@@ -227,6 +227,7 @@ Prompt pictures (--prompt_pictures=1, off until it is checked in game): the hand
 - `--gpu_present_wait=1` makes the flip wait for a free window image, as before 25/11/2026. A monitor slower than the game then holds the game at the monitor's rate. `--gpu_present_wait_us=N` lets the flip wait up to N microseconds. The log warns once when a run of frames goes three seconds without a free window image.
 - `--gpu_target_memo=0`: every draw looks up the pictures it draws into again, even when they are the same as the previous one's.
 - `--gpu_pixel_memo_textures=0`: a draw with different data from the previous one but the same textures goes back to redoing the whole choice of the pixel program.
+- `--gpu_texture_steady=0`: a texture already on the card and unchanged is looked up three times in the texture cache for each program that reads it, as before 27/11/2026, instead of once.
 - `--gpu_foresee_always=1`: the look ahead in the commands, for new compute programs, runs at each submission of the game even with all of them already prepared from the game's files (as before 21/11).
 - `--gpu_touch_analysed=0`: what each draw reads goes back to being guessed from the programs' data (the way before 21/11).
 - `--gpu_touch_thread=0`: working out what each draw reads goes back to the main thread.

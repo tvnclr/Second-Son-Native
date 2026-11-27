@@ -2209,6 +2209,21 @@ void Cache::Evict(bool volume) {
              count, volume ? "three-dimensional" : "flat", Timing::kTextureIdleUs / 1'000'000.0);
 }
 
+bool Cache::SteadySlot(const Gcn::TextureWords& texture, u32* slot) {
+    static const bool on = Config::Get().gpu_texture_steady;
+    if (!on || tracing_ || (Config::Get().button_icons_find && Config::Get().button_icons_find_all)) {
+        return false;
+    }
+    Entry* entry = Find(KeyOf(texture));
+    // As PlainSlot's way for a known entry, with the cases that do more than give its slot left out:
+    // pending (Finish), no room (tried again), changed (sent again), the OPTIONS page's note.
+    if (entry == nullptr || entry->pending != nullptr || entry->no_room || entry->options_page || Changed(*entry)) {
+        return false;
+    }
+    *slot = entry->slot != 0 && four_times_seen_ && entry->four_times ? entry->slot | Gcn::kSlotFourTimes : entry->slot;
+    return true;
+}
+
 u32 Cache::Slot(const Gcn::TextureWords& texture, bool may_wait, u64 descriptor, u32 binding) {
     const u64 requested_at = tracing_ ? Log::Microseconds() : 0;
     const u32 slot = PlainSlot(texture, may_wait, descriptor, requested_at);
@@ -2486,20 +2501,35 @@ u32 Cache::Finish(Entry& entry, bool finish) {
 
 // Layout::biased: each component, an unsigned number u of n bits standing for 2u/(2^n - 1) - 1,
 // rewritten as the signed number of n bits that stands for the same value.
+// Each possible input worked out once (A3-W, 27/11/2026: a biased texture sent again every frame
+// in the city cost the walker 0.1 ms a frame in lround calls); the same numbers as before.
 void MakeSigned(std::vector<u8>& bytes, u32 component_bytes) {
     if (component_bytes == 1) {
+        static const std::array<u8, 256> table = [] {
+            std::array<u8, 256> t{};
+            for (u32 b = 0; b < 256; ++b) {
+                const float value = static_cast<float>(b) / 255.0f * 2.0f - 1.0f;
+                t[b] = static_cast<u8>(static_cast<s8>(std::lround(value * 127.0f)));
+            }
+            return t;
+        }();
         for (u8& b : bytes) {
-            const float value = static_cast<float>(b) / 255.0f * 2.0f - 1.0f;
-            b = static_cast<u8>(static_cast<s8>(std::lround(value * 127.0f)));
+            b = table[b];
         }
         return;
     }
+    static const std::vector<s16> table = [] {
+        std::vector<s16> t(65536);
+        for (u32 u = 0; u < 65536; ++u) {
+            const float value = static_cast<float>(u) / 65535.0f * 2.0f - 1.0f;
+            t[u] = static_cast<s16>(std::lround(value * 32767.0f));
+        }
+        return t;
+    }();
     for (size_t i = 0; i + 1 < bytes.size(); i += 2) {
         u16 u;
         std::memcpy(&u, bytes.data() + i, 2);
-        const float value = static_cast<float>(u) / 65535.0f * 2.0f - 1.0f;
-        const s16 s = static_cast<s16>(std::lround(value * 32767.0f));
-        std::memcpy(bytes.data() + i, &s, 2);
+        std::memcpy(bytes.data() + i, &table[u], 2);
     }
 }
 

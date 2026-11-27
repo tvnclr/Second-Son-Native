@@ -7216,6 +7216,21 @@ void SendBeforeTexture(State& s, const Gcn::TextureWords& texture) {
     }
 }
 
+// A texture's slot for a program: SendBeforeTexture (with `send_before`) and then Slot, or, for a
+// texture on the card and unchanged (most of them), its slot from one look into the cache
+// (Textures::Cache::SteadySlot: then nothing has to be sent before it).
+u32 TextureSlot(State& s, const Gcn::TextureWords& texture, bool send_before, bool may_wait, u64 descriptor,
+                u32 binding = 0) {
+    u32 slot = 0;
+    if (s.textures.SteadySlot(texture, &slot)) {
+        return slot;
+    }
+    if (send_before) {
+        SendBeforeTexture(s, texture);
+    }
+    return s.textures.Slot(texture, may_wait, descriptor, binding);
+}
+
 // A picture of the game's that a draw reads as a texture.
 struct TextureUse {
     Target* target;
@@ -8753,10 +8768,8 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             slot = TargetSlot(s, *source, f.shape, f.aspect, in_place);
             uses->push_back(TextureUse{f.target, drawn});
         } else {
-            if (setup.texture_kind[i] != Gcn::kTextureNone) {
-                SendBeforeTexture(s, textures[i]);
-            }
-            slot = s.textures.Slot(textures[i], true, tracing ? s.pixel_descriptors[i] : 0, static_cast<u32>(i));
+            slot = TextureSlot(s, textures[i], setup.texture_kind[i] != Gcn::kTextureNone, true,
+                               tracing ? s.pixel_descriptors[i] : 0, static_cast<u32>(i));
             NoteTextureUse(s, textures[i]);
             if (slot == Textures::Cache::kWaiting) {
                 *textures_waiting = true; // a helper puts its pixels in order: the draw waits
@@ -8838,9 +8851,8 @@ void VertexTextureSlots(State& s, Gcn::ShaderConstants* constants, std::vector<T
             slot = TargetSlot(s, *f.target, f.shape, f.aspect, false);
             uses->push_back(TextureUse{f.target, false});
         } else {
-            SendBeforeTexture(s, s.vertex_textures[i]);
-            slot = s.textures.Slot(s.vertex_textures[i], true,
-                                   Config::Get().texture_timeline ? s.vertex_descriptors[i] : 0);
+            slot = TextureSlot(s, s.vertex_textures[i], true, true,
+                               Config::Get().texture_timeline ? s.vertex_descriptors[i] : 0);
             NoteTextureUse(s, s.vertex_textures[i]);
             if (slot == Textures::Cache::kWaiting) {
                 *textures_waiting = true; // a helper puts its pixels in order: the draw waits
@@ -12809,8 +12821,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         if (f.target != nullptr) {
             slot = TargetSlot(s, *f.target, f.shape, f.aspect);
         } else if (setup.texture_kind[i] != Gcn::kTextureNone) {
-            SendBeforeTexture(s, textures[i]);
-            slot = s.textures.Slot(textures[i], false, trace_textures ? s.compute_descriptors[i] : 0);
+            slot = TextureSlot(s, textures[i], true, false, trace_textures ? s.compute_descriptors[i] : 0);
             NoteTextureUse(s, textures[i]);
         }
         if (slot == 0) {

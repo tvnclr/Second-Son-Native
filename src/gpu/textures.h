@@ -145,6 +145,12 @@ public:
     // has Gcn::kSlotFourTimes added: the translated programs still see the game's size.
     static constexpr u32 kWaiting = ~0u;
     u32 Slot(const Gcn::TextureWords& texture, bool may_wait = false, u64 descriptor = 0, u32 binding = 0);
+    // The common case of Replaces and Slot with one look into the cache (gpu_texture_steady): a texture
+    // on the card already, nothing pending, not waiting for room, and unchanged since it was last
+    // looked at. Then nothing has to be sent before it and `slot` is what Slot would give; false
+    // (`slot` untouched) for every other case, which goes the long way. Never with texture_timeline
+    // or button_icons_find_all (they note things on the long way).
+    bool SteadySlot(const Gcn::TextureWords& texture, u32* slot);
     void BeginDraw() { draw_textures_.clear(); }
     std::span<const DrawTexture> DrawTextures() const { return draw_textures_; }
     void UseDrawTextures(std::span<const DrawTexture> textures);
