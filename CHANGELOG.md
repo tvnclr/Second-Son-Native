@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: batches cut into pieces of 512 draws instead of 256 (task 44, measured with the replay)
+
+- `gpu_piece_draws` 256 → 512 (`src/core/runtime.h`): a long batch goes to the card every 512 draws and dispatches instead of every 256. Live it had looked like no change (noise of ±0.4 ms); on the replays (`tools\replay.ps1 -Option gpu_piece_draws -Values 256,512 -Runs 5`, plays alternating): market walker 9.430 → 9.319 and 9.736 → 9.566 ms (frame 14.94 → 14.83, 15.36 → 15.17); rooftop with DLSS Balanced walker 8.427 → 7.981 ms, frame 12.85 → 12.39. The picture check on the four recordings at 512: all the same (worst tile 0.01-0.03).
+- Also measured on the replay and left out (no gain beyond its resolution of about 0.1 ms with 5 plays a side): `Config::Get` inline (rooftop walker 8.487 → 8.483 ms) and the written-out compares of task 45 F4 (8.702 → 8.605, then 8.520 → 8.628).
+
 ## 27/11/2026: four recordings, the picture check on them, DLSS history while recording
 
 - Recordings in `local\captures\replay\` (each with the game's picture of its last frame, `live.png`): `roof-off` (save 32), `market-off` (save 34), `pier-off` (save 03), `roof-balanced` (save 32 with DLSS Balanced), 60 frames each from second 32 (the rooftop without DLSS from 30). Two plays of each give the same picture (worst tile 0.01-0.03 of 255); against the live picture: market 6 tiles over 3.0 (worst 8.6, at the tile 7,5 that also varies between live runs), pier 5 (worst 8.1), rooftop 14 (worst 7.1), rooftop with DLSS 16 (worst 7.3).

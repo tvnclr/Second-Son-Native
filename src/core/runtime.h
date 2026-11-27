@@ -240,8 +240,9 @@ struct Settings {
                                     // between two parts asked about (fewer questions, more pages each)
     u32 gpu_sync_heat = 60;         // frames a part of the memory stays "hot" after a write was found
                                     // there (looked at on every call of the game)
-    u32 gpu_piece_draws = 256;      // a batch that reaches this many draws and dispatches goes to the
-                                    // card at once, so the card starts on long passes early (0 = off)
+    u32 gpu_piece_draws = 512;      // a batch that reaches this many draws and dispatches goes to the
+                                    // card at once, so the card starts on long passes early (0 = off;
+                                    // 256 until 27/11/2026: 512 measured faster on replays, task 44)
     bool gpu_wave_votes = true;     // compute programs decide branches per subgroup, as the GPU does
                                     // per wave (off: every thread alone)
     bool gpu_feedback_loop = true;  // a draw that reads a picture it draws into reads it in place
