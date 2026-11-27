@@ -216,6 +216,10 @@ struct Settings {
                                      // depth of field's blur steps as far across the screen as on the PS4 (the step
                                      // the game writes is one texel of its smaller half-size picture; renderer.cpp,
                                      // "Ps4DofStep")
+    u32 gpu_fast_registers = 1;      // the graphics stream's runs of register packets (SET_*_REG, NOP context
+                                     // writes, INDEX_TYPE, NUM_INSTANCES) applied in one tight loop
+                                     // (Renderer::TakeRegisterPackets): 0 off; 1 on; 2 check (applied, then
+                                     // replayed through OnPacket and compared)
     bool gpu_target_memo = true;     // a draw whose registers name the same pictures to draw into as the draw before
                                      // (and no picture added or grown since) takes that draw's pictures without
                                      // looking them up (0: always looked up, as before 21/11/2026)
@@ -363,6 +367,17 @@ struct Settings {
     bool gpu_flush_submits = false; // send the recorded commands to the card at the end of every
                                     // submission of the game, not only where the game can see it
     bool gpu_times = false;      // measure the card's time per pass and log the costliest ones
+    // Replay (src/core/replay.h): record a few frames of the live game, or play a recording back
+    // without the game. Recordings are in local\captures\replay\<name> (or a full path).
+    std::wstring replay_record;     // record into this name (the run goes on afterwards)
+    u32 replay_at = 30;             // from the first frame after this second of the run
+    u32 replay_frames = 60;         // that many frames
+    bool replay_live_picture = true; // the recorded run saves the picture of the last recorded frame
+    std::wstring replay;            // play this recording (the game is not loaded)
+    bool replay_picture = false;    // the replay saves the picture of the last frame (as gpu_save)
+    bool replay_gaps = true;        // the replay waits between calls as long as the game took live
+    u32 replay_warmup = 10;         // frames left out of the replay's timing at its start
+    bool replay_skip_pages = false; // a test: the replay leaves the submissions' pages out (its proof must fail)
     bool gpu_part_times = true;  // with gpu_times: also time the walker's parts per draw (about fifteen readings
                                  // of the processor's clock per draw; 0 to measure speed without that cost)
     u32 gpu_hitch_ms = 50;       // a frame longer than this is logged with what took its time (a hitch)
@@ -394,6 +409,9 @@ struct Settings {
 // which win. Keys are the field names above.
 bool Load(int argc, wchar_t** argv, std::string* error);
 const Settings& Get();
+// One setting changed after Load, as "--key=value" would set it (the replay, src/core/replay.cpp).
+// Only for settings read after the change.
+bool Apply(const std::wstring& key, const std::wstring& value);
 
 } // namespace Config
 

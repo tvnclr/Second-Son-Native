@@ -10,6 +10,7 @@
 #include <string>
 
 #include <windows.h>
+#include <shellapi.h>
 
 #include "gpu/pipeline_list.h"
 #include "gpu/renderer.h"
@@ -18,6 +19,7 @@
 #include "core/addrspace.h"
 #include "core/guest_thread.h"
 #include "core/modules.h"
+#include "core/replay.h"
 #include "core/runtime.h"
 #include "core/tls.h"
 #include "hle/hle.h"
@@ -78,6 +80,63 @@ u64 MainThreadStackSize() {
     return size;
 }
 
+// --replay: the settings of the recorded run come first (what the game read at its start shaped the
+// recorded command buffers: the render size, DLSS), then this run's own, which win. Keys that only
+// concern the recorded run itself are left out.
+bool LoadWithRecording(int argc, wchar_t** argv, std::string* error) {
+    const std::filesystem::path name = Config::Get().replay;
+    const std::filesystem::path folder =
+        name.is_absolute() ? name : std::filesystem::path(Config::Get().root_dir) / L"local" / L"captures" / L"replay" / name;
+    FILE* file = _wfopen((folder / L"header.txt").c_str(), L"rb");
+    if (file == nullptr) {
+        *error = "no recording at " + folder.string();
+        return false;
+    }
+    std::string text(1u << 16, ' ');
+    text.resize(std::fread(text.data(), 1, text.size(), file));
+    std::fclose(file);
+    const size_t at = text.find("\ncommand: ");
+    const size_t end = at == std::string::npos ? at : text.find('\n', at + 1);
+    if (at == std::string::npos || end == std::string::npos) {
+        *error = "the recording's header has no command line";
+        return false;
+    }
+    const std::string line = text.substr(at + 10, end - at - 10);
+    const std::wstring wide(line.begin(), line.end());
+    int count = 0;
+    LPWSTR* recorded = CommandLineToArgvW(wide.c_str(), &count);
+    static const std::set<std::wstring> kLeftOut = {L"replay_record", L"replay_at", L"replay_frames", L"replay_live_picture",
+                                                    L"timeout_seconds", L"gpu_save", L"gpu_frame_at", L"display",
+                                                    L"moment_at", L"moment_report", L"log_file", L"pad_walk"};
+    static std::vector<std::wstring> kept;
+    kept.clear();
+    kept.push_back(argv[0]);
+    for (int i = 1; recorded != nullptr && i < count; ++i) {
+        const std::wstring arg = recorded[i];
+        const size_t equals = arg.find(L'=');
+        if (arg.rfind(L"--", 0) != 0 || equals == std::wstring::npos) {
+            continue;
+        }
+        if (kLeftOut.count(arg.substr(2, equals - 2)) == 0) {
+            kept.push_back(arg);
+        }
+    }
+    LocalFree(recorded);
+    for (int i = 1; i < argc; ++i) {
+        kept.push_back(argv[i]);
+    }
+    static std::vector<wchar_t*> pointers;
+    pointers.clear();
+    for (std::wstring& arg : kept) {
+        pointers.push_back(arg.data());
+    }
+    return Config::Load(static_cast<int>(pointers.size()), pointers.data(), error);
+}
+
+DWORD WINAPI ReplayMain(void*) {
+    Replay::Play();
+}
+
 PS4_ABI void* GameMain(void*) {
     Linker::RunGame();
     Runtime::Shutdown(0, "the game's entry point returned");
@@ -87,7 +146,7 @@ PS4_ABI void* GameMain(void*) {
 
 int wmain(int argc, wchar_t** argv) {
     std::string error;
-    if (!Config::Load(argc, argv, &error)) {
+    if (!Config::Load(argc, argv, &error) || (!Config::Get().replay.empty() && !LoadWithRecording(argc, argv, &error))) {
         std::fprintf(stderr, "ssn: %s\n", error.c_str());
         return 1;
     }
@@ -175,6 +234,17 @@ int wmain(int argc, wchar_t** argv) {
     Hle::Finalize();
     LOG_INFO("main", "%u PS4 functions and objects are provided by this program", Hle::Count());
     Crash::Install();
+
+    if (!config.replay.empty()) { // a recording played back: no game, the same window and card
+        if (config.window && !Host::Presenter::Start(&error)) {
+            LOG_ERROR("main", "no window: %s (the replay continues without one)", error.c_str());
+        }
+        Runtime::StartWatchdog(config.timeout_seconds);
+        // The walker runs on the game's thread with its big stack: here a thread with one as big.
+        HANDLE thread = CreateThread(nullptr, 64_MB, &ReplayMain, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+        WaitForSingleObject(thread, INFINITE);
+        return 0;
+    }
 
     if (!Linker::LoadGame(&error)) {
         Runtime::Shutdown(1, "the game could not be loaded: %s", error.c_str());

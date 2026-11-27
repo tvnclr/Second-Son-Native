@@ -17,6 +17,7 @@
 #include "core/addrspace.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <iterator>
@@ -696,6 +697,12 @@ bool IsReserved(u64 addr, u64 size) {
 
 bool TracksWrites() { return GetState().tracks_writes; }
 
+namespace {
+std::atomic<TakenHook> g_taken_hook{nullptr};
+} // namespace
+
+void SetTakenHook(TakenHook hook) { g_taken_hook.store(hook, std::memory_order_release); }
+
 size_t TakeWrittenPages(u64 start, u64 size, u64* pages, size_t capacity) {
     if (!GetState().tracks_writes || capacity == 0) {
         return 0;
@@ -710,6 +717,9 @@ size_t TakeWrittenPages(u64 start, u64 size, u64* pages, size_t capacity) {
     if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, reinterpret_cast<void*>(start), size,
                       reinterpret_cast<void**>(pages), &count, &granularity) != 0) {
         return 0;
+    }
+    if (const TakenHook hook = g_taken_hook.load(std::memory_order_acquire); hook != nullptr && count != 0) {
+        hook(pages, count);
     }
     return count;
 }
@@ -742,9 +752,23 @@ size_t CountWrittenPages(u64 start, u64 size) {
 }
 
 void ForgetWrittenPages(u64 start, u64 size) {
-    if (GetState().tracks_writes) {
-        ResetWriteWatch(reinterpret_cast<void*>(start), size);
+    if (!GetState().tracks_writes) {
+        return;
     }
+    if (const TakenHook hook = g_taken_hook.load(std::memory_order_acquire); hook != nullptr) {
+        std::vector<u64> pages(1u << 16); // the pages forgotten count as taken (the replay's recorder)
+        for (u64 at = start; at < start + size;) {
+            const size_t count = PeekWrittenPages(at, start + size - at, pages.data(), pages.size());
+            if (count != 0) {
+                hook(pages.data(), count);
+            }
+            if (count < pages.size()) {
+                break;
+            }
+            at = pages[count - 1] + 0x1000;
+        }
+    }
+    ResetWriteWatch(reinterpret_cast<void*>(start), size);
 }
 
 void SetCommitLimit(u64 bytes) {

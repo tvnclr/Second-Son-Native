@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Plays a recording of the live game back without the game (src/core/replay.h), for repeatable
+# speed and picture checks: seconds per run, the same frames every time.
+#
+#   Record (a normal run of the game; the run goes on afterwards):
+#     .\tools\shots.ps1 -Save 32-f7-2026-11-17_21h50m55s -Seconds 50 -At 49 -Name rec `
+#         -A '--display=2','--sound=0','--replay_record=roof-off','--replay_at=30','--replay_frames=60'
+#     (the game's picture of the last recorded frame: local\captures\gpu-<frame>.png; copy it to
+#     local\captures\replay\<name>\live.png as the reference)
+#   Play:
+#     .\tools\replay.ps1 -Name roof-off -Picture            # one run, its picture compared with live.png
+#     .\tools\replay.ps1 -Name roof-off -Option gpu_fast_registers -Values 0,1 -Runs 5
+#     .\tools\replay.ps1 -Name roof-off -Exes build\ab-old\ssn.exe,build\RelWithDebInfo\ssn.exe -Runs 5
+#
+# Each run prints the frame time and the walker's time inside the game's calls (frames after the
+# warm-up), and the picture's comparison when -Picture is given. Runs of the values alternate.
+param([Parameter(Mandatory = $true)][string]$Name, [int]$Runs = 1, [string]$Option = '', [string[]]$Values = @(''),
+      [string[]]$Exes = @(), [string[]]$More = @(), [switch]$Picture, [double]$Tolerance = 3.0, [switch]$Shared)
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+$open = Get-Process ssn, ssn_a, ssn_b, ssn_c, shadPS4 -ErrorAction SilentlyContinue
+if ($open) {
+    "NOT RUN: a game is open (" + (($open | ForEach-Object ProcessName) -join ", ") + ")"
+    exit 3
+}
+$folder = Join-Path $root "local\captures\replay\$Name"
+$header = Join-Path $folder 'header.txt'
+if (-not (Test-Path $header)) { "NOT RUN: no recording $folder"; exit 3 }
+$text = Get-Content $header -Raw
+$first = [int64]([regex]::Match($text, '(?m)^frame: (\d+)').Groups[1].Value)
+$frames = [int64]([regex]::Match($text, '(?m)^frames: (\d+)').Groups[1].Value)
+$last = $first + $frames - 1
+$shot = Join-Path $root "local\captures\gpu-$last.png"
+if ($Exes.Count -gt 0) { $Values = @(0..($Exes.Count - 1) | ForEach-Object { "e$_" }) }
+$results = @{}
+for ($r = 1; $r -le $Runs; $r++) {
+    foreach ($v in $Values) {
+        # Another program using the graphics card: wait for it (up to 6 minutes), never measure beside it.
+        for ($try = 0; -not $Shared; $try++) {
+            $busy = (Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage' -ErrorAction SilentlyContinue).CounterSamples |
+                Where-Object { $_.CookedValue -gt 25 } | Select-Object -First 1
+            if (-not $busy) { break }
+            if ($try -ge 6) { "NOT RUN: the graphics card stays in use"; exit 3 }
+            Start-Sleep 60
+        }
+        $exe = if ($Exes.Count -gt 0) { $Exes[[int]$v.Substring(1)] } else { 'build\RelWithDebInfo\ssn.exe' }
+        $tag = if ($Option) { "$Option=$v" } elseif ($Exes.Count -gt 0) { $exe } else { 'run' }
+        $runArgs = @("--replay=$Name", '--window=1', '--display=2', '--sound=0', '--timeout_seconds=120',
+                     "--log_file=out\replay-$Name-$r-$($v -replace '[^\w]', '').log") + $More
+        if ($Option) { $runArgs += "--$Option=$v" }
+        if ($Picture) { $runArgs += '--replay_picture=1'; Remove-Item $shot -ErrorAction SilentlyContinue }
+        # The whole output first: cutting the pipeline short (Select-Object -First) stops the program.
+        $output = & $exe @runArgs 2>&1
+        $code = $LASTEXITCODE
+        $line = $output | Where-Object { "$_" -like 'replay: frame*' } | Select-Object -First 1
+        if (-not $line) { "${tag} run ${r}: NO RESULT (exit $code; see out\replay-$Name-$r-*.log)"; continue }
+        $m = [regex]::Match("$line", 'frame ([\d.]+) ms, walker ([\d.]+) ms')
+        $frame = [double]$m.Groups[1].Value; $walker = [double]$m.Groups[2].Value
+        if (-not $results.ContainsKey($tag)) { $results[$tag] = @() }
+        $results[$tag] += , @($frame, $walker)
+        $note = "${tag} run ${r}: $line"
+        if ($code -ne 0) { $note += " (exit $code)" }
+        if ($Picture) {
+            if (Test-Path $shot) {
+                $kept = Join-Path $root "out\replay-$Name-$r-$($v -replace '[^\w]', '').png"
+                Move-Item $shot $kept -Force
+                $live = Join-Path $folder 'live.png'
+                if (Test-Path $live) {
+                    $compare = python tools\picture_compare.py $live $kept $Tolerance "out\replay-$Name-$r-sheet.png"
+                    $note += " | against live: $compare"
+                } else { $note += " | picture $kept" }
+            } else { $note += ' | NO PICTURE' }
+        }
+        $note
+    }
+}
+foreach ($tag in $results.Keys) {
+    $list = $results[$tag]
+    $f = ($list | ForEach-Object { $_[0] } | Measure-Object -Average).Average
+    $w = ($list | ForEach-Object { $_[1] } | Measure-Object -Average).Average
+    "{0}: {1} runs, frame {2:N3} ms, walker {3:N3} ms" -f $tag, $list.Count, $f, $w
+}

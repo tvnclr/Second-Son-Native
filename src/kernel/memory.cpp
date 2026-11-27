@@ -500,6 +500,19 @@ bool Readable(u64 address, u64 size) {
     return true;
 }
 
+u64 Changes() { return g_mapping_changes.load(std::memory_order_acquire); }
+
+bool Restore(const Mapping& mapping) {
+    u64 address = mapping.address;
+    const u32 flags = kMapFixed | (mapping.reserved_only ? kMapVoid : 0);
+    return Map(&address, mapping.size, mapping.prot, flags, kPage, kNotDirect, mapping.memory_type, mapping.name) == 0 &&
+           address == mapping.address;
+}
+
+void Remove(u64 address, u64 size) { (void)Unmap(address, size); }
+
+void Reprotect(u64 address, u64 size, u32 prot) { (void)sceKernelMprotect(address, size, static_cast<s32>(prot)); }
+
 std::vector<Mapping> All() {
     State& state = GetState();
     Sync::Guard guard(state.lock);

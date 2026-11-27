@@ -14,6 +14,7 @@
 #include <windows.h>
 
 #include "base/log.h"
+#include "core/replay.h"
 #include "core/runtime.h"
 #include "gpu/gcn_spirv.h"
 #include "gpu/geometry_view.h"
@@ -260,8 +261,21 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
     const bool geometry = !stream.compute && GeometryView::Enabled();
     const bool render = !stream.compute && Renderer::Enabled();
     const bool compute_render = stream.compute && Renderer::Enabled();
+    // gpu_fast_registers: runs of register packets go to the renderer in one call. Nothing in such a
+    // run can send a batch or hold a write, so the held-writes check is made once after it.
+    const bool fast = render && !census && !geometry && Renderer::FastRegisters();
     u32 i = 0;
     while (i < count) {
+        if (fast) {
+            const u32 next = Renderer::TakeRegisterPackets(words, count, i);
+            if (next != i) {
+                i = next;
+                if (!state.held.empty() && Renderer::FlushCount() != state.held_flushes) {
+                    ReleaseHeld(state);
+                }
+                continue;
+            }
+        }
         const u32 header = words[i];
         const u32 type = Pm4::PacketType(header);
         if (type == 2) { // one-word filler
@@ -371,7 +385,10 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
         case Pm4::kOpNop:
             if (body_words >= 1 && body[0] == Pm4::kMarkFlipPatched) {
                 state.flips.fetch_add(1, std::memory_order_relaxed);
-                VideoOut::FlipReady(render);
+                Replay::OnFlip();
+                if (!Replay::Playing()) { // a replay has no flip queue: the game is not there
+                    VideoOut::FlipReady(render);
+                }
                 if (census) {
                     Census::OnFlip();
                 }
@@ -718,6 +735,8 @@ void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_w
                     u32 constant_count) {
     State& state = GetState();
     std::lock_guard guard(state.lock);
+    Replay::OnGraphics(draw_words, draw_count, constant_words, constant_count);
+    const Replay::EventEnd event_end;
     state.graphics_submits.fetch_add(1, std::memory_order_relaxed);
     const bool timed = Renderer::Enabled();
     if (timed) {
@@ -746,6 +765,8 @@ void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_w
 void SubmitCompute(u32 pipe, const u32* words, u32 count) {
     State& state = GetState();
     std::lock_guard guard(state.lock);
+    Replay::OnCompute(pipe, words, count);
+    const Replay::EventEnd event_end;
     state.compute_submits.fetch_add(1, std::memory_order_relaxed);
     const bool timed = Renderer::Enabled();
     if (timed) {
@@ -771,6 +792,15 @@ void CallStarts(bool compute) {
     }
     State& state = GetState();
     std::lock_guard guard(state.lock);
+    if (Replay::StartDue()) { // a recording starts here: everything before this call done first
+        Renderer::OnSubmitEnd(true, "replay snapshot");
+        ReleaseHeld(state);
+        Renderer::Settle(true);
+        RunLate(state);
+        Replay::Start();
+    }
+    Replay::OnCallStart(compute);
+    const Replay::EventEnd event_end;
     Renderer::OnGameCall(compute);
 }
 
@@ -808,6 +838,8 @@ void SubmitsDone() {
     if (!Renderer::Enabled()) {
         return;
     }
+    Replay::OnSubmitsDone();
+    const Replay::EventEnd event_end;
     if ((Renderer::WritesLate() || !state.late.empty()) && Config::Get().gpu_deliver_late &&
         Renderer::SentMark() != 0) {
         if (!state.deliver_started) {

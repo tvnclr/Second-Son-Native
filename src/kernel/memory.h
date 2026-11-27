@@ -37,6 +37,13 @@ bool Find(u64 address, Mapping* out);
 bool Readable(u64 address, u64 size);
 // Every mapping, ordered by address (a copy).
 std::vector<Mapping> All();
+// How many times the list of mappings changed (cut, removed, added) so far.
+u64 Changes();
+// The replay (src/core/replay.cpp): a recorded mapping made again at its address (zero-filled, a
+// flexible one: the direct memory pool is not rebuilt); a range unmapped; a range's protection.
+bool Restore(const Mapping& mapping);
+void Remove(u64 address, u64 size);
+void Reprotect(u64 address, u64 size, u32 prot);
 // One line per mapping at Info, for the end-of-run report.
 void LogReport();
 

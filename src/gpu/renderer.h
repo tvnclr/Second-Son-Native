@@ -18,7 +18,18 @@
 //
 // What it does not do yet: geometry and tessellation stages, the rarer primitive kinds, pixel
 // programs that write textures, and writing the pictures back to the game's memory.
+#include <string>
+#include <vector>
+
 namespace Gpu::Renderer {
+
+// The replay (src/core/replay.cpp): the renderer's own state at a quiet point (the registers the
+// stream carries between submissions, the memory look's heat, the global store, every picture
+// drawn on the card, which never reaches the game's memory), and back into a renderer whose game
+// memory is already in place. CurrentFrame: the renderer's frame number (the DLSS jitter follows it).
+bool SaveReplayState(std::vector<u8>* out, std::string* error);
+bool LoadReplayState(const u8* data, size_t size, std::string* error);
+u64 CurrentFrame();
 
 bool Enabled();
 // Puts the compute programs of the game's own files into the cache of compute programs, once per
@@ -32,6 +43,12 @@ void CheckPackPrograms();
 bool IsWaitedWord(u64 address);
 // One packet of the graphics command stream, in submission order.
 void OnPacket(u32 header, const u32* body, u32 body_words);
+// gpu_fast_registers: from word `i` of a graphics command buffer, the run of packets that only set
+// registers (SET_SH/CONTEXT/UCONFIG_REG, the NOP context write, INDEX_TYPE, NUM_INSTANCES), applied
+// as OnPacket would; returns the word after the run (`i` when the packet there is another kind).
+u32 TakeRegisterPackets(const u32* words, u32 count, u32 i);
+// Whether TakeRegisterPackets is to be used (the setting, read once).
+bool FastRegisters();
 // One packet of a compute queue's stream (queues are numbered as the game's submits name them).
 void OnComputePacket(u32 queue, u32 header, const u32* body, u32 body_words);
 // A command buffer the game hands over, before its packets come one by one: the compute programs

@@ -66,6 +66,10 @@ size_t PeekWrittenPages(u64 start, u64 size, u64* pages, size_t capacity);
 size_t CountWrittenPages(u64 start, u64 size);
 // Forgets every written page of the range.
 void ForgetWrittenPages(u64 start, u64 size);
+// The replay's recorder (src/core/replay.cpp): told of every page Take or Forget clears, so that it
+// still knows them as written since its last look. nullptr: nobody is told (the usual case).
+using TakenHook = void (*)(const u64* pages, size_t count);
+void SetTakenHook(TakenHook hook);
 
 // Safety cap for a development machine that is in use: Commit fails once the total would pass it.
 void SetCommitLimit(u64 bytes); // default 12 GB

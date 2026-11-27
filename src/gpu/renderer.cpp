@@ -39,6 +39,7 @@
 #include "host/window.h"
 #include "kernel/time.h"
 #include "core/debug_moment.h"
+#include "core/replay.h"
 #include "core/runtime.h"
 #include "core/sampler.h"
 #include "gpu/gcn_interp.h"
@@ -14447,8 +14448,15 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
                                   : true;
         };
         ++s.waits_seen;
+        // The replay (src/core/replay.cpp): a recording keeps what other threads wrote by the time
+        // the wait ended and how it ended; playing it back hands those bytes over at the same point.
+        LARGE_INTEGER wait_from;
+        QueryPerformanceCounter(&wait_from);
+        u32 wait_outcome = 0; // 0 met at once, 1 met after waiting, 2 given up, 3 not met and not waited for
+        Replay::BeforeWaitTest(address, true);
         if (!met()) {
             ++s.waits_unmet;
+            wait_outcome = 3;
             NoteWaitedWord(address);
             if (Config::Get().gpu_honor_waits) {
                 // What was recorded before the wait runs as it is; the walker waits for the word, then
@@ -14460,7 +14468,7 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
                 QueryPerformanceFrequency(&frequency);
                 QueryPerformanceCounter(&start);
                 bool timed_out = false;
-                for (u32 turn = 0; !met(); ++turn) {
+                for (u32 turn = 0; !(Replay::BeforeWaitTest(address, false), met()); ++turn) {
                     QueryPerformanceCounter(&now);
                     if (now.QuadPart - start.QuadPart > frequency.QuadPart / 5) { // 200 ms: never for good
                         timed_out = true;
@@ -14476,6 +14484,7 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
                 s.waits_ms += static_cast<double>(now.QuadPart - start.QuadPart) * 1000.0 /
                               static_cast<double>(frequency.QuadPart);
                 s.hot_looked = ~0ull;
+                wait_outcome = timed_out ? 2 : 1;
                 if (timed_out && s.waits_timed_out++ < 20) {
                     LOG_WARN(kLog, "frame %llu: gave up waiting for the word at %#llx (comparison %u with %#x, mask "
                                    "%#x) after 200 ms; going on",
@@ -14487,6 +14496,13 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
                                "yet; the PS4's GPU would wait here",
                          s.frame, address, compare, wanted, mask);
             }
+        }
+        {
+            LARGE_INTEGER wait_to, per_second;
+            QueryPerformanceCounter(&wait_to);
+            QueryPerformanceFrequency(&per_second);
+            Replay::AfterWait(address, wait_outcome,
+                              static_cast<u64>((wait_to.QuadPart - wait_from.QuadPart) * 1'000'000 / per_second.QuadPart));
         }
         if (s.frame >= s.waits_report_frame + 600) {
             s.waits_report_frame = s.frame;
@@ -14599,6 +14615,120 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
         }
         break;
     }
+}
+
+// gpu_fast_registers: what OnPacket does with these packets, in one loop (no NoteSync: it ignores
+// them; Run's own switch only breaks for them). Stops at any other packet, at a type 0 or 2 header,
+// at one that runs past the buffer, and at the flip's NOP.
+u32 g_fast_runs = 0, g_fast_packets = 0, g_fast_mismatches = 0; // for the pace line
+
+u32 ApplyRegisterPackets(State& s, const u32* words, u32 count, u32 i) {
+    while (i < count) {
+        const u32 header = words[i];
+        if (Pm4::PacketType(header) != 3) {
+            break;
+        }
+        const u32 body_words = Pm4::BodyWords(header);
+        if (i + 1 + body_words > count) {
+            break;
+        }
+        const u32* body = words + i + 1;
+        switch (Pm4::PacketOp(header)) {
+        case Pm4::kOpSetShReg:
+        case Pm4::kOpSetContextReg:
+        case Pm4::kOpSetUconfigReg: {
+            if (body_words >= 2) {
+                const u32 op = Pm4::PacketOp(header);
+                u32* space = op == Pm4::kOpSetShReg ? s.sh : op == Pm4::kOpSetContextReg ? s.ctx : s.uconfig;
+                const u32 first = body[0] & 0xFFFF;
+                for (u32 k = 1; k < body_words && first + k - 1 < kSpaceSize; ++k) {
+                    space[first + k - 1] = body[k];
+                }
+            }
+            break;
+        }
+        case Pm4::kOpNop:
+            if (body_words >= 1 && body[0] == Pm4::kMarkFlipPatched) {
+                return i; // the flip: Run's own way
+            }
+            if (body_words >= 2 && (body[0] & 0xFFFF0000u) == Pm4::kMarkContextUpdate) {
+                const u32 first = body[0] & 0xFFFF;
+                for (u32 k = 1; k < body_words && first + k - 1 < kSpaceSize; ++k) {
+                    s.ctx[first + k - 1] = body[k];
+                }
+            }
+            break;
+        case Pm4::kOpIndexType:
+            if (body_words >= 1) {
+                s.index_type = body[0] & 3;
+            }
+            break;
+        case Pm4::kOpNumInstances:
+            if (body_words >= 1) {
+                s.instances = body[0];
+            }
+            break;
+        default:
+            return i;
+        }
+        i += 1 + body_words;
+    }
+    return i;
+}
+
+bool FastRegisters() {
+    static const bool on = Config::Get().gpu_fast_registers != 0;
+    return on;
+}
+
+u32 TakeRegisterPackets(const u32* words, u32 count, u32 i) {
+    State& s = GetState();
+    if (Config::Get().gpu_fast_registers != 2) {
+        const u32 next = ApplyRegisterPackets(s, words, count, i);
+        g_fast_runs += next != i ? 1 : 0;
+        return next;
+    }
+    // Check: the fast way's register file against the one OnPacket gives for the same packets.
+    struct Saved {
+        u32 sh[kSpaceSize], ctx[kSpaceSize], uconfig[kSpaceSize];
+        u32 index_type, instances;
+    };
+    static Saved before, fast;
+    std::memcpy(before.sh, s.sh, sizeof(s.sh));
+    std::memcpy(before.ctx, s.ctx, sizeof(s.ctx));
+    std::memcpy(before.uconfig, s.uconfig, sizeof(s.uconfig));
+    before.index_type = s.index_type;
+    before.instances = s.instances;
+    const u32 next = ApplyRegisterPackets(s, words, count, i);
+    if (next == i) {
+        return i;
+    }
+    ++g_fast_runs;
+    std::memcpy(fast.sh, s.sh, sizeof(s.sh));
+    std::memcpy(fast.ctx, s.ctx, sizeof(s.ctx));
+    std::memcpy(fast.uconfig, s.uconfig, sizeof(s.uconfig));
+    fast.index_type = s.index_type;
+    fast.instances = s.instances;
+    std::memcpy(s.sh, before.sh, sizeof(s.sh));
+    std::memcpy(s.ctx, before.ctx, sizeof(s.ctx));
+    std::memcpy(s.uconfig, before.uconfig, sizeof(s.uconfig));
+    s.index_type = before.index_type;
+    s.instances = before.instances;
+    for (u32 at = i; at < next;) {
+        const u32 header = words[at];
+        const u32 body_words = Pm4::BodyWords(header);
+        OnPacket(header, words + at + 1, body_words);
+        ++g_fast_packets;
+        at += 1 + body_words;
+    }
+    const bool same = std::memcmp(fast.sh, s.sh, sizeof(s.sh)) == 0 && std::memcmp(fast.ctx, s.ctx, sizeof(s.ctx)) == 0 &&
+                      std::memcmp(fast.uconfig, s.uconfig, sizeof(s.uconfig)) == 0 &&
+                      fast.index_type == s.index_type && fast.instances == s.instances;
+    if (!same && g_fast_mismatches++ < 20) {
+        LOG_INFO(kLog, "gpu_fast_registers check: frame %llu, the run of packets at word %u differs from OnPacket's",
+                 s.frame, i);
+    }
+    return next;
 }
 
 void Foresee(const u32* words, u32 count, bool compute, u32 queue) {
@@ -15191,6 +15321,12 @@ void OnFlip() {
                 wide.stale_targets = wide.stale_structure = 0;
                 wide.hits = wide.misses = wide.stale = wide.unsteady = wide.stores = wide.check_same = wide.check_differ = 0;
             }
+            if (Config::Get().gpu_fast_registers != 0) {
+                LOG_INFO(kLog, "pace, gpu_fast_registers (a frame): %.0f runs of register packets taken in one loop; "
+                               "check: %.0f packets replayed, %u runs different in all",
+                         static_cast<double>(g_fast_runs) / 50, static_cast<double>(g_fast_packets) / 50, g_fast_mismatches);
+                g_fast_runs = g_fast_packets = 0;
+            }
             s.pace_pixel_asks = s.pace_pixel_reused = s.pace_pixel_same_textures = 0;
             std::memset(s.pace_pixel_ms, 0, sizeof(s.pace_pixel_ms));
             if (Config::Get().gpu_track_census) {
@@ -15361,5 +15497,394 @@ void OnFlip() {
     s.frame_compute_barriers = 0;
     s.frame_indirect = s.frame_indirect_left = 0;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Replay (src/core/replay.cpp): the renderer's own state at the start of a recording, and back.
+// What the game's memory holds is the recorder's; this is what lives only here and on the card:
+// the registers the command stream carries from one submission to the next, the memory look's
+// heat, the global store, and every picture drawn on the card (they never reach the game's memory).
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+constexpr u32 kReplayStateVersion = 1;
+
+// Bytes per texel of the formats pictures are drawn in; for depth pictures the depth part (the
+// stencil part is one byte more). 0: not known, the picture's content is not kept.
+u32 ReplayTexelBytes(VkFormat format) {
+    switch (format) {
+    case VK_FORMAT_R8_UNORM:
+    case VK_FORMAT_R8_SNORM:
+    case VK_FORMAT_R8_UINT:
+    case VK_FORMAT_R8_SINT:
+        return 1;
+    case VK_FORMAT_R8G8_UNORM:
+    case VK_FORMAT_R8G8_SNORM:
+    case VK_FORMAT_R8G8_UINT:
+    case VK_FORMAT_R16_UNORM:
+    case VK_FORMAT_R16_SNORM:
+    case VK_FORMAT_R16_UINT:
+    case VK_FORMAT_R16_SINT:
+    case VK_FORMAT_R16_SFLOAT:
+    case VK_FORMAT_D16_UNORM:
+        return 2;
+    case VK_FORMAT_R8G8B8A8_UNORM:
+    case VK_FORMAT_R8G8B8A8_SNORM:
+    case VK_FORMAT_R8G8B8A8_UINT:
+    case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_B8G8R8A8_UNORM:
+    case VK_FORMAT_B8G8R8A8_SRGB:
+    case VK_FORMAT_R16G16_UNORM:
+    case VK_FORMAT_R16G16_SNORM:
+    case VK_FORMAT_R16G16_UINT:
+    case VK_FORMAT_R16G16_SFLOAT:
+    case VK_FORMAT_R32_UINT:
+    case VK_FORMAT_R32_SINT:
+    case VK_FORMAT_R32_SFLOAT:
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
+    case VK_FORMAT_E5B9G9R9_UFLOAT_PACK32:
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+    case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+    case VK_FORMAT_D32_SFLOAT:
+    case VK_FORMAT_D32_SFLOAT_S8_UINT:
+        return 4;
+    case VK_FORMAT_R16G16B16A16_UNORM:
+    case VK_FORMAT_R16G16B16A16_SNORM:
+    case VK_FORMAT_R16G16B16A16_UINT:
+    case VK_FORMAT_R16G16B16A16_SFLOAT:
+    case VK_FORMAT_R32G32_UINT:
+    case VK_FORMAT_R32G32_SFLOAT:
+        return 8;
+    case VK_FORMAT_R32G32B32A32_UINT:
+    case VK_FORMAT_R32G32B32A32_SFLOAT:
+        return 16;
+    default:
+        return 0;
+    }
+}
+
+bool ReplayHasStencil(VkFormat format) { return format == VK_FORMAT_D32_SFLOAT_S8_UINT; }
+
+// The copy regions of a whole picture (every level, every layer, each part of a depth picture)
+// packed one after the other, each at a multiple of 16 bytes; returns the bytes needed.
+u64 ReplayRegions(const Target& t, std::vector<VkBufferImageCopy>* regions) {
+    const u32 texel = ReplayTexelBytes(t.format);
+    u64 offset = 0;
+    for (u32 level = 0; level < t.levels; ++level) {
+        const u32 w = std::max(1u, t.width >> level), h = std::max(1u, t.height >> level);
+        const auto add = [&](VkImageAspectFlags aspect, u32 bytes) {
+            VkBufferImageCopy region{};
+            region.bufferOffset = offset;
+            region.imageSubresource = VkImageSubresourceLayers{aspect, level, 0, t.layers};
+            region.imageExtent = VkExtent3D{w, h, 1};
+            regions->push_back(region);
+            offset += (static_cast<u64>(w) * h * t.layers * bytes + 15) & ~15ull;
+        };
+        if (!t.depth) {
+            add(VK_IMAGE_ASPECT_COLOR_BIT, texel);
+        } else {
+            add(VK_IMAGE_ASPECT_DEPTH_BIT, texel);
+            if (ReplayHasStencil(t.format)) {
+                add(VK_IMAGE_ASPECT_STENCIL_BIT, 1);
+            }
+        }
+    }
+    return offset;
+}
+
+struct ReplayStaging {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    u8* data = nullptr;
+};
+
+bool MakeReplayStaging(State& s, u64 size, ReplayStaging* out) {
+    const Graphics& g = *s.g;
+    VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    info.size = size != 0 ? size : 16;
+    info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (Vk::vkCreateBuffer(g.device, &info, nullptr, &out->buffer) != VK_SUCCESS) {
+        return false;
+    }
+    VkMemoryRequirements needs{};
+    Vk::vkGetBufferMemoryRequirements(g.device, out->buffer, &needs);
+    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocate.allocationSize = needs.size;
+    constexpr VkMemoryPropertyFlags kSeen = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    allocate.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits, kSeen | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (allocate.memoryTypeIndex == ~0u) {
+        allocate.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits, kSeen);
+    }
+    void* data = nullptr;
+    if (allocate.memoryTypeIndex == ~0u ||
+        Vk::vkAllocateMemory(g.device, &allocate, nullptr, &out->memory) != VK_SUCCESS ||
+        Vk::vkBindBufferMemory(g.device, out->buffer, out->memory, 0) != VK_SUCCESS ||
+        Vk::vkMapMemory(g.device, out->memory, 0, VK_WHOLE_SIZE, 0, &data) != VK_SUCCESS) {
+        return false;
+    }
+    out->data = static_cast<u8*>(data);
+    return true;
+}
+
+void FreeReplayStaging(State& s, ReplayStaging& staging) {
+    if (staging.buffer != VK_NULL_HANDLE) {
+        Vk::vkDestroyBuffer(s.g->device, staging.buffer, nullptr);
+    }
+    if (staging.memory != VK_NULL_HANDLE) {
+        Vk::vkFreeMemory(s.g->device, staging.memory, nullptr);
+    }
+    staging = ReplayStaging{};
+}
+
+// Runs one picture copy on the card and waits for it: into the staging buffer (`to_card` false)
+// or from it; the picture is left in `layout` (UNDEFINED: the layout of the copy).
+bool ReplayCopyPicture(State& s, Target& t, const ReplayStaging& staging, const std::vector<VkBufferImageCopy>& regions,
+                       bool to_card, VkImageLayout layout) {
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    Vk::vkResetCommandBuffer(s.sync, 0);
+    Vk::vkBeginCommandBuffer(s.sync, &begin);
+    if (to_card) {
+        MoveTo(s.sync, t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+        Vk::vkCmdCopyBufferToImage(s.sync, staging.buffer, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   static_cast<u32>(regions.size()), regions.data());
+    } else {
+        MoveTo(s.sync, t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        Vk::vkCmdCopyImageToBuffer(s.sync, t.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging.buffer,
+                                   static_cast<u32>(regions.size()), regions.data());
+    }
+    if (layout != VK_IMAGE_LAYOUT_UNDEFINED) {
+        MoveTo(s.sync, t, layout);
+    }
+    Vk::vkEndCommandBuffer(s.sync);
+    return SubmitAndWait(s, s.sync, nullptr);
+}
+
+template <typename T>
+void ReplayPut(std::vector<u8>* out, const T& value) {
+    const u8* bytes = reinterpret_cast<const u8*>(&value);
+    out->insert(out->end(), bytes, bytes + sizeof(T));
+}
+
+void ReplayPutBytes(std::vector<u8>* out, const void* data, u64 size) {
+    ReplayPut(out, size);
+    const u8* bytes = static_cast<const u8*>(data);
+    if (size != 0) {
+        out->insert(out->end(), bytes, bytes + size);
+    }
+}
+
+struct ReplayReader {
+    const u8* at;
+    const u8* end;
+    bool failed = false;
+    template <typename T>
+    T Get() {
+        T value{};
+        if (static_cast<size_t>(end - at) < sizeof(T)) {
+            failed = true;
+            return value;
+        }
+        std::memcpy(&value, at, sizeof(T));
+        at += sizeof(T);
+        return value;
+    }
+    // A block written by ReplayPutBytes: where its bytes are, and how many.
+    const u8* Bytes(u64* size) {
+        *size = Get<u64>();
+        if (failed || static_cast<u64>(end - at) < *size) {
+            failed = true;
+            *size = 0;
+            return nullptr;
+        }
+        const u8* bytes = at;
+        at += *size;
+        return bytes;
+    }
+};
+
+} // namespace
+
+bool SaveReplayState(std::vector<u8>* out, std::string* error) {
+    State& s = GetState();
+    if (!s.enabled || s.broken || s.recording || s.memory == VK_NULL_HANDLE) {
+        *error = "the GPU view is not running, or a batch is still being recorded";
+        return false;
+    }
+    ReplayPut(out, kReplayStateVersion);
+    ReplayPut(out, s.frame);
+    ReplayPut(out, s.memory_base);
+    ReplayPut(out, s.memory_size);
+    ReplayPutBytes(out, s.sh, sizeof(s.sh));
+    ReplayPutBytes(out, s.ctx, sizeof(s.ctx));
+    ReplayPutBytes(out, s.uconfig, sizeof(s.uconfig));
+    ReplayPut(out, static_cast<u32>(s.queue_sh.size()));
+    for (const auto& [queue, registers] : s.queue_sh) {
+        ReplayPut(out, queue);
+        ReplayPutBytes(out, registers.get(), 4ull * kSpaceSize);
+    }
+    ReplayPut(out, s.index_type);
+    ReplayPut(out, s.instances);
+    ReplayPut(out, s.indirect_base);
+    ReplayPut(out, s.index_base);
+    ReplayPut(out, s.index_max);
+    ReplayPutBytes(out, s.chunk_heat.data(), 2ull * s.chunk_heat.size());
+    ReplayPutBytes(out, s.chunk_written.data(), 8ull * s.chunk_written.size());
+    ReplayPutBytes(out, s.hot_runs.data(), sizeof(std::pair<u64, u64>) * s.hot_runs.size());
+    ReplayPutBytes(out, s.global_store, 4ull * Gcn::kGlobalStoreWords);
+    u32 pictures = 0, unknown = 0;
+    u64 picture_bytes = 0;
+    for (const Target& t : s.targets) {
+        pictures += t.image != VK_NULL_HANDLE ? 1 : 0;
+    }
+    ReplayPut(out, pictures);
+    for (Target& t : s.targets) {
+        if (t.image == VK_NULL_HANDLE) {
+            continue;
+        }
+        ReplayPut(out, t.address);
+        ReplayPut(out, t.stencil_address);
+        ReplayPut(out, t.width);
+        ReplayPut(out, t.height);
+        ReplayPut(out, t.layers);
+        ReplayPut(out, t.levels);
+        ReplayPut(out, static_cast<u8>(t.depth));
+        ReplayPut(out, static_cast<u8>(t.general));
+        ReplayPut(out, t.swap);
+        ReplayPut(out, t.format);
+        ReplayPut(out, t.layout);
+        const bool keep = !t.fresh && ReplayTexelBytes(t.format) != 0;
+        unknown += !t.fresh && !keep ? 1 : 0;
+        ReplayPut(out, static_cast<u8>(t.fresh ? 1 : keep ? 0 : 2)); // 2: drawn, content not kept
+        if (!keep) {
+            continue;
+        }
+        std::vector<VkBufferImageCopy> regions;
+        const u64 bytes = ReplayRegions(t, &regions);
+        ReplayStaging staging;
+        if (!MakeReplayStaging(s, bytes, &staging) || !ReplayCopyPicture(s, t, staging, regions, false, t.layout)) {
+            FreeReplayStaging(s, staging);
+            *error = "a picture could not be read back from the card";
+            return false;
+        }
+        ReplayPutBytes(out, staging.data, bytes);
+        picture_bytes += bytes;
+        FreeReplayStaging(s, staging);
+    }
+    LOG_INFO(kLog, "replay: the renderer's state at frame %llu kept: %u pictures (%llu MiB), %u of them in a format "
+                   "whose content is not kept",
+             s.frame, pictures, picture_bytes >> 20, unknown);
+    return true;
+}
+
+bool LoadReplayState(const u8* data, size_t size, std::string* error) {
+    State& s = GetState();
+    if (!Enabled() || s.broken || !EnsureMemory(s)) {
+        *error = "the GPU view could not start, or the game's memory could not be handed to the card";
+        return false;
+    }
+    ReplayReader r{data, data + size};
+    if (r.Get<u32>() != kReplayStateVersion) {
+        *error = "the recording's renderer state is of another version";
+        return false;
+    }
+    s.frame = r.Get<u64>();
+    const u64 memory_base = r.Get<u64>(), memory_size = r.Get<u64>();
+    if (memory_base != s.memory_base || memory_size != s.memory_size) {
+        *error = "the card sees another range of the game's memory than when it was recorded";
+        return false;
+    }
+    const auto take = [&](void* to, u64 wanted) {
+        u64 got = 0;
+        const u8* bytes = r.Bytes(&got);
+        if (got != wanted) {
+            r.failed = true;
+            return;
+        }
+        if (got != 0) {
+            std::memcpy(to, bytes, got);
+        }
+    };
+    take(s.sh, sizeof(s.sh));
+    take(s.ctx, sizeof(s.ctx));
+    take(s.uconfig, sizeof(s.uconfig));
+    const u32 queues = r.Get<u32>();
+    s.queue_sh.clear();
+    for (u32 q = 0; q < queues && !r.failed; ++q) {
+        const u32 queue = r.Get<u32>();
+        auto registers = std::make_unique<u32[]>(kSpaceSize);
+        take(registers.get(), 4ull * kSpaceSize);
+        s.queue_sh[queue] = std::move(registers);
+    }
+    s.index_type = r.Get<u32>();
+    s.instances = r.Get<u32>();
+    s.indirect_base = r.Get<u64>();
+    s.index_base = r.Get<u64>();
+    s.index_max = r.Get<u32>();
+    take(s.chunk_heat.data(), 2ull * s.chunk_heat.size());
+    take(s.chunk_written.data(), 8ull * s.chunk_written.size());
+    u64 run_bytes = 0;
+    const u8* runs = r.Bytes(&run_bytes);
+    s.hot_runs.resize(run_bytes / sizeof(std::pair<u64, u64>));
+    if (run_bytes != 0) {
+        std::memcpy(s.hot_runs.data(), runs, run_bytes);
+    }
+    take(s.global_store, 4ull * Gcn::kGlobalStoreWords);
+    const u32 pictures = r.Get<u32>();
+    u64 picture_bytes = 0;
+    for (u32 n = 0; n < pictures && !r.failed; ++n) {
+        Target& t = s.targets.emplace_back();
+        t.address = r.Get<u64>();
+        t.stencil_address = r.Get<u64>();
+        t.width = r.Get<u32>();
+        t.height = r.Get<u32>();
+        t.layers = r.Get<u32>();
+        t.levels = r.Get<u32>();
+        t.depth = r.Get<u8>() != 0;
+        t.general = r.Get<u8>() != 0;
+        t.swap = r.Get<u32>();
+        t.format = r.Get<VkFormat>();
+        const VkImageLayout layout = r.Get<VkImageLayout>();
+        const u8 content = r.Get<u8>();
+        if (r.failed || !CreateTargetImage(s, &t)) {
+            *error = "a picture of the recording could not be made on the card";
+            return false;
+        }
+        s.by_address[t.address].push_back(&t);
+        ++s.target_changes;
+        t.fresh = content != 0; // 1: nothing drawn live; 2: drawn live, its content not kept (starts as zero)
+        if (content != 0) {
+            continue;
+        }
+        std::vector<VkBufferImageCopy> regions;
+        const u64 bytes = ReplayRegions(t, &regions);
+        u64 got = 0;
+        const u8* pixels = r.Bytes(&got);
+        ReplayStaging staging;
+        if (got != bytes || !MakeReplayStaging(s, bytes, &staging)) {
+            FreeReplayStaging(s, staging);
+            *error = "a picture of the recording does not fit its shape";
+            return false;
+        }
+        std::memcpy(staging.data, pixels, bytes);
+        const bool copied = ReplayCopyPicture(s, t, staging, regions, true, layout);
+        FreeReplayStaging(s, staging);
+        if (!copied) {
+            *error = "a picture of the recording could not be put on the card";
+            return false;
+        }
+        picture_bytes += bytes;
+    }
+    if (r.failed) {
+        *error = "the recording's renderer state is cut short";
+        return false;
+    }
+    LOG_INFO(kLog, "replay: the renderer's state of frame %llu put back: %u pictures (%llu MiB)", s.frame, pictures,
+             picture_bytes >> 20);
+    return true;
+}
+
+u64 CurrentFrame() { return GetState().frame; }
 
 } // namespace Gpu::Renderer

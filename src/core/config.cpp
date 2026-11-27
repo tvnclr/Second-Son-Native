@@ -404,6 +404,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_wide_memo) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dof_ps4_step") {
         return ParseBool(value, &s.dof_ps4_step) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_fast_registers") {
+        return ParseU32(value, &s.gpu_fast_registers) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_pixel_memo_textures") {
         return ParseBool(value, &s.gpu_pixel_memo_textures) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_target_memo") {
@@ -424,6 +426,26 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_sync_heat) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_program_times") {
         return ParseBool(value, &s.gpu_program_times) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"replay_record") {
+        s.replay_record = value;
+        return SetResult::Ok;
+    } else if (key == L"replay_at") {
+        return ParseU32(value, &s.replay_at) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"replay_frames") {
+        return ParseU32(value, &s.replay_frames) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"replay_live_picture") {
+        return ParseBool(value, &s.replay_live_picture) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"replay") {
+        s.replay = value;
+        return SetResult::Ok;
+    } else if (key == L"replay_picture") {
+        return ParseBool(value, &s.replay_picture) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"replay_gaps") {
+        return ParseBool(value, &s.replay_gaps) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"replay_skip_pages") {
+        return ParseBool(value, &s.replay_skip_pages) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"replay_warmup") {
+        return ParseU32(value, &s.replay_warmup) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_times") {
         return ParseBool(value, &s.gpu_times) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_part_times") {
@@ -753,6 +775,8 @@ bool SplitArgument(const wchar_t* argument, std::wstring* key, std::wstring* val
 }
 
 } // namespace
+
+bool Apply(const std::wstring& key, const std::wstring& value) { return Set(key, value) == SetResult::Ok; }
 
 bool Load(int argc, wchar_t** argv, std::string* error) {
     std::string local_error;
