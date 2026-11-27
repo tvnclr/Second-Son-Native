@@ -174,6 +174,7 @@ Prompt pictures (--prompt_pictures=1, off until it is checked in game): the hand
 - `--gpu_frame_at=30` makes `--gpu_save=1` and `--gpu_trace=1` look at the first frame after second 30.
 - `--gpu_save_every=5` saves a picture every 5 seconds, with the second in the name; `--gpu_save_alpha=1` saves in these pictures the fourth channel (transparency) in gray, in place of the colors; `--gpu_save_window=1` saves the picture shrunk to the window's size, in the top left corner (the same copy that goes to the window, without asking the window for the picture).
 - `.\tools\shots.ps1` asks the port's window for its picture (never capture the whole screen).
+- `.\tools\pictures.ps1` compares six still scenes with pictures kept as good (`-Accept -Runs 5` keeps them and learns how much each part moves by itself): run it after a change that touches the picture.
 - `--frame_census=1200` saves the X-ray of frame 1,200 in `local\captures\`.
 - `--geometry_view=300` draws the scene's geometry on the processor every 300 frames (needs `--window=1`); `--geometry_save=3` saves the first three in `local\captures\`.
 - `--gpu_dump_textures=200` reads back from the card the first 200 new textures with three levels or more (cubes and stacks included, by the last layer) and saves each one, with the levels side by side, in `local\captures\textures\`.
