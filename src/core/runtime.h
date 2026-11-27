@@ -175,6 +175,9 @@ struct Settings {
                                      // 2 or quality, 3 or balanced, 4 or performance, 5 or ultra_performance. The scene is
                                      // drawn smaller and DLSS completes it at the game's last pass. DLAA (the scene at
                                      // full size) is not done yet: it leaves DLSS off
+    u32 dlss_preset = 0;             // DLSS's model ("render preset"): 0 the kit's own choice for the mode (K for
+                                     // Quality and Balanced in kit 310); else the kit's letter as a number (E 5, F 6,
+                                     // J 10, K 11, L 12, M 13), given as a letter: dlss_preset=E
     bool dlss_files = false;         // set at the start: ssn_dlss.dll and nvngx_dlss.dll were found (else, as with
                                      // dlss off, the scene stays at its size and the game keeps its own jitter)
     std::wstring dlss_dir;           // a folder with nvngx_dlss.dll, searched before the program's own (may be empty)

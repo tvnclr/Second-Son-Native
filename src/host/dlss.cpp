@@ -217,6 +217,7 @@ bool Evaluate(SsnDlssFrame* frame) {
         return false;
     }
     frame->mode = static_cast<int>(Config::Get().dlss);
+    frame->preset = static_cast<int>(Config::Get().dlss_preset);
     return s.api->evaluate(frame) != 0;
 }
 

@@ -359,6 +359,21 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
             }
         }
         return ParseU32(value, &s.dlss) && s.dlss <= 5 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_preset") {
+        // The kit's letters (nvsdk_ngx_defs.h, NVSDK_NGX_DLSS_Hint_Render_Preset): A to D are gone from it,
+        // G, H, I, N and O mean its default; empty or "default" is the kit's own choice.
+        if (value.empty() || value == L"default") {
+            s.dlss_preset = 0;
+            return SetResult::Ok;
+        }
+        if (value.size() == 1) {
+            const wchar_t letter = static_cast<wchar_t>(std::towupper(value[0]));
+            if (letter == L'E' || letter == L'F' || letter == L'J' || letter == L'K' || letter == L'L' || letter == L'M') {
+                s.dlss_preset = static_cast<u32>(letter - L'A' + 1);
+                return SetResult::Ok;
+            }
+        }
+        return SetResult::BadValue;
     } else if (key == L"dlss_dir") {
         s.dlss_dir = ResolvePath(value);
     } else if (key == L"dlss_skip_fxaa") {

@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: where the card's time goes, and a setting for DLSS's model
+
+Measured by the second session (`local/handoff/work/secundario/a3w-report.md`, sections "Card side", "Sprite pass", "A3-P").
+
+- The card's 7.0 ms in the city at DLSS Balanced, by pass: the first compute pass (530 to 760 dispatches) 1.31 ms, the G-buffer 0.98, DLSS itself about 1.2 (booked on the HUD's first draw, where the port runs it), the lighting compute 0.69, forward draws 0.42. DLSS's cost follows the 1920x1080 output, which is why Performance barely lowered the card (7.0 to 6.8 ms). Without DLSS at 624 lines the card needs 5.72 ms and the frame is 8.26 ms of processor work alone (walker 6.07, game 2.19). The walker's savings reach the frame only when the card is under 6.9 ms.
+- New setting `dlss_preset` (empty: the kit's own choice, as before; `E`, `F`, `J`, `K`, `L`, `M`): the model DLSS is asked to use, set as the kit's render-preset hint for every mode before DLSS is made (`dlss-bridge/ssn_dlss.cpp`; bridge interface 3). **On this machine it has no effect yet:** the kit reports that a global model override of NVIDIA's driver (the NVIDIA App's DLSS setting) picks the model for every program, and it wins over the hint. Every DLSS number in the project so far, sharpness included, was taken under that override. Checked: the default runs as before (city, Balanced: frame 9.19 ms, card 6.93).
+
 ## 27/11/2026: one look into the texture cache for a texture that has not changed (speed job A3-W)
 
 Found and measured by the second session (`local/handoff/work/secundario/a3w-report.md`), read and applied by the first.

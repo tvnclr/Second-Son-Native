@@ -39,6 +39,7 @@ struct Bridge {
     uint32_t in_width = 0, in_height = 0, out_width = 0, out_height = 0;
     int mode = 0;
     int flags = 0;
+    int preset = 0;
     NVSDK_NGX_Handle* replaced[8] = {};
     uint32_t replaced_count = 0;
     uint32_t failures = 0;
@@ -267,7 +268,7 @@ int Evaluate(const SsnDlssFrame* frame) {
     bool reset = frame->reset != 0;
     if (g.feature == nullptr || g.in_width != frame->render_width || g.in_height != frame->render_height ||
         g.out_width != frame->output.width || g.out_height != frame->output.height || g.mode != frame->mode ||
-        g.flags != flags) {
+        g.flags != flags || g.preset != frame->preset) {
         if (g.feature != nullptr) {
             // At most one is replaced a frame: the oldest kept was replaced at least 8 frames ago, so
             // the card has finished with it (the port keeps far fewer frames on their way).
@@ -280,6 +281,17 @@ int Evaluate(const SsnDlssFrame* frame) {
             }
             g.replaced[g.replaced_count++] = g.feature;
             g.feature = nullptr;
+        }
+        // The model for every quality mode (the kit takes the one of the mode it is made for); 0 leaves
+        // the kit's own choice (K for DLAA, Quality and Balanced, M for Performance, L for Ultra
+        // performance in kit 310).
+        static const char* const kPresetFor[] = {
+            NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
+            NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance,
+            NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance,
+            NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraQuality};
+        for (const char* name : kPresetFor) {
+            NVSDK_NGX_Parameter_SetUI(g.capabilities, name, static_cast<unsigned int>(frame->preset));
         }
         NVSDK_NGX_DLSS_Create_Params create{};
         create.Feature.InWidth = frame->render_width;
@@ -303,9 +315,12 @@ int Evaluate(const SsnDlssFrame* frame) {
         g.out_height = frame->output.height;
         g.mode = frame->mode;
         g.flags = flags;
+        g.preset = frame->preset;
         reset = true;
-        Say("DLSS made: the scene at %ux%u completed to %ux%u (mode %d, flags 0x%x)", g.in_width, g.in_height,
-            g.out_width, g.out_height, g.mode, static_cast<unsigned>(flags));
+        Say("DLSS made: the scene at %ux%u completed to %ux%u (mode %d, flags 0x%x, model %s%c; the kit's own log "
+            "names the one it took)",
+            g.in_width, g.in_height, g.out_width, g.out_height, g.mode, static_cast<unsigned>(flags),
+            g.preset == 0 ? "the kit's default" : "preset ", g.preset == 0 ? ' ' : static_cast<char>('A' + g.preset - 1));
     }
     NVSDK_NGX_Resource_VK colour = ResourceOf(frame->colour, false);
     NVSDK_NGX_Resource_VK depth = ResourceOf(frame->depth, false);

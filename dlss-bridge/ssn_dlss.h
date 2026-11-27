@@ -15,7 +15,7 @@
 
 #include <vulkan/vulkan_core.h>
 
-#define SSN_DLSS_INTERFACE_VERSION 2u
+#define SSN_DLSS_INTERFACE_VERSION 3u
 #define SSN_DLSS_MAX_EXTENSIONS 16u
 #define SSN_DLSS_EXPORT_NAME "SsnDlssGetApi"
 
@@ -88,6 +88,9 @@ typedef struct SsnDlssFrame {
     int depth_inverted;                     // 1: near is 1, far is 0
     int motion_jittered;                    // 1: the motion values include the jitter
     int reset;                              // 1: the frame before does not lead to this one (a cut)
+    int preset;                             // the model ("render preset") DLSS is asked to use: 0 the kit's
+                                            // own choice for the mode; else the kit's number for a letter
+                                            // (NVSDK_NGX_DLSS_Hint_Render_Preset: E 5 ... M 13). Interface 3.
 } SsnDlssFrame;
 
 typedef struct SsnDlssApi {
