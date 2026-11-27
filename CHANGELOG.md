@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: the walker reads the processor's clock per draw only while measuring (task 45, first cut)
+
+- The walker timed its parts (targets, memory, programs, pipelines, recording, dispatches, and the parts inside the pixel program's choice) with about fifteen readings of the processor's clock per draw, also when nobody measured. Now `Tick` (`src/gpu/renderer.cpp`) reads it only when `gpu_times` is on, set once per frame; otherwise the sums stay 0 and the draw pays one predictable branch per reading.
+- `gpu_part_times` (default on, only matters with `gpu_times`): 0 keeps the pace lines but leaves those per-draw readings out, so `tools\speed.ps1` can measure the speed the player gets.
+- Measured on the market (`tools\speed.ps1 -Scene market -Option gpu_part_times`, 3 pairs): readings off was faster in every pair (frame 14.01→13.34, 16.59→13.46, 14.17→14.05 ms; walker 9.84→9.30, 10.85→9.56, 10.05→9.86 ms). The whole machine was slower than usual in that hour (card ~10.8 ms against ~7, a remote-screen program used the card), so the size is not a clean number; a clean pair is pending.
+
 ## 27/11/2026: the depth of field's blur has the PS4's size on the screen with DLSS (task 43)
 
 Found and built by a helper session (`local/handoff/answers/43-far-blur-vs-ps4.md`), applied by the main session with the setting turned on by default.

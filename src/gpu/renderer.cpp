@@ -531,6 +531,7 @@ struct State {
     // waits for): microseconds waited, waits, and the batches the card still had to run when each began.
     std::atomic<u64> mark_wait_us{0}, mark_waits{0}, mark_batches_left{0};
     u64 frame_ticks_start = 0;
+    bool timing = false; // gpu_times, read once per frame: the per-draw clock readings below run only with it
     double pace_part_ms[8] = {};
     double pace_sync_part_ms[3] = {}; // of finding written pages: the whole look, hot parts, parts asked for
     u64 pace_looks = 0, pace_looked_pages = 0; // questions to Windows on the walker's thread, and pages they spanned
@@ -980,6 +981,10 @@ struct State {
     u64 trace_pixel = 0;
     u64 trace_vertex = 0;
 };
+
+// gpu_times: the processor's clock where the walker's parts are timed; 0 when not measuring, so the
+// sums stay 0 and a draw does not pay about fifteen clock readings (task 45, 27/11/2026).
+inline u64 Tick(const State& s) { return s.timing ? __rdtsc() : 0; }
 
 // gpu_times: the reasons the walker waits for the card, for the pace report.
 constexpr const char* kWaitSiteNames[10] = {"other", "frame end", "picture to the window", "a batch that could not go ahead",
@@ -6722,9 +6727,9 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
         s.vertex_content.emplace(identity, &variant);
     }
     const u64 record_key = Config::Get().gpu_shader_cache && TranslatorStamp() != 0 ? identity : 0;
-    const u64 load_from = __rdtsc();
+    const u64 load_from = Tick(s);
     const bool loaded = LoadVertexTranslation(record_key, variant);
-    s.record_load_ticks += __rdtsc() - load_from; // the hitch lines: time reading kept translations
+    s.record_load_ticks += Tick(s) - load_from; // the hitch lines: time reading kept translations
     ++s.record_loads;
     if (loaded) {
         ++s.vertex_from_records;
@@ -8624,9 +8629,9 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     }
     const size_t uses_before = uses->size();
     const size_t trace_before = tracing ? s.textures.DrawTextures().size() : 0;
-    u64 mark = __rdtsc();
+    u64 mark = Tick(s);
     const auto part = [&](u32 n) { // gpu_times: the time since the last call goes to part n
-        const u64 now = __rdtsc();
+        const u64 now = Tick(s);
         s.pixel_ticks[n] += now - mark;
         mark = now;
     };
@@ -8869,9 +8874,9 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
                 }
                 fresh.state.store(translation.ok ? kTranslated : kNotTranslated, std::memory_order_release);
             };
-            const u64 load_from = __rdtsc();
+            const u64 load_from = Tick(s);
             const bool loaded = LoadPixelTranslation(record_key, fresh);
-            s.record_load_ticks += __rdtsc() - load_from; // the hitch lines: time reading kept translations
+            s.record_load_ticks += Tick(s) - load_from; // the hitch lines: time reading kept translations
             ++s.record_loads;
             if (loaded) {
                 ++s.pixel_from_records;
@@ -10636,9 +10641,9 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         return;
     }
     EndCopyRun(s);
-    u64 mark = __rdtsc();
+    u64 mark = Tick(s);
     const auto part = [&](u32 n) { // gpu_times: the time since the last call goes to part n
-        const u64 now = __rdtsc();
+        const u64 now = Tick(s);
         s.part_ticks[n] += now - mark;
         mark = now;
     };
@@ -14511,28 +14516,28 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
         break;
     case Pm4::kOpDrawIndex2:
         if (body_words >= 4) {
-            const u64 from = __rdtsc();
+            const u64 from = Tick(s);
             // The packet also sets the index buffer that later indirect and offset draws use.
             s.index_base = body[1] | (static_cast<u64>(body[2] & 0xFFFF) << 32);
             s.index_max = body[0];
             Draw(s, body[1] | (static_cast<u64>(body[2]) << 32), body[3]);
-            s.part_ticks[7] += __rdtsc() - from;
+            s.part_ticks[7] += Tick(s) - from;
             SendPiece(s);
         }
         break;
     case Pm4::kOpDrawIndexAuto:
         if (body_words >= 1) {
-            const u64 from = __rdtsc();
+            const u64 from = Tick(s);
             Draw(s, 0, body[0]);
-            s.part_ticks[7] += __rdtsc() - from;
+            s.part_ticks[7] += Tick(s) - from;
             SendPiece(s);
         }
         break;
     case Pm4::kOpDispatchDirect:
         if (body_words >= 3) {
-            const u64 from = __rdtsc();
+            const u64 from = Tick(s);
             Dispatch(s, s.sh, body[0], body[1], body[2]);
-            s.part_ticks[6] += __rdtsc() - from;
+            s.part_ticks[6] += Tick(s) - from;
             SendPiece(s);
         }
         break;
@@ -14555,35 +14560,35 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
         break;
     case Pm4::kOpDrawIndexOffset2: // maximum size, first index, index count, initiator
         if (body_words >= 3) {
-            const u64 from = __rdtsc();
+            const u64 from = Tick(s);
             Draw(s, s.index_base + (s.index_type == 1 ? 4ull : 2ull) * body[1], body[2]);
-            s.part_ticks[7] += __rdtsc() - from;
+            s.part_ticks[7] += Tick(s) - from;
             SendPiece(s);
         }
         break;
     case Pm4::kOpDrawIndirect:      // offset of the arguments, two registers, initiator
     case Pm4::kOpDrawIndexIndirect: // the same
         if (body_words >= 1) {
-            const u64 from = __rdtsc();
+            const u64 from = Tick(s);
             DrawIndirect(s, op == Pm4::kOpDrawIndexIndirect, s.indirect_base + body[0], 1, 0);
-            s.part_ticks[7] += __rdtsc() - from;
+            s.part_ticks[7] += Tick(s) - from;
             SendPiece(s);
         }
         break;
     case Pm4::kOpDrawIndirectMulti:      // offset, two registers, count, stride, initiator
     case Pm4::kOpDrawIndexIndirectMulti: // the same
         if (body_words >= 5) {
-            const u64 from = __rdtsc();
+            const u64 from = Tick(s);
             DrawIndirect(s, op == Pm4::kOpDrawIndexIndirectMulti, s.indirect_base + body[0], body[3], body[4]);
-            s.part_ticks[7] += __rdtsc() - from;
+            s.part_ticks[7] += Tick(s) - from;
             SendPiece(s);
         }
         break;
     case Pm4::kOpDispatchIndirect: // the graphics queue's form: offset of the group counts, initiator
         if (body_words >= 2) {
-            const u64 from = __rdtsc();
+            const u64 from = Tick(s);
             Dispatch(s, s.sh, 0, 0, 0, s.indirect_base + body[0]);
-            s.part_ticks[6] += __rdtsc() - from;
+            s.part_ticks[6] += Tick(s) - from;
             SendPiece(s);
         }
         break;
@@ -14639,15 +14644,15 @@ void OnComputePacket(u32 queue, u32 header, const u32* body, u32 body_words) {
             sh[first + k - 1] = body[k];
         }
     } else if (op == Pm4::kOpDispatchDirect && body_words >= 3) {
-        const u64 from = __rdtsc();
+        const u64 from = Tick(s);
         Dispatch(s, sh.get(), body[0], body[1], body[2]);
-        s.part_ticks[6] += __rdtsc() - from;
+        s.part_ticks[6] += Tick(s) - from;
         SendPiece(s);
     } else if (op == Pm4::kOpDispatchIndirect && body_words >= 3) {
         // The compute queues' form: the address of the group counts, then the initiator.
-        const u64 from = __rdtsc();
+        const u64 from = Tick(s);
         Dispatch(s, sh.get(), 0, 0, 0, body[0] | (static_cast<u64>(body[1] & 0xFFFF) << 32));
-        s.part_ticks[6] += __rdtsc() - from;
+        s.part_ticks[6] += Tick(s) - from;
         SendPiece(s);
     }
 }
@@ -15268,6 +15273,7 @@ void OnFlip() {
     }
     s.frame_inside_ms = 0;
     s.frame_ticks_start = __rdtsc();
+    s.timing = Config::Get().gpu_times && Config::Get().gpu_part_times;
     std::memset(s.part_ticks, 0, sizeof(s.part_ticks));
     std::memset(s.pixel_ticks, 0, sizeof(s.pixel_ticks));
     s.record_load_ticks = 0;

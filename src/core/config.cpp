@@ -426,6 +426,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_program_times) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_times") {
         return ParseBool(value, &s.gpu_times) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_part_times") {
+        return ParseBool(value, &s.gpu_part_times) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"cpu_samples") {
         return ParseU32(value, &s.cpu_samples) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"full_speed") {

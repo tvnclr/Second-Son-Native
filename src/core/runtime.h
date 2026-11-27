@@ -363,6 +363,8 @@ struct Settings {
     bool gpu_flush_submits = false; // send the recorded commands to the card at the end of every
                                     // submission of the game, not only where the game can see it
     bool gpu_times = false;      // measure the card's time per pass and log the costliest ones
+    bool gpu_part_times = true;  // with gpu_times: also time the walker's parts per draw (about fifteen readings
+                                 // of the processor's clock per draw; 0 to measure speed without that cost)
     u32 gpu_hitch_ms = 50;       // a frame longer than this is logged with what took its time (a hitch)
     bool gpu_program_times = false; // with gpu_times: the card's time of every compute program, each one run
                                     // alone (the clock read before and after it), logged with the passes
