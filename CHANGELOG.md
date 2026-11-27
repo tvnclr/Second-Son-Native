@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: the View gesture starts clean when an Xbox-style controller comes back; the steady depth of field checked for trails
+
+- The View touch pad gesture's state (`src/host/gamepad.cpp`) lives with the controller now and is made new when the controller goes away; before, a controller coming back with View still held could carry a half-made hold (no finger until View was let go, or a jump of the finger). From the tenth review (N1). Checked: build only; no Xbox-style controller here.
+- The steady depth of field (`dlss_steady_focus`) checked by the second session for trails behind moving things (`docs/dlss.md`): none with the camera turning in the city or enemies running in the tunnel; the circled far light, 0 jumps in 2,578 frames.
+
 ## 27/11/2026: where the card's time goes, and a setting for DLSS's model
 
 Measured by the second session (`local/handoff/work/secundario/a3w-report.md`, sections "Card side", "Sprite pass", "A3-P").

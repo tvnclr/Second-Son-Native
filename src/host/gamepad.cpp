@@ -86,6 +86,14 @@ struct Devices {
     u8 large = 0, small = 0; // what the Xbox-style controller's motors were last told
     bool loaded = false;
     bool used = false;       // the Xbox-style controller was used in this read (ReadController)
+    // The View touch pad gesture's state (ReadController); made new when the controller goes away, so
+    // that one coming back does not carry a half-made hold (tenth review, N1).
+    struct ViewGesture {
+        ULONGLONG from = 0, press_until = 0, last = 0;
+        bool moved = false, in_pair = false;
+        u8 id = 0;
+        float x = 960.0f, y = 471.0f;
+    } view;
     s32 slot = -1;           // the controller in use, -1 none
     ULONGLONG next_look = 0; // asking about empty slots is slow: not every read
 };
@@ -155,6 +163,7 @@ void ReadController(Devices& d, State* out) {
     if (d.slot >= 0 && d.get_state(static_cast<DWORD>(d.slot), &state) != ERROR_SUCCESS) {
         LOG_INFO("host.gamepad", "the controller in slot %d went away", d.slot);
         d.slot = -1;
+        d.view = {};
     }
     if (d.slot < 0) {
         const ULONGLONG now = GetTickCount64();
@@ -194,10 +203,10 @@ void ReadController(Devices& d, State* out) {
     // from the game meanwhile); a short tap (under 250 ms, the stick left alone) = a press of the
     // pad on its right half for about 120 ms; d-pad up and View together = two fingers pressing
     // (the car scene with Reggie wants both halves held).
-    static ULONGLONG view_from = 0, press_until = 0, view_last = 0;
-    static bool view_moved = false, view_in_pair = false;
-    static u8 view_id = 0;
-    static float view_x = 960.0f, view_y = 471.0f;
+    ULONGLONG &view_from = d.view.from, &press_until = d.view.press_until, &view_last = d.view.last;
+    bool &view_moved = d.view.moved, &view_in_pair = d.view.in_pair;
+    u8& view_id = d.view.id;
+    float &view_x = d.view.x, &view_y = d.view.y;
     const ULONGLONG now = GetTickCount64();
     const bool up = (g.wButtons & XINPUT_GAMEPAD_DPAD_UP) != 0, back = (g.wButtons & XINPUT_GAMEPAD_BACK) != 0;
     bool view_finger = false;
