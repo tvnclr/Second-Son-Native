@@ -195,7 +195,12 @@ int main() {
     }
     Require(lock(&mutex) == 0 && signal_cond(&cond) == 0 && unlock(&mutex) == 0, "signal one waiter");
     awake.wait(0);
-    Require(lock(&mutex) == 0 && awake.load() == 1, "one condition waiter woke");
+    // One or two: a condition wait may wake without a signal (POSIX allows it, and the port's does
+    // when its Windows wait returns early), so the second waiter can be up before the broadcast. It
+    // failed about once in 60 runs when it asked for exactly one (job 14, 26/11/2026).
+    Require(lock(&mutex) == 0, "the mutex after the signal");
+    const u32 woke = awake.load();
+    Require(woke == 1 || woke == 2, "one condition waiter woke (two if one woke on its own)");
     Require(broadcast_cond(&cond) == 0 && unlock(&mutex) == 0, "broadcast to the other waiter");
     timed.join();
     untimed.join();

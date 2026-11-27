@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: the condition-wait test accepts a wake on its own
+
+- `src/tests/timed_wait_test.cpp`: after one condition signal it asked for exactly one waiter awake, and failed about once in 60 runs, because a condition wait may wake without a signal (POSIX allows it; the port's does when its Windows wait returns early). It now accepts one or two, with the reason in a comment (task 40, item 10, first half). Checked: 30 runs, 0 failures.
+
 ## 27/11/2026: steady picture safe from invalid numbers; small fixes from the fifth review (task 40)
 
 - The steady picture (`src/gpu/steady_blend.cpp`): a history value that is not a number or infinite is no longer kept (it would have stayed in the mean for good), and motion that is not a number counts as large motion (the frame as it is). Item R3 of the fifth review.
