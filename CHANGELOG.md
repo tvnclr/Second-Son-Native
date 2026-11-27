@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: a picture check after each change (task 35)
+
+- `tools/pictures.ps1` runs six still scenes of the fixed saves (infirmary, pier, city, tunnel before the fight, market, rooftop), keeps one picture of each through `tools/shots.ps1`, and compares it with the one kept as good (`local/captures/reference`, never in the repository): `tools/picture_compare.py` cuts both into 16 by 9 tiles and gives "same", "changed a little" or "changed a lot", with a sheet (kept, new, difference) in `out/` when not the same. `-Accept -Runs 5` keeps the pictures of this build and learns from four more runs how much each tile moves by itself (Delsin breathing, rain, traffic: up to 20 levels in a tile of the tunnel), so only a change beyond that counts.
+- Proved on 27/11 on `8f0f3b3`: a clean run gives "same" in all six scenes; leaving out pass 6 of the city gives "changed a little" (14 tiles: the buildings at the back); leaving out passes 6 to 28 (the scene's geometry) gives "changed a lot" (142 of 144 tiles). Leaving out pass 42 (the forward draws) was not caught in the city and the market: at those moments that pass changes too little of the picture.
+- Use: `.	ools\pictures.ps1` after a change that touches the picture; `-Scenes city,market` for some; `-More` adds settings to every run.
+
 ## 27/11/2026: fix from the eleventh outside review (commits `4dc00c5` to `90b62ce`)
 
 The review (cloud, 0.94 dollars) found no bug: `SteadySlot` keeps every side effect that matters (a texture used every frame cannot be evicted, a changed one is never answered the short way), `MakeSigned`'s tables give the old bytes for every input, `dlss_preset` and the View gesture's state are sound. One risk fixed (`src/gpu/textures.cpp`): a texture found changed was read and compared up to three times in the frame (`SteadySlot`, `Replaces`, `PlainSlot`), and the fingerprint counts in the log were inflated; the entry now remembers the frame it was found changed. Checked: city, DLSS Balanced, 9.28 ms; the hand scanner's prompt as before.
