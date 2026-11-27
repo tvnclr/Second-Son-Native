@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: fix from the eleventh outside review (commits `4dc00c5` to `90b62ce`)
+
+The review (cloud, 0.94 dollars) found no bug: `SteadySlot` keeps every side effect that matters (a texture used every frame cannot be evicted, a changed one is never answered the short way), `MakeSigned`'s tables give the old bytes for every input, `dlss_preset` and the View gesture's state are sound. One risk fixed (`src/gpu/textures.cpp`): a texture found changed was read and compared up to three times in the frame (`SteadySlot`, `Replaces`, `PlainSlot`), and the fingerprint counts in the log were inflated; the entry now remembers the frame it was found changed. Checked: city, DLSS Balanced, 9.28 ms; the hand scanner's prompt as before.
+
 ## 27/11/2026: the View gesture starts clean when an Xbox-style controller comes back; the steady depth of field checked for trails
 
 - The View touch pad gesture's state (`src/host/gamepad.cpp`) lives with the controller now and is made new when the controller goes away; before, a controller coming back with View still held could carry a half-made hold (no finger until View was let go, or a jump of the finger). From the tenth review (N1). Checked: build only; no Xbox-style controller here.

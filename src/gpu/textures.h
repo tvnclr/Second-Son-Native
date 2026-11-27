@@ -212,6 +212,8 @@ private:
         u64 address = 0, bytes = 0;     // its pixels in the game's memory
         u64 marks[kMarkPhases] = {};    // what those bytes looked like when they were sent
         u64 checked = 0;                // the frame they were last compared in (or asked for)
+        u64 changed_frame = ~0ull;      // the frame a comparison last found them changed (Changed answers
+                                        // again from it, without reading the bytes a second time)
         u64 checked_us = 0;             // the time of that frame, for retry and eviction
         std::shared_ptr<Straightened> pending; // its slot is taken, its pixels not sent yet
         bool four_times = false;        // button icons: the glyph atlas, on the card at four times its size

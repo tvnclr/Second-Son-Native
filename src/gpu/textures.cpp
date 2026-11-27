@@ -2061,6 +2061,11 @@ bool Cache::Changed(Entry& entry) {
     if (entry.checked == frame_) {
         return false;
     }
+    // Found changed earlier in this frame and not sent yet: the same answer, without reading its
+    // bytes again (SteadySlot, Replaces and PlainSlot each ask; eleventh review, R1).
+    if (entry.changed_frame == frame_) {
+        return true;
+    }
     if (setup_.quiet && setup_.quiet(entry.address, entry.bytes, frame_ - entry.checked)) {
         MarkChecked(entry);
         ++quiet_skips_;
@@ -2074,6 +2079,7 @@ bool Cache::Changed(Entry& entry) {
         return false;
     }
     ++fingerprint_changes_;
+    entry.changed_frame = frame_;
     return true;
 }
 
