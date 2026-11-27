@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: the picture check no longer compares a picture left by an earlier run
+
+- `tools\pictures.ps1` compared `out\pic-<scene>-<second>.png` after each run; when `tools\shots.ps1` refused to run (another program used the graphics card), the picture of an earlier run was still there and was compared as if new, so three checks on 27/11 gave the same numbers without running anything. The picture is now deleted before each run, and a refused run reads `NOT RUN`.
+
 ## 27/11/2026: the walker reads the processor's clock per draw only while measuring (task 45, first cut)
 
 - The walker timed its parts (targets, memory, programs, pipelines, recording, dispatches, and the parts inside the pixel program's choice) with about fifteen readings of the processor's clock per draw, also when nobody measured. Now `Tick` (`src/gpu/renderer.cpp`) reads it only when `gpu_times` is on, set once per frame; otherwise the sums stay 0 and the draw pays one predictable branch per reading.

@@ -32,6 +32,8 @@ foreach ($name in $names) {
     if ($null -eq $s) { "unknown scene: $name"; $worst = 2; continue }
     $tag = "pic-$name"
     $runArgs = @('--display=2', '--sound=0') + $More
+    # A refused run (card busy) leaves no new picture: never compare one left by an earlier run.
+    Remove-Item "out\$tag-$($s.at).png" -ErrorAction SilentlyContinue
     & (Join-Path $PSScriptRoot 'shots.ps1') -Save $s.save -Seconds $s.seconds -At $s.at -Name $tag -Exe $Exe -A $runArgs *> "out\$tag-run.log"
     $picture = "out\$tag-$($s.at).png"
     if (-not (Test-Path $picture)) { "${name}: NOT RUN (no picture; see out\$tag-run.log)"; $worst = [Math]::Max($worst, 2); continue }
