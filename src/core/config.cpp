@@ -289,6 +289,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_trace) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_steady_focus") {
         return ParseBool(value, &s.dlss_steady_focus) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_test_unready") {
+        return ParseBool(value, &s.dlss_test_unready) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_jitter_small") {
         return ParseBool(value, &s.dlss_jitter_small) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_trace_brief") {

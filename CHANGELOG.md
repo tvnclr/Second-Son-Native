@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: the game's FXAA comes back when DLSS cannot run (task 40, item 1)
+
+- With DLSS the game's FXAA is left out (`dlss_skip_fxaa`, a two-byte change in the game's code at load). It was left out also when DLSS's files were there but DLSS could not run on the card or turned itself off during the run: the picture then had no anti-aliasing at all. Now `Linker::RestoreGameFxaa` (`src/core/linker.cpp`) writes the game's two bytes back (the page made writable for them, the processor's instruction cache flushed) wherever the renderer turns DLSS off, and at the game's last pass when DLSS was never ready; it takes effect at the next frame, once.
+- New test setting `dlss_test_unready` (DLSS never ready although its files are there).
+- Checked: city with DLSS as usual: the FXAA stays out as before; with `--dlss_test_unready=1`: the log says the FXAA is back at second 6.6, and the picture matches a run with `--dlss_skip_fxaa=0` (7 tiles differ, rain and cars only).
+
 ## 27/11/2026: the condition-wait test accepts a wake on its own
 
 - `src/tests/timed_wait_test.cpp`: after one condition signal it asked for exactly one waiter awake, and failed about once in 60 runs, because a condition wait may wake without a signal (POSIX allows it; the port's does when its Windows wait returns early). It now accepts one or two, with the reason in a comment (task 40, item 10, first half). Checked: 30 runs, 0 failures.

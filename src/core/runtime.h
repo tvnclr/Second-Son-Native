@@ -113,6 +113,7 @@ struct Settings {
     u32 gpu_trace = 0;           // log what the GPU view does with each pass of this frame
     bool dlss_steady_focus = true;  // with dlss_steady_bloom: the depth of field's half-size copy of the scene reads
                                     // the running mean too (a light smaller than a pixel no longer blinks)
+    bool dlss_test_unready = false; // test runs: DLSS is never ready although its files are there
     bool dlss_jitter_small = true; // DLSS: flat objects of two triangles are shifted with the scene (false: as
                                    // before 26/11/2026, taken for full-screen passes)
     bool gpu_trace_brief = false; // with gpu_trace_pass: one line a draw, in every frame gpu_probe_frames covers
@@ -403,6 +404,11 @@ void RunGame();
 Modules::Module* LoadLibrary(const std::wstring& host_path, std::string* error);
 // Calls a library's start routine with the PS4's (args, argp) pair; returns what it returned.
 s32 StartModule(Modules::Module* m, u64 args, const void* argp);
+
+// With DLSS the game's FXAA is left out (dlss_skip_fxaa). When DLSS cannot run after all (the
+// bridge is not ready, or it turned itself off during the run), the game's own anti-aliasing is
+// put back, at its next frame; once, any thread (fifth review, B1).
+void RestoreGameFxaa();
 
 } // namespace Linker
 

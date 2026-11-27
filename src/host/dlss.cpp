@@ -208,7 +208,9 @@ void Start(VkInstance instance, VkPhysicalDevice physical, VkDevice device) {
 }
 
 bool Ready() {
-    return g_state.ready;
+    // dlss_test_unready: a test run as if the bridge had failed after loading (the game's FXAA must come back)
+    static const bool unready = Config::Get().dlss_test_unready;
+    return g_state.ready && !unready;
 }
 
 bool Evaluate(SsnDlssFrame* frame) {

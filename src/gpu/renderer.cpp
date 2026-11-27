@@ -9416,6 +9416,7 @@ bool DlssOutput(State& s, const Target& colour, u32 width, u32 height) {
                            "pass from now on",
                      static_cast<int>(colour.format));
             s.dlss_off = true;
+            Linker::RestoreGameFxaa();
             return false;
         }
         auto output = std::make_unique<Target>();
@@ -9425,6 +9426,7 @@ bool DlssOutput(State& s, const Target& colour, u32 width, u32 height) {
         output->swap = colour.swap;
         if (!CreateTargetImage(s, output.get())) {
             s.dlss_off = true;
+            Linker::RestoreGameFxaa();
             return false;
         }
         s.dlss_output = std::move(output); // a picture it replaces stays behind (sizes change only at the start)
@@ -9503,6 +9505,7 @@ bool RunDlss(State& s, Target& colour, u32 out_width, u32 out_height) {
                            "the game's own last pass from now on",
                      Timing::kDlssMinFailures, Timing::kDlssFailureUs / 1'000'000.0);
             s.dlss_off = true;
+            Linker::RestoreGameFxaa();
         }
         return false;
     }
@@ -10682,6 +10685,9 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         const u64 size = (static_cast<u64>(uses[0].target->width) << 32) | uses[0].target->height;
         s.dlss_scene = uses[0].target;
         const bool drawn_over = s.dlss_overlay_frame == s.frame && s.dlss_overlay_on && s.dlss_output != nullptr;
+        if (!Host::Dlss::Ready()) { // the bridge never came up: the game's own anti-aliasing (once)
+            Linker::RestoreGameFxaa();
+        }
         if (Host::Dlss::Ready() &&
             (RunDlss(s, *uses[0].target, scope.colours[0]->width, scope.colours[0]->height) || drawn_over)) {
             Target& scene = *uses[0].target;
