@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: the build lets the compiler inline the walker's small helpers (task 45, second cut)
+
+- CMake's RelWithDebInfo flags are `/O2 /Ob1`: only functions marked `inline` are inlined, so the walker's many small helpers stayed calls on every draw. `CMakeLists.txt` now replaces `/Ob1` with `/Ob2` (the compiler chooses).
+- Measured on the market (`tools\speed.ps1 -Scene market -Exes build\ab-old\ssn.exe,build\RelWithDebInfo\ssn.exe -More --gpu_part_times=0`, old = the same code with `/Ob1`): the walker 9.54→8.78 and 9.98→9.19 ms in two pairs (a third was refused: a remote-screen program used the card, which also made the whole machine slower than usual, card ~10.8 ms). Frame 13.80→13.27 and 14.20→13.98 ms.
+- Pictures (`tools\pictures.ps1`): infirmary, pier, market and roof the same as the kept pictures; city changed a little once (2 tiles, worst at tile 6,8) and was the same on the next run, with the old build the same tile is the worst (7.63); the tunnel with combat changed a little with both builds (2 and 4 tiles).
+
 ## 27/11/2026: the picture check no longer compares a picture left by an earlier run
 
 - `tools\pictures.ps1` compared `out\pic-<scene>-<second>.png` after each run; when `tools\shots.ps1` refused to run (another program used the graphics card), the picture of an earlier run was still there and was compared as if new, so three checks on 27/11 gave the same numbers without running anything. The picture is now deleted before each run, and a refused run reads `NOT RUN`.

@@ -14,6 +14,10 @@ endif()
 file(GLOB_RECURSE SSN_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.cpp")
 list(FILTER SSN_SOURCES EXCLUDE REGEX "/tests/")
 
+# CMake's RelWithDebInfo inlines only functions marked inline (/Ob1); the walker's many small
+# helpers in other forms then stay calls on every draw. /Ob2 lets the compiler choose (task 45).
+string(REPLACE "/Ob1" "/Ob2" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+
 add_executable(ssn ${SSN_SOURCES})
 target_include_directories(ssn PRIVATE "${CMAKE_SOURCE_DIR}/src")
 # Official Vulkan API declarations, fetched by tools/fetch-deps.ps1 (not part of this repository).
