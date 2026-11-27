@@ -204,6 +204,7 @@ struct PixelProgram {
     bool analysed = false;
     Gcn::ProgramInfo info;
     std::unordered_map<u64, PixelVariant*, KeyHash> variants; // by the GPU state the translation depends on
+    u8 dof_blur = 0; // dof_ps4_step: 0 not looked at, 1 the depth of field's blur, 2 another program
 };
 
 struct ComputeVariant {
@@ -10547,6 +10548,89 @@ struct TargetMemo {
     }
 };
 
+// dof_ps4_step (task 43): the game's far depth of field blurs its half-size copy of the scene with a
+// 7-tap program (`0x10ece0fa00` in the city), along x and then y, stepping by words 6 and 7 of the
+// draw's constant buffer: one texel of the half-size picture, 1/960 and 1/540 at the PS4's 1920x1080.
+// With the scene drawn smaller (DLSS Balanced: 1112x624) the game writes 1/556 and 1/312, so the blur
+// reaches 1.73 times as far across the screen as on the PS4. That buffer is the draw's own, inside
+// the command buffer the game handed over (each blur draw has its own, and nothing else reads it).
+// Here, before the draw asks for its memory, a step of k texels of the smaller picture becomes k
+// texels of the PS4's 960x540: in texture coordinates the same part of the screen as on the PS4. The
+// program is known by its code (548 bytes with its description, FNV-1a 64 0xade36c1fdb4dabd2), not by
+// its address, which changes from run to run.
+bool IsDofBlur(u64 address) {
+    constexpr u32 kBytes = 548;
+    constexpr u64 kHash = 0xade36c1fdb4dabd2ull;
+    if (CodeBytes(address) != kBytes) {
+        return false;
+    }
+    const u8* code = reinterpret_cast<const u8*>(address);
+    u64 hash = 0xCBF29CE484222325ull;
+    for (u32 i = 0; i < kBytes; ++i) {
+        hash = (hash ^ code[i]) * 0x100000001B3ull;
+    }
+    return hash == kHash;
+}
+
+void Ps4DofStep(State& s) {
+    static const bool on = Config::Get().dof_ps4_step && Config::Get().render_scene_height != 0 &&
+                           Config::Get().render_height == 0;
+    if (!on) {
+        return;
+    }
+    const u64 address = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+                        (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
+    const auto found = s.pixel_programs.find(address);
+    if (address == 0 || found == s.pixel_programs.end()) {
+        return;
+    }
+    PixelProgram& program = found->second;
+    if (program.dof_blur == 0) {
+        program.dof_blur = IsDofBlur(address) ? 1 : 2;
+        if (program.dof_blur == 1) {
+            LOG_INFO(kLog, "dof_ps4_step: the depth of field's blur is the pixel program at %#llx", address);
+        }
+    }
+    if (program.dof_blur != 1) {
+        return;
+    }
+    // The scene's size as the linker gave it to the game (PatchSceneSize), and its half.
+    const u32 scene_height = Config::Get().render_scene_height & ~7u;
+    const u32 scene_width = (scene_height * 16 / 9 + 7) & ~7u;
+    if (scene_height == 0 || scene_height >= kHeight) {
+        return;
+    }
+    const float half[2] = {static_cast<float>(scene_width / 2), static_cast<float>(scene_height / 2)};
+    const float ps4_half[2] = {static_cast<float>(kWidth / 2), static_cast<float>(kHeight / 2)};
+    // The constant buffer: user data 12..15 of the pixel program (its descriptor's base, 48 bits).
+    const u32* data = &s.sh[Pm4::kShPgmLoPs + 4];
+    const u64 base = data[12] | (static_cast<u64>(data[13] & 0xFFFF) << 32);
+    if ((base & 3) != 0 || base < s.memory_base || base + 32 > s.memory_base + s.memory_size) {
+        return;
+    }
+    float* step = reinterpret_cast<float*>(base + 24);
+    bool changed = false;
+    for (u32 i = 0; i < 2; ++i) {
+        const float texels = step[i] * half[i]; // the game's step in texels of its half-size picture
+        const float whole = std::round(texels);
+        if (step[i] == 0.0f || whole < 1.0f || whole > 16.0f || std::fabs(texels - whole) > 1e-3f) {
+            continue; // zero (the other direction), or not a whole number of texels: left as it is
+        }
+        const float was = step[i];
+        step[i] = whole / ps4_half[i];
+        changed = true;
+        static u32 said = 0;
+        if (said < 4) {
+            ++said;
+            LOG_INFO(kLog, "dof_ps4_step: frame %llu, the blur's step %s %g (%g texels of %g) is now %g (as on the PS4's %g)",
+                     s.frame, i == 0 ? "x" : "y", was, whole, half[i], step[i], ps4_half[i]);
+        }
+    }
+    if (changed) {
+        NoteWrite(base + 24, 8); // reaches the card's copy with this batch
+    }
+}
+
 void DrawOne(State& s, u64 index_address, u32 index_count) {
     if (s.broken) {
         return;
@@ -10982,6 +11066,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         ++s.frame_no_pixel; // without its pixel program a draw has no colours to write
         return;
     }
+    Ps4DofStep(s);
     if (touch_analysed || touch_audit) { // the programs are known now: what they read
         AskProgram(s, s.vertex_resources, draw.user_data, touch_analysed ? kSideReal : kSideOther);
         if (pixel != nullptr) {

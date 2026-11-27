@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: the depth of field's blur has the PS4's size on the screen with DLSS (task 43)
+
+Found and built by a helper session (`local/handoff/answers/43-far-blur-vs-ps4.md`), applied by the main session with the setting turned on by default.
+
+- The owner found the distance too blurred. It is the game's own depth of field, strong by design (on the rooftop, save 32, leaving it out makes the far skyline 28% sharper). But its blur steps one texel of its half-size picture: with DLSS that picture is smaller (556x312 at Balanced against the PS4's 960x540), so the blur reached 1.5-1.7 times further on the screen than on the PS4.
+- `dof_ps4_step` (on by default; `src/gpu/renderer.cpp`, `Ps4DofStep`): for the blur's pixel program (known by its code, FNV-64 `0xade36c1fdb4dabd2`), the two step words in that draw's own constants are rewritten to the same number of texels of a 960x540 picture before the draw reads its memory. Applies only when the scene is drawn smaller than 1920x1080; a value already rewritten is not touched again.
+- Checked by the helper: the far skyline at Balanced loses 2.8% of its sharpness against native 1080 instead of 4.6% (Quality 2.3% instead of 2.8%); lights test PASS; tunnel with combat with Vulkan's checker, translator 698/698, 0 messages; pictures off/on differ no more than two runs of the same setting. The owner cannot record a PS4 clip of that place, so the reference is native 1080 lines, where the step is the PS4's. Built here; not run here (another program held the graphics card).
+
 ## 27/11/2026: the walker's pixel-program memory made cheaper to look up
 
 Built and measured by a helper session (`local/handoff/work/mt/memo-report.md`, "Round 2"), applied by the main session as delivered (`memo2.diff`).

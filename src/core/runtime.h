@@ -212,6 +212,10 @@ struct Settings {
     u32 gpu_wide_memo = 1;           // PixelFor's answers kept by what they were worked out from (any earlier draw,
                                      // any frame) while nothing they depend on changed (renderer.cpp, "gpu_wide_memo"):
                                      // 0 off; 1 on; 2 check (the long way is still taken and compared)
+    bool dof_ps4_step = true;        // with a scene drawn smaller than 1920x1080 (DLSS, render_scene_height): the
+                                     // depth of field's blur steps as far across the screen as on the PS4 (the step
+                                     // the game writes is one texel of its smaller half-size picture; renderer.cpp,
+                                     // "Ps4DofStep")
     bool gpu_target_memo = true;     // a draw whose registers name the same pictures to draw into as the draw before
                                      // (and no picture added or grown since) takes that draw's pictures without
                                      // looking them up (0: always looked up, as before 21/11/2026)
