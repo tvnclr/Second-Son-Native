@@ -117,8 +117,15 @@ int wmain(int argc, wchar_t** argv) {
         state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
         state.StateMask = 0;
         const BOOL done = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
+        const DWORD error = done ? 0 : GetLastError();
         LOG_INFO("runtime", "full_speed: power throttling of the process turned off: %s (error %lu)",
-                 done ? "yes" : "no", done ? 0ul : GetLastError());
+                 done ? "yes" : "no", error);
+        if (!done) { // an older Windows that does not know the timer part: the speed part alone (fifth review, R6)
+            state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+            const BOOL speed = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
+            LOG_INFO("runtime", "full_speed: the processor speed part alone: %s (error %lu)", speed ? "yes" : "no",
+                     speed ? 0ul : GetLastError());
+        }
     }
 
     if (!config.pipeline_list_out.empty()) { // a tool: the player's list of pipelines into the shipped one

@@ -143,7 +143,12 @@ def main():
         print(f"same (worst tile {worst[0]:.2f} at {worst[1]},{worst[2]}; tolerance {tolerance})")
         return 0
     worst_over = max(m - limit[r][c] for m, c, r in over)
-    verdict = "changed a little" if len(over) <= TILES_X * TILES_Y // 10 and worst_over < 3 * tolerance else "changed a lot"
+    # A few tiles, however strong, are "a little": a person or a car that came or went (they appear
+    # at random) changes two or three tiles, a broken picture changes many (27/11/2026: a pedestrian
+    # missing in the market gave 2 tiles at 23 levels).
+    few = len(over) <= 4
+    verdict = ("changed a little" if few or (len(over) <= TILES_X * TILES_Y // 10 and worst_over < 3 * tolerance)
+               else "changed a lot")
     print(f"{verdict}: {len(over)} tiles over {tolerance} (worst {worst[0]:.2f} at {worst[1]},{worst[2]})")
     return 1 if verdict == "changed a little" else 2
 

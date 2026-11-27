@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: steady picture safe from invalid numbers; small fixes from the fifth review (task 40)
+
+- The steady picture (`src/gpu/steady_blend.cpp`): a history value that is not a number or infinite is no longer kept (it would have stayed in the mean for good), and motion that is not a number counts as large motion (the frame as it is). Item R3 of the fifth review.
+- `dlss_steady_bloom` takes 0 to 128 frames (N4). `full_speed` (`src/main.cpp`): when Windows refuses the call, the processor-speed part alone is asked for, and both results are logged (R6).
+- The picture check (`tools/picture_compare.py`): four tiles or fewer over their tolerance are at most "changed a little", however strong: a person who came or went (they appear at random) changed 2 tiles of the market by 23 levels.
+- Checked: build; `tools/lights_test.ps1` PASS (glass 0, roof lamp 0, circled lamp 2); city with Vulkan's checker: 0 messages; picture check: city same, market changed a little (that pedestrian).
+
 ## 27/11/2026: a test for the far lights with DLSS (task 40, item 9)
 
 - `tools/lights_test.ps1` (with `tools/light_flips.py`): standing still at the Poem Tree corner (save 10), DLSS Balanced, the brightness of the three parts of the picture the owner saw blink (the glass front, the roof lamp, the small lamp he circled) is logged every frame for 20 seconds; it passes when none jumps away by more than a level and comes back more than 4 times. About 2.5 minutes.

@@ -90,15 +90,27 @@ std::vector<u32> Fragment() {
     // The weight of the new frame: `weight` at rest, 1 from two pixels of motion a frame on.
     const Id size = m.Op(spv::OpCompositeConstruct, t_vec2, {pushed(3), pushed(4)});
     const Id speed = m.Ext(GLSLstd450Length, t_float, {m.Op(spv::OpFMul, t_vec2, {motion, size})});
-    const Id weight = m.Ext(GLSLstd450NClamp, t_float,
-                            {m.Op(spv::OpFAdd, t_float, {pushed(0), m.Op(spv::OpFMul, t_float, {speed, m.ConstF(0.5f)})}),
-                             m.ConstF(0.0f), m.ConstF(1.0f)});
+    const Id clamped = m.Ext(GLSLstd450NClamp, t_float,
+                             {m.Op(spv::OpFAdd, t_float, {pushed(0), m.Op(spv::OpFMul, t_float, {speed, m.ConstF(0.5f)})}),
+                              m.ConstF(0.0f), m.ConstF(1.0f)});
+    // Motion that is not a number (or infinite): taken as large motion, the frame as it is (fifth
+    // review, R3; NClamp would have turned it into 0, the history kept unchanged).
+    const Id speed_bad = m.Op(spv::OpLogicalOr, m.Bool(), {m.Op(spv::OpIsNan, m.Bool(), {speed}),
+                                                          m.Op(spv::OpIsInf, m.Bool(), {speed})});
+    const Id weight = m.Op(spv::OpSelect, t_float, {speed_bad, m.ConstF(1.0f), clamped});
     const Id weights = m.Op(spv::OpCompositeConstruct, t_vec4, {weight, weight, weight, weight});
     // Half floats hold up to 65504: the square of anything over 250 would not fit.
     const Id most = m.ConstComposite(t_vec4, {m.ConstF(250.0f), m.ConstF(250.0f), m.ConstF(250.0f), m.ConstF(250.0f)});
     const Id none = m.ConstComposite(t_vec4, {m.ConstF(0.0f), m.ConstF(0.0f), m.ConstF(0.0f), m.ConstF(0.0f)});
-    const Id held = m.Ext(GLSLstd450NClamp, t_vec4, {now, none, most});
-    const Id mean = m.Ext(GLSLstd450FMix, t_vec4, {before, m.Op(spv::OpFMul, t_vec4, {held, held}), weights});
+    const Id held = m.Ext(GLSLstd450NClamp, t_vec4, {now, none, most}); // (a NaN now comes out as 0)
+    const Id squared = m.Op(spv::OpFMul, t_vec4, {held, held});
+    // A history value that is not a number or infinite is not kept: it would stay in the mean for
+    // good (mix with weight 1 still multiplies it by 0, which gives NaN). Fifth review, R3.
+    const Id t_bvec4 = m.Vector(m.Bool(), 4);
+    const Id before_bad = m.Op(spv::OpLogicalOr, t_bvec4, {m.Op(spv::OpIsNan, t_bvec4, {before}),
+                                                          m.Op(spv::OpIsInf, t_bvec4, {before})});
+    const Id kept = m.Op(spv::OpSelect, t_vec4, {before_bad, squared, before});
+    const Id mean = m.Ext(GLSLstd450FMix, t_vec4, {kept, squared, weights});
     m.Store(output, mean);
     m.Store(root, m.Ext(GLSLstd450Sqrt, t_vec4, {m.Ext(GLSLstd450NMax, t_vec4, {mean, none})}));
     m.Do(spv::OpReturn, {});
