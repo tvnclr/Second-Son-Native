@@ -6554,7 +6554,7 @@ bool NoteVertexPart(State& s, PipelineList::VertexPart& part, u64 program, s32 c
     return true;
 }
 
-Target* FindTarget(State& s, Textures::Shape& shape, u32* aspect);Target* FindTarget(State& s, Textures::Shape& shape, u32* aspect);
+Target* FindTarget(State& s, Textures::Shape& shape, u32* aspect, bool* ambiguous = nullptr);
 
 const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scope, bool z_minus_w_to_w) {
     VertexProgram& program = s.vertex_programs[draw.program];
@@ -7049,17 +7049,19 @@ Target* DepthTarget(State& s, u32 width, u32 height, u32* layer) {
 
 // The picture a texture descriptor points at, if the game has drawn one there: the one of that
 // size drawn into last. `aspect` says what of it the texture is.
-Target* FindTarget(State& s, Textures::Shape& shape, u32* aspect) {
+Target* FindTarget(State& s, Textures::Shape& shape, u32* aspect, bool* ambiguous) {
     // The game uses one block of its memory for several pictures in a frame (the lighting in 16-bit
     // floats, later the final picture in 8 bits, at the same address and size): the picture kept
     // in the texture's own format is the one meant, whichever was drawn last. Without one, the
     // one drawn last (a depth picture read as numbers, a picture read through another format).
     Target* best = nullptr;
     bool best_matches = false;
+    u32 candidates = 0;
     for (Target* t : PicturesAt(s, shape.address)) {
         if (t->width != shape.width || t->height != shape.height) {
             continue;
         }
+        ++candidates;
         const bool matches = !t->depth &&
                              shape.format != VK_FORMAT_UNDEFINED && t->format == shape.format;
         if (best == nullptr || (matches && !best_matches) ||
@@ -7069,6 +7071,9 @@ Target* FindTarget(State& s, Textures::Shape& shape, u32* aspect) {
         }
     }
     shape.base_layer = 0;
+    if (ambiguous != nullptr) {
+        *ambiguous = candidates > 1; // the answer may change as other pictures there are drawn into
+    }
     if (best != nullptr) {
         *aspect = !best->depth ? kAspectColour : shape.address == best->address ? kAspectDepth : kAspectStencil;
         if (!best->depth && shape.address != best->address) { // a layer of it, by its address (LayerAt)
@@ -8404,6 +8409,135 @@ void MomentBefore(State& s) {
     }
 }
 
+// gpu_wide_memo: PixelFor's answers kept by everything they were worked out from once the program's
+// textures and samplers are read (the program, the descriptors' words, the registers PixelFor reads, the
+// pictures drawn into, the vertex outputs, the sampler bias), for any later draw in this or a later
+// frame. An answer holds while no picture was added, moved or grown (target_changes), no texture entry
+// was made, dropped, sent or evicted (Textures::Cache::Structure), each texture it uses is still on
+// the card unchanged (SteadyNow: the frame's one look at its bytes), and each picture it reads while
+// drawing into it is read the same way. Not kept: answers with a texture read as the stand-in, one
+// still being prepared, or one whose picture depends on which picture at its address was drawn last.
+constexpr u32 kWideTextures = 16, kWideSamplers = 16, kWideSlots = 16384;
+
+struct WideKey {
+    u64 address;
+    s32 bias;
+    u32 parameters;
+    std::array<Target*, kMaxTargets> colours;
+    u32 inputs[32];
+    u32 registers[6];
+    u32 texture_count, sampler_count;
+};
+
+struct WideAnswer {
+    bool valid = false;
+    u64 hash = 0;
+    WideKey key;
+    Gcn::TextureWords textures[kWideTextures];
+    Gcn::SamplerWords samplers[kWideSamplers];
+    u64 changes = 0, structure = 0;
+    const PixelVariant* variant = nullptr;
+    const Gcn::ProgramResources* resources = nullptr;
+    u16 texture_slot[Gcn::kMaxProgramTextures];
+    u8 sampler_slot[Gcn::kMaxProgramSamplers];
+    u32 use_count = 0, entry_count = 0;
+    TextureUse uses[kWideTextures];
+    bool in_place[kWideTextures];
+    const void* entries[kWideTextures];
+    u32 entry_slots[kWideTextures];
+};
+
+struct WideMemo {
+    std::vector<WideAnswer> slots = std::vector<WideAnswer>(kWideSlots);
+    u64 hits = 0, misses = 0, stores = 0, stale = 0, unsteady = 0, check_same = 0, check_differ = 0;
+    u64 stale_targets = 0, stale_structure = 0; // of `stale`: which stamp moved
+    u64 last_changes = 0, last_structure = 0;
+    u32 logged = 0;
+};
+WideMemo& GetWide() {
+    static WideMemo wide;
+    return wide;
+}
+
+u32 WideMode() {
+    static const u32 mode = Config::Get().texture_timeline || Config::Get().gpu_look_audit || !Config::Get().gpu_texture_steady ||
+                                   (Config::Get().button_icons_find && Config::Get().button_icons_find_all)
+                               ? 0
+                               : Config::Get().gpu_wide_memo;
+    return mode;
+}
+
+// The key of a draw's question (`key` zeroed first: it is compared and hashed as bytes).
+u64 WideKeyOf(const State& s, u64 address, s32 bias, u32 parameters, const Scope& scope,
+              const std::vector<Gcn::TextureWords>& textures, const std::vector<Gcn::SamplerWords>& samplers,
+              WideKey* key) {
+    static constexpr u32 kRegisters[6] = {0x1B3, 0x1B4, 0x1C5, 0x203, 0x2DC, 0x1E0};
+    std::memset(key, 0, sizeof(*key));
+    key->address = address;
+    key->bias = bias;
+    key->parameters = parameters;
+    key->colours = scope.colours;
+    std::memcpy(key->inputs, &s.ctx[0x191], sizeof(key->inputs));
+    for (u32 i = 0; i < 6; ++i) {
+        key->registers[i] = s.ctx[kRegisters[i]];
+    }
+    key->texture_count = static_cast<u32>(textures.size());
+    key->sampler_count = static_cast<u32>(samplers.size());
+    u64 hash = 0xCBF29CE484222325ull;
+    const auto mix_bytes = [&hash](const void* data, size_t bytes) {
+        const u8* p = static_cast<const u8*>(data);
+        for (size_t i = 0; i + 8 <= bytes; i += 8) {
+            u64 word;
+            std::memcpy(&word, p + i, 8);
+            hash = (hash ^ word) * 0x100000001B3ull;
+            hash ^= hash >> 29;
+        }
+    };
+    mix_bytes(key, sizeof(*key));
+    mix_bytes(textures.data(), textures.size() * sizeof(Gcn::TextureWords));
+    mix_bytes(samplers.data(), samplers.size() * sizeof(Gcn::SamplerWords));
+    return hash != 0 ? hash : 1;
+}
+
+// The kept answer to this question, if it still holds (null otherwise).
+const WideAnswer* WideFind(State& s, u64 hash, const WideKey& key, const std::vector<Gcn::TextureWords>& textures,
+                           const std::vector<Gcn::SamplerWords>& samplers, const Scope& scope) {
+    WideMemo& wide = GetWide();
+    WideAnswer& a = wide.slots[hash % kWideSlots];
+    if (!a.valid || a.hash != hash || std::memcmp(&a.key, &key, sizeof(key)) != 0 ||
+        std::memcmp(a.textures, textures.data(), textures.size() * sizeof(Gcn::TextureWords)) != 0 ||
+        std::memcmp(a.samplers, samplers.data(), samplers.size() * sizeof(Gcn::SamplerWords)) != 0) {
+        ++wide.misses;
+        return nullptr;
+    }
+    if (a.changes != s.target_changes || a.structure != s.textures.Structure() ||
+        a.variant->state.load(std::memory_order_acquire) != kTranslated) {
+        ++wide.stale;
+        wide.stale_targets += a.changes != s.target_changes ? 1 : 0;
+        wide.stale_structure += a.structure != s.textures.Structure() ? 1 : 0;
+        a.valid = false;
+        return nullptr;
+    }
+    for (u32 i = 0; i < a.use_count; ++i) {
+        bool drawn = false;
+        for (u32 n = 0; n < kMaxTargets; ++n) {
+            drawn = drawn || scope.colours[n] == a.uses[i].target;
+        }
+        if (drawn != a.uses[i].while_drawn || (drawn && FeedbackLoop(s, *a.uses[i].target) != a.in_place[i])) {
+            ++wide.stale;
+            return nullptr;
+        }
+    }
+    for (u32 i = 0; i < a.entry_count; ++i) {
+        if (!s.textures.SteadyNow(a.entries[i], a.entry_slots[i])) {
+            ++wide.unsteady;
+            return nullptr; // to be sent again, or changed: the long way
+        }
+    }
+    ++wide.hits;
+    return &a;
+}
+
 struct PixelMemo {
     static constexpr u32 kRegisters[] = {0x1B3, 0x1B4, 0x1C5, 0x203, 0x2DC, 0x1E0}; // and 0x191..0x1B0
     bool valid = false;
@@ -8543,6 +8677,46 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             return memo.variant;
         }
     }
+    // gpu_wide_memo: an answer kept from any earlier draw with the same question.
+    const u32 wide_mode = reported ? 0 : WideMode();
+    WideKey wide_key;
+    const u64 wide_hash = wide_mode != 0 && textures.size() <= kWideTextures && samplers.size() <= kWideSamplers
+                              ? WideKeyOf(s, address, s.sampler_bias, vertex.parameters, scope, textures, samplers, &wide_key)
+                              : 0;
+    const WideAnswer* wide_hit = wide_hash != 0 ? WideFind(s, wide_hash, wide_key, textures, samplers, scope) : nullptr;
+    if (wide_hit != nullptr && wide_mode == 1) {
+        s.pixel_resources = wide_hit->resources;
+        std::memcpy(constants->pixel_user_data, user_data, sizeof(constants->pixel_user_data));
+        std::memcpy(constants->texture_slot, wide_hit->texture_slot, sizeof(wide_hit->texture_slot));
+        std::memcpy(constants->sampler_slot, wide_hit->sampler_slot, sizeof(wide_hit->sampler_slot));
+        uses->insert(uses->end(), wide_hit->uses, wide_hit->uses + wide_hit->use_count);
+        if (memo_on) { // the draw after this one may ask the same: as the long way leaves it
+            memo.valid = true;
+            memo.address = address;
+            memo.frame = s.frame;
+            memo.submission = s.submission;
+            memo.pass = s.pass;
+            memo.changes = s.target_changes;
+            memo.bias = s.sampler_bias;
+            memo.parameters = vertex.parameters;
+            memo.colours = scope.colours;
+            std::memcpy(memo.user_data, user_data, sizeof(memo.user_data));
+            std::memcpy(memo.inputs, &s.ctx[0x191], sizeof(memo.inputs));
+            for (size_t i = 0; i < std::size(PixelMemo::kRegisters); ++i) {
+                memo.registers[i] = s.ctx[PixelMemo::kRegisters[i]];
+            }
+            memo.variant = wide_hit->variant;
+            memo.resources = wide_hit->resources;
+            std::memcpy(memo.texture_slot, wide_hit->texture_slot, sizeof(memo.texture_slot));
+            std::memcpy(memo.sampler_slot, wide_hit->sampler_slot, sizeof(memo.sampler_slot));
+            memo.uses.assign(wide_hit->uses, wide_hit->uses + wide_hit->use_count);
+            memo.textures = textures;
+            memo.samplers = samplers;
+            memo.notes.clear();
+        }
+        return wide_hit->variant;
+    }
+    bool wide_ambiguous = false; // a picture read depends on which one at its address was drawn last
     memo.valid = false; // the answer worked out below takes its place
     notes.clear();
     Gcn::PixelSetup setup{};
@@ -8613,7 +8787,9 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     for (size_t i = 0; i < textures.size(); ++i) {
         Found& f = found_targets[i];
         f.shape = Textures::ShapeOf(textures[i]);
-        f.target = FindTarget(s, f.shape, &f.aspect);
+        bool ambiguous = false;
+        f.target = FindTarget(s, f.shape, &f.aspect, &ambiguous);
+        wide_ambiguous = wide_ambiguous || ambiguous;
         setup.texture_kind[i] = f.target == nullptr            ? Textures::Kind(textures[i])
                                 : f.aspect == kAspectStencil ? Gcn::kTextureUint
                                 : f.shape.type == 13          ? Gcn::kTextureArray
@@ -8828,6 +9004,74 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         memo.textures = textures;
         memo.samplers = samplers;
         memo.notes = notes;
+    }
+    if (wide_hit != nullptr) { // gpu_wide_memo=2: the kept answer against the long way's
+        WideMemo& wide = GetWide();
+        bool same = wide_hit->variant == found->second && wide_hit->resources == &program.info.resources &&
+                    std::memcmp(wide_hit->texture_slot, constants->texture_slot, sizeof(wide_hit->texture_slot)) == 0 &&
+                    std::memcmp(wide_hit->sampler_slot, constants->sampler_slot, sizeof(wide_hit->sampler_slot)) == 0 &&
+                    wide_hit->use_count == uses->size() - uses_before && !*textures_waiting;
+        for (u32 i = 0; same && i < wide_hit->use_count; ++i) {
+            same = wide_hit->uses[i].target == (*uses)[uses_before + i].target &&
+                   wide_hit->uses[i].while_drawn == (*uses)[uses_before + i].while_drawn;
+        }
+        ++(same ? wide.check_same : wide.check_differ);
+        if (!same && wide.logged < 40) {
+            ++wide.logged;
+            u32 first = 0;
+            while (first < Gcn::kMaxProgramTextures && wide_hit->texture_slot[first] == constants->texture_slot[first]) {
+                ++first;
+            }
+            LOG_INFO(kLog, "gpu_wide_memo check: frame %llu, pass %u, pixel program %#llx: the kept answer differs "
+                           "(variant %s, texture %u: kept %u, now %u; samplers %s; pictures read %u kept, %zu now)",
+                     s.frame, s.pass_number, address, wide_hit->variant == found->second ? "same" : "other", first,
+                     first < Gcn::kMaxProgramTextures ? wide_hit->texture_slot[first] : 0u,
+                     first < Gcn::kMaxProgramTextures ? constants->texture_slot[first] : 0u,
+                     std::memcmp(wide_hit->sampler_slot, constants->sampler_slot, sizeof(wide_hit->sampler_slot)) == 0
+                         ? "same" : "other",
+                     wide_hit->use_count, uses->size() - uses_before);
+        }
+    } else if (wide_hash != 0 && !*textures_waiting && !wide_ambiguous && notes.empty() &&
+               uses->size() - uses_before <= kWideTextures) {
+        // Kept for later draws: only when every texture read is a picture or a texture steady on the card.
+        WideAnswer a;
+        a.valid = true;
+        a.hash = wide_hash;
+        a.key = wide_key;
+        std::copy(textures.begin(), textures.end(), a.textures);
+        std::copy(samplers.begin(), samplers.end(), a.samplers);
+        a.changes = s.target_changes;
+        a.structure = s.textures.Structure();
+        a.variant = found->second;
+        a.resources = &program.info.resources;
+        std::memcpy(a.texture_slot, constants->texture_slot, sizeof(a.texture_slot));
+        std::memcpy(a.sampler_slot, constants->sampler_slot, sizeof(a.sampler_slot));
+        a.use_count = static_cast<u32>(uses->size() - uses_before);
+        for (u32 i = 0; i < a.use_count; ++i) {
+            a.uses[i] = (*uses)[uses_before + i];
+            a.in_place[i] = a.uses[i].while_drawn && FeedbackLoop(s, *a.uses[i].target);
+        }
+        bool keep = true;
+        for (size_t i = 0; keep && i < textures.size(); ++i) {
+            if (found_targets[i].target != nullptr) {
+                continue;
+            }
+            if (constants->texture_slot[i] == 0) {
+                keep = false; // the stand-in
+                break;
+            }
+            const void* entry = s.textures.EntryOf(textures[i]);
+            keep = entry != nullptr && s.textures.SteadyNow(entry, constants->texture_slot[i]);
+            a.entries[a.entry_count] = entry;
+            a.entry_slots[a.entry_count++] = constants->texture_slot[i];
+        }
+        for (size_t i = 0; keep && i < textures.size(); ++i) {
+            keep = found_targets[i].target == nullptr || constants->texture_slot[i] != 0;
+        }
+        if (keep && a.structure == s.textures.Structure()) {
+            GetWide().slots[wide_hash % kWideSlots] = a;
+            ++GetWide().stores;
+        }
     }
     return found->second;
 }
@@ -14823,6 +15067,24 @@ void OnFlip() {
                      s.pace_pixel_ms[0] / 50, s.pace_pixel_ms[1] / 50, s.pace_pixel_ms[2] / 50, s.pace_pixel_ms[3] / 50,
                      s.pace_pixel_ms[4] / 50, static_cast<double>(s.pace_pixel_asks) / 50,
                      static_cast<double>(s.pace_pixel_reused) / 50, static_cast<double>(s.pace_pixel_same_textures) / 50);
+            if (WideMode() != 0) {
+                WideMemo& wide = GetWide();
+                LOG_INFO(kLog, "pace, gpu_wide_memo (a frame): %.0f answers kept and taken, %.0f not found, %.0f no longer "
+                               "holding (%.0f pictures, %.0f texture cache), %.0f with a texture to look at again, %.0f "
+                               "kept; check: %.0f the same, %.2f different; pictures changed %.1f and texture entries %.1f "
+                               "times a frame",
+                         static_cast<double>(wide.hits) / 50, static_cast<double>(wide.misses) / 50,
+                         static_cast<double>(wide.stale) / 50, static_cast<double>(wide.stale_targets) / 50,
+                         static_cast<double>(wide.stale_structure) / 50, static_cast<double>(wide.unsteady) / 50,
+                         static_cast<double>(wide.stores) / 50, static_cast<double>(wide.check_same) / 50,
+                         static_cast<double>(wide.check_differ) / 50,
+                         static_cast<double>(s.target_changes - wide.last_changes) / 50,
+                         static_cast<double>(s.textures.Structure() - wide.last_structure) / 50);
+                wide.last_changes = s.target_changes;
+                wide.last_structure = s.textures.Structure();
+                wide.stale_targets = wide.stale_structure = 0;
+                wide.hits = wide.misses = wide.stale = wide.unsteady = wide.stores = wide.check_same = wide.check_differ = 0;
+            }
             s.pace_pixel_asks = s.pace_pixel_reused = s.pace_pixel_same_textures = 0;
             std::memset(s.pace_pixel_ms, 0, sizeof(s.pace_pixel_ms));
             if (Config::Get().gpu_track_census) {

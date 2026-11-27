@@ -2112,6 +2112,7 @@ void Cache::DropIdlePending() {
         const Entry& entry = it->second;
         if (entry.pending != nullptr && Timing::TextureIdle(frame_us_, entry.checked_us)) {
             (entry.volume ? free_volume_slots_ : free_slots_).push_back(entry.slot);
+            ++structure_; // gpu_wide_memo: an entry may go (Structure)
             it = slots_.erase(it);
             dropped = true;
         } else {
@@ -2203,16 +2204,28 @@ void Cache::Evict(bool volume) {
         GiveBackMemory(g, entry.memory); // the image is gone first: its piece may go to the next one
         resident_bytes_ -= std::min(resident_bytes_, entry.bytes);
         free.push_back(entry.slot);
+        ++structure_; // gpu_wide_memo: an entry may go (Structure)
         slots_.erase(found);
     }
     // The textures that found no slot of this kind are tried again the next time a draw asks.
     for (auto it = slots_.begin(); it != slots_.end();) {
+        ++structure_; // gpu_wide_memo: an entry may go (Structure)
         it = it->second.no_room && it->second.volume == volume ? slots_.erase(it) : std::next(it);
     }
     remembered_.fill({}); // it points into entries that may be gone
     given_back_ += static_cast<u32>(count);
     LOG_INFO(kLog, "%zu %s texture slots given back: no draw asked for their textures in the last %.0f s",
              count, volume ? "three-dimensional" : "flat", Timing::kTextureIdleUs / 1'000'000.0);
+}
+
+bool Cache::SteadyNow(const void* handle, u32 slot) {
+    Entry& entry = *const_cast<Entry*>(static_cast<const Entry*>(handle));
+    // As SteadySlot for a known entry (tracing and the icon search are never memoised).
+    if (entry.pending != nullptr || entry.no_room || entry.options_page || entry.four_times || entry.prompt_picture ||
+        entry.slot != slot) {
+        return false;
+    }
+    return !Changed(entry);
 }
 
 bool Cache::SteadySlot(const Gcn::TextureWords& texture, u32* slot) {
@@ -2256,6 +2269,7 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
     LARGE_INTEGER frequency, start, end;
     const bool retry = known != nullptr && known->no_room && Timing::TextureRetryDue(frame_us_, known->checked_us);
     if (retry) {
+        ++structure_; // gpu_wide_memo: an entry may go (Structure)
         slots_.erase(key); // asked again: a slot may have been given back since
         remembered_.fill({});
         known = nullptr;

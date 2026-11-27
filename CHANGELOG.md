@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: the walker remembers its pixel-program answers across draws and frames; the multi-core work closed
+
+Built and measured by a helper session (`local/handoff/work/mt/`), read and applied by the main session.
+
+- **`gpu_wide_memo` (on by default; 0 off, 2 check mode):** `PixelFor`'s answer (the variant, the texture and sampler slots, the pictures read) is kept by everything it was worked out from (the program, its descriptor words, the registers, the pictures drawn into, the vertex outputs, the bias), compared in full, not by hash alone. An answer holds while no picture was added (`target_changes`), no texture-cache entry was erased (`Textures::Cache::Structure()`), and each texture it reads is still unchanged this frame. It answers 87% of the market's long-way asks.
+- Checked by the helper: check mode (the long way worked out too and compared) 180 s each on the city, the market and the tunnel with combat, 0 differences, loading included; pictures 6 scenes same; lights test PASS; tunnel with combat with Vulkan's checker: translator 698/698, compute differences within the baseline, 0 messages; flicker test PASS; 5 minutes in the market: 11.78 ms and 0 frames over 25 ms (off: 12.01 ms, 5 frames over 25 ms). Gain: market about 0.3 ms a frame (6 paired rounds), city 0.1 (bound by the card). Checked here: build, market 11.72 ms.
+- **The multi-core attempts are closed** (`work/mt/step1-report.md`, `phaseA-design.md`, `B1-report.md`, `B2-report.md`): helper threads that decide draws ahead were always right (0 disagreements in check mode, 91-96% of the draws covered) but the frame got slower in every variant (market 12.3-13.4 -> 14.0-15.3 ms): about 150 stop points a frame make the walker wait for the helpers, and a helper's draw costs twice as much beside the busy walker. Code kept in `work/mt/B2.diff`.
+
 ## 27/11/2026: the game's FXAA comes back when DLSS cannot run (task 40, item 1)
 
 - With DLSS the game's FXAA is left out (`dlss_skip_fxaa`, a two-byte change in the game's code at load). It was left out also when DLSS's files were there but DLSS could not run on the card or turned itself off during the run: the picture then had no anti-aliasing at all. Now `Linker::RestoreGameFxaa` (`src/core/linker.cpp`) writes the game's two bytes back (the page made writable for them, the processor's instruction cache flushed) wherever the renderer turns DLSS off, and at the game's last pass when DLSS was never ready; it takes effect at the next frame, once.

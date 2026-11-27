@@ -151,6 +151,13 @@ public:
     // (`slot` untouched) for every other case, which goes the long way. Never with texture_timeline
     // or button_icons_find_all (they note things on the long way).
     bool SteadySlot(const Gcn::TextureWords& texture, u32* slot);
+    // gpu_wide_memo: changes whenever an entry is made, dropped, sent, finished or evicted (not when a
+    // frame begins or a texture is looked at). While it holds, a handle from EntryOf stays valid.
+    u64 Structure() const { return structure_; }
+    const void* EntryOf(const Gcn::TextureWords& texture) { return Find(KeyOf(texture)); }
+    // gpu_wide_memo: whether the texture of `entry` still gives `slot` with nothing to send before it,
+    // as SteadySlot would answer (its look at the bytes once a frame included).
+    bool SteadyNow(const void* entry, u32 slot);
     void BeginDraw() { draw_textures_.clear(); }
     std::span<const DrawTexture> DrawTextures() const { return draw_textures_; }
     void UseDrawTextures(std::span<const DrawTexture> textures);
@@ -305,6 +312,7 @@ private:
     u64 flying_bytes_ = 0;
     std::map<Key, Entry> slots_;
     u64 frame_ = 1;
+    u64 structure_ = 0; // Structure()
     u64 frame_us_ = 0;
     u64 last_pending_sweep_us_ = 0;
     u32 refreshed_ = 0;
