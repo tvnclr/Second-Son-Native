@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: four recordings, the picture check on them, DLSS history while recording
+
+- Recordings in `local\captures\replay\` (each with the game's picture of its last frame, `live.png`): `roof-off` (save 32), `market-off` (save 34), `pier-off` (save 03), `roof-balanced` (save 32 with DLSS Balanced), 60 frames each from second 32 (the rooftop without DLSS from 30). Two plays of each give the same picture (worst tile 0.01-0.03 of 255); against the live picture: market 6 tiles over 3.0 (worst 8.6, at the tile 7,5 that also varies between live runs), pier 5 (worst 8.1), rooftop 14 (worst 7.1), rooftop with DLSS 16 (worst 7.3).
+- DLSS while a replay is recorded: the recorder slows the game to a few frames a second, and DLSS started its history again after every pause over 250 ms, so the live picture had no history and the replay's had (52 tiles different). While recording, only a frame without DLSS starts it again now (`renderer.cpp`, the DLSS frame): 16 tiles, as without DLSS.
+- `tools\replay.ps1 -Name all -Accept` keeps each recording's picture from this build as `ref.png`; `-Check` compares with it at a tolerance of 0.1 (two plays differ by 0.01-0.03). The four recordings pass; turning the depth-of-field step off (`--dof_ps4_step=0`) makes `roof-balanced` fail (5 tiles, worst 0.18), so the check sees a change that small. The whole check takes about a minute; `tools\pictures.ps1` (live, 6 scenes, ~6 minutes, tolerance 3.0) stays for what the replays do not cover.
+- Market timing: three plays without pictures gave the walker 10.39, 10.97 and 10.29 ms, so A/B on the market needs more plays than on the rooftop (12.392 and 12.377).
+
 ## 27/11/2026: replay, a few frames of the live game played back without the game; the register fast path on
 
 The owner asked for faster, steadier tests (PLAU 27/11 ~22:30, "pensa bem no que vai fazer pra gravar"). Design and an independent review before any code: `local\handoff\work\replay-design.md` (the review found 13 problems in the first design; the second one answers them).

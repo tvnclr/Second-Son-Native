@@ -14,8 +14,24 @@
 #
 # Each run prints the frame time and the walker's time inside the game's calls (frames after the
 # warm-up), and the picture's comparison when -Picture is given. Runs of the values alternate.
+#
+# Picture check on the recordings (a replay gives the same picture every time, so any change is a
+# change of the port): -Accept keeps this build's picture as the recording's ref.png; -Check
+# compares with ref.png at a tolerance of 0.1 (two replays differ by 0.01-0.03; turning the depth-of-field step off moves 0.18). -Name all: every recording in local\captures\replay.
+#     .\tools\replay.ps1 -Name all -Accept      (after a change of the picture that was looked at)
+#     .\tools\replay.ps1 -Name all -Check
 param([Parameter(Mandatory = $true)][string]$Name, [int]$Runs = 1, [string]$Option = '', [string[]]$Values = @(''),
-      [string[]]$Exes = @(), [string[]]$More = @(), [switch]$Picture, [double]$Tolerance = 3.0, [switch]$Shared)
+      [string[]]$Exes = @(), [string[]]$More = @(), [switch]$Picture, [double]$Tolerance = 3.0, [switch]$Shared,
+      [switch]$Accept, [switch]$Check)
+if ($Name -eq 'all') {
+    $worst = 0
+    foreach ($dir in Get-ChildItem (Join-Path (Split-Path -Parent $PSScriptRoot) 'local\captures\replay') -Directory) {
+        & $PSCommandPath -Name $dir.Name -Accept:$Accept -Check:$Check -More $More -Shared:$Shared
+        $worst = [Math]::Max($worst, $LASTEXITCODE)
+    }
+    exit $worst
+}
+if ($Accept -or $Check) { $Picture = $true; $Runs = 1; $Option = ''; $Values = @(''); $Exes = @() }
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $open = Get-Process ssn, ssn_a, ssn_b, ssn_c, shadPS4 -ErrorAction SilentlyContinue
@@ -65,7 +81,17 @@ for ($r = 1; $r -le $Runs; $r++) {
                 $kept = Join-Path $root "out\replay-$Name-$r-$($v -replace '[^\w]', '').png"
                 Move-Item $shot $kept -Force
                 $live = Join-Path $folder 'live.png'
-                if (Test-Path $live) {
+                $ref = Join-Path $folder 'ref.png'
+                if ($Accept) {
+                    Copy-Item $kept $ref -Force
+                    $note += " | kept as ref.png"
+                } elseif ($Check) {
+                    if (-not (Test-Path $ref)) { "${Name}: NO ref.png (run with -Accept first)"; exit 2 }
+                    $compare = python tools\picture_compare.py $ref $kept 0.1 "out\replay-$Name-check-sheet.png"
+                    $checkCode = $LASTEXITCODE
+                    "${Name}: $compare (against ref.png, tolerance 0.1) | $line"
+                    exit $checkCode
+                } elseif (Test-Path $live) {
                     $compare = python tools\picture_compare.py $live $kept $Tolerance "out\replay-$Name-$r-sheet.png"
                     $note += " | against live: $compare"
                 } else { $note += " | picture $kept" }

@@ -9751,8 +9751,11 @@ bool RunDlss(State& s, Target& colour, u32 out_width, u32 out_height) {
     }
     // History starts again after a frame without DLSS, or a pause of over a quarter of a second (a
     // menu, a load: kam0n4ik's port does the same).
+    // While a replay is recorded the game runs at a few frames a second (the recorder's work): the
+    // pause rule would start the history again every frame there, and the replay would not.
     const u64 now = GetTickCount64();
-    frame.reset = s.dlss_frame + 1 != s.frame || now - s.dlss_time > 250 ? 1 : 0;
+    const bool paused = now - s.dlss_time > 250 && !Replay::Recording();
+    frame.reset = s.dlss_frame + 1 != s.frame || paused ? 1 : 0;
     const bool ran = Host::Dlss::Evaluate(&frame);
     // What DLSS wrote is seen by what comes next, and the draws' state is set again: NGX's own
     // commands change the command buffer's state (NVIDIA's guide).
