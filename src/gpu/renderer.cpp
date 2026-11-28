@@ -10652,6 +10652,9 @@ void Ps4DofStep(State& s) {
     }
     if (changed) {
         NoteWrite(base + 24, 8); // reaches the card's copy with this batch
+        if (written.size() >= 64) { // the game's constant buffers come from a ring: old places are gone
+            written.clear();
+        }
         written[base] = {step[0], step[1]};
     }
 }
@@ -11054,8 +11057,9 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         const u64 size = (static_cast<u64>(uses[0].target->width) << 32) | uses[0].target->height;
         s.dlss_scene = uses[0].target;
         const bool drawn_over = s.dlss_overlay_frame == s.frame && s.dlss_overlay_on && s.dlss_output != nullptr;
-        if (!Host::Dlss::Ready()) { // the bridge never came up: the game's own anti-aliasing (once)
-            Linker::RestoreGameFxaa();
+        if (!Host::Dlss::Ready()) { // the bridge never came up: the game's own anti-aliasing (once),
+            Linker::RestoreGameFxaa(); // and no more shifting of the scene's draws for a DLSS that
+            s.dlss_off = true;         // will not run (Secundario's review of 998cacc)
         }
         if (Host::Dlss::Ready() &&
             (RunDlss(s, *uses[0].target, scope.colours[0]->width, scope.colours[0]->height) || drawn_over)) {

@@ -1494,7 +1494,12 @@ std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const 
         // at the right of them; the strip's fourth place is empty). The drawing stays. The look:
         // local\handoff\work\secundario\badge-preview.png.
         const bool sideways = p.paint == PromptPaint::kBadgeSideways;
-        const Prompts::Image& badge = SpraySymbol(sideways ? L"white\\key_Z.png" : L"white\\key_X.png");
+        // The key bound to the pose (F1 can change it; Z and X by default): its sprayed block, or
+        // the game's picture when there is none for that key (Secundario's review of b99baf6).
+        const std::string key = Host::Gamepad::IconName(sideways ? Host::Gamepad::Control::kSideways
+                                                                 : Host::Gamepad::Control::kShake);
+        const std::wstring file = L"white\\" + std::wstring(key.begin(), key.end()) + L".png";
+        const Prompts::Image& badge = SpraySymbol(file.c_str());
         paint = family == kKeyboardFamily && badge.width != 0;
         if (paint) {
             const u32 side = d.height; // each picture is as high as the texture, and square

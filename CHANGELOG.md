@@ -2,6 +2,15 @@
 
 One step per entry, with the date.
 
+## 28/11/2026: fixes from Secundario's review of 998cacc and b99baf6
+
+The first code review done by the Secundario session (the cloud credit is spent until 15/12); report: `local/handoff/work/secundario/review-998cacc-b99baf6.md`. No real bug; two risks fixed:
+- The spray-can badges follow the bindings: the block of the key bound to the pose (`IconName(Control::kSideways / kShake)`, Z and X by default; F1 can change them), and the game's picture when there is no sprayed block for that key.
+- When the DLSS bridge never comes up, the game's last pass gives the FXAA back (as before) and the scene's draws are no longer shifted for a DLSS that will not run (`s.dlss_off`).
+- Nit: `Ps4DofStep`'s memory of what it wrote is emptied past 64 places.
+- Checked: `tools/replay.ps1 -Name all -Check` the same on the four recordings.
+- Left as nits: a protection change re-records a whole mapping while recording; the badge's alpha takes the larger of the two.
+
 ## 28/11/2026: the spray can's motion prompts show their key; small replay items of the twelfth review
 
 - **Key badges** (owner, 28/11: "faz a plaquinha"): the game's prompts to hold the controller sideways (a hand holding it on an orange block, a8 391) and to shake the can (a strip of three pictures of Delsin, a8 388) are drawings of the motion, with no button symbol. On the keyboard and mouse a sprayed key block now goes over their orange: Z on the sideways hand (lower right), X on each picture of the shake strip (lower left, Delsin kept whole); on a controller the game's pictures stay. `PromptPaint::kBadgeSideways` / `kBadgeShake` in `src/gpu/textures.cpp`, `Prompts::PaintBadge` in `src/gpu/prompt_pictures.cpp`; the blocks `assets\button-icons\spray\white\key_Z.png` and `key_X.png` drawn by `tools\draw_spray_badges.ps1 -Key Z|X -Only keyboard` (the same look as the approved T block). Each picture is listed in both sizes the packs hold (128x128 and 256x256; 512x128 and 1024x256): keys and probes computed from the packs (`local\handoff\work\secundario\hcan-keys.py`, `hcan-probe.py`; the method gives exactly the keys Secundario had for the small ones; each probe unique among every texture of its shape). Preview: `local\handoff\work\secundario\badge-preview.png`. Not seen in the game yet (no test save reaches the graffiti tutorial): the owner's new game of 28/11 will.
