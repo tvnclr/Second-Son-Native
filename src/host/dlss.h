@@ -31,6 +31,15 @@ bool Ready();
 // Tries to start NGX again after Start failed (with what Start was given). True when DLSS is ready
 // now. Only the renderer's thread calls it, after Start.
 bool StartAgain();
+// Stops NGX (its feature released) and starts it again: after a run of failed frames, so that a try
+// is a real new start (Secundario's review of cd383e8). DLSS must not have run for a while (its
+// feature is released). True when DLSS is ready now. Only the renderer's thread calls it.
+bool Restart();
+// The renderer's tries: StartAgain (`restart` false) or Restart on a thread of their own, so that the
+// game does not stop while NGX starts (about two seconds). BeginTry is false when a try still runs;
+// TryResult: -1 while it runs (or none was begun), 0 it failed, 1 DLSS is ready.
+bool BeginTry(bool restart);
+int TryResult();
 
 // Records DLSS for one frame (dlss-bridge/ssn_dlss.h; the mode is filled in from the settings).
 // False when DLSS is not ready or did not run. Only the renderer's thread calls it.

@@ -942,6 +942,9 @@ struct State {
     // come up, or a run of frames failed; not a picture format DLSS cannot write), the tries so far
     // in the run, and when the next one is due (Log::Milliseconds).
     bool dlss_retry = false;
+    bool dlss_restart = false; // the stop came from failed frames: a try stops NGX and starts it anew
+    bool dlss_trying = false;  // a try runs on its own thread (Host::Dlss::BeginTry)
+    u32 dlss_try_limit = 0;
     u32 dlss_tries = 0;
     u64 dlss_try_at = 0;
     // DLSS's jitter: the scene's depth (the one the motion pass draws with; its draws are the ones
@@ -9681,15 +9684,21 @@ u32 SlotWithKey(State& s, Target& target, u64 key) {
 // whatever else the pass does stays). True when DLSS's picture is there for this frame (it runs
 // once a frame: a second such draw reads the same picture).
 // DLSS stops: the game's own last pass and FXAA from the next frame on. `retry`: a stop that may
-// pass (the bridge not up, a run of failed frames), tried again later by DlssTryAgain, up to
-// kDlssTries times in a run, after 2, 5, 10, 20 and 30 seconds; a notice says so on the screen.
+// pass, tried again later by DlssTryAgain after 2, 5, 10, 20 and 30 seconds; a notice says so on
+// the screen. Two kinds (Secundario's review of cd383e8): the bridge did not come up (`restart`
+// false): a start of NGX costs a hitch and a lasting cause (an old driver, no nvngx_dlss.dll)
+// fails every time, so three tries, in the first 17 seconds; a run of failed frames (`restart`
+// true): each try stops NGX and starts it anew (Host::Dlss::Restart), not the same DLSS again.
 constexpr u32 kDlssTries = 5;
+constexpr u32 kDlssStartTries = 3;
 constexpr u64 kDlssTryDelayMs[kDlssTries] = {2000, 5000, 10000, 20000, 30000};
 
-void DlssStop(State& s, bool retry, const wchar_t* notice) {
+void DlssStop(State& s, bool retry, const wchar_t* notice, bool restart = false) {
     s.dlss_off = true;
     Linker::RestoreGameFxaa();
-    s.dlss_retry = retry && s.dlss_tries < kDlssTries;
+    s.dlss_restart = restart;
+    s.dlss_try_limit = restart ? kDlssTries : kDlssStartTries;
+    s.dlss_retry = retry && s.dlss_tries < s.dlss_try_limit;
     if (s.dlss_retry) {
         s.dlss_try_at = Log::Milliseconds() + kDlssTryDelayMs[s.dlss_tries];
     }
@@ -9702,18 +9711,37 @@ void DlssStop(State& s, bool retry, const wchar_t* notice) {
 // when DLSS can run, the FXAA is left out again and the next frame uses DLSS (its history starts
 // again by itself: the frame before had none). Called at the game's last pass, before DLSS.
 void DlssTryAgain(State& s) {
-    if (!s.dlss_off || !s.dlss_retry || Log::Milliseconds() < s.dlss_try_at) {
+    if (!s.dlss_off || !s.dlss_retry) {
         return;
     }
-    ++s.dlss_tries;
-    if (!Host::Dlss::StartAgain() || !Host::Dlss::Ready()) {
-        s.dlss_retry = s.dlss_tries < kDlssTries;
+    if (!s.dlss_trying) {
+        if (Log::Milliseconds() < s.dlss_try_at) {
+            return;
+        }
+        ++s.dlss_tries;
+        s.dlss_trying = Host::Dlss::BeginTry(s.dlss_restart); // NGX starts on its own thread
+        if (s.dlss_trying) {
+            return; // the game goes on with its own anti-aliasing meanwhile; its result at a later frame
+        }
+    }
+    bool started = false;
+    if (s.dlss_trying) {
+        const int result = Host::Dlss::TryResult();
+        if (result < 0) {
+            return; // still starting
+        }
+        s.dlss_trying = false;
+        started = result == 1;
+    }
+    if (!started || !Host::Dlss::Ready()) {
+        s.dlss_retry = s.dlss_tries < s.dlss_try_limit;
         if (s.dlss_retry) {
             s.dlss_try_at = Log::Milliseconds() + kDlssTryDelayMs[s.dlss_tries];
-            LOG_INFO(kLog, "DLSS: try %u of %u failed; the next one in %llu s", s.dlss_tries, kDlssTries,
+            LOG_INFO(kLog, "DLSS: try %u of %u failed; the next one in %llu s", s.dlss_tries, s.dlss_try_limit,
                      kDlssTryDelayMs[s.dlss_tries] / 1000);
         } else {
-            LOG_WARN(kLog, "DLSS: %u tries failed; the game's own anti-aliasing for the rest of the run", kDlssTries);
+            LOG_WARN(kLog, "DLSS: %u tries failed; the game's own anti-aliasing for the rest of the run",
+                     s.dlss_try_limit);
             Host::Notice::Show(L"DLSS could not start again:\nthe game's own anti-aliasing until the next start", 5000);
         }
         return;
@@ -9722,7 +9750,8 @@ void DlssTryAgain(State& s) {
     s.dlss_retry = false;
     s.dlss_failures.Reset();
     Linker::ReapplyGameFxaa();
-    LOG_INFO(kLog, "DLSS: it runs again (try %u of %u)", s.dlss_tries, kDlssTries);
+    LOG_INFO(kLog, "DLSS: it runs again (try %u of %u%s)", s.dlss_tries, s.dlss_try_limit,
+             s.dlss_restart ? ", NGX started anew" : "");
     Host::Notice::Show(L"DLSS is back", 3000);
 }
 
@@ -9826,7 +9855,7 @@ bool RunDlss(State& s, Target& colour, u32 out_width, u32 out_height) {
             LOG_WARN(kLog, "DLSS failed on at least %u consecutive frames over at least %.3f s: "
                            "the game's own last pass from now on",
                      Timing::kDlssMinFailures, Timing::kDlssFailureUs / 1'000'000.0);
-            DlssStop(s, true, L"DLSS stopped working:\nthe game's own anti-aliasing for now");
+            DlssStop(s, true, L"DLSS stopped working:\nthe game's own anti-aliasing for now", true);
         }
         return false;
     }

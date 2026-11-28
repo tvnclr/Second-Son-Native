@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "host/dlss.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 
 #include "base/log.h"
 #include "core/runtime.h"
@@ -22,7 +24,7 @@ struct State {
     const SsnDlssApi* api = nullptr;
     bool instance_ok = false;
     bool device_ok = false;
-    bool ready = false;
+    std::atomic<bool> ready{false}; // a try on its own thread sets it (BeginTry)
     SsnDlssDevice handles{}; // what Start was given: StartAgain uses it (owner, 28/11: "ele tenta pelo menos?")
     bool have_handles = false;
     u32 starts = 0;          // tries so far (dlss_test_start_fails makes the first ones fail)
@@ -240,6 +242,46 @@ bool StartAgain() {
     s.ready = s.api->start(&s.handles) != 0; // the bridge cleans up after a failed start: safe again
     LOG_INFO(kLog, "DLSS start, try %u: %s", s.starts, s.ready ? "it runs now" : "failed again");
     return s.ready;
+}
+
+bool Restart() {
+    State& s = g_state;
+    if (s.api == nullptr || !s.device_ok || !s.have_handles) {
+        return false;
+    }
+    if (s.ready) {
+        s.api->stop(); // NGX and its feature released (not used for seconds: DLSS was off), then started anew
+        s.ready = false;
+    }
+    return StartAgain();
+}
+
+namespace {
+std::atomic<int> g_trying{0};       // 0 none, 1 a try runs on its own thread, 2 it ended
+std::atomic<bool> g_tried_ok{false};
+} // namespace
+
+bool BeginTry(bool restart) {
+    int idle = 0;
+    if (!g_trying.compare_exchange_strong(idle, 1)) {
+        return false;
+    }
+    // NGX takes about two seconds to start (28/11/2026, measured at a try during play): on its own
+    // thread, while the game goes on with its own anti-aliasing (Secundario's review of cd383e8).
+    std::thread([restart] {
+        const bool ok = restart ? Restart() : StartAgain();
+        g_tried_ok.store(ok);
+        g_trying.store(2);
+    }).detach();
+    return true;
+}
+
+int TryResult() {
+    if (g_trying.load() != 2) {
+        return -1;
+    }
+    g_trying.store(0);
+    return g_tried_ok.load() ? 1 : 0;
 }
 
 bool Evaluate(SsnDlssFrame* frame) {

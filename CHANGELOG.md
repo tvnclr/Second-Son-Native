@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 28/11/2026: DLSS's tries on a thread of their own, a real restart after failed frames (Secundario's review of cd383e8)
+
+- `src/gpu/renderer.cpp` is back to Windows line ends: cd383e8 had turned all 16,010 lines into Unix ones (a `sed -i` used to add an include), so that commit shows 16k lines for a 62+/9- change. The other files touched since 27/11 were checked: only this one.
+- Starting NVIDIA's NGX takes about two seconds: a try at the walker's last pass stopped the game that long (measured: due at 32.97 s, done at 34.74 s). Tries now run on a thread of their own (`Host::Dlss::BeginTry`, `TryResult`), and the game goes on with its own anti-aliasing until DLSS is ready: the same test (frames failing from 30 to 33 s) brings DLSS back at 34.97 s with no frame over 50 ms.
+- After a run of failed frames a try stops NGX and starts it anew (`Host::Dlss::Restart`, the bridge's `stop` then `start`), not the same DLSS again (which could stop and come back up to five times).
+- When the bridge did not come up at all (an old driver, a missing `nvngx_dlss.dll`: causes that last), three tries in the first 17 seconds instead of five: with `--dlss_test_start_fails=9`, tries at 7, 12 and 22 s fail and the game keeps its own anti-aliasing, with one notice.
+- `tools\replay.ps1 -Name all -Check`: the same.
+
 ## 28/11/2026: DLSS is tried again after it stops, with a notice on the screen
 
 The owner asked (28/11): "E se for uma pequena falha e ele conseguir ligar depois, ele tenta pelo menos?". Until now NGX was started once (`Host::Dlss::Start`, at the presenter's start) and a run of failed frames turned DLSS off for the rest of the run.
