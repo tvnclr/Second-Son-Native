@@ -4,6 +4,9 @@
 #include "kernel/vfs.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_set>
@@ -12,6 +15,8 @@
 
 #include "base/log.h"
 #include "core/runtime.h"
+#include "host/notice.h"
+#include "host/window.h"
 #include "kernel/errors.h"
 
 namespace Vfs {
@@ -432,6 +437,9 @@ bool AddMount(std::string_view guest_dir, const std::vector<std::wstring>& host_
     return true;
 }
 
+void ChooseVoice(const Config::Settings& cfg); // below, "The voice language"
+void CheckUpdate(const Config::Settings& cfg, bool notice); // below, "The update"
+
 void InitOnce() {
     const Config::Settings& cfg = Config::Get();
 
@@ -448,6 +456,8 @@ void InitOnce() {
         AddMount("/app0", game, true, Layout::Pfs, !cfg.game_patch_dir.empty());
         // The development kit's view of the same folder. The game still names it.
         AddMount("/hostapp", game, true, Layout::Pfs);
+        CheckUpdate(cfg, true);
+        ChooseVoice(cfg);
     }
 
     if (cfg.user_dir.empty()) {
@@ -493,6 +503,313 @@ void FillFromProbe(Node* out, const Probe& p, std::wstring host) {
     out->access_time = p.access_time;
     out->write_time = p.write_time;
 }
+
+// Lookup for a normalised path in out->guest (the rest of `out` as Node{} left it).
+s32 Resolve(Node* out, bool* from_patch) {
+    const std::string& guest = out->guest;
+
+    if (IsUnder(guest, "/dev")) {
+        for (const DeviceName& d : kDevices) {
+            if (guest == d.path) {
+                out->kind = Kind::Device;
+                out->device = d.device;
+                return 0;
+            }
+        }
+        if (FirstTime("dev:" + guest)) {
+            LOG_WARN(kLog, "device %s is not provided: reported as missing", guest.c_str());
+        }
+        return Kernel::kENOENT;
+    }
+
+    State& s = S();
+    std::shared_lock lock{s.mutex};
+    const MountPoint* mount = FindMount(guest);
+    if (!mount) {
+        if (FirstTime("none:" + guest)) {
+            LOG_WARN(kLog, "path %s is outside every known location: reported as missing",
+                     guest.c_str());
+        }
+        return Kernel::kENOENT;
+    }
+    out->mount_id = mount->id;
+    out->read_only = mount->read_only;
+    out->layout = mount->layout;
+    out->mount_root = guest.size() == mount->guest.size();
+
+    std::wstring rel;
+    if (!HostRelative(guest, *mount, &rel)) {
+        if (FirstTime("name:" + guest)) {
+            LOG_WARN(kLog, "path %s has a name Windows cannot store: reported as missing",
+                     guest.c_str());
+        }
+        return Kernel::kENOENT; // host stays empty: it cannot be created either
+    }
+
+    // First pass: the exact name, layer by layer. A name that Windows matched by ignoring case is
+    // only remembered, so an exact name in a lower layer still wins.
+    Probe folded;
+    std::wstring folded_host;
+    const Layer* folded_layer = nullptr;
+    for (const Layer& layer : mount->layers) {
+        std::wstring host = Join(layer.root, rel);
+        const Probe p = ProbeHost(host, rel);
+        if (p.match == Match::Exact) {
+            FillFromProbe(out, p, std::move(host));
+            if (from_patch) {
+                *from_patch = layer.patch;
+            }
+            return 0;
+        }
+        if (p.match == Match::Folded && !folded_layer) {
+            folded = p;
+            folded_host = std::move(host);
+            folded_layer = &layer;
+        }
+    }
+    // Second pass, only for host folders that are themselves case-sensitive: search by hand.
+    if (!folded_layer && !rel.empty()) {
+        for (const Layer& layer : mount->layers) {
+            if (!layer.case_sensitive) {
+                continue;
+            }
+            std::wstring host = FoldedSearch(layer.root, rel);
+            if (host.empty()) {
+                continue;
+            }
+            Probe p = ProbeHost(host, std::wstring{});
+            if (p.match != Match::None) {
+                p.match = Match::Folded;
+                folded = p;
+                folded_host = std::move(host);
+                folded_layer = &layer;
+                break;
+            }
+        }
+    }
+    if (folded_layer) {
+        if (FirstTime("case:" + guest)) {
+            LOG_WARN(kLog, "%s does not exist with this spelling; using %s (letter case differs)",
+                     guest.c_str(), WideToUtf8(folded_host).c_str());
+        }
+        FillFromProbe(out, folded, std::move(folded_host));
+        if (from_patch) {
+            *from_patch = folded_layer->patch;
+        }
+        return 0;
+    }
+
+    out->host = Join(mount->layers.front().root, rel);
+    return Kernel::kENOENT;
+}
+
+// ---- The voice language (Config game_voice_language) ----------------------------------------------
+//
+// The game turns the console's language number into a name with a table in its executable (the
+// number is the place in the table; read from update 1.07's eboot.bin) and opens the texts as
+// art/cache/lang_<name>_text.xpps and the voices as these files (a run with --log_level=debug on
+// the US copy with game_language=17, 28/11/2026):
+//   art/cache/lang_<name>_audio.xpps, lang_<name>_audio_p.xpps   voice lines held in memory, with
+//         the lip-sync records of the scenes ("vis0"), and the update's additions to them
+//   art/cache/psarc/<name>_a.psarc, <name>_b.psarc, <name>_a_p.psarc, <name>_b_p.psarc   the
+//         dialogue read from disc while it plays (Wwise .wem files under /dialogue), and the
+//         update's
+// The cut-scene films (art/movies/*.bsf) are pictures only, the same in both copies; music_*.psarc
+// has no language. With game_voice_language set, each voice file the game opens is taken in that
+// language instead, when the copy has it, and the game keeps the name it asked for (so the sizes it
+// reads and the files it opens agree). Not covered: a language the copy has only partly (a file
+// missing in the voice language is taken in the game's own: logged).
+constexpr std::string_view kLanguageNames[] = {
+    "japanese", "english",   "french",  "spanish",   "german",  "italian",  "dutch",  "portuguese",
+    "russian",  "korean",    "chinese", "chinese_s", "finnish", "swedish",  "danish", "norwegian",
+    "polish",   "brazilian", "british", "turkish",   "latino",  "arabic",   "quebecois",
+};
+
+struct VoiceFile {
+    std::string_view before; // the PS4 path up to the language's name
+    std::string_view after;  // and after it
+};
+constexpr std::string_view kVoiceFolder = "/app0/art/cache/";
+constexpr VoiceFile kVoiceFiles[] = {
+    {"/app0/art/cache/lang_", "_audio.xpps"},  {"/app0/art/cache/lang_", "_audio_p.xpps"},
+    {"/app0/art/cache/psarc/", "_a.psarc"},    {"/app0/art/cache/psarc/", "_b.psarc"},
+    {"/app0/art/cache/psarc/", "_a_p.psarc"},  {"/app0/art/cache/psarc/", "_b_p.psarc"},
+};
+
+// The voice language's name, set once by ChooseVoice before any lookup; empty: no redirection.
+std::string g_voice;
+
+void ChooseVoice(const Config::Settings& cfg) {
+    const u32 number = cfg.game_voice_language;
+    if (number == 0) {
+        return;
+    }
+    if (number >= std::size(kLanguageNames)) {
+        LOG_WARN(kLog, "game_voice_language=%u: the game has no language of that number; the voices follow the text",
+                 number);
+        return;
+    }
+    const std::string_view name = kLanguageNames[number];
+    Node pack;
+    pack.guest.append(kVoiceFiles[0].before).append(name).append(kVoiceFiles[0].after);
+    if (Resolve(&pack, nullptr) != 0 || pack.kind != Kind::File) {
+        LOG_WARN(kLog,
+                 "game_voice_language=%u (%.*s): this copy has no voices in that language (no %s); the voices follow "
+                 "the text",
+                 number, static_cast<int>(name.size()), name.data(), pack.guest.c_str());
+        return;
+    }
+    g_voice = name;
+    LOG_INFO(kLog, "game_voice_language=%u: the game's voice files are read in %s (the text: game_language=%u)",
+             number, g_voice.c_str(), cfg.game_language);
+}
+
+// The same voice file in the voice language; empty when `guest` is no voice file or already one of
+// that language.
+std::string VoiceCounterpart(std::string_view guest) {
+    if (g_voice.empty() || !guest.starts_with(kVoiceFolder)) {
+        return {};
+    }
+    for (const VoiceFile& file : kVoiceFiles) {
+        if (guest.size() <= file.before.size() + file.after.size() || !guest.starts_with(file.before) ||
+            !guest.ends_with(file.after)) {
+            continue;
+        }
+        const std::string_view name =
+            guest.substr(file.before.size(), guest.size() - file.before.size() - file.after.size());
+        if (name == g_voice || std::find(std::begin(kLanguageNames), std::end(kLanguageNames), name) ==
+                                   std::end(kLanguageNames)) {
+            return {};
+        }
+        std::string out;
+        out.append(file.before).append(g_voice).append(file.after);
+        return out;
+    }
+    return {};
+}
+
+// ---- The update ------------------------------------------------------------------------------------
+//
+// The port is made for update 1.07 of the game: the linker's changes to the game's code check its
+// bytes, the shader caches and the prompt pictures' keys come from it. Without any update the game
+// is its disc version, 1.00, whose program the port cannot load: on both the EU and the US disc it
+// is linked at a fixed address (ELF type 0xFE00; loader/program_file.cpp), so the run ends at the
+// load. An update of another version may run (the linker leaves out every change whose bytes
+// differ, and says so). Either way it is said plainly: in the log when the game folders are mapped
+// (or at the end, when the game never got that far) and, for a game that runs, over the game.
+
+// One text field of a PSF file (sce_sys/param.sfo): a 20-byte header ("\0PSF", version, where the
+// key and the data tables start, how many entries), then 16-byte entries (key offset, format,
+// length, room, data offset). Empty when the file or the field is not there.
+std::string ParamText(const std::wstring& path, const char* key) {
+    const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                 nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return {};
+    }
+    std::string data(64 * 1024, '\0');
+    DWORD got = 0;
+    const bool read = ReadFile(h, data.data(), static_cast<DWORD>(data.size()), &got, nullptr) != 0;
+    CloseHandle(h);
+    data.resize(read ? got : 0);
+    const auto u32_at = [&](size_t at) {
+        u32 v = 0;
+        if (at + 4 <= data.size()) {
+            std::memcpy(&v, data.data() + at, 4);
+        }
+        return v;
+    };
+    if (data.size() < 20 || data.compare(0, 4, std::string_view("\0PSF", 4)) != 0) {
+        return {};
+    }
+    const u32 keys = u32_at(8), values = u32_at(12), count = u32_at(16);
+    for (u32 i = 0; i < count && 20 + 16 * (static_cast<size_t>(i) + 1) <= data.size(); ++i) {
+        const size_t entry = 20 + 16 * static_cast<size_t>(i);
+        const size_t key_at = keys + (u32_at(entry) & 0xFFFF), length = u32_at(entry + 4);
+        const size_t value_at = static_cast<size_t>(values) + u32_at(entry + 12);
+        if (key_at < data.size() && std::strcmp(data.c_str() + key_at, key) == 0 && value_at + length <= data.size()) {
+            std::string value = data.substr(value_at, length);
+            value.resize(std::strlen(value.c_str()));
+            return value;
+        }
+    }
+    return {};
+}
+
+// Shows the notice once the game's window is in front (a notice only shows over the game), up to
+// five minutes after the start.
+DWORD WINAPI UpdateNoticeMain(void* parameter) {
+    const std::unique_ptr<std::wstring> text(static_cast<std::wstring*>(parameter));
+    for (int i = 0; i < 600; ++i) {
+        if (Host::Window::Handle() != nullptr && (Host::Window::Focused() || Config::Get().notice_at != 0)) {
+            Sleep(2000); // past the window's first moments
+            Host::Notice::Show(text->c_str(), 15000);
+            return 0;
+        }
+        Sleep(500);
+    }
+    return 0;
+}
+
+std::atomic<bool> g_update_checked{false};
+
+// `notice`: also over the game, once its window is in front.
+void CheckUpdate(const Config::Settings& cfg, bool notice) {
+    if (g_update_checked.exchange(true)) {
+        return;
+    }
+    const std::string base =
+        cfg.game_base_dir.empty() ? std::string{} : ParamText(cfg.game_base_dir + L"\\sce_sys\\param.sfo", "APP_VER");
+    std::string version, why;
+    if (cfg.game_patch_dir.empty()) {
+        why = "no update folder is set (game_patch_dir)";
+    } else {
+        version = ParamText(cfg.game_patch_dir + L"\\sce_sys\\param.sfo", "APP_VER");
+        const std::string folder = WideToUtf8(cfg.game_patch_dir);
+        if (version == "01.07") {
+            LOG_INFO(kLog, "update 01.07 of the game: %s (base version %s)", folder.c_str(),
+                     base.empty() ? "unknown" : base.c_str());
+            return;
+        }
+        why = version.empty() ? "the update folder " + folder + " has no readable sce_sys\\param.sfo"
+                              : "the update folder " + folder + " holds version " + version;
+    }
+    std::wstring text = L"Update 1.07 of the game was not found: ";
+    if (version.empty()) {
+        LOG_ERROR(kLog,
+                  "update 1.07 of the game was not found: %s. Without an update the game is its disc version (%s), "
+                  "whose program the port cannot load (it is linked at a fixed address, on the EU and the US disc "
+                  "alike): the port needs update 1.07",
+                  why.c_str(), base.empty() ? "unknown" : base.c_str());
+        text += L"the port cannot start the game without it.";
+    } else {
+        LOG_WARN(kLog,
+                 "update 1.07 of the game was not found: %s. The port is made for 1.07: its changes to the game's code "
+                 "are left out where the code differs (the linker says which) and some parts may not work",
+                 why.c_str());
+        text += L"the game runs as version " + std::wstring(version.begin(), version.end()) +
+                L".\nThe port is made for 1.07, so some parts may not work.";
+    }
+    if (!notice || !cfg.window) {
+        return;
+    }
+    auto* shown = new std::wstring(std::move(text));
+    if (const HANDLE thread = CreateThread(nullptr, 0, &UpdateNoticeMain, shown, 0, nullptr); thread != nullptr) {
+        CloseHandle(thread);
+    } else {
+        delete shown;
+    }
+}
+
+// A run that ends before the game reached its files (a disc version the loader refuses ends at the
+// load) still says what is missing, after the reason it ended. Not for a replay: it has no game.
+void CheckUpdateAtEnd() {
+    const Config::Settings& cfg = Config::Get();
+    if (cfg.replay.empty() && (!cfg.game_base_dir.empty() || !cfg.game_patch_dir.empty())) {
+        CheckUpdate(cfg, false);
+    }
+}
+const int g_update_report = (Runtime::AddShutdownReport(&CheckUpdateAtEnd), 0);
 
 } // namespace
 
@@ -627,101 +944,32 @@ s32 Lookup(std::string_view path, Node* out, bool* from_patch) {
     if (const s32 err = Normalize(path, &out->guest); err != 0) {
         return err;
     }
-    const std::string& guest = out->guest;
-
-    if (IsUnder(guest, "/dev")) {
-        for (const DeviceName& d : kDevices) {
-            if (guest == d.path) {
-                out->kind = Kind::Device;
-                out->device = d.device;
-                return 0;
+    // A voice file of another language than game_voice_language: that language's file, under the
+    // name the game asked for.
+    if (std::string voice = VoiceCounterpart(out->guest); !voice.empty()) {
+        Node other;
+        other.guest = std::move(voice);
+        bool other_from_patch = false;
+        if (Resolve(&other, &other_from_patch) == 0 && other.kind == Kind::File) {
+            if (FirstTime("voice:" + out->guest)) {
+                LOG_INFO(kLog, "voice: %s is read from %s (game_voice_language)", out->guest.c_str(),
+                         other.guest.c_str());
             }
-        }
-        if (FirstTime("dev:" + guest)) {
-            LOG_WARN(kLog, "device %s is not provided: reported as missing", guest.c_str());
-        }
-        return Kernel::kENOENT;
-    }
-
-    State& s = S();
-    std::shared_lock lock{s.mutex};
-    const MountPoint* mount = FindMount(guest);
-    if (!mount) {
-        if (FirstTime("none:" + guest)) {
-            LOG_WARN(kLog, "path %s is outside every known location: reported as missing",
-                     guest.c_str());
-        }
-        return Kernel::kENOENT;
-    }
-    out->mount_id = mount->id;
-    out->read_only = mount->read_only;
-    out->layout = mount->layout;
-    out->mount_root = guest.size() == mount->guest.size();
-
-    std::wstring rel;
-    if (!HostRelative(guest, *mount, &rel)) {
-        if (FirstTime("name:" + guest)) {
-            LOG_WARN(kLog, "path %s has a name Windows cannot store: reported as missing",
-                     guest.c_str());
-        }
-        return Kernel::kENOENT; // host stays empty: it cannot be created either
-    }
-
-    // First pass: the exact name, layer by layer. A name that Windows matched by ignoring case is
-    // only remembered, so an exact name in a lower layer still wins.
-    Probe folded;
-    std::wstring folded_host;
-    const Layer* folded_layer = nullptr;
-    for (const Layer& layer : mount->layers) {
-        std::wstring host = Join(layer.root, rel);
-        const Probe p = ProbeHost(host, rel);
-        if (p.match == Match::Exact) {
-            FillFromProbe(out, p, std::move(host));
+            other.guest = std::move(out->guest);
+            *out = std::move(other);
             if (from_patch) {
-                *from_patch = layer.patch;
+                *from_patch = other_from_patch;
             }
             return 0;
         }
-        if (p.match == Match::Folded && !folded_layer) {
-            folded = p;
-            folded_host = std::move(host);
-            folded_layer = &layer;
+        const s32 found = Resolve(out, from_patch);
+        if (found == 0 && FirstTime("voice-missing:" + out->guest)) {
+            LOG_WARN(kLog, "voice: this copy has no %s: %s is read in the game's own language", other.guest.c_str(),
+                     out->guest.c_str());
         }
+        return found;
     }
-    // Second pass, only for host folders that are themselves case-sensitive: search by hand.
-    if (!folded_layer && !rel.empty()) {
-        for (const Layer& layer : mount->layers) {
-            if (!layer.case_sensitive) {
-                continue;
-            }
-            std::wstring host = FoldedSearch(layer.root, rel);
-            if (host.empty()) {
-                continue;
-            }
-            Probe p = ProbeHost(host, std::wstring{});
-            if (p.match != Match::None) {
-                p.match = Match::Folded;
-                folded = p;
-                folded_host = std::move(host);
-                folded_layer = &layer;
-                break;
-            }
-        }
-    }
-    if (folded_layer) {
-        if (FirstTime("case:" + guest)) {
-            LOG_WARN(kLog, "%s does not exist with this spelling; using %s (letter case differs)",
-                     guest.c_str(), WideToUtf8(folded_host).c_str());
-        }
-        FillFromProbe(out, folded, std::move(folded_host));
-        if (from_patch) {
-            *from_patch = folded_layer->patch;
-        }
-        return 0;
-    }
-
-    out->host = Join(mount->layers.front().root, rel);
-    return Kernel::kENOENT;
+    return Resolve(out, from_patch);
 }
 
 s32 List(std::string_view path, std::vector<DirEntry>* out) {

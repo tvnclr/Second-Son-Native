@@ -293,6 +293,11 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.dlss_test_unready) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"game_language") {
         return ParseU32(value, &s.game_language) && s.game_language <= 30 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"game_voice_language") {
+        return ParseU32(value, &s.game_voice_language) && s.game_voice_language <= 30 ? SetResult::Ok
+                                                                                      : SetResult::BadValue;
+    } else if (key == L"dlc_dir") {
+        s.dlc_dir = ResolvePath(value);
     } else if (key == L"dlss_test_start_fails") {
         return ParseU32(value, &s.dlss_test_start_fails) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_test_fail_at") {

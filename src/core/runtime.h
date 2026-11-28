@@ -120,6 +120,15 @@ struct Settings {
     // America). The game shows a language only when its copy carries it (the EU copy has no
     // Brazilian Portuguese; the US disc has it: local\handoff\work\us-copy-compare.md).
     u32 game_language = 1;
+    // The voices' language, a PS4 number as for game_language (0: the voices follow the text). The
+    // game's voice files are taken in that language when the copy has them (kernel/vfs.cpp, "The
+    // voice language"): on the US copy English, French, Brazilian Portuguese or Latin American
+    // Spanish voices under any of its texts.
+    u32 game_voice_language = 0;
+    // A folder with the game's add-ons as package files (*.pkg, as the PlayStation Store gives them):
+    // those whose content id names this copy's title id are the player's (libs/appcontent.cpp).
+    // Empty: the game has no add-ons.
+    std::wstring dlc_dir;
     u32 dlss_test_start_fails = 0;  // test runs: the first N starts of DLSS fail (it must start on a later try)
     u32 dlss_test_fail_at = 0;      // test runs: from this second of the run DLSS's frames fail ...
     u32 dlss_test_fail_for = 0;     // ... for this many seconds (it must come back afterwards)

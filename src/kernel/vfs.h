@@ -13,7 +13,9 @@
 // Vfs (src/kernel/vfs.cpp) turns a PS4 path into a place on this machine:
 //
 //   /app0, /hostapp   the game folder, read-only: the update (Config game_patch_dir) laid over the
-//                     base game (game_base_dir); a file of the update hides the base game's file
+//                     base game (game_base_dir); a file of the update hides the base game's file.
+//                     With game_voice_language, the game's voice files under /app0/art/cache are
+//                     read in that language (vfs.cpp, "The voice language")
 //   /data             <user_dir>\data        writable; development paths the game still knows
 //   /download0        <user_dir>\download0   writable; downloaded content area
 //   /temp0, /temp     <user_dir>\temp0       writable; scratch area
