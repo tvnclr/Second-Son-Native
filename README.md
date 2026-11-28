@@ -8,11 +8,13 @@ The game's original code runs directly on the PC's processor. This project provi
 - **Branches:** `dev` (work in progress).
 - **License:** GPL-3.0 (file `LICENSE`).
 
-## Current state (27/11/2026)
+## Current state (28/11/2026)
 
 **Since 21/11 (details in the CHANGELOG):** the owner plays the game in the port (sessions of 9 to 28 minutes on 26/11, up to the market at night, about 59% of the story). DLSS is in (Quality, Balanced by default, Performance, DLAA; NVIDIA's transformer model, the owner's choice), with steady pictures for the glow and the background blur and the game's anti-aliasing restored if DLSS fails; the frame no longer waits for the monitor; the depth of field keeps the PS4's size on the screen with DLSS. Fixed reports of the owner: the white minimap, the fighting leaves in the X-ray view, far lights blinking with DLSS, the small lamp of the Poem Tree, the sound of the fingerprint reader (a limiter). New: the launcher, F8 captures, sensitivity sliders in F1, button pictures in the game's graffiti style (keyboard and Xbox, coloured as on the PS4), `tools\pictures.ps1` (six scenes against kept pictures) and `tools\lights_test.ps1`.
 
-**Speed on 27/11 (DLSS Balanced, sound on, no frame limit; the speed tool's own measuring included):** the city about 9.25 ms (about 108 frames per second; the card holds it, about 7.0 ms of which about 1.2 ms is DLSS), the tunnel with combat about 8.45 ms (about 118), the market at night 11.73 ms (about 85; the processor holds it: the walker about 8.9 ms and the game about 2.5 ms, one after the other). On the evening of 27/11 the walker got cheaper again (the clock read per draw only while measuring, and the compiler free to inline the small helpers: about 0.8 ms less of the walker in the market, measured while another program shared the card). Several cores for the walker were tried in four forms and all lost (closed on 27/11).
+**Speed on 27/11 (DLSS Balanced, sound on, no frame limit; the speed tool's own measuring included):** the city about 9.25 ms (about 108 frames per second; the card holds it, about 7.0 ms of which about 1.2 ms is DLSS), the tunnel with combat about 8.45 ms (about 118), the market at night 11.73 ms (about 85; the processor holds it: the walker about 8.9 ms and the game about 2.5 ms, one after the other). On the evening of 27/11 the walker got cheaper again (the clock read per draw only while measuring, and the compiler free to inline the small helpers: about 0.8 ms less of the walker in the market, measured while another program shared the card). Several cores for the walker were tried in four forms and all lost (closed on 27/11). Later that night, measured on replays: the register fast path and batches cut every 512 draws instead of 256 (up to 0.45 ms on the rooftop with DLSS); the market is expected near 10.5 ms (about 95 frames per second), not measured live yet.
+
+**Replay (27/11).** `tools\replay.ps1` plays recorded frames of the live game without the game (`src/core/replay.cpp`): the same frames every time, in seconds, matching the live picture within 0.01-0.04 of 255 (2.5 with DLSS). Four recordings in `local\captures\replay\` (rooftop, market, pier, rooftop with DLSS) and a picture check on them (`-Name all -Check`).
 
 The paragraphs below are the state of 21/11, kept for the history.
 
@@ -265,6 +267,10 @@ The program is `tools\save-capture\save_capture.cpp`, built together with the po
 
 ## Next step
 
+**From 28/11/2026 (the owner's decision): speed stays as it is until at least Wednesday 03/12; the rest of the game comes first.** In order: the owner plays from a new game (the play saves were set aside in `local\user\savedata-before-fresh-start-2026-11-28`) and reports what breaks past the night market; the pictures the lighting reads as white (task 42, `local\handoff\tasks\42-unreadable-pictures.md`); the five programs the translator still refuses; the dark tones; milestone 6 (language and DLC, particle sorting, graphics options, interface at 1080p). After a change of the renderer: `.\tools\replay.ps1 -Name all -Check` (AGENTS.md).
+
+Older notes below.
+
 Use the vertex and compute input reports to investigate any recurrence of the 720-line tunnel discrepancy. If the new three-second window-image warning appears during play, trace acquisition and presentation around the reported frame. Establish the PS4 pad timestamp origin with a console trace if the need to align that clock arises.
 
 If a condition-variable destruction warning appears during play, trace the guest caller and its active waiters. A console trace would establish how Sony's libkernel handles that case.
@@ -317,7 +323,7 @@ Recompiling the game's code is not worth it: it already runs directly on the PC'
 - **Overall color** (left for later at the owner's request on 21/11): the port comes out a little more contrasted and saturated than the old build, with steps in smooth gradients. The light picture (16 bits) arrives smooth at the final tone mapping and the difference is born there; the exposure and the contrast and saturation parameters have not been checked yet. The old build replaces the game's temporal anti-aliasing with DLAA, which smooths gradients. A real reference since 21/11: a 4K photo by the owner on a PS5, at the start of the tunnel fight, very close to the old build. (Milestone 4.)
 - **Code audit of 24/11** (all findings handled on 24/11, see `docs/audit-2026-11-24.md`). Still open: (a) render pictures are never freed; the shutdown report now gives their card memory (`pictures drawn into, N MiB`): measure it in a long session (an hour, several places) before deciding to free unused ones; (b) an idea kept for later at the owner's request: moving the caches kept between runs (about 2,700 lines) out of `renderer.cpp` into a file of their own, which needs the renderer's internal state in a shared header first.
 - **Milestone 6:** particle sorting, a pace above 60 frames per second by default, language and DLC, interface at 1080p, graphics options and launcher (`docs/PROJECT.md`).
-- **Last, after everything** (the owner's request on 20/11): an FPS counter drawn in a corner of the picture, in the style of Steam's counter (small, with a background color, position to choose), written from scratch in this project. Until then, the FPS shows in the window's title.
+- **FPS counter** (the owner's request on 20/11): done. `--show_fps=1` draws the frames a second in the top right corner (white digits on a dark plate, `src/gpu/fps_counter.cpp`); the launcher turns it on by default ("Show FPS"). Not done from the request: choosing its position.
 
 The flicker test (`.\tools\flicker_test.ps1`) stopped being routine on 21/11: only if flicker shows up in a picture or in a report from the owner (`AGENTS.md`).
 
