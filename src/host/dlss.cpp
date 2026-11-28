@@ -268,11 +268,17 @@ bool BeginTry(bool restart) {
     }
     // NGX takes about two seconds to start (28/11/2026, measured at a try during play): on its own
     // thread, while the game goes on with its own anti-aliasing (Secundario's review of cd383e8).
-    std::thread([restart] {
-        const bool ok = restart ? Restart() : StartAgain();
-        g_tried_ok.store(ok);
-        g_trying.store(2);
-    }).detach();
+    // Detached: the port ends with TerminateProcess (Runtime::Shutdown), no destructor runs under it.
+    try { // no exception into the game's call (AGENTS.md; Secundario's review of e570801)
+        std::thread([restart] {
+            const bool ok = restart ? Restart() : StartAgain();
+            g_tried_ok.store(ok);
+            g_trying.store(2);
+        }).detach();
+    } catch (const std::exception&) {
+        g_trying.store(0);
+        return false;
+    }
     return true;
 }
 

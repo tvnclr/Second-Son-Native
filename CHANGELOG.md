@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 28/11/2026: small items of Secundario's review of e570801 and 345590f
+
+- A DLSS try's thread cannot throw into the game's call (`BeginTry`: a failed `std::thread` is a failed try). It stays detached: the port ends with TerminateProcess, no destructor runs under it.
+- A restart (which releases NGX's feature) waits until the last frame DLSS ran in is at least four frames back, besides the seconds of the try's delay. Checked: frames failing from 30 to 33 s, DLSS back at 34.97 s with NGX started anew.
+- `game_language` with a language the copy does not carry: on the EU copy, 17 (Brazilian Portuguese) makes the game open the English files and run as usual (infirmary, 40 s, `--log_level=debug`). The launcher will offer only what the copy carries.
+
 ## 28/11/2026: the game's language is a setting (`game_language`)
 
 - `sceSystemServiceParamGetInt` answered the language parameter with English (US) always (`src/libs/systemservice.cpp`). It now answers the setting `game_language` (the PS4's numbers, English US by default: 1; the list is in `src/core/runtime.h`; 7 Portuguese (Portugal), 17 Portuguese (Brazil), 20 Spanish (Latin America)). The game shows a language only when its copy carries it: the EU copy in use has no Brazilian Portuguese, the owner's US disc has it (`local\handoff\work\us-copy-compare.md`, `local\handoff\work\m6-survey.md`); the move to the US copy waits for its 1.07 update.

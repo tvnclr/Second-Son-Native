@@ -9715,7 +9715,9 @@ void DlssTryAgain(State& s) {
         return;
     }
     if (!s.dlss_trying) {
-        if (Log::Milliseconds() < s.dlss_try_at) {
+        // A restart releases NGX's feature: the last frame DLSS ran in must be off the card, and
+        // with at most a frame ahead of the card one four frames back is (besides the seconds).
+        if (Log::Milliseconds() < s.dlss_try_at || (s.dlss_restart && s.frame < s.dlss_frame + 4)) {
             return;
         }
         ++s.dlss_tries;
