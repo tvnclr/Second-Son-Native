@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 28/11/2026: the title id comes from the copy in use (EU CUSA00004 or US CUSA00223)
+
+- The owner (28/11): the port runs either copy of the game, whichever the player has. `Runtime::TitleId()` (`src/core/runtime.cpp`) reads `TITLE_ID` from the copy's `sce_sys/param.sfo` (the update's, else the base's), CUSA00004 when it cannot. The saves' folder and backups (`src/libs/savedata.cpp`, no longer a fixed "CUSA00004") and F8's copy of the saves (`renderer.cpp`) follow it: each copy keeps its own saves.
+- Checked: the EU copy (infirmary, save 01) still files its saves under `savedata\CUSA00004` and loads them. The US copy (`C:\PS4 Dumps\CUSA00223-app` + `-patch`, unpacked by the owner) ran earlier the same day with every linker patch applied (both 1.07 programs have the same bytes there), Brazilian Portuguese with `--game_language=17`, and the EU save loading (`out\us2.log`); with this change its saves go to `savedata\CUSA00223`.
+- Next (`local/handoff/PLAN-2026-11-28.md`): carrying saves between the copies in the launcher, the languages each copy carries in the launcher, voice and text languages chosen apart, the US add-ons (seven unlocks), a clear message for a copy without update 1.07.
+
 ## 28/11/2026: small items of Secundario's review of e570801 and 345590f
 
 - A DLSS try's thread cannot throw into the game's call (`BeginTry`: a failed `std::thread` is a failed try). It stays detached: the port ends with TerminateProcess, no destructor runs under it.
