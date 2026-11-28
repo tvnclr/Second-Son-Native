@@ -465,8 +465,13 @@ bool CreateDevice(Context& c, std::string* error) {
 
 // The window's images at the surface's present size, with the settings of c.swapchain_info, into
 // c.swapchain, c.images, c.views and c.rendered (one semaphore per image). `old`: the swapchain
-// they replace (it is retired by this, even when making the new one fails), or none.
-bool MakeSwapchain(Context& c, VkSwapchainKHR old, std::string* error) {
+// they replace, or none. Vulkan retires `old` once vkCreateSwapchainKHR is called, even when making
+// the new one fails; `*old_retired` says whether it got that far (a window minimised since the
+// caller read its size stops before, and `old` is then still the window's).
+bool MakeSwapchain(Context& c, VkSwapchainKHR old, std::string* error, bool* old_retired = nullptr) {
+    if (old_retired != nullptr) {
+        *old_retired = false;
+    }
     VkSurfaceCapabilitiesKHR caps{};
     VkResult result = Vk::vkGetPhysicalDeviceSurfaceCapabilitiesKHR(c.physical, c.surface, &caps);
     if (result != VK_SUCCESS) {
@@ -495,6 +500,9 @@ bool MakeSwapchain(Context& c, VkSwapchainKHR old, std::string* error) {
     }
     if (caps.maxImageCount != 0 && info.minImageCount > caps.maxImageCount) {
         info.minImageCount = caps.maxImageCount;
+    }
+    if (old_retired != nullptr) {
+        *old_retired = old != VK_NULL_HANDLE;
     }
     result = Vk::vkCreateSwapchainKHR(c.device, &info, nullptr, &c.swapchain);
     if (result != VK_SUCCESS) {
@@ -547,13 +555,26 @@ bool Rebuild(Context& c) {
     old.swapchain = c.swapchain;
     old.views = std::move(c.views);
     old.rendered = std::move(c.rendered);
+    std::vector<VkImage> old_images = std::move(c.images);
     const VkExtent2D before = c.extent;
     c.swapchain = VK_NULL_HANDLE;
     c.images.clear();
     c.views.clear();
     c.rendered.clear();
     std::string error;
-    const bool made = MakeSwapchain(c, old.swapchain, &error);
+    bool old_retired = false;
+    const bool made = MakeSwapchain(c, old.swapchain, &error, &old_retired);
+    if (!made && !old_retired && old.swapchain != VK_NULL_HANDLE) {
+        // Minimised between the two reads of the size (review of 28/11): the old swapchain was not
+        // handed to Vulkan, so it stays the window's, as when minimised before (above); a new one
+        // made beside it later would break the rule of one live swapchain per window.
+        c.swapchain = old.swapchain;
+        c.images = std::move(old_images);
+        c.views = std::move(old.views);
+        c.rendered = std::move(old.rendered);
+        c.extent = before;
+        return true;
+    }
     if (old.swapchain != VK_NULL_HANDLE) {
         c.retired.push_back(std::move(old));
     }

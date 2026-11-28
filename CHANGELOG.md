@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 28/11/2026: two fixes from the review of the day's commits
+
+- The review (inFAMOUS Secundário, `local\handoff\review-2026-11-28.md`, reading only) found one real bug and four risks in the day's commits.
+- Fixed, item 1 (`src/host/presenter.cpp`): a window minimised between `Rebuild`'s size read and `MakeSwapchain`'s left the old swapchain out of Vulkan's hands (the create was never called) but queued to be destroyed, so the next one would be made beside it with no `oldSwapchain`. `MakeSwapchain` now says whether it reached the create; when it did not, `Rebuild` puts the old swapchain, its images, views and semaphores back as the window's, as when the window is minimised before the first read.
+- Fixed, item 4 (`src/libs/appcontent.cpp`): `UNLOCKAPPLICATIO` (it reads as the full-game unlock of a trial; what the game does with it was not traced) is answered owned again, with or without `dlc_dir`, as the import stub did through days of play; the seven costume unlocks still come from `dlc_dir` only.
+- Checked: the US copy with `--game_language=17 --dlc_dir=...` and the validation layer (`out\mn.log`): the eight labels answered (the full game and the seven costumes owned); the window minimised and restored five times (once 0.2 s apart, once 0.1 s after a resize), resized and maximised, the swapchain made again only when the size changed, the picture right after (`out\mn-64.png`, the title screen in Portuguese with the counter), 0 validation messages; `.\tools\replay.ps1 -Name all -Check`: the same.
+- Left from the review: item 2 (assert that the renderer never submits while the preparation screen shows; close the screen from a scope guard), item 3 (retired swapchains destroyed by the finished-frame number instead of a count), item 5 (a voice language a copy has only in part: redirect each base file and its `_p` file together) and the nits 6-11.
+
 ## 28/11/2026: ssn.exe carries its icon; no false "frozen" report during the first-start preparation
 
 - `CMakeLists.txt`: `assets\ssn.ico` is resource 1 of `ssn.exe` (a generated `ssn.rc`, Windows' resource compiler from the Visual Studio environment), so Explorer shows the spray can; `LoadPortIcon` (`src/host/window.cpp`) reads it from the program first, the loose file stays a fallback.

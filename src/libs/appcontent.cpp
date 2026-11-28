@@ -8,7 +8,8 @@
 // UNLOCKCOLEMISSIO, UNLOCKVESTHANDPR, UNLOCKVESTEXIST0, UNLOCKVESTJOS000, UNLOCKVESTPENNYA,
 // UNLOCKVESTSKELET). It zeroes the answer before each call and counts an add-on as the player's
 // when the call returns 0 with the status 0 or 4 (eboot.bin+0x571a96 in the EU update 1.07): until
-// this file, the import stub's 0 made it count all eight as the player's.
+// this file, the import stub's 0 made it count all eight as the player's. UNLOCKAPPLICATIO is
+// always answered owned (see sceAppContentGetAddcontInfo).
 //
 // The add-ons come from the setting dlc_dir: a folder with their package files (*.pkg). Only each
 // package's header is read: an add-on counts when its content id names this copy's title id
@@ -261,6 +262,18 @@ PS4_ABI s32 sceAppContentGetAddcontInfo(u32 service_label, const EntitlementLabe
             }
             return 0;
         }
+    }
+    // UNLOCKAPPLICATIO reads as the unlock of the full game from a trial (a guess: what the game
+    // does with it was not traced). The port runs only a full copy (a disc and update 1.07), and
+    // before 28/11 the import stub answered it owned through days of play: it stays owned, with or
+    // without dlc_dir (review of 28/11, item 4), so no player gets a trial's limits.
+    if (asked == "UNLOCKAPPLICATIO") {
+        Fill(info, AddOn{asked, {}, kNoExtraData});
+        if (first) {
+            LOG_INFO(kChannel, "sceAppContentGetAddcontInfo(service %u, \"%s\") -> 0: owned (the full game)",
+                     service_label, asked.c_str());
+        }
+        return 0;
     }
     if (first) {
         LOG_INFO(kChannel, "sceAppContentGetAddcontInfo(service %u, \"%s\") -> %#x: not owned", service_label,
