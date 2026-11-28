@@ -473,6 +473,11 @@ void DumpGuestThreads(); // where every guest thread is right now
 
 namespace Runtime {
 
+// The title id of the game copy in use (CUSA00004 the EU copy, CUSA00223 the US one), from its
+// sce_sys\param.sfo (the update's, else the base's); CUSA00004 when neither can be read. The port
+// runs either copy (owner, 28/11/2026): saves and the like follow it. Read once.
+const std::string& TitleId();
+
 // Ends the process in an orderly way: logs the reason and the summary of missing imports.
 [[noreturn]] void Shutdown(int exit_code, const char* reason_fmt, ...) __attribute__((format(printf, 2, 3)));
 // Registers a function that logs a subsystem's end-of-run report; Shutdown calls them in order.

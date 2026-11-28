@@ -8347,9 +8347,10 @@ void MomentBefore(State& s) {
         }
     }
     const u64 first = s.moment_first;
-    const std::wstring saves = Config::Get().user_dir + L"\\savedata\\CUSA00004"; // the game's own folder only
+    const std::wstring title(Runtime::TitleId().begin(), Runtime::TitleId().end()); // the copy in use (EU or US)
+    const std::wstring saves = Config::Get().user_dir + L"\\savedata\\" + title; // the game's own folder only
     try {
-    std::thread([folder, stem, pictures, frames, next, first, saves] {
+    std::thread([folder, stem, pictures, frames, next, first, saves, title] {
         try {
             std::error_code ignored;
             std::filesystem::create_directories(folder, ignored);
@@ -8365,7 +8366,7 @@ void MomentBefore(State& s) {
             for (std::filesystem::recursive_directory_iterator it(saves, ignored), end; !ignored && it != end;
                  it.increment(ignored)) {
                 const std::filesystem::path to =
-                    std::filesystem::path(stem + L"-save\\CUSA00004") / std::filesystem::relative(it->path(), saves, ignored);
+                    std::filesystem::path(stem + L"-save\\" + title) / std::filesystem::relative(it->path(), saves, ignored);
                 if (it->is_directory(ignored)) {
                     std::filesystem::create_directories(to, ignored);
                     continue;

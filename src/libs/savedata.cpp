@@ -40,7 +40,8 @@ constexpr s32 kErrBadMounted = static_cast<s32>(0x809F000D);
 constexpr s32 kErrInvalidLoginUser = static_cast<s32>(0x809F0011);
 
 // The game this program runs; saves are filed under the title id.
-constexpr char kTitleId[] = "CUSA00004";
+// The copy in use decides it (Runtime::TitleId: CUSA00004 EU, CUSA00223 US; owner, 28/11/2026).
+const char* TitleIdText() { return Runtime::TitleId().c_str(); }
 
 constexpr int kDirNameSize = 32;
 constexpr int kTitleIdSize = 10;
@@ -309,7 +310,7 @@ void BackUp(const std::wstring& host_dir, const std::string& name, bool always =
     if (kept == 0 || user_dir.empty()) {
         return;
     }
-    const std::wstring root = user_dir + L"\\savedata-backup\\" + Widen(kTitleId) + L"\\" + Widen(name);
+    const std::wstring root = user_dir + L"\\savedata-backup\\" + Widen(TitleIdText()) + L"\\" + Widen(name);
     // Earlier copies, oldest first (their names are dates).
     std::vector<std::wstring> copies;
     WIN32_FIND_DATAW fd;
@@ -358,7 +359,7 @@ void BackUp(const std::wstring& host_dir, const std::string& name, bool always =
         copies.erase(copies.begin());
     }
     LOG_INFO(kChannel, "save \"%s\" copied to savedata-backup\\%s\\%s\\%ls before the game changes it", name.c_str(),
-             kTitleId, name.c_str(), stamp.c_str());
+             TitleIdText(), name.c_str(), stamp.c_str());
 }
 
 // Case-insensitive match of a save directory name against a search pattern.
@@ -611,7 +612,7 @@ MountSlot* FindMount(const MountPoint* mount_point) {
 PS4_ABI s32 sceSaveDataInitialize3(const void* param) {
     std::lock_guard lock(g_mutex);
     LOG_INFO(kChannel, "sceSaveDataInitialize3(param=%p); saves under <user_dir>\\savedata\\%s%s",
-             param, kTitleId, Config::Get().user_dir.empty() ? " (no user_dir configured!)" : "");
+             param, TitleIdText(), Config::Get().user_dir.empty() ? " (no user_dir configured!)" : "");
     g_initialized = true;
     return 0;
 }
@@ -655,7 +656,7 @@ PS4_ABI s32 sceSaveDataDirNameSearch(const DirNameSearchCond* cond, DirNameSearc
         return kErrInvalidLoginUser;
     }
     const std::string title =
-        cond->title_id ? FieldToString(cond->title_id->data, kTitleIdSize) : std::string(kTitleId);
+        cond->title_id ? FieldToString(cond->title_id->data, kTitleIdSize) : std::string(TitleIdText());
     const std::string pattern =
         cond->dir_name ? FieldToString(cond->dir_name->data, kDirNameSize) : std::string();
     if (!IsSafeName(title, false) || (!pattern.empty() && !IsSafeName(pattern, true))) {
@@ -760,7 +761,7 @@ PS4_ABI s32 sceSaveDataMount2(const Mount2* mount, MountResult* result) {
         return kErrMountFull;
     }
 
-    const std::wstring root = TitleRoot(kTitleId);
+    const std::wstring root = TitleRoot(TitleIdText());
     const std::wstring host_dir = root.empty() ? std::wstring() : root + L"\\" + Widen(name);
     const bool exists = !host_dir.empty() && DirectoryExists(host_dir);
     if (!exists && !create && !create_if_missing) {
@@ -866,7 +867,7 @@ PS4_ABI s32 sceSaveDataDelete(const Delete* del) {
             return kErrBusy;
         }
     }
-    const std::wstring root = TitleRoot(kTitleId);
+    const std::wstring root = TitleRoot(TitleIdText());
     const std::wstring host_dir = root.empty() ? std::wstring() : root + L"\\" + Widen(name);
     if (host_dir.empty() || !DirectoryExists(host_dir)) {
         LOG_INFO(kChannel, "sceSaveDataDelete(\"%s\"): no such save, nothing to do", name.c_str());
@@ -1002,7 +1003,7 @@ Shown Describe(const std::string& dir_name) {
     if (dir_name.empty() || dir_name.size() >= kDirNameSize || !IsSafeName(dir_name, false)) {
         return shown;
     }
-    const std::wstring root = TitleRoot(kTitleId);
+    const std::wstring root = TitleRoot(TitleIdText());
     const std::wstring dir = root + L"\\" + Widen(dir_name);
     if (root.empty() || !DirectoryExists(dir)) {
         return shown;

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 
 #include <windows.h>
 
@@ -11,6 +12,57 @@
 #include "core/addrspace.h"
 
 namespace Runtime {
+
+namespace {
+// One text field of a PSF file (param.sfo): its header, then 16-byte entries (key offset, format,
+// length, room, data offset) into the key and data tables.
+std::string PsfField(const std::wstring& path, const char* key) {
+    FILE* file = _wfopen(path.c_str(), L"rb");
+    if (file == nullptr) {
+        return "";
+    }
+    std::string data(64 * 1024, '\0');
+    data.resize(std::fread(data.data(), 1, data.size(), file));
+    std::fclose(file);
+    const auto u32_at = [&](size_t at) {
+        u32 v = 0;
+        if (at + 4 <= data.size()) {
+            std::memcpy(&v, data.data() + at, 4);
+        }
+        return v;
+    };
+    if (data.size() < 20 || data.compare(0, 4, std::string("\0PSF", 4)) != 0) {
+        return "";
+    }
+    const u32 keys = u32_at(8), values = u32_at(12), count = u32_at(16);
+    for (u32 i = 0; i < count && 20 + 16 * (i + 1) <= data.size(); ++i) {
+        const size_t entry = 20 + 16 * i;
+        const u32 key_at = keys + (u32_at(entry) & 0xFFFF), length = u32_at(entry + 4);
+        const u32 value_at = values + u32_at(entry + 12);
+        if (key_at < data.size() && std::strcmp(data.c_str() + key_at, key) == 0 &&
+            value_at + length <= data.size()) {
+            std::string value = data.substr(value_at, length);
+            value.resize(std::strlen(value.c_str()));
+            return value;
+        }
+    }
+    return "";
+}
+} // namespace
+
+const std::string& TitleId() {
+    static const std::string id = [] {
+        for (const std::wstring& dir : {Config::Get().game_patch_dir, Config::Get().game_base_dir}) {
+            if (!dir.empty()) {
+                if (std::string read = PsfField(dir + L"\\sce_sys\\param.sfo", "TITLE_ID"); read.size() == 9) {
+                    return read;
+                }
+            }
+        }
+        return std::string("CUSA00004");
+    }();
+    return id;
+}
 namespace {
 
 std::atomic<bool> g_shutting_down{false};
