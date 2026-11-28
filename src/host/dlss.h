@@ -28,6 +28,9 @@ void Start(VkInstance instance, VkPhysicalDevice physical, VkDevice device);
 
 // True once DLSS can run.
 bool Ready();
+// Tries to start NGX again after Start failed (with what Start was given). True when DLSS is ready
+// now. Only the renderer's thread calls it, after Start.
+bool StartAgain();
 
 // Records DLSS for one frame (dlss-bridge/ssn_dlss.h; the mode is filled in from the settings).
 // False when DLSS is not ready or did not run. Only the renderer's thread calls it.

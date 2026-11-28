@@ -34,6 +34,7 @@
 #include "gpu/shader_packs.h"
 #include "host/dlss.h"
 #include "host/gamepad.h"
+#include "host/notice.h"
 #include "host/sound.h"
 #include "libs/videodec.h"
 #include "host/window.h"
@@ -936,6 +937,13 @@ struct State {
     Timing::DlssFailures dlss_failures;
     u32 dlss_returns = 0;  // times DLSS ran again after frames without it (logged, the first 100)
     bool dlss_off = false;
+    // DLSS tried again after it stopped (owner, 28/11/2026: "se for uma pequena falha e ele conseguir
+    // ligar depois, ele tenta pelo menos?"): whether this stop may be tried again (the bridge did not
+    // come up, or a run of frames failed; not a picture format DLSS cannot write), the tries so far
+    // in the run, and when the next one is due (Log::Milliseconds).
+    bool dlss_retry = false;
+    u32 dlss_tries = 0;
+    u64 dlss_try_at = 0;
     // DLSS's jitter: the scene's depth (the one the motion pass draws with; its draws are the ones
     // shifted), this frame's shift in render pixels, the frame it is for, and the last frame in which
     // a draw was shifted.
@@ -9672,6 +9680,52 @@ u32 SlotWithKey(State& s, Target& target, u64 key) {
 // out. The game's last pass then reads that picture instead of the scene (as in kam0n4ik's port:
 // whatever else the pass does stays). True when DLSS's picture is there for this frame (it runs
 // once a frame: a second such draw reads the same picture).
+// DLSS stops: the game's own last pass and FXAA from the next frame on. `retry`: a stop that may
+// pass (the bridge not up, a run of failed frames), tried again later by DlssTryAgain, up to
+// kDlssTries times in a run, after 2, 5, 10, 20 and 30 seconds; a notice says so on the screen.
+constexpr u32 kDlssTries = 5;
+constexpr u64 kDlssTryDelayMs[kDlssTries] = {2000, 5000, 10000, 20000, 30000};
+
+void DlssStop(State& s, bool retry, const wchar_t* notice) {
+    s.dlss_off = true;
+    Linker::RestoreGameFxaa();
+    s.dlss_retry = retry && s.dlss_tries < kDlssTries;
+    if (s.dlss_retry) {
+        s.dlss_try_at = Log::Milliseconds() + kDlssTryDelayMs[s.dlss_tries];
+    }
+    if (notice != nullptr) {
+        Host::Notice::Show(notice, 4000);
+    }
+}
+
+// A stopped DLSS tried again when its time has come: the bridge started again if it was not up;
+// when DLSS can run, the FXAA is left out again and the next frame uses DLSS (its history starts
+// again by itself: the frame before had none). Called at the game's last pass, before DLSS.
+void DlssTryAgain(State& s) {
+    if (!s.dlss_off || !s.dlss_retry || Log::Milliseconds() < s.dlss_try_at) {
+        return;
+    }
+    ++s.dlss_tries;
+    if (!Host::Dlss::StartAgain() || !Host::Dlss::Ready()) {
+        s.dlss_retry = s.dlss_tries < kDlssTries;
+        if (s.dlss_retry) {
+            s.dlss_try_at = Log::Milliseconds() + kDlssTryDelayMs[s.dlss_tries];
+            LOG_INFO(kLog, "DLSS: try %u of %u failed; the next one in %llu s", s.dlss_tries, kDlssTries,
+                     kDlssTryDelayMs[s.dlss_tries] / 1000);
+        } else {
+            LOG_WARN(kLog, "DLSS: %u tries failed; the game's own anti-aliasing for the rest of the run", kDlssTries);
+            Host::Notice::Show(L"DLSS could not start again:\nthe game's own anti-aliasing until the next start", 5000);
+        }
+        return;
+    }
+    s.dlss_off = false;
+    s.dlss_retry = false;
+    s.dlss_failures.Reset();
+    Linker::ReapplyGameFxaa();
+    LOG_INFO(kLog, "DLSS: it runs again (try %u of %u)", s.dlss_tries, kDlssTries);
+    Host::Notice::Show(L"DLSS is back", 3000);
+}
+
 // DLSS's picture (s.dlss_output): the finished picture's size, the scene's format.
 bool DlssOutput(State& s, const Target& colour, u32 width, u32 height) {
     if (s.dlss_output == nullptr || s.dlss_output->width != width || s.dlss_output->height != height ||
@@ -9682,8 +9736,7 @@ bool DlssOutput(State& s, const Target& colour, u32 width, u32 height) {
             LOG_WARN(kLog, "DLSS cannot write a picture of Vulkan format %d (it takes no stores): the game's own last "
                            "pass from now on",
                      static_cast<int>(colour.format));
-            s.dlss_off = true;
-            Linker::RestoreGameFxaa();
+            DlssStop(s, false, nullptr); // a format it never takes: not tried again
             return false;
         }
         auto output = std::make_unique<Target>();
@@ -9692,8 +9745,7 @@ bool DlssOutput(State& s, const Target& colour, u32 width, u32 height) {
         output->format = colour.format;
         output->swap = colour.swap;
         if (!CreateTargetImage(s, output.get())) {
-            s.dlss_off = true;
-            Linker::RestoreGameFxaa();
+            DlssStop(s, false, nullptr);
             return false;
         }
         s.dlss_output = std::move(output); // a picture it replaces stays behind (sizes change only at the start)
@@ -9774,8 +9826,7 @@ bool RunDlss(State& s, Target& colour, u32 out_width, u32 out_height) {
             LOG_WARN(kLog, "DLSS failed on at least %u consecutive frames over at least %.3f s: "
                            "the game's own last pass from now on",
                      Timing::kDlssMinFailures, Timing::kDlssFailureUs / 1'000'000.0);
-            s.dlss_off = true;
-            Linker::RestoreGameFxaa();
+            DlssStop(s, true, L"DLSS stopped working:\nthe game's own anti-aliasing for now");
         }
         return false;
     }
@@ -11057,9 +11108,11 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         const u64 size = (static_cast<u64>(uses[0].target->width) << 32) | uses[0].target->height;
         s.dlss_scene = uses[0].target;
         const bool drawn_over = s.dlss_overlay_frame == s.frame && s.dlss_overlay_on && s.dlss_output != nullptr;
-        if (!Host::Dlss::Ready()) { // the bridge never came up: the game's own anti-aliasing (once),
-            Linker::RestoreGameFxaa(); // and no more shifting of the scene's draws for a DLSS that
-            s.dlss_off = true;         // will not run (Secundario's review of 998cacc)
+        DlssTryAgain(s); // a stopped DLSS, when its next try is due
+        if (!Host::Dlss::Ready() && !s.dlss_off) {
+            // The bridge did not come up: the game's own anti-aliasing, and no more shifting of the
+            // scene's draws for a DLSS that does not run (Secundario's review of 998cacc); tried again.
+            DlssStop(s, true, L"DLSS did not start:\nthe game's own anti-aliasing for now");
         }
         if (Host::Dlss::Ready() &&
             (RunDlss(s, *uses[0].target, scope.colours[0]->width, scope.colours[0]->height) || drawn_over)) {

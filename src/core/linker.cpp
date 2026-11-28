@@ -462,6 +462,7 @@ void PatchMotionPass(Modules::Module* module) {
 // writes straight to the scene's picture. The byte's two other readers (around +0x195880) are in
 // code that only runs with that flag set, which it is not here.
 std::atomic<u64> g_fxaa_patched{0}; // where PatchGameFxaa wrote, 0: not patched (or put back)
+std::atomic<u64> g_fxaa_site{0};    // where PatchGameFxaa wrote, kept when put back (ReapplyGameFxaa)
 
 void PatchGameFxaa(Modules::Module* module) {
     constexpr u64 kOffset = 0x1901ce;
@@ -474,6 +475,7 @@ void PatchGameFxaa(Modules::Module* module) {
     const u8 now[] = {0x88, 0xC1}; // mov cl, al
     std::memcpy(reinterpret_cast<void*>(module->base + kOffset), now, sizeof(now));
     g_fxaa_patched.store(module->base + kOffset, std::memory_order_release);
+    g_fxaa_site.store(module->base + kOffset, std::memory_order_release);
     LOG_INFO("linker", "dlss_skip_fxaa: the game's anti-aliasing pass only tone-maps (no FXAA before DLSS)");
 }
 
@@ -766,6 +768,24 @@ void RestoreGameFxaa() {
     VirtualProtect(reinterpret_cast<void*>(at), sizeof(was), old, &old);
     FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(at), sizeof(was));
     LOG_INFO("linker", "dlss_skip_fxaa: DLSS does not run, so the game's own anti-aliasing is back (FXAA)");
+}
+
+void ReapplyGameFxaa() {
+    const u64 at = g_fxaa_site.load(std::memory_order_acquire);
+    if (at == 0 || g_fxaa_patched.load(std::memory_order_acquire) != 0) {
+        return; // never patched (no DLSS from the start), or still patched
+    }
+    const u8 now[] = {0x88, 0xC1}; // mov cl, al: the pass only tone-maps again, DLSS smooths
+    DWORD old = 0;
+    if (!VirtualProtect(reinterpret_cast<void*>(at), sizeof(now), PAGE_EXECUTE_READWRITE, &old)) {
+        LOG_WARN("linker", "dlss_skip_fxaa: the FXAA could not be taken out again (error %lu)", GetLastError());
+        return;
+    }
+    std::memcpy(reinterpret_cast<void*>(at), now, sizeof(now));
+    VirtualProtect(reinterpret_cast<void*>(at), sizeof(now), old, &old);
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(at), sizeof(now));
+    g_fxaa_patched.store(at, std::memory_order_release);
+    LOG_INFO("linker", "dlss_skip_fxaa: DLSS runs again, so the game's FXAA is out again");
 }
 
 } // namespace Linker

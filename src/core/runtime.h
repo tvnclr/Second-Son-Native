@@ -114,6 +114,9 @@ struct Settings {
     bool dlss_steady_focus = true;  // with dlss_steady_bloom: the depth of field's half-size copy of the scene reads
                                     // the running mean too (a light smaller than a pixel no longer blinks)
     bool dlss_test_unready = false; // test runs: DLSS is never ready although its files are there
+    u32 dlss_test_start_fails = 0;  // test runs: the first N starts of DLSS fail (it must start on a later try)
+    u32 dlss_test_fail_at = 0;      // test runs: from this second of the run DLSS's frames fail ...
+    u32 dlss_test_fail_for = 0;     // ... for this many seconds (it must come back afterwards)
     bool dlss_jitter_small = true; // DLSS: flat objects of two triangles are shifted with the scene (false: as
                                    // before 26/11/2026, taken for full-screen passes)
     bool gpu_trace_brief = false; // with gpu_trace_pass: one line a draw, in every frame gpu_probe_frames covers
@@ -437,6 +440,9 @@ s32 StartModule(Modules::Module* m, u64 args, const void* argp);
 // bridge is not ready, or it turned itself off during the run), the game's own anti-aliasing is
 // put back, at its next frame; once, any thread (fifth review, B1).
 void RestoreGameFxaa();
+// DLSS runs again after it had stopped (the renderer tries it again): the FXAA is left out again.
+// Nothing when it was never left out. Any thread.
+void ReapplyGameFxaa();
 
 } // namespace Linker
 

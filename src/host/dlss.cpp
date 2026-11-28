@@ -23,6 +23,9 @@ struct State {
     bool instance_ok = false;
     bool device_ok = false;
     bool ready = false;
+    SsnDlssDevice handles{}; // what Start was given: StartAgain uses it (owner, 28/11: "ele tenta pelo menos?")
+    bool have_handles = false;
+    u32 starts = 0;          // tries so far (dlss_test_start_fails makes the first ones fail)
     SsnDlssExtensions instance_extensions{};
     SsnDlssExtensions device_extensions{};
     std::wstring data_dir;
@@ -187,9 +190,17 @@ void Start(VkInstance instance, VkPhysicalDevice physical, VkDevice device) {
     handles.device = device;
     handles.get_instance_proc = Vk::GetInstanceProcAddr();
     handles.get_device_proc = Vk::vkGetDeviceProcAddr;
-    s.ready = s.api->start(&handles) != 0;
+    s.handles = handles;
+    s.have_handles = true;
+    ++s.starts;
+    if (s.starts <= Config::Get().dlss_test_start_fails) {
+        LOG_WARN(kLog, "dlss_test_start_fails: start %u made to fail", s.starts);
+        s.ready = false;
+    } else {
+        s.ready = s.api->start(&handles) != 0;
+    }
     if (!s.ready) {
-        LOG_WARN(kLog, "DLSS did not start: the game runs without it");
+        LOG_WARN(kLog, "DLSS did not start: the game runs without it for now (it is tried again)");
         return;
     }
     const u32 mode = Config::Get().dlss;
@@ -213,10 +224,36 @@ bool Ready() {
     return g_state.ready && !unready;
 }
 
+bool StartAgain() {
+    State& s = g_state;
+    if (s.ready) {
+        return true;
+    }
+    if (s.api == nullptr || !s.device_ok || !s.have_handles) {
+        return false; // nothing to start: no bridge, or the card lacks what DLSS needs
+    }
+    ++s.starts;
+    if (s.starts <= Config::Get().dlss_test_start_fails) {
+        LOG_WARN(kLog, "dlss_test_start_fails: start %u made to fail", s.starts);
+        return false;
+    }
+    s.ready = s.api->start(&s.handles) != 0; // the bridge cleans up after a failed start: safe again
+    LOG_INFO(kLog, "DLSS start, try %u: %s", s.starts, s.ready ? "it runs now" : "failed again");
+    return s.ready;
+}
+
 bool Evaluate(SsnDlssFrame* frame) {
     State& s = g_state;
     if (!s.ready) {
         return false;
+    }
+    // dlss_test_fail_at / dlss_test_fail_for: evaluations fail for a stretch of seconds of the run
+    // (the proof that DLSS comes back after failing during play).
+    if (const u32 at = Config::Get().dlss_test_fail_at; at != 0) {
+        const u64 now = Log::Milliseconds();
+        if (now >= 1000ull * at && now < 1000ull * (at + Config::Get().dlss_test_fail_for)) {
+            return false;
+        }
     }
     frame->mode = static_cast<int>(Config::Get().dlss);
     frame->preset = static_cast<int>(Config::Get().dlss_preset);

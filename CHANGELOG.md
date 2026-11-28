@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 28/11/2026: DLSS is tried again after it stops, with a notice on the screen
+
+The owner asked (28/11): "E se for uma pequena falha e ele conseguir ligar depois, ele tenta pelo menos?". Until now NGX was started once (`Host::Dlss::Start`, at the presenter's start) and a run of failed frames turned DLSS off for the rest of the run.
+- `DlssStop` / `DlssTryAgain` (`src/gpu/renderer.cpp`): when the bridge did not come up, or about one second of frames failed, the game's own last pass and FXAA take over at once (as before), and DLSS is tried again after 2, 5, 10, 20 and 30 s (five tries in a run). A try starts NGX again if it was not up (`Host::Dlss::StartAgain`, with what `Start` was given; the bridge cleans up after a failed start), then, when DLSS can run, leaves the FXAA out again (`Linker::ReapplyGameFxaa`) and the next frame uses DLSS (its history starts again). A picture format DLSS cannot write stops it for good, as before.
+- Notices in the corner (`Host::Notice`): "DLSS did not start" or "DLSS stopped working" with "the game's own anti-aliasing for now", "DLSS is back", and after five failed tries "DLSS could not start again".
+- Test settings: `dlss_test_start_fails=N` (the first N starts fail), `dlss_test_fail_at=S --dlss_test_fail_for=D` (frames fail from second S for D seconds).
+- Proof, rooftop (save 32), DLSS Balanced: with `--dlss_test_start_fails=2` the first start fails at 1.9 s, the game's FXAA comes back at the first frame (6.2 s), try 1 at 8.2 s fails, try 2 at 14.9 s starts NGX, the FXAA goes out again and DLSS runs; with `--dlss_test_fail_at=30 --dlss_test_fail_for=3` DLSS stops at 30.97 s and runs again at 32.98 s (try 1), and with `--notice_at` both notices are shown (`out\dlssNotice.log`). `tools\replay.ps1 -Name all -Check`: the same.
+
 ## 28/11/2026: fixes from Secundario's review of 998cacc and b99baf6
 
 The first code review done by the Secundario session (the cloud credit is spent until 15/12); report: `local/handoff/work/secundario/review-998cacc-b99baf6.md`. No real bug; two risks fixed:
