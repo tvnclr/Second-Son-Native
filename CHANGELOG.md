@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 28/11/2026: the spray can's motion prompts show their key; small replay items of the twelfth review
+
+- **Key badges** (owner, 28/11: "faz a plaquinha"): the game's prompts to hold the controller sideways (a hand holding it on an orange block, a8 391) and to shake the can (a strip of three pictures of Delsin, a8 388) are drawings of the motion, with no button symbol. On the keyboard and mouse a sprayed key block now goes over their orange: Z on the sideways hand (lower right), X on each picture of the shake strip (lower left, Delsin kept whole); on a controller the game's pictures stay. `PromptPaint::kBadgeSideways` / `kBadgeShake` in `src/gpu/textures.cpp`, `Prompts::PaintBadge` in `src/gpu/prompt_pictures.cpp`; the blocks `assets\button-icons\spray\white\key_Z.png` and `key_X.png` drawn by `tools\draw_spray_badges.ps1 -Key Z|X -Only keyboard` (the same look as the approved T block). Each picture is listed in both sizes the packs hold (128x128 and 256x256; 512x128 and 1024x256): keys and probes computed from the packs (`local\handoff\work\secundario\hcan-keys.py`, `hcan-probe.py`; the method gives exactly the keys Secundario had for the small ones; each probe unique among every texture of its shape). Preview: `local\handoff\work\secundario\badge-preview.png`. Not seen in the game yet (no test save reaches the graffiti tutorial): the owner's new game of 28/11 will.
+- Twelfth review, small items: the recorded command line in UTF-8 (N1); running out of memory while recording ends the recording as failed instead of an exception into the game's call (N5); `gpu_fast_registers`' check mode read once (N6); the DLSS pause rule off while a replay plays (N9). Left: N7 (a call's gap includes waiting for the reader's lock), N8.
+- Checked: `tools\replay.ps1 -Name all -Check` the same on the four recordings (worst tile 0.01-0.03); live rooftop the same, city 2 tiles over 3.0 at the tile 6,8 that varies between live runs.
+- The owner's play saves were set aside for a new game: `local\user\savedata-before-fresh-start-2026-11-28`.
+
 ## 27/11/2026: fixes from the twelfth review (90b62ce..73a0b70); replays now match the live picture
 
 The cloud review (`cloud-research\relatorios\2026-11-27_2120-review-90b62ce-to-73a0b70\relatorio.md`, 3.42 dollars, the last one the cloud credit allows until 15/12) found four bugs and six risks, nearly all in the replay, and two points of normal play.

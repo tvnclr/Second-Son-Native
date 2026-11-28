@@ -447,4 +447,40 @@ bool RepaintSymbol(std::vector<u8>& picture, u32 width, u32 height, SymbolKind k
     return true;
 }
 
+void PaintBadge(std::vector<u8>& picture, u32 width, u32 height, const Image& badge, u32 left, u32 top, u32 size) {
+    if (badge.width == 0 || badge.height == 0 || size == 0 || picture.size() < 4ull * width * height) {
+        return;
+    }
+    for (u32 y = 0; y < size && top + y < height; ++y) {
+        // The badge's rows this one covers (a box of them: the badge is larger than its place).
+        const u32 from_y = y * badge.height / size, to_y = std::max(from_y + 1, (y + 1) * badge.height / size);
+        u8* row = picture.data() + 4ull * (height - 1 - (top + y)) * width; // the game's rows are upside down
+        for (u32 x = 0; x < size && left + x < width; ++x) {
+            const u32 from_x = x * badge.width / size, to_x = std::max(from_x + 1, (x + 1) * badge.width / size);
+            u32 sum[4] = {};
+            u32 count = 0;
+            for (u32 by = from_y; by < to_y && by < badge.height; ++by) {
+                for (u32 bx = from_x; bx < to_x && bx < badge.width; ++bx) {
+                    const u8* b = badge.rgba.data() + 4ull * (static_cast<u64>(by) * badge.width + bx);
+                    for (u32 c = 0; c < 3; ++c) {
+                        sum[c] += b[c] * b[3]; // colour weighed by alpha
+                    }
+                    sum[3] += b[3];
+                    ++count;
+                }
+            }
+            if (count == 0 || sum[3] == 0) {
+                continue;
+            }
+            const u32 alpha = sum[3] / count; // 0..255
+            u8* to = row + 4ull * (left + x);
+            for (u32 c = 0; c < 3; ++c) {
+                const u32 colour = sum[c] / sum[3];
+                to[c] = static_cast<u8>((colour * alpha + to[c] * (255 - alpha) + 127) / 255);
+            }
+            to[3] = static_cast<u8>(std::max<u32>(to[3], alpha));
+        }
+    }
+}
+
 } // namespace Gpu::Prompts

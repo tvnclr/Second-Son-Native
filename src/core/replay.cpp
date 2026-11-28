@@ -258,7 +258,7 @@ void PutMappings(Writer& w, const std::vector<Kernel::Memory::Mapping>& mappings
     }
 }
 
-void Capture(Kind kind, u64 a, u64 b, u32 c, u32 d) {
+void CaptureInside(Kind kind, u64 a, u64 b, u32 c, u32 d) {
     Recorder& r = Rec();
     const u64 now = Microseconds();
     if (Kernel::Memory::Changes() != r.mapping_changes) { // the game mapped, unmapped or protected meanwhile
@@ -334,6 +334,18 @@ void Finish() {
              r.flips, r.start_frame, r.event_count, r.waits, r.page_count, r.events.bytes >> 20,
              static_cast<double>(Microseconds() - r.start_us) / 1e6, r.folder.c_str(),
              r.events.failed ? "; WRITING FAILED" : "");
+}
+
+// One event recorded. No exception may leave into the game's call (AGENTS.md): running out of
+// memory while recording ends the recording, marked as failed (review N5).
+void Capture(Kind kind, u64 a, u64 b, u32 c, u32 d) {
+    try {
+        CaptureInside(kind, a, b, c, d);
+    } catch (const std::exception& error) {
+        LOG_ERROR(kLog, "recording stopped: %s", error.what());
+        Rec().events.failed = true;
+        Finish();
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -560,12 +572,15 @@ void Start() {
     std::snprintf(gamma, sizeof(gamma), "%.6f", VideoOut::OutputGamma());
     header += std::string("gamma: ") + gamma + "\n";
     header += std::string("icon_family: ") + families[static_cast<u32>(Host::Gamepad::IconFamily()) % 3] + "\n";
+    // The command line in UTF-8 (a path with accents arrives whole in the replay; review N1).
     const std::wstring command = GetCommandLineW();
-    header += "command: ";
-    for (const wchar_t ch : command) {
-        header += ch < 128 ? static_cast<char>(ch) : '?';
+    std::string utf8(static_cast<size_t>(WideCharToMultiByte(CP_UTF8, 0, command.c_str(), -1, nullptr, 0, nullptr, nullptr)),
+                     '\0');
+    WideCharToMultiByte(CP_UTF8, 0, command.c_str(), -1, utf8.data(), static_cast<int>(utf8.size()), nullptr, nullptr);
+    while (!utf8.empty() && utf8.back() == '\0') {
+        utf8.pop_back();
     }
-    header += "\n";
+    header += "command: " + utf8 + "\n";
     WriteFile(r.folder + L"\\header.txt", header.data(), header.size());
 
     r.events.file = _wfopen((r.folder + L"\\events.bin").c_str(), L"wb");

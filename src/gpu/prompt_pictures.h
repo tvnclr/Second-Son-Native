@@ -44,4 +44,11 @@ enum class SymbolKind : u8 {
 // did. False, and `picture` unchanged, when no symbol is found.
 bool RepaintSymbol(std::vector<u8>& picture, u32 width, u32 height, SymbolKind kind, const Image& glyph);
 
+// The spray can's motion prompts (owner, 28/11/2026: "faz a plaquinha"): the game's drawing stays,
+// and `badge` (a sprayed key block, rows from the top) is laid over it, `size` pixels a side, its
+// top left corner at (left, top) counted from the top of the picture as it is shown. `picture` is
+// width x height, red green blue alpha, rows as the game keeps them (upside down). The badge is
+// scaled by the mean of the pixels it covers and laid on by its alpha.
+void PaintBadge(std::vector<u8>& picture, u32 width, u32 height, const Image& badge, u32 left, u32 top, u32 size);
+
 } // namespace Gpu::Prompts

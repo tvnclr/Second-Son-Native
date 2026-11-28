@@ -1264,6 +1264,12 @@ enum class PromptPaint : u8 {
     // in the symbol's own colour; the sprayed shape and its colour stay the game's.
     kStencilText,  // a white stencil "R2" / "L2" on a red, orange or grey block
     kCircleSymbol, // a blue triangle or a red square on a dark brush circle
+    // The spray can's motion prompts (owner, 28/11/2026: "faz a plaquinha"; the pictures found by
+    // Secundario, local\handoff\work\secundario\hcan.md): the game's drawing stays, and on the
+    // keyboard and mouse the held key's sprayed block (spray\white\key_Z.png, key_X.png: the port's
+    // fixed keys) goes in a corner. On a controller the game's picture stays.
+    kBadgeSideways, // a hand holding the controller sideways on orange: Z held
+    kBadgeShake,    // a strip of three pictures of Delsin shaking the can, on orange: X held
 };
 struct PromptPicture {
     u64 key;
@@ -1318,6 +1324,18 @@ constexpr PromptPicture kPromptPictures[] = {
     {0x81261329a6873e62ull, 64, 128, 37, 8, PromptPaint::kStencilText, 0x30, // red L2, a8 574 (30 copies)
      {0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0xb1, 0x00, 0x00, 0x55, 0x55, 0x55, 0x95},
      Host::Gamepad::Control::kL2},
+    // The spray can's motion prompts, each in the two sizes the packs hold (30 copies of each in
+    // the a8 family). Keys and probes from the packs (local\handoff\work\secundario\hcan-keys.py,
+    // hcan-probe.py, 28/11/2026: the method gives exactly the keys hcan.md had for the small ones);
+    // each probe is unique among every texture of its shape.
+    {0xc6e6beddbfcc018eull, 128, 128, 37, 8, PromptPaint::kBadgeSideways, 0x60, // sideways, a8 391
+     {0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc6, 0xab, 0x00, 0x00, 0x55, 0x55, 0x55, 0x15}},
+    {0xfab45b8114fb4767ull, 256, 256, 37, 9, PromptPaint::kBadgeSideways, 0x0, // sideways, a8 391, larger
+     {0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe6, 0xf7, 0xe0, 0xeb, 0xff, 0xff, 0xff, 0xff}},
+    {0x724c9116f4aa28b1ull, 512, 128, 37, 10, PromptPaint::kBadgeShake, 0x60, // shake strip, a8 388
+     {0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc6, 0xab, 0x00, 0x00, 0x55, 0x55, 0x55, 0x15}},
+    {0xa748e9d323956e83ull, 1024, 256, 37, 11, PromptPaint::kBadgeShake, 0x0, // shake strip, a8 388, larger
+     {0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe6, 0xf7, 0xe0, 0xeb, 0xff, 0xff, 0xff, 0xff}},
 };
 
 // Whether a texture may be one of kPromptPictures (and the setting is on): its shape, then its probe bytes.
@@ -1470,6 +1488,22 @@ std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const 
     bool paint = family != kSonyFamily;
     if (paint && p.paint == PromptPaint::kBlank) {
         std::fill(rgba.begin(), rgba.end(), u8{0});
+    } else if (paint && (p.paint == PromptPaint::kBadgeSideways || p.paint == PromptPaint::kBadgeShake)) {
+        // The key's block over the orange, a third of each picture's side: lower right of the
+        // sideways hand, lower left of each of the strip's three square pictures (Delsin stands
+        // at the right of them; the strip's fourth place is empty). The drawing stays. The look:
+        // local\handoff\work\secundario\badge-preview.png.
+        const bool sideways = p.paint == PromptPaint::kBadgeSideways;
+        const Prompts::Image& badge = SpraySymbol(sideways ? L"white\\key_Z.png" : L"white\\key_X.png");
+        paint = family == kKeyboardFamily && badge.width != 0;
+        if (paint) {
+            const u32 side = d.height; // each picture is as high as the texture, and square
+            const u32 pictures = sideways ? 1 : 3;
+            for (u32 k = 0; k < pictures && (k + 1) * side <= d.width; ++k) {
+                Prompts::PaintBadge(rgba, d.width, d.height, badge, k * side + side * (sideways ? 60 : 6) / 100,
+                                    side * 58 / 100, side * 36 / 100);
+            }
+        }
     } else if (paint && (p.paint == PromptPaint::kStencilText || p.paint == PromptPaint::kCircleSymbol)) {
         // No mask: the new symbol has the old one's colour and the game dims both alike.
         const Prompts::Image& glyph = StencilGlyph(family == kXboxFamily ? Host::Gamepad::XboxIconName(p.control)

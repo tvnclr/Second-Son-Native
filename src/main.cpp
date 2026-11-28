@@ -102,7 +102,10 @@ bool LoadWithRecording(int argc, wchar_t** argv, std::string* error) {
         return false;
     }
     const std::string line = text.substr(at + 10, end - at - 10);
-    const std::wstring wide(line.begin(), line.end());
+    std::wstring wide(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, line.data(), static_cast<int>(line.size()),
+                                                              nullptr, 0)),
+                      L' ');
+    MultiByteToWideChar(CP_UTF8, 0, line.data(), static_cast<int>(line.size()), wide.data(), static_cast<int>(wide.size()));
     int count = 0;
     LPWSTR* recorded = CommandLineToArgvW(wide.c_str(), &count);
     static const std::set<std::wstring> kLeftOut = {L"replay_record", L"replay_at", L"replay_frames", L"replay_live_picture",
