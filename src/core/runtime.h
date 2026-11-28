@@ -114,6 +114,12 @@ struct Settings {
     bool dlss_steady_focus = true;  // with dlss_steady_bloom: the depth of field's half-size copy of the scene reads
                                     // the running mean too (a light smaller than a pixel no longer blinks)
     bool dlss_test_unready = false; // test runs: DLSS is never ready although its files are there
+    // The console's language the game reads (sceSystemServiceParamGetInt, the PS4's numbers): 1
+    // English (US, the default), 2 French, 3 Spanish, 4 German, 5 Italian, 6 Dutch, 7 Portuguese
+    // (Portugal), 8 Russian, 16 Polish, 17 Portuguese (Brazil), 18 English (UK), 20 Spanish (Latin
+    // America). The game shows a language only when its copy carries it (the EU copy has no
+    // Brazilian Portuguese; the US disc has it: local\handoff\work\us-copy-compare.md).
+    u32 game_language = 1;
     u32 dlss_test_start_fails = 0;  // test runs: the first N starts of DLSS fail (it must start on a later try)
     u32 dlss_test_fail_at = 0;      // test runs: from this second of the run DLSS's frames fail ...
     u32 dlss_test_fail_for = 0;     // ... for this many seconds (it must come back afterwards)

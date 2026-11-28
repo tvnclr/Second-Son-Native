@@ -291,6 +291,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.dlss_steady_focus) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_test_unready") {
         return ParseBool(value, &s.dlss_test_unready) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"game_language") {
+        return ParseU32(value, &s.game_language) && s.game_language <= 30 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_test_start_fails") {
         return ParseU32(value, &s.dlss_test_start_fails) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_test_fail_at") {

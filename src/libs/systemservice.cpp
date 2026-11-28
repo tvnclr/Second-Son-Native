@@ -12,6 +12,7 @@
 
 #include "base/log.h"
 #include "base/types.h"
+#include "core/runtime.h"
 #include "hle/hle.h"
 #include "libs/syslib_util.h"
 
@@ -36,7 +37,6 @@ enum ParamId : s32 {
 };
 
 // Values the console is configured with here.
-constexpr s32 kLangEnglishUs = 1;  // 0 Japanese, 1 English (US), 2 French, 3 Spanish, 4 German...
 constexpr s32 kDateFormatDdMmYyyy = 1; // 0 YYYYMMDD, 1 DDMMYYYY, 2 MMDDYYYY
 constexpr s32 kTimeFormat24Hour = 1;   // 0 12-hour, 1 24-hour
 constexpr s32 kParentalLevelOff = 0;
@@ -90,8 +90,8 @@ PS4_ABI s32 sceSystemServiceParamGetInt(s32 param_id, s32* value) {
     }
     s32 tz_minutes = 0, summertime = 0;
     switch (param_id) {
-    case kParamLang:
-        *value = kLangEnglishUs;
+    case kParamLang: // the setting game_language (English US by default): the game's language
+        *value = static_cast<s32>(Config::Get().game_language);
         break;
     case kParamDateFormat:
         *value = kDateFormatDdMmYyyy;

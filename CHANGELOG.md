@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 28/11/2026: the game's language is a setting (`game_language`)
+
+- `sceSystemServiceParamGetInt` answered the language parameter with English (US) always (`src/libs/systemservice.cpp`). It now answers the setting `game_language` (the PS4's numbers, English US by default: 1; the list is in `src/core/runtime.h`; 7 Portuguese (Portugal), 17 Portuguese (Brazil), 20 Spanish (Latin America)). The game shows a language only when its copy carries it: the EU copy in use has no Brazilian Portuguese, the owner's US disc has it (`local\handoff\work\us-copy-compare.md`, `local\handoff\work\m6-survey.md`); the move to the US copy waits for its 1.07 update.
+- Checked: infirmary (save 01) with `--game_language=7 --log_level=debug`: the game asks once (`ParamGetInt(id=1) -> 7`) and opens `lang_portuguese_text` and `lang_portuguese_audio` and no other language's files. Without the setting nothing changes.
+- Not yet: a language choice in the launcher (with the US copy), and the DLC calls (`sceAppContentInitialize`, `sceAppContentGetAddcontInfo` still reach import stubs answering 0: left as they are until the owner says which DLC he has).
+
 ## 28/11/2026: DLSS's tries on a thread of their own, a real restart after failed frames (Secundario's review of cd383e8)
 
 - `src/gpu/renderer.cpp` is back to Windows line ends: cd383e8 had turned all 16,010 lines into Unix ones (a `sed -i` used to add an include), so that commit shows 16k lines for a 62+/9- change. The other files touched since 27/11 were checked: only this one.
