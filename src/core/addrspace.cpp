@@ -755,18 +755,19 @@ void ForgetWrittenPages(u64 start, u64 size) {
     if (!GetState().tracks_writes) {
         return;
     }
-    if (const TakenHook hook = g_taken_hook.load(std::memory_order_acquire); hook != nullptr) {
-        std::vector<u64> pages(1u << 16); // the pages forgotten count as taken (the replay's recorder)
+    if (g_taken_hook.load(std::memory_order_acquire) != nullptr) {
+        // The replay's recorder: the pages forgotten count as taken. Taken (each reset as it is
+        // reported) rather than looked at and reset after, so a write in between is not lost to
+        // it (twelfth review, R3). TakeWrittenPages tells the hook.
+        std::vector<u64> pages(1u << 16);
         for (u64 at = start; at < start + size;) {
-            const size_t count = PeekWrittenPages(at, start + size - at, pages.data(), pages.size());
-            if (count != 0) {
-                hook(pages.data(), count);
-            }
+            const size_t count = TakeWrittenPages(at, start + size - at, pages.data(), pages.size());
             if (count < pages.size()) {
                 break;
             }
             at = pages[count - 1] + 0x1000;
         }
+        return;
     }
     ResetWriteWatch(reinterpret_cast<void*>(start), size);
 }

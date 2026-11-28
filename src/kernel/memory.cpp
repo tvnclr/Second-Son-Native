@@ -389,6 +389,9 @@ PS4_ABI s32 sceKernelMprotect(u64 address, u64 length, s32 prot) {
             continue;
         }
         any = true;
+        if (mapping.prot != static_cast<u32>(prot)) { // a change of the list (the replay's recorder)
+            g_mapping_changes.fetch_add(1, std::memory_order_release);
+        }
         mapping.prot = static_cast<u32>(prot);
         if (!AddrSpace::Protect(mapping.address, mapping.size,
                                 HostProt(static_cast<u32>(prot)))) {

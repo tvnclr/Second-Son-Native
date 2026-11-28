@@ -67,7 +67,8 @@ u64 Microseconds() {
     }();
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
-    return static_cast<u64>(now.QuadPart * 1'000'000 / frequency.QuadPart);
+    const u64 ticks = static_cast<u64>(now.QuadPart), rate = static_cast<u64>(frequency.QuadPart);
+    return ticks / rate * 1'000'000 + ticks % rate * 1'000'000 / rate; // no overflow after days (review N3)
 }
 
 bool AllZero(const u8* page) {
@@ -180,6 +181,7 @@ struct Recorder {
     u64 mapping_changes = 0;
     std::mutex taken_lock;
     std::vector<u64> taken; // pages Take or Forget cleared since the last event (AddrSpace's hook)
+    std::vector<u64> forced; // pages the port itself wrote since the last event (NotePortWrite)
     std::vector<u64> found; // scratch
     std::unordered_map<u64, u32> slot_of; // a recorded page: its place in `copies`
     std::vector<u8> copies;               // the bytes each page had when it was last recorded
@@ -219,6 +221,11 @@ void WrittenPages(Recorder& r) {
         std::lock_guard guard(r.taken_lock);
         r.found.insert(r.found.end(), r.taken.begin(), r.taken.end());
         r.taken.clear();
+        for (const u64 page : r.forced) { // written by the port itself: recorded whatever their bytes
+            r.slot_of.erase(page);
+            r.found.push_back(page);
+        }
+        r.forced.clear();
     }
     std::sort(r.found.begin(), r.found.end());
     r.found.erase(std::unique(r.found.begin(), r.found.end()), r.found.end());
@@ -254,14 +261,41 @@ void PutMappings(Writer& w, const std::vector<Kernel::Memory::Mapping>& mappings
 void Capture(Kind kind, u64 a, u64 b, u32 c, u32 d) {
     Recorder& r = Rec();
     const u64 now = Microseconds();
-    if (Kernel::Memory::Changes() != r.mapping_changes) { // the game mapped or unmapped meanwhile
+    if (Kernel::Memory::Changes() != r.mapping_changes) { // the game mapped, unmapped or protected meanwhile
         r.mapping_changes = Kernel::Memory::Changes();
+        const std::vector<Kernel::Memory::Mapping> before = std::move(r.mappings);
         r.mappings = Kernel::Memory::All();
         r.ranges = GpuRanges(r.mappings);
-        EventHead head{kEventMagic, kMappings, 0, 0, 0, 0, 0, 0,
+        // The replay makes a changed or new mapping afresh (zero-filled): every page of each
+        // card-visible one goes with the event (twelfth review, B3). What was recorded of pages
+        // before is forgotten, so that a page written again with old bytes is recorded too (R2).
+        std::vector<std::pair<u64, u64>> fresh;
+        for (const Kernel::Memory::Mapping& m : r.mappings) {
+            const bool same = std::any_of(before.begin(), before.end(), [&](const Kernel::Memory::Mapping& o) {
+                return o.address == m.address && o.size == m.size && o.reserved_only == m.reserved_only &&
+                       o.prot == m.prot;
+            });
+            if (!same && !m.reserved_only &&
+                (m.prot & (Kernel::Memory::kProtGpuRead | Kernel::Memory::kProtGpuWrite)) != 0) {
+                fresh.push_back({m.address, m.address + m.size});
+            }
+        }
+        u64 pages = 0;
+        for (const auto& [start, end] : fresh) {
+            pages += (end - start) / kPage;
+        }
+        r.slot_of.clear();
+        r.copies.clear();
+        EventHead head{kEventMagic, kMappings, 0, 0, 0, 0, 0, static_cast<u32>(pages),
                        static_cast<u32>(r.mappings.size() * sizeof(Kernel::Memory::Mapping))};
         r.events.Put(head);
         PutMappings(r.events, r.mappings);
+        for (const auto& [start, end] : fresh) {
+            for (u64 page = start; page < end; page += kPage) {
+                r.events.Page(page);
+            }
+        }
+        r.page_count += pages;
         ++r.event_count;
     }
     // The start and the end of a call read nothing of the memory: its pages go with the submission
@@ -288,6 +322,12 @@ void Finish() {
     if (r.events.file != nullptr) {
         std::fclose(r.events.file);
         r.events.file = nullptr;
+    }
+    if (!r.events.failed) { // the mark a replay asks for: everything was written (twelfth review, B4)
+        if (FILE* header = _wfopen((r.folder + L"\\header.txt").c_str(), L"ab"); header != nullptr) {
+            std::fputs("complete: 1\n", header);
+            std::fclose(header);
+        }
     }
     LOG_INFO(kLog, "recording done: %u frames from frame %llu, %llu events (%llu waits), %llu pages (%llu MiB) in "
                    "%.1f s, in %ls%s",
@@ -317,12 +357,20 @@ Player& Play_() {
     return *player;
 }
 
+[[noreturn]] void Fail(const char* what, const std::wstring& detail = L"");
+
 const EventHead* Peek(Player& p) {
     if (p.at + sizeof(EventHead) > p.events.size()) {
         return nullptr;
     }
     const EventHead* head = reinterpret_cast<const EventHead*>(p.events.data() + p.at);
-    return head->magic == kEventMagic ? head : nullptr;
+    if (head->magic != kEventMagic) {
+        return nullptr;
+    }
+    if (p.at + sizeof(EventHead) + head->extra > p.events.size()) {
+        Fail("events.bin is cut short (inside an event)");
+    }
+    return head;
 }
 
 // Writes an event's pages into the game's memory (Windows notes them as written, so the renderer
@@ -335,8 +383,14 @@ void ApplyAndSkip(Player& p) {
     const bool write = !(Config::Get().replay_skip_pages && (head->kind == kGraphics || head->kind == kCompute));
     for (u32 n = 0; n < head->pages; ++n) {
         u64 tag = 0;
+        if (at + 8 > p.events.size()) {
+            Fail("events.bin is cut short (inside an event's pages)");
+        }
         std::memcpy(&tag, p.events.data() + at, 8);
         at += 8;
+        if ((tag & kZeroPage) == 0 && at + kPage > p.events.size()) {
+            Fail("events.bin is cut short (inside a page)");
+        }
         u8* page = reinterpret_cast<u8*>(tag & ~kZeroPage);
         if ((tag & kZeroPage) != 0) {
             if (write) {
@@ -375,8 +429,20 @@ void ApplyMappings(const EventHead& head, const u8* data) {
     }
 }
 
-[[noreturn]] void Fail(const char* what, const std::wstring& detail = L"") {
+[[noreturn]] void Fail(const char* what, const std::wstring& detail) {
     Runtime::Shutdown(3, "replay: %s %ls", what, detail.c_str());
+}
+
+// Mapping changes recorded just before a wait (or any event): made here, with the pages of the
+// new mappings, so the walker finds its wait next (twelfth review, B1).
+void TakeMappings(Player& p) {
+    while (const EventHead* head = Peek(p)) {
+        if (head->kind != kMappings) {
+            return;
+        }
+        ApplyMappings(*head, p.events.data() + p.at + sizeof(EventHead));
+        ApplyAndSkip(p);
+    }
 }
 
 void Header(const std::wstring& folder, std::string* text) {
@@ -424,6 +490,10 @@ void Start() {
     r.folder = Folder(c.replay_record);
     std::error_code error;
     std::filesystem::create_directories(r.folder, error);
+    for (const wchar_t* name : {L"header.txt", L"events.bin", L"snapshot.bin", L"renderer.bin", L"mappings.bin",
+                                L"pending.bin"}) { // an older recording's files never mix with this one's
+        std::filesystem::remove(std::filesystem::path(r.folder) / name, error);
+    }
     r.start_us = Microseconds();
     AddrSpace::SetTakenHook(&NoteTaken); // first: pages the renderer takes from here on count as written
     r.mapping_changes = Kernel::Memory::Changes();
@@ -564,11 +634,25 @@ void OnFlip() {
     }
 }
 
+void NotePortWrite(u64 address, u64 bytes) {
+    if (!Recording() || bytes == 0) {
+        return;
+    }
+    Recorder& r = Rec();
+    std::lock_guard guard(r.taken_lock);
+    for (u64 page = address & ~(kPage - 1); page < address + bytes; page += kPage) {
+        r.forced.push_back(page);
+    }
+}
+
 void BeforeWaitTest(u64 address, bool first) {
     if (!Playing()) {
         return;
     }
     Player& p = Play_();
+    if (first) {
+        TakeMappings(p);
+    }
     const EventHead* head = Peek(p);
     if (head == nullptr || head->kind != kWait || head->a != address) {
         if (first) {
@@ -603,6 +687,7 @@ void AfterWait(u64 address, u32 outcome, u64 waited_us) {
         return;
     }
     Player& p = Play_();
+    TakeMappings(p);
     const EventHead* head = Peek(p);
     if (head == nullptr || head->kind != kWait || head->a != address) {
         return; // counted as diverged before
@@ -628,6 +713,9 @@ void Play() {
     const std::wstring folder = Folder(c.replay);
     std::string header;
     Header(folder, &header);
+    if (Field(header, "complete") != "1") {
+        Fail("the recording was not finished (no \"complete: 1\" in its header):", folder);
+    }
     if (Field(header, "format") != std::to_string(kFormat)) {
         Fail("the recording is of another format:", folder);
     }
@@ -734,8 +822,7 @@ void Play() {
     u64 last_end = 0, gap_total = 0;
     while (const EventHead* head = Peek(p)) {
         if (head->kind == kMappings) {
-            ApplyMappings(*head, p.events.data() + p.at + sizeof(EventHead));
-            p.at += sizeof(EventHead) + head->extra;
+            TakeMappings(p);
             continue;
         }
         if (head->kind == kWait) { // the walker did not reach this wait: its bytes now

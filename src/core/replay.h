@@ -39,6 +39,11 @@ struct EventEnd {
     ~EventEnd() { OnEventEnd(); }
 };
 void OnFlip(); // the command stream reached a flip
+// The port itself wrote these bytes of the game's memory (labels, end-of-pipe writes, copies the
+// stream asks for: Renderer::NoteWrite). While recording, their pages are recorded at the next
+// event whatever their bytes: the game may put back the bytes last recorded after the walker's
+// write, and the replay's walker would leave its own there (twelfth review, R1).
+void NotePortWrite(u64 address, u64 bytes);
 
 // The renderer's WAIT_REG_MEM: before each test of the word (`first`: the first one), and once it
 // is over (outcome 0 met at once, 1 met after waiting, 2 given up, 3 not met and not waited for).

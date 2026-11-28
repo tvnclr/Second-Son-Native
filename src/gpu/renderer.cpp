@@ -10589,8 +10589,14 @@ void Ps4DofStep(State& s) {
     }
     const u64 address = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
                         (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
+    // Most draws have the program of the draw before: known not to be the blur, no lookup (twelfth
+    // review, R6: the lookup on every draw cost about 0.1 ms a frame).
+    static u64 last_other = 0;
+    if (address == 0 || address == last_other) {
+        return;
+    }
     const auto found = s.pixel_programs.find(address);
-    if (address == 0 || found == s.pixel_programs.end()) {
+    if (found == s.pixel_programs.end()) {
         return;
     }
     PixelProgram& program = found->second;
@@ -10601,6 +10607,7 @@ void Ps4DofStep(State& s) {
         }
     }
     if (program.dof_blur != 1) {
+        last_other = address;
         return;
     }
     // The scene's size as the linker gave it to the game (PatchSceneSize), and its half.
@@ -10618,11 +10625,19 @@ void Ps4DofStep(State& s) {
         return;
     }
     float* step = reinterpret_cast<float*>(base + 24);
+    // The values this wrote there last: not rewritten again (at Quality the scale is 2/3, so a
+    // rewritten step of 3k texels is a whole number again; twelfth review, R6).
+    static std::unordered_map<u64, std::array<float, 2>> written;
+    if (const auto was = written.find(base);
+        was != written.end() && std::memcmp(was->second.data(), step, sizeof(float) * 2) == 0) {
+        return;
+    }
     bool changed = false;
     for (u32 i = 0; i < 2; ++i) {
         const float texels = step[i] * half[i]; // the game's step in texels of its half-size picture
         const float whole = std::round(texels);
-        if (step[i] == 0.0f || whole < 1.0f || whole > 16.0f || std::fabs(texels - whole) > 1e-3f) {
+        if (!std::isfinite(step[i]) || step[i] == 0.0f || whole < 1.0f || whole > 16.0f ||
+            std::fabs(texels - whole) > 1e-3f) {
             continue; // zero (the other direction), or not a whole number of texels: left as it is
         }
         const float was = step[i];
@@ -10637,6 +10652,7 @@ void Ps4DofStep(State& s) {
     }
     if (changed) {
         NoteWrite(base + 24, 8); // reaches the card's copy with this batch
+        written[base] = {step[0], step[1]};
     }
 }
 
@@ -14993,6 +15009,7 @@ bool HasRecorded() {
 u64 FlushCount() { return GetState().flush_count; }
 
 void NoteWrite(u64 address, u64 bytes) {
+    Replay::NotePortWrite(address, bytes); // a recording records these pages whatever their bytes
     State& s = GetState();
     if (!s.enabled || s.broken || s.memory == s.host_memory || s.memory == VK_NULL_HANDLE || bytes == 0 ||
         address < s.memory_base || address >= s.memory_base + s.memory_size) {
@@ -15510,7 +15527,7 @@ void OnFlip() {
 
 namespace {
 
-constexpr u32 kReplayStateVersion = 1;
+constexpr u32 kReplayStateVersion = 2; // 2: by_address and each picture's `written` (twelfth review, B2/R4)
 
 // Bytes per texel of the formats pictures are drawn in; for depth pictures the depth part (the
 // stencil part is one byte more). 0: not known, the picture's content is not kept.
@@ -15757,6 +15774,7 @@ bool SaveReplayState(std::vector<u8>* out, std::string* error) {
         ReplayPut(out, t.swap);
         ReplayPut(out, t.format);
         ReplayPut(out, t.layout);
+        ReplayPut(out, t.written);
         const bool keep = !t.fresh && ReplayTexelBytes(t.format) != 0;
         unknown += !t.fresh && !keep ? 1 : 0;
         ReplayPut(out, static_cast<u8>(t.fresh ? 1 : keep ? 0 : 2)); // 2: drawn, content not kept
@@ -15774,6 +15792,30 @@ bool SaveReplayState(std::vector<u8>* out, std::string* error) {
         ReplayPutBytes(out, staging.data, bytes);
         picture_bytes += bytes;
         FreeReplayStaging(s, staging);
+    }
+    // Where each picture is found (its address, its stencil's, the addresses of its layers), in
+    // the order of the lists, as numbers of the pictures above.
+    std::unordered_map<const Target*, u32> number;
+    u32 next = 0;
+    for (const Target& t : s.targets) {
+        if (t.image != VK_NULL_HANDLE) {
+            number[&t] = next++;
+        }
+    }
+    ReplayPut(out, s.draw_counter);
+    ReplayPut(out, static_cast<u64>(s.by_address.size()));
+    for (const auto& [address, list] : s.by_address) {
+        ReplayPut(out, address);
+        u32 kept = 0;
+        for (const Target* t : list) {
+            kept += number.count(t) != 0 ? 1 : 0;
+        }
+        ReplayPut(out, kept);
+        for (const Target* t : list) {
+            if (const auto at = number.find(t); at != number.end()) {
+                ReplayPut(out, at->second);
+            }
+        }
     }
     LOG_INFO(kLog, "replay: the renderer's state at frame %llu kept: %u pictures (%llu MiB), %u of them in a format "
                    "whose content is not kept",
@@ -15836,6 +15878,7 @@ bool LoadReplayState(const u8* data, size_t size, std::string* error) {
     take(s.global_store, 4ull * Gcn::kGlobalStoreWords);
     const u32 pictures = r.Get<u32>();
     u64 picture_bytes = 0;
+    std::vector<Target*> loaded;
     for (u32 n = 0; n < pictures && !r.failed; ++n) {
         Target& t = s.targets.emplace_back();
         t.address = r.Get<u64>();
@@ -15849,12 +15892,13 @@ bool LoadReplayState(const u8* data, size_t size, std::string* error) {
         t.swap = r.Get<u32>();
         t.format = r.Get<VkFormat>();
         const VkImageLayout layout = r.Get<VkImageLayout>();
+        t.written = r.Get<u64>();
         const u8 content = r.Get<u8>();
         if (r.failed || !CreateTargetImage(s, &t)) {
             *error = "a picture of the recording could not be made on the card";
             return false;
         }
-        s.by_address[t.address].push_back(&t);
+        loaded.push_back(&t);
         ++s.target_changes;
         t.fresh = content != 0; // 1: nothing drawn live; 2: drawn live, its content not kept (starts as zero)
         if (content != 0) {
@@ -15878,6 +15922,21 @@ bool LoadReplayState(const u8* data, size_t size, std::string* error) {
             return false;
         }
         picture_bytes += bytes;
+    }
+    s.draw_counter = r.Get<u64>();
+    const u64 places = r.Get<u64>();
+    for (u64 n = 0; n < places && !r.failed; ++n) {
+        const u64 address = r.Get<u64>();
+        const u32 count = r.Get<u32>();
+        std::vector<Target*>& list = s.by_address[address];
+        for (u32 k = 0; k < count && !r.failed; ++k) {
+            const u32 index = r.Get<u32>();
+            if (index >= loaded.size()) {
+                r.failed = true;
+                break;
+            }
+            list.push_back(loaded[index]);
+        }
     }
     if (r.failed) {
         *error = "the recording's renderer state is cut short";

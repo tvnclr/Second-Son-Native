@@ -242,6 +242,9 @@ int wmain(int argc, wchar_t** argv) {
         Runtime::StartWatchdog(config.timeout_seconds);
         // The walker runs on the game's thread with its big stack: here a thread with one as big.
         HANDLE thread = CreateThread(nullptr, 64_MB, &ReplayMain, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+        if (thread == nullptr) {
+            Runtime::Shutdown(3, "replay: its thread could not be made (Windows error %lu)", GetLastError());
+        }
         WaitForSingleObject(thread, INFINITE);
         return 0;
     }

@@ -481,15 +481,19 @@ void PatchRenderSize(Modules::Module* module) {
     if (module->name != "eboot.bin") {
         return;
     }
+    const u32 scene = Config::Get().render_scene_height & ~7u; // a multiple of 8
+    const u32 whole = Config::Get().render_height & ~7u;
+    // DLSS runs only where the scene is drawn smaller (PatchSceneSize below): with a size the game
+    // does not take, the game keeps its FXAA (twelfth review, R5).
+    const bool scene_smaller = (whole == 0 || whole == 1080) && scene != 0 && scene != 1080 && scene >= 360 &&
+                               scene <= 2160;
     if (Config::Get().dlss >= 2 && Config::Get().dlss_files) {
         PatchGameJitter(module);
         PatchMotionPass(module);
-        if (Config::Get().dlss_skip_fxaa) {
+        if (Config::Get().dlss_skip_fxaa && scene_smaller) {
             PatchGameFxaa(module);
         }
     }
-    const u32 scene = Config::Get().render_scene_height & ~7u; // a multiple of 8
-    const u32 whole = Config::Get().render_height & ~7u;
     if ((whole == 0 || whole == 1080) && scene != 0 && scene != 1080) {
         if (scene < 360 || scene > 2160) {
             LOG_WARN("linker", "render_scene_height %u is outside 360..2160: the game draws at its own size", scene);
