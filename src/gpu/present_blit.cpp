@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gpu/present_blit.h"
 
+#include <atomic>
+
 #include "base/log.h"
 #include "gpu/spirv.h"
 
 namespace Gpu {
 namespace {
+
+std::atomic<VkImage> g_window_image{VK_NULL_HANDLE};
+std::atomic<VkImageView> g_window_view{VK_NULL_HANDLE};
+
+bool Whole(const VkRect2D& place, VkExtent2D extent) {
+    return place.extent.width == extent.width && place.extent.height == extent.height;
+}
 
 std::vector<u32> FullScreenTriangle() {
     using Spirv::Id;
@@ -120,12 +129,54 @@ VkShaderModule Shader(VkDevice device, const std::vector<u32>& code) {
 
 } // namespace
 
+VkRect2D FitRect(VkExtent2D source, VkExtent2D target) {
+    if (source.width == 0 || source.height == 0 || target.width == 0 || target.height == 0) {
+        return VkRect2D{{0, 0}, target};
+    }
+    u64 width = target.width, height = target.height;
+    if (width * source.height > height * source.width) { // the target is wider: bars left and right
+        width = (height * source.width + source.height / 2) / source.height;
+    } else { // taller: bars above and below
+        height = (width * source.height + source.width / 2) / source.width;
+    }
+    if (target.width - width <= 1) {
+        width = target.width;
+    }
+    if (target.height - height <= 1) {
+        height = target.height;
+    }
+    return VkRect2D{{static_cast<s32>((target.width - width) / 2), static_cast<s32>((target.height - height) / 2)},
+                    {static_cast<u32>(width), static_cast<u32>(height)}};
+}
+
+void MarkWindowImage(VkImage image, VkImageView view) {
+    g_window_image.store(image, std::memory_order_relaxed);
+    g_window_view.store(view, std::memory_order_relaxed);
+}
+
 void Blit(VkCommandBuffer commands, VkImage from, VkExtent2D from_size, VkImage to, VkExtent2D to_size) {
+    VkRect2D place{{0, 0}, to_size};
+    if (to != VK_NULL_HANDLE && to == g_window_image.load(std::memory_order_relaxed)) {
+        place = FitRect(from_size, to_size);
+        if (!Whole(place, to_size)) {
+            // The bars: the whole image black first, then the picture over its middle.
+            const VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
+            const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            Vk::vkCmdClearColorImage(commands, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &whole);
+            VkMemoryBarrier cleared{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            cleared.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            cleared.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            Vk::vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
+                                     &cleared, 0, nullptr, 0, nullptr);
+        }
+    }
     VkImageBlit blit{};
     blit.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     blit.srcOffsets[1] = VkOffset3D{static_cast<s32>(from_size.width), static_cast<s32>(from_size.height), 1};
     blit.dstSubresource = blit.srcSubresource;
-    blit.dstOffsets[1] = VkOffset3D{static_cast<s32>(to_size.width), static_cast<s32>(to_size.height), 1};
+    blit.dstOffsets[0] = VkOffset3D{place.offset.x, place.offset.y, 0};
+    blit.dstOffsets[1] = VkOffset3D{place.offset.x + static_cast<s32>(place.extent.width),
+                                    place.offset.y + static_cast<s32>(place.extent.height), 1};
     Vk::vkCmdBlitImage(commands, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
 }
@@ -243,18 +294,26 @@ void GammaBlit::SetSource(VkDevice device, u32 slot, VkImageView view, VkImageLa
 
 void GammaBlit::Draw(VkCommandBuffer commands, VkPipeline pipeline, u32 slot, VkImageView to,
                      VkExtent2D extent, float gamma, float sharpness, VkExtent2D source) const {
+    // Into the window's image: the picture keeps its shape, black around it.
+    VkRect2D place{{0, 0}, extent};
+    if (to != VK_NULL_HANDLE && to == g_window_view.load(std::memory_order_relaxed)) {
+        place = FitRect(source, extent);
+    }
+    const bool bars = !Whole(place, extent);
     VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     attachment.imageView = to;
     attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attachment.loadOp = bars ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attachment.clearValue.color = VkClearColorValue{{0.0f, 0.0f, 0.0f, 1.0f}};
     VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
     rendering.renderArea.extent = extent;
     rendering.layerCount = 1;
     rendering.colorAttachmentCount = 1;
     rendering.pColorAttachments = &attachment;
-    const VkViewport viewport{0.0f, 0.0f, static_cast<float>(extent.width),
-                              static_cast<float>(extent.height), 0.0f, 1.0f};
+    const VkViewport viewport{static_cast<float>(place.offset.x), static_cast<float>(place.offset.y),
+                              static_cast<float>(place.extent.width), static_cast<float>(place.extent.height), 0.0f,
+                              1.0f};
     const float pushed[4] = {kUseReciprocalGamma ? 1.0f / gamma : gamma, sharpness,
                              1.0f / static_cast<float>(source.width), 1.0f / static_cast<float>(source.height)};
     Vk::vkCmdBeginRendering(commands, &rendering);
@@ -262,7 +321,7 @@ void GammaBlit::Draw(VkCommandBuffer commands, VkPipeline pipeline, u32 slot, Vk
     Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &sets_[slot], 0, nullptr);
     Vk::vkCmdPushConstants(commands, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pushed), pushed);
     Vk::vkCmdSetViewport(commands, 0, 1, &viewport);
-    Vk::vkCmdSetScissor(commands, 0, 1, &rendering.renderArea);
+    Vk::vkCmdSetScissor(commands, 0, 1, &place);
     Vk::vkCmdDraw(commands, 3, 1, 0, 0);
     Vk::vkCmdEndRendering(commands);
 }

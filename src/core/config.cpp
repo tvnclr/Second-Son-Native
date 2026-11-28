@@ -265,6 +265,11 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.show_fps) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"fullscreen") {
         return ParseBool(value, &s.fullscreen) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"window_theme") {
+        if (value != L"system" && value != L"dark" && value != L"light") {
+            return SetResult::BadValue;
+        }
+        s.window_theme = value;
     } else if (key == L"window") {
         return ParseBool(value, &s.window) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"display") {

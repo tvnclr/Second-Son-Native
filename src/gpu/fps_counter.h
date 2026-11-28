@@ -2,16 +2,20 @@
 #pragma once
 
 #include <map>
+#include <vector>
 
 #include "base/types.h"
 #include "host/vk.h"
 
 namespace Gpu {
 
-// The frames-a-second number drawn in the top right corner of the window's picture (setting
-// show_fps): up to four white digits on a dark plate, drawn by one small program of the port's
-// own after the game's finished picture is in the window's image. Nothing of it is in the pictures
-// the tools read back. Objects are created on first use and have the renderer's lifetime.
+// The frames-a-second number drawn in the top right corner of the game's picture in the window
+// (setting show_fps): a small pill in the launcher's colours with the number and "FPS" in its
+// display font (Bahnschrift), drawn by one small program of the port's own after the game's
+// finished picture is in the window's image. Nothing of it is in the pictures the tools read back.
+// The letters are drawn once for each size the window asks for (Windows' own text drawing, into a
+// one-byte-a-pixel picture on the card). Objects are created on first use and have the renderer's
+// lifetime.
 class FpsCounter {
 public:
     FpsCounter() = default;
@@ -24,11 +28,29 @@ public:
               u32 number);
 
 private:
+    // The glyphs at one size: the ten digits in cells of one width, then "FPS", in one row.
+    struct Glyphs {
+        u32 width = 0, height = 0; // of the row, in pixels
+        u32 cell = 0;              // a digit's cell
+        u32 label_x = 0, label_width = 0;
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkBuffer staging = VK_NULL_HANDLE; // kept: the copy from it runs with the frame
+        VkDeviceMemory staging_memory = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+    };
+    bool Init(VkDevice device);
     VkPipeline Pipeline(VkDevice device, VkFormat format);
+    const Glyphs* GlyphsFor(VkDevice device, VkCommandBuffer commands, u32 size);
     bool failed_ = false;
     VkDevice device_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    VkSampler sampler_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     std::map<VkFormat, VkPipeline> pipelines_;
+    std::map<u32, Glyphs> glyphs_; // by the font's size in pixels
 };
 
 } // namespace Gpu

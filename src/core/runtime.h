@@ -40,6 +40,8 @@ struct Settings {
     u32 frame_census = 0;        // write a census of what this frame sends to the GPU (0 = off)
     bool window = false;         // open the window and present with Vulkan
     bool fullscreen = false;     // the window without a border, covering its whole screen
+    std::wstring window_theme = L"system"; // the window's title bar: "system" follows Windows' app theme,
+                                           // "dark" or "light" (owner, 28/11/2026)
     bool show_fps = false;       // the game's frames a second, drawn in the top right corner of the window's
                                  // picture (the same number as in the window's title)
     u32 display = 0;             // which screen the window opens on: 0 = primary, n = n-th from the left

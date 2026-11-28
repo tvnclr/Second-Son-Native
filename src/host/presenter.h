@@ -7,17 +7,19 @@
 #include "host/vk.h"
 
 // The window's side of Vulkan: the instance, the device and the pictures that reach the screen.
-// On its own it shows black (while the game starts and before the renderer has a picture: the
-// window title counts the game's flips, so it still tells whether the game's frame loop is alive)
-// or a picture made on the CPU. Once the renderer takes the window over, the pictures come from
-// it, one for each flip of the game.
+// On its own it shows black (while the game starts and before the renderer has a picture) or a
+// picture made on the CPU. Once the renderer takes the window over, the pictures come from it, one
+// for each flip of the game. While the progress screen is up (ProgressWindow: the preparation
+// before the game's first frame), it draws that screen, even after the renderer took over. When the
+// window changes size, the window's images are made again at the new size before the next picture.
 namespace Host::Presenter {
 
 // Opens the window (Config: display), sets up Vulkan on the best graphics card and starts the
 // thread that presents. False with a reason when any of it is not possible.
 bool Start(std::string* error);
 
-// Size of the pictures ShowPicture takes: the window's drawable area.
+// Size of the pictures ShowPicture takes: the window's drawable area when it opens (a window of
+// another size shows black in their place).
 inline constexpr u32 kPictureWidth = 1280;
 inline constexpr u32 kPictureHeight = 720;
 
@@ -58,6 +60,9 @@ const Graphics* GetGraphics();
 
 // From here on the calling thread is the only one that uses the queue: the black screen stops.
 void TakeOver();
+// The progress screen has been closed (ProgressWindow::Close): waits until the presenter's thread
+// is done drawing it, so that the queue and the window are the renderer's again.
+void StopProgress();
 // The window image the next picture goes into. The caller fills `image` in a command buffer that
 // waits for `acquired` and signals `rendered`, leaves it in the layout for presenting and then
 // calls PresentTarget. False when the window cannot take a picture now (minimised, closing).
@@ -69,17 +74,19 @@ struct Target {
     u32 index = 0;
     VkSemaphore acquired = VK_NULL_HANDLE;
     VkSemaphore rendered = VK_NULL_HANDLE;
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE; // the one `image` is from
 };
 // With gpu_present_wait off it does not wait (gpu_present_wait_us): no free image (the monitor
 // still shows the last ones) also gives false, and that frame is simply not shown.
 bool AcquireTarget(u64 frame, Target* out);
 // Flips whose picture was not shown because no window image was free (gpu_present_wait off).
 u64 TargetsSkipped();
-// The game's frames a second as last worked out for the window's title (every half second).
+// The game's frames a second, worked out every half second (for the frame-rate counter, show_fps).
 u32 GameFps();
 u64 LongestTargetSkip();
 bool PresentTarget(const Target& target);
-// Text shown in the window's title after the program's name, while the renderer has the window.
+// What the window shows while the renderer has it, for the log (it was in the window's title
+// until 28/11/2026; the title is the game's name only now).
 void SetStatus(const wchar_t* text);
 
 } // namespace Host::Presenter

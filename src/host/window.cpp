@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <string>
 #include <vector>
 
 #include <windows.h>
@@ -17,6 +18,14 @@ namespace {
 
 constexpr const wchar_t* kClassName = L"SecondSonNativeWindow";
 constexpr const char* kLog = "window";
+// The title: the game's name only (owner, 28/11/2026); the frame rate is in the counter
+// (show_fps) and what the port is doing in the log (SetTitle).
+constexpr const wchar_t* kTitle = L"inFAMOUS Second Son";
+// A checking run (vk_validation) is two to three times slower on purpose: the title says so, so
+// that its frame rate is not taken for the game's (owner, 26/11/2026).
+constexpr const wchar_t* kCheckingTitle = L"inFAMOUS Second Son — checking run (slow on purpose)";
+// The smallest drawable area the borders can make: below it the picture says nothing.
+constexpr LONG kSmallestWidth = 480, kSmallestHeight = 270;
 
 struct Request {
     u32 display;
@@ -27,12 +36,68 @@ struct Request {
     DWORD error;
 };
 
-constexpr UINT kMessageSetTitle = WM_APP + 1;
 constexpr UINT kMessageHoldMouse = WM_APP + 2; // HoldMouseAgain
 
 HWND g_hwnd = nullptr;
-SRWLOCK g_title_lock = SRWLOCK_INIT;
-wchar_t g_title[256] = L"";
+std::atomic<bool> g_resized{false};
+SRWLOCK g_note_lock = SRWLOCK_INIT; // SetTitle's last line in the log
+std::wstring g_note_kind;
+ULONGLONG g_note_time = 0;
+
+// The project's icon (assets\ssn.ico, the launcher's spray can) at `size` pixels: from the project
+// folder, else from next to the program; null when neither has it (Windows' default icon then).
+HICON LoadPortIcon(int size) {
+    std::vector<std::wstring> places{Config::Get().root_dir + L"\\assets\\ssn.ico"};
+    wchar_t program[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameW(nullptr, program, MAX_PATH);
+    if (length != 0 && length < MAX_PATH) {
+        const std::wstring path(program, length);
+        places.push_back(path.substr(0, path.find_last_of(L"\\/")) + L"\\assets\\ssn.ico");
+    }
+    for (const std::wstring& place : places) {
+        if (const HANDLE icon = LoadImageW(nullptr, place.c_str(), IMAGE_ICON, size, size, LR_LOADFROMFILE)) {
+            return static_cast<HICON>(icon);
+        }
+    }
+    return nullptr;
+}
+
+// Whether the title bar is dark: window_theme "dark" or "light", or "system": Windows' own choice
+// for apps (Settings > Personalisation > Colours; a missing value means light).
+bool WantsDark() {
+    const std::wstring& theme = Config::Get().window_theme;
+    if (theme == L"dark" || theme == L"light") {
+        return theme == L"dark";
+    }
+    DWORD light = 1;
+    DWORD size = sizeof(light);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                 L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
+    return light == 0;
+}
+
+// The title bar dark (Windows 10 20H1 on) in the colours of the port's own screens (Windows 11), as
+// the controls window and the launcher have, or Windows' light one. Asked of Windows at run time:
+// an older one keeps its own look.
+void ApplyTheme(HWND hwnd) {
+    using SetAttribute = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+    static const auto set = [] {
+        const HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+        return dwm != nullptr ? reinterpret_cast<SetAttribute>(GetProcAddress(dwm, "DwmSetWindowAttribute")) : nullptr;
+    }();
+    if (set == nullptr) {
+        return;
+    }
+    const BOOL dark = WantsDark() ? TRUE : FALSE;
+    constexpr COLORREF kDefault = 0xFFFFFFFF; // DWMWA_COLOR_DEFAULT
+    const COLORREF caption = dark ? RGB(0x0E, 0x0F, 0x12) : kDefault;
+    const COLORREF border = dark ? RGB(0x2B, 0x30, 0x38) : kDefault;
+    const COLORREF text = dark ? RGB(0xEC, 0xED, 0xEF) : kDefault;
+    set(hwnd, 20, &dark, sizeof(dark));          // DWMWA_USE_IMMERSIVE_DARK_MODE
+    set(hwnd, 35, &caption, sizeof(caption));    // DWMWA_CAPTION_COLOR
+    set(hwnd, 34, &border, sizeof(border));      // DWMWA_BORDER_COLOR
+    set(hwnd, 36, &text, sizeof(text));          // DWMWA_TEXT_COLOR
+}
 
 BOOL CALLBACK CollectMonitor(HMONITOR monitor, HDC, LPRECT, LPARAM parameter) {
     MONITORINFO info{};
@@ -74,16 +139,21 @@ std::atomic<u32> g_mouse_buttons{0}; // by Gamepad::MouseButton: bit 0 left, 1 r
 std::atomic<bool> g_mouse_held{false};
 bool g_hold_on_focus = false; // HoldMouseAgain came while another window had the focus (the window's thread only)
 
+// The held mouse stays inside the drawable area, wherever the window is and whatever its size.
+void ClipToClient(HWND hwnd) {
+    RECT area;
+    GetClientRect(hwnd, &area);
+    MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&area), 2);
+    ClipCursor(&area);
+}
+
 void HoldMouse(HWND hwnd, bool hold) {
     if (hold == g_mouse_held.load()) {
         return;
     }
     g_mouse_held = hold;
     if (hold) {
-        RECT area;
-        GetClientRect(hwnd, &area);
-        MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&area), 2);
-        ClipCursor(&area);
+        ClipToClient(hwnd);
         while (ShowCursor(FALSE) >= 0) {
         }
     } else {
@@ -181,14 +251,36 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         Runtime::Shutdown(0, "the window was closed");
     case WM_ERASEBKGND:
         return 1; // the picture comes from Vulkan
-    case kMessageSetTitle: {
-        wchar_t title[256];
-        AcquireSRWLockShared(&g_title_lock);
-        wcscpy_s(title, g_title);
-        ReleaseSRWLockShared(&g_title_lock);
-        SetWindowTextW(hwnd, title);
+    case WM_SIZE:
+        // A new size (the borders, maximise, restore): the presenter makes its images again at
+        // that size before its next picture. Minimised, there is nothing to draw into.
+        if (wparam != SIZE_MINIMIZED) {
+            g_resized.store(true, std::memory_order_release);
+            if (g_mouse_held) {
+                ClipToClient(hwnd);
+            }
+        }
+        break;
+    case WM_MOVE:
+        if (g_mouse_held) {
+            ClipToClient(hwnd);
+        }
+        break;
+    case WM_GETMINMAXINFO: {
+        RECT smallest{0, 0, kSmallestWidth, kSmallestHeight};
+        AdjustWindowRectEx(&smallest, static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE)), FALSE, 0);
+        MINMAXINFO* limits = reinterpret_cast<MINMAXINFO*>(lparam);
+        limits->ptMinTrackSize.x = smallest.right - smallest.left;
+        limits->ptMinTrackSize.y = smallest.bottom - smallest.top;
         return 0;
     }
+    case WM_SETTINGCHANGE:
+        // Windows' app theme changed while the game runs: the title bar follows it at once.
+        if (lparam != 0 && std::wstring(reinterpret_cast<const wchar_t*>(lparam)) == L"ImmersiveColorSet" &&
+            Config::Get().window_theme == L"system") {
+            ApplyTheme(hwnd);
+        }
+        break;
     case kMessageHoldMouse:
         // After a window of the port's closed: the focus may not be back yet.
         if (GetForegroundWindow() == hwnd) {
@@ -213,13 +305,19 @@ DWORD WINAPI WindowThread(void* parameter) {
     window_class.lpfnWndProc = &WindowProc;
     window_class.hInstance = instance;
     window_class.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); // the standard arrow
+    window_class.hIcon = LoadPortIcon(GetSystemMetrics(SM_CXICON));        // the taskbar and Alt+Tab
+    window_class.hIconSm = LoadPortIcon(GetSystemMetrics(SM_CXSMICON));    // the title bar
     window_class.lpszClassName = kClassName;
     RegisterClassExW(&window_class);
+    if (window_class.hIcon == nullptr) {
+        LOG_WARN(kLog, "no assets\\ssn.ico with the project or next to the program: the window has Windows' icon");
+    }
 
     // fullscreen: a window without a border that covers the whole screen (the picture is scaled
-    // to it); otherwise a framed window of the asked size in the middle of the screen.
+    // to it); otherwise a framed window of the asked size in the middle of the screen, which its
+    // borders resize and which can be maximised (owner, 28/11/2026).
     const bool fullscreen = Config::Get().fullscreen;
-    const DWORD style = fullscreen ? WS_POPUP : WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    const DWORD style = fullscreen ? WS_POPUP : WS_OVERLAPPEDWINDOW;
     RECT frame{0, 0, static_cast<LONG>(request->width), static_cast<LONG>(request->height)};
     AdjustWindowRectEx(&frame, style, FALSE, 0);
     int outer_width = frame.right - frame.left;
@@ -234,12 +332,13 @@ DWORD WINAPI WindowThread(void* parameter) {
         outer_height = area.bottom - area.top;
     }
 
-    const HWND hwnd = CreateWindowExW(0, kClassName, L"Second Son Native", style, x, y, outer_width,
-                                      outer_height, nullptr, nullptr, instance, nullptr);
+    const HWND hwnd = CreateWindowExW(0, kClassName, Config::Get().vk_validation ? kCheckingTitle : kTitle, style, x,
+                                      y, outer_width, outer_height, nullptr, nullptr, instance, nullptr);
     request->hwnd = hwnd;
     request->error = hwnd == nullptr ? GetLastError() : 0;
     if (hwnd != nullptr) {
         g_hwnd = hwnd;
+        ApplyTheme(hwnd); // before it shows, so the bar never flashes white
         // The mouse's raw movement, while the window is in front (for looking around).
         RAWINPUTDEVICE mouse{0x01, 0x02, 0, hwnd};
         RegisterRawInputDevices(&mouse, 1, sizeof(mouse));
@@ -293,14 +392,28 @@ bool Create(u32 display, u32 width, u32 height, Info* out, std::string* error) {
 }
 
 void SetTitle(const wchar_t* title) {
-    if (g_hwnd == nullptr || title == nullptr) {
+    if (title == nullptr) {
         return;
     }
-    AcquireSRWLockExclusive(&g_title_lock);
-    wcsncpy_s(g_title, title, _TRUNCATE);
-    ReleaseSRWLockExclusive(&g_title_lock);
-    // Posted, not sent: the caller never waits for the window thread.
-    PostMessageW(g_hwnd, kMessageSetTitle, 0, 0);
+    // Until 28/11/2026 this was the window's title, rewritten twice a second; the owner asked for
+    // the game's name there and the details in the log.
+    const std::wstring text(title);
+    const std::wstring kind = text.substr(0, text.find_first_of(L"0123456789"));
+    const ULONGLONG now = GetTickCount64();
+    AcquireSRWLockExclusive(&g_note_lock);
+    const bool due = kind != g_note_kind || now - g_note_time >= 5000;
+    if (due) {
+        g_note_kind = kind;
+        g_note_time = now;
+    }
+    ReleaseSRWLockExclusive(&g_note_lock);
+    if (due) {
+        LOG_INFO(kLog, "%ls", title);
+    }
+}
+
+bool TakeResized() {
+    return g_resized.exchange(false, std::memory_order_acq_rel);
 }
 
 bool Minimized() {

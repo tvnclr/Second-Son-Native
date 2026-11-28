@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "host/presenter.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -10,8 +11,10 @@
 
 #include "base/log.h"
 #include "core/runtime.h"
+#include "gpu/present_blit.h"
 #include "gpu/timing_limits.h"
 #include "host/dlss.h"
+#include "host/progress_window.h"
 #include "host/vk.h"
 #include "host/window.h"
 #include "libs/videoout.h"
@@ -22,6 +25,17 @@ namespace {
 constexpr const char* kLog = "presenter";
 constexpr u32 kWindowWidth = kPictureWidth;
 constexpr u32 kWindowHeight = kPictureHeight;
+// Pictures after which a swapchain replaced by a new size is destroyed: the renderer keeps at most
+// one frame on its way to the card, the presenter none.
+constexpr u32 kRetiredPictures = 4;
+
+// A swapchain replaced (the window changed size), waiting for the card to be done with its images.
+struct Retired {
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    std::vector<VkImageView> views;
+    std::vector<VkSemaphore> rendered;
+    u32 pictures_left = kRetiredPictures;
+};
 
 struct Context {
     Window::Info window;
@@ -36,6 +50,17 @@ struct Context {
     VkExtent2D extent{};
     std::vector<VkImage> images;
     std::vector<VkImageView> views;
+    // The swapchain's settings as first chosen (format, mode, count): a new size keeps them.
+    VkSwapchainCreateInfoKHR swapchain_info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+    std::vector<Retired> retired;
+    bool out_of_date = false; // the surface refused the swapchain: a new one before the next picture
+    bool suboptimal = false;  // it still works but may not fit: looked at before the next picture
+    // The progress screen (ProgressWindow), drawn on the CPU at the window's size.
+    VkBuffer progress_buffer = VK_NULL_HANDLE;
+    VkDeviceMemory progress_memory = VK_NULL_HANDLE;
+    u32* progress_pixels = nullptr;
+    VkExtent2D progress_extent{};
+    bool progress_logged = false;
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer commands = VK_NULL_HANDLE;
     VkSemaphore image_acquired = VK_NULL_HANDLE;
@@ -63,6 +88,10 @@ struct Context {
     SRWLOCK status_lock = SRWLOCK_INIT;
     wchar_t status[96] = {};
 };
+
+// Who presents now owns the swapchain: the presenter's thread until TakeOver and while the
+// progress screen shows (StopProgress waits for it), the renderer's from then on. The fields above
+// that describe the swapchain are only touched by that thread.
 
 std::atomic<u32> g_validation_messages{0};
 std::atomic<u32> g_game_fps{0}; // the game's frames a second, as in the window's title
@@ -434,9 +463,155 @@ bool CreateDevice(Context& c, std::string* error) {
     return true;
 }
 
-bool CreateSwapchain(Context& c, std::string* error) {
+// The window's images at the surface's present size, with the settings of c.swapchain_info, into
+// c.swapchain, c.images, c.views and c.rendered (one semaphore per image). `old`: the swapchain
+// they replace (it is retired by this, even when making the new one fails), or none.
+bool MakeSwapchain(Context& c, VkSwapchainKHR old, std::string* error) {
     VkSurfaceCapabilitiesKHR caps{};
     VkResult result = Vk::vkGetPhysicalDeviceSurfaceCapabilitiesKHR(c.physical, c.surface, &caps);
+    if (result != VK_SUCCESS) {
+        return Fail(error, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", result);
+    }
+    VkExtent2D extent = caps.currentExtent;
+    if (extent.width == 0xFFFFFFFFu) { // the surface takes the size of the swapchain: the window's
+        RECT client{};
+        GetClientRect(static_cast<HWND>(c.window.hwnd), &client);
+        extent = VkExtent2D{static_cast<u32>(client.right - client.left), static_cast<u32>(client.bottom - client.top)};
+        extent.width = std::clamp(extent.width, caps.minImageExtent.width, caps.maxImageExtent.width);
+        extent.height = std::clamp(extent.height, caps.minImageExtent.height, caps.maxImageExtent.height);
+    }
+    if (extent.width == 0 || extent.height == 0) {
+        if (error != nullptr) {
+            *error = "the window has no area to draw into (minimised)";
+        }
+        return false;
+    }
+    VkSwapchainCreateInfoKHR info = c.swapchain_info;
+    info.imageExtent = extent;
+    info.preTransform = caps.currentTransform;
+    info.oldSwapchain = old;
+    if (info.minImageCount < caps.minImageCount) {
+        info.minImageCount = caps.minImageCount;
+    }
+    if (caps.maxImageCount != 0 && info.minImageCount > caps.maxImageCount) {
+        info.minImageCount = caps.maxImageCount;
+    }
+    result = Vk::vkCreateSwapchainKHR(c.device, &info, nullptr, &c.swapchain);
+    if (result != VK_SUCCESS) {
+        c.swapchain = VK_NULL_HANDLE;
+        return Fail(error, "vkCreateSwapchainKHR", result);
+    }
+    c.extent = extent;
+    u32 actual = 0;
+    Vk::vkGetSwapchainImagesKHR(c.device, c.swapchain, &actual, nullptr);
+    c.images.resize(actual);
+    Vk::vkGetSwapchainImagesKHR(c.device, c.swapchain, &actual, c.images.data());
+    c.views.assign(actual, VK_NULL_HANDLE);
+    c.rendered.assign(actual, VK_NULL_HANDLE);
+    const VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    for (u32 i = 0; i < actual; ++i) {
+        VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        view.image = c.images[i];
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = c.format;
+        view.subresourceRange = VkImageSubresourceRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        result = Vk::vkCreateImageView(c.device, &view, nullptr, &c.views[i]);
+        if (result != VK_SUCCESS) {
+            return Fail(error, "vkCreateImageView", result);
+        }
+        result = Vk::vkCreateSemaphore(c.device, &semaphore, nullptr, &c.rendered[i]);
+        if (result != VK_SUCCESS) {
+            return Fail(error, "vkCreateSemaphore", result);
+        }
+    }
+    return true;
+}
+
+// The window changed size, or the surface said the images no longer fit: new ones at the
+// surface's size. The old swapchain and what goes with it wait in c.retired for the card to be
+// done with them (ReleaseRetired). Nothing when minimised (no size), or when only "suboptimal"
+// was said and the size is the same. False when the window has no swapchain now (tried again
+// before the next picture).
+bool Rebuild(Context& c) {
+    VkSurfaceCapabilitiesKHR caps{};
+    if (Vk::vkGetPhysicalDeviceSurfaceCapabilitiesKHR(c.physical, c.surface, &caps) != VK_SUCCESS ||
+        caps.currentExtent.width == 0 || caps.currentExtent.height == 0) {
+        return c.swapchain != VK_NULL_HANDLE; // minimised: later, when it has a size again
+    }
+    const bool same = caps.currentExtent.width == c.extent.width && caps.currentExtent.height == c.extent.height;
+    if (c.swapchain != VK_NULL_HANDLE && same && !c.out_of_date) {
+        c.suboptimal = false;
+        return true;
+    }
+    Retired old;
+    old.swapchain = c.swapchain;
+    old.views = std::move(c.views);
+    old.rendered = std::move(c.rendered);
+    const VkExtent2D before = c.extent;
+    c.swapchain = VK_NULL_HANDLE;
+    c.images.clear();
+    c.views.clear();
+    c.rendered.clear();
+    std::string error;
+    const bool made = MakeSwapchain(c, old.swapchain, &error);
+    if (old.swapchain != VK_NULL_HANDLE) {
+        c.retired.push_back(std::move(old));
+    }
+    c.out_of_date = !made;
+    c.suboptimal = false;
+    if (made) {
+        LOG_INFO(kLog, "the window is %ux%u now (was %ux%u): swapchain made again, %zu images", c.extent.width,
+                 c.extent.height, before.width, before.height, c.images.size());
+    } else {
+        LOG_WARN(kLog, "the window's new size: %s (tried again before the next picture)", error.c_str());
+    }
+    return made;
+}
+
+// Swapchains replaced a few pictures ago: the card is done with them. (The two functions that
+// destroy them are not among those host/vk.h loads for everyone.)
+void ReleaseRetired(Context& c) {
+    if (c.retired.empty()) {
+        return;
+    }
+    static const auto destroy_semaphore =
+        reinterpret_cast<PFN_vkDestroySemaphore>(Vk::vkGetDeviceProcAddr(c.device, "vkDestroySemaphore"));
+    static const auto destroy_swapchain =
+        reinterpret_cast<PFN_vkDestroySwapchainKHR>(Vk::vkGetDeviceProcAddr(c.device, "vkDestroySwapchainKHR"));
+    for (size_t i = 0; i < c.retired.size();) {
+        Retired& old = c.retired[i];
+        if (old.pictures_left-- != 0) {
+            ++i;
+            continue;
+        }
+        for (const VkImageView view : old.views) {
+            Vk::vkDestroyImageView(c.device, view, nullptr);
+        }
+        for (const VkSemaphore semaphore : old.rendered) {
+            if (destroy_semaphore != nullptr) {
+                destroy_semaphore(c.device, semaphore, nullptr);
+            }
+        }
+        if (destroy_swapchain != nullptr) {
+            destroy_swapchain(c.device, old.swapchain, nullptr);
+        }
+        c.retired.erase(c.retired.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+}
+
+// Before a picture: the swapchain made again when the window's size changed or the surface asked.
+// False when there is no swapchain to draw into now.
+bool FitSwapchain(Context& c) {
+    ReleaseRetired(c);
+    if (Window::TakeResized() || c.out_of_date || c.suboptimal || c.swapchain == VK_NULL_HANDLE) {
+        Rebuild(c);
+    }
+    return c.swapchain != VK_NULL_HANDLE;
+}
+
+bool CreateSwapchain(Context& c, std::string* error) {
+    VkSurfaceCapabilitiesKHR caps{};
+    const VkResult result = Vk::vkGetPhysicalDeviceSurfaceCapabilitiesKHR(c.physical, c.surface, &caps);
     if (result != VK_SUCCESS) {
         return Fail(error, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", result);
     }
@@ -458,26 +633,20 @@ bool CreateSwapchain(Context& c, std::string* error) {
         }
     }
     c.format = chosen.format;
-    c.extent = caps.currentExtent;
-    if (c.extent.width == 0xFFFFFFFFu) {
-        c.extent = VkExtent2D{c.window.width, c.window.height};
-    }
     // Two spare images for the flip that does not wait for the monitor (AcquireTarget); one, as
     // before 25/11/2026, when gpu_present_wait asks for the old behaviour.
     u32 image_count = caps.minImageCount + (Config::Get().gpu_present_wait ? 1 : 2);
     if (caps.maxImageCount != 0 && image_count > caps.maxImageCount) {
         image_count = caps.maxImageCount;
     }
-    VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+    VkSwapchainCreateInfoKHR& info = c.swapchain_info;
     info.surface = c.surface;
     info.minImageCount = image_count;
     info.imageFormat = chosen.format;
     info.imageColorSpace = chosen.colorSpace;
-    info.imageExtent = c.extent;
     info.imageArrayLayers = 1;
     info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    info.preTransform = caps.currentTransform;
     info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     info.presentMode = VK_PRESENT_MODE_FIFO_KHR; // in step with the screen; always available
     if (Config::Get().gpu_view) {
@@ -498,27 +667,10 @@ bool CreateSwapchain(Context& c, std::string* error) {
         }
     }
     info.clipped = VK_TRUE;
-    result = Vk::vkCreateSwapchainKHR(c.device, &info, nullptr, &c.swapchain);
-    if (result != VK_SUCCESS) {
-        return Fail(error, "vkCreateSwapchainKHR", result);
+    if (!MakeSwapchain(c, VK_NULL_HANDLE, error)) {
+        return false;
     }
-    u32 actual = 0;
-    Vk::vkGetSwapchainImagesKHR(c.device, c.swapchain, &actual, nullptr);
-    c.images.resize(actual);
-    Vk::vkGetSwapchainImagesKHR(c.device, c.swapchain, &actual, c.images.data());
-    c.views.resize(actual);
-    for (u32 i = 0; i < actual; ++i) {
-        VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        view.image = c.images[i];
-        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        view.format = c.format;
-        view.subresourceRange = VkImageSubresourceRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        result = Vk::vkCreateImageView(c.device, &view, nullptr, &c.views[i]);
-        if (result != VK_SUCCESS) {
-            return Fail(error, "vkCreateImageView", result);
-        }
-    }
-    LOG_INFO(kLog, "swapchain: %u images of %ux%u, format %d", actual, c.extent.width,
+    LOG_INFO(kLog, "swapchain: %zu images of %ux%u, format %d", c.images.size(), c.extent.width,
              c.extent.height, static_cast<int>(c.format));
     LOG_INFO(kLog, "swapchain: present mode %d (0 immediate, 1 mailbox, 2 fifo)", static_cast<int>(info.presentMode));
     return true;
@@ -548,13 +700,6 @@ bool CreateFrameObjects(Context& c, std::string* error) {
         (result = Vk::vkCreateFence(c.device, &fence, nullptr, &c.frame_done)) != VK_SUCCESS) {
         return Fail(error, "creating the frame's semaphore and fence", result);
     }
-    c.rendered.resize(c.images.size());
-    for (VkSemaphore& rendered : c.rendered) {
-        result = Vk::vkCreateSemaphore(c.device, &semaphore, nullptr, &rendered);
-        if (result != VK_SUCCESS) {
-            return Fail(error, "vkCreateSemaphore", result);
-        }
-    }
     for (VkSemaphore& acquired : c.acquired_ring) {
         result = Vk::vkCreateSemaphore(c.device, &semaphore, nullptr, &acquired);
         if (result != VK_SUCCESS) {
@@ -564,18 +709,19 @@ bool CreateFrameObjects(Context& c, std::string* error) {
     return true;
 }
 
-// Memory both sides can reach, for pictures made on the CPU.
-bool CreatePictureBuffer(Context& c, std::string* error) {
+// Memory both sides can reach, for pictures made on the CPU: `bytes` in a buffer to copy from.
+bool CreateHostBuffer(Context& c, VkDeviceSize bytes, VkBuffer* buffer, VkDeviceMemory* memory_out, u32** pixels,
+                      std::string* error) {
     VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    info.size = 4ull * kPictureWidth * kPictureHeight;
+    info.size = bytes;
     info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    VkResult result = Vk::vkCreateBuffer(c.device, &info, nullptr, &c.picture_buffer);
+    VkResult result = Vk::vkCreateBuffer(c.device, &info, nullptr, buffer);
     if (result != VK_SUCCESS) {
         return Fail(error, "vkCreateBuffer", result);
     }
     VkMemoryRequirements needs{};
-    Vk::vkGetBufferMemoryRequirements(c.device, c.picture_buffer, &needs);
+    Vk::vkGetBufferMemoryRequirements(c.device, *buffer, &needs);
     VkPhysicalDeviceMemoryProperties memory{};
     Vk::vkGetPhysicalDeviceMemoryProperties(c.physical, &memory);
     const VkMemoryPropertyFlags wanted =
@@ -600,11 +746,54 @@ bool CreatePictureBuffer(Context& c, std::string* error) {
     VkDeviceMemory block = VK_NULL_HANDLE;
     void* mapped = nullptr;
     if ((result = Vk::vkAllocateMemory(c.device, &allocate, nullptr, &block)) != VK_SUCCESS ||
-        (result = Vk::vkBindBufferMemory(c.device, c.picture_buffer, block, 0)) != VK_SUCCESS ||
+        (result = Vk::vkBindBufferMemory(c.device, *buffer, block, 0)) != VK_SUCCESS ||
         (result = Vk::vkMapMemory(c.device, block, 0, VK_WHOLE_SIZE, 0, &mapped)) != VK_SUCCESS) {
+        if (memory_out != nullptr) {
+            *memory_out = block;
+        }
         return Fail(error, "memory for CPU pictures", result);
     }
-    c.picture_pixels = static_cast<u32*>(mapped);
+    if (memory_out != nullptr) {
+        *memory_out = block;
+    }
+    *pixels = static_cast<u32*>(mapped);
+    return true;
+}
+
+bool CreatePictureBuffer(Context& c, std::string* error) {
+    return CreateHostBuffer(c, 4ull * kPictureWidth * kPictureHeight, &c.picture_buffer, nullptr, &c.picture_pixels,
+                            error);
+}
+
+void FreeProgress(Context& c) {
+    Vk::vkDestroyBuffer(c.device, c.progress_buffer, nullptr);
+    Vk::vkFreeMemory(c.device, c.progress_memory, nullptr);
+    c.progress_buffer = VK_NULL_HANDLE;
+    c.progress_memory = VK_NULL_HANDLE;
+    c.progress_pixels = nullptr;
+    c.progress_extent = VkExtent2D{};
+}
+
+// The progress screen (ProgressWindow::Paint) at the window's size, into a buffer to copy to the
+// window's image. False when that memory cannot be had.
+bool PaintProgress(Context& c) {
+    if (c.progress_extent.width != c.extent.width || c.progress_extent.height != c.extent.height) {
+        FreeProgress(c); // PresentOne waited for the last picture: nothing reads it now
+        std::string error;
+        if (!CreateHostBuffer(c, 4ull * c.extent.width * c.extent.height, &c.progress_buffer, &c.progress_memory,
+                              &c.progress_pixels, &error)) {
+            LOG_WARN(kLog, "the progress screen: %s", error.c_str());
+            FreeProgress(c);
+            return false;
+        }
+        c.progress_extent = c.extent;
+    }
+    const bool red_first = c.format == VK_FORMAT_R8G8B8A8_UNORM || c.format == VK_FORMAT_R8G8B8A8_SRGB;
+    ProgressWindow::Paint(c.progress_pixels, c.extent.width, c.extent.height, red_first);
+    if (!c.progress_logged) {
+        c.progress_logged = true;
+        LOG_INFO(kLog, "the progress screen is drawn in the window (%ux%u)", c.extent.width, c.extent.height);
+    }
     return true;
 }
 
@@ -627,25 +816,35 @@ void Barrier(VkCommandBuffer commands, VkImage image, VkImageLayout from, VkImag
 // One picture: black over the whole window, or the CPU picture. Black, and not a colour, because
 // this is what the window shows while the game starts: until 19/11/2026 it was a test colour that
 // turned with the game's flips, red before the first one, which the owner took for an error
-// every time the port opened. Returns false when presenting has to stop.
+// every time the port opened. While the progress screen is up (ProgressWindow), that screen,
+// drawn on the CPU. Returns false when presenting has to stop.
 bool PresentOne(Context& c) {
     Vk::vkWaitForFences(c.device, 1, &c.frame_done, VK_TRUE, UINT64_MAX);
+    if (!FitSwapchain(c)) {
+        return true; // no images to draw into now (minimised, or a new size not made yet): next turn
+    }
     u32 index = 0;
     VkResult result = Vk::vkAcquireNextImageKHR(c.device, c.swapchain, UINT64_MAX, c.image_acquired,
                                                 VK_NULL_HANDLE, &index);
+    if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+        c.out_of_date = true; // a new size: made again on the next turn
+        return true;
+    }
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
         LOG_ERROR(kLog, "vkAcquireNextImageKHR: %s; presenting stops", Vk::ResultName(result));
         return false;
     }
+    c.suboptimal = result == VK_SUBOPTIMAL_KHR;
     Vk::vkResetFences(c.device, 1, &c.frame_done);
     Vk::vkResetCommandBuffer(c.commands, 0);
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Vk::vkBeginCommandBuffer(c.commands, &begin);
     AcquireSRWLockShared(&c.picture_lock);
-    const bool picture = c.have_picture && c.extent.width == kPictureWidth &&
+    const bool progress = ProgressWindow::Shown() && PaintProgress(c);
+    const bool picture = !progress && c.have_picture && c.extent.width == kPictureWidth &&
                          c.extent.height == kPictureHeight;
-    if (picture) {
+    if (picture || progress) {
         // The CPU picture goes straight into the window's image.
         Barrier(c.commands, c.images[index], VK_IMAGE_LAYOUT_UNDEFINED,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -653,7 +852,7 @@ bool PresentOne(Context& c) {
         VkBufferImageCopy region{};
         region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.imageExtent = VkExtent3D{c.extent.width, c.extent.height, 1};
-        Vk::vkCmdCopyBufferToImage(c.commands, c.picture_buffer, c.images[index],
+        Vk::vkCmdCopyBufferToImage(c.commands, progress ? c.progress_buffer : c.picture_buffer, c.images[index],
                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         Barrier(c.commands, c.images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0,
@@ -709,31 +908,53 @@ bool PresentOne(Context& c) {
     present.pSwapchains = &c.swapchain;
     present.pImageIndices = &index;
     result = Vk::vkQueuePresentKHR(c.queue, &present);
+    if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+        c.out_of_date = true; // its semaphore's wait still runs (the spec): made again on the next turn
+        return true;
+    }
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
         LOG_ERROR(kLog, "vkQueuePresentKHR: %s; presenting stops", Vk::ResultName(result));
         return false;
     }
+    c.suboptimal = c.suboptimal || result == VK_SUBOPTIMAL_KHR;
     return true;
+}
+
+// Waits until the presenter's thread is done with the queue and the swapchain: the picture it may
+// be drawing now (under the lock) and the card's work for it (its fence; not for ever: if its
+// submission failed, nothing signals it). It must have been told to stop first.
+VkResult WaitForPresenter(Context& c) {
+    AcquireSRWLockExclusive(&c.queue_lock);
+    ReleaseSRWLockExclusive(&c.queue_lock);
+    return Vk::vkWaitForFences(c.device, 1, &c.frame_done, VK_TRUE, 5'000'000'000ull);
 }
 
 DWORD WINAPI PresentThread(void*) {
     SetThreadDescription(GetCurrentThread(), L"presenter");
     Context& c = g_context;
     u64 presented = 0;
-    u64 last_title_flips = ~0ull;
-    ULONGLONG last_title_time = 0;
+    u64 last_flips = ~0ull;
+    ULONGLONG last_time = 0;
     for (;;) {
         if (Window::Minimized()) {
             Sleep(100);
             continue;
         }
         const u64 flips = VideoOut::FlipCount();
-        const bool renderer_draws = c.taken_over.load(std::memory_order_acquire);
+        // The progress screen (ProgressWindow) is drawn here even after the renderer took the
+        // window over: it shows while the renderer prepares, before the game's first frame, and
+        // the renderer waits for this thread when it ends (StopProgress).
+        const bool progress = ProgressWindow::Shown();
+        const bool renderer_draws = c.taken_over.load(std::memory_order_acquire) && !progress;
         if (renderer_draws) {
-            Sleep(100); // the renderer presents; this thread only keeps the title up to date
+            if (c.progress_buffer != VK_NULL_HANDLE) { // the progress screen is over: its memory back
+                Vk::vkWaitForFences(c.device, 1, &c.frame_done, VK_TRUE, 5'000'000'000ull);
+                FreeProgress(c);
+            }
+            Sleep(100); // the renderer presents; this thread only counts the game's frames
         } else {
             AcquireSRWLockExclusive(&c.queue_lock);
-            const bool ok = c.taken_over.load(std::memory_order_acquire) || PresentOne(c);
+            const bool ok = (c.taken_over.load(std::memory_order_acquire) && !ProgressWindow::Shown()) || PresentOne(c);
             ReleaseSRWLockExclusive(&c.queue_lock);
             if (!ok) {
                 return 1;
@@ -745,40 +966,20 @@ DWORD WINAPI PresentThread(void*) {
             // About one picture per refresh, waiting outside the lock. With MAILBOX or IMMEDIATE
             // nothing else paces this loop, and the lock was free only between two turns: the
             // game's thread could wait seconds for it in TakeOver (Windows' locks are not fair).
-            Sleep(15);
+            // The progress screen is drawn on the CPU while every core prepares: 15 a second.
+            Sleep(progress ? 66 : 15);
         }
         const ULONGLONG now = GetTickCount64();
-        // Every half second, new frames or not: a game that stalls shows 0 FPS instead of its last count.
-        if (now - last_title_time >= 500) {
-            wchar_t title[260];
-            wchar_t status[96];
-            AcquireSRWLockShared(&c.status_lock);
-            std::memcpy(status, c.status, sizeof(status));
-            ReleaseSRWLockShared(&c.status_lock);
-            // The game's frames a second since the last title (its flips), first, where the owner
-            // looks: a frame-rate counter without drawing anything over the game's picture.
-            const double fps = last_title_flips != ~0ull && now > last_title_time
-                                   ? static_cast<double>(flips - last_title_flips) * 1000.0 /
-                                         static_cast<double>(now - last_title_time)
+        // Every half second, new frames or not: a game that stalls shows 0 FPS instead of its last
+        // count. For the frame-rate counter (show_fps); the window's title is the game's name only
+        // since 28/11/2026 (owner).
+        if (now - last_time >= 500) {
+            const double fps = last_flips != ~0ull && now > last_time
+                                   ? static_cast<double>(flips - last_flips) * 1000.0 / static_cast<double>(now - last_time)
                                    : 0.0;
             g_game_fps.store(static_cast<u32>(fps + 0.5), std::memory_order_relaxed);
-            // With Vulkan's validation layer on the count says nothing about the game's speed (it
-            // is two to three times lower): the title says so in its place (owner, 26/11/2026,
-            // after a test window showed 34 FPS).
-            wchar_t speed[40];
-            if (Config::Get().vk_validation) {
-                std::swprintf(speed, std::size(speed), L"checking run (slow on purpose)");
-            } else {
-                std::swprintf(speed, std::size(speed), L"%.0f FPS", fps);
-            }
-            std::swprintf(title, std::size(title), L"Second Son Native \u2014 %ls \u2014 %ls \u2014 game frame %llu", speed,
-                          renderer_draws    ? status
-                          : c.have_picture ? L"game geometry (no textures)"
-                                           : L"loading",
-                          flips);
-            Window::SetTitle(title);
-            last_title_time = now;
-            last_title_flips = flips;
+            last_time = now;
+            last_flips = flips;
         }
     }
 }
@@ -838,6 +1039,13 @@ void TakeOver() {
              finished == VK_SUCCESS ? "" : " (gave up waiting: its submission may have failed)");
 }
 
+void StopProgress() {
+    Context& c = g_context;
+    if (c.started) {
+        WaitForPresenter(c);
+    }
+}
+
 bool AcquireTarget(u64 frame, Target* out) {
     Context& c = g_context;
     if (!c.started || Window::Minimized()) {
@@ -852,7 +1060,21 @@ bool AcquireTarget(u64 frame, Target* out) {
     // call. The frames skipped are those made faster than the monitor shows them (the intro movie,
     // loading, a scene above the monitor's rate); at 88 frames a second on a 100 Hz screen, none.
     const u64 wait = Config::Get().gpu_present_wait ? UINT64_MAX : 1000ull * Config::Get().gpu_present_wait_us;
-    const VkResult result = Vk::vkAcquireNextImageKHR(c.device, c.swapchain, wait, acquired, VK_NULL_HANDLE, &index);
+    VkResult result = VK_ERROR_OUT_OF_DATE_KHR;
+    // A window of a new size: the swapchain is made again first (FitSwapchain), and once more if
+    // the surface still says it is out of date (the size changed again meanwhile).
+    for (int attempt = 0; attempt < 2 && result == VK_ERROR_OUT_OF_DATE_KHR; ++attempt) {
+        if (!FitSwapchain(c)) {
+            return false;
+        }
+        result = Vk::vkAcquireNextImageKHR(c.device, c.swapchain, wait, acquired, VK_NULL_HANDLE, &index);
+        if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+            c.out_of_date = true;
+        }
+    }
+    if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+        return false; // this frame is not shown; the next one tries again
+    }
     if (result == VK_NOT_READY || result == VK_TIMEOUT) {
         using namespace std::chrono;
         const auto now_us = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
@@ -866,6 +1088,7 @@ bool AcquireTarget(u64 frame, Target* out) {
         LOG_ERROR(kLog, "vkAcquireNextImageKHR: %s", Vk::ResultName(result));
         return false;
     }
+    c.suboptimal = result == VK_SUBOPTIMAL_KHR;
     c.acquired_next = (c.acquired_next + 1) % static_cast<u32>(std::size(c.acquired_ring));
     out->image = c.images[index];
     out->view = c.views[index];
@@ -874,6 +1097,9 @@ bool AcquireTarget(u64 frame, Target* out) {
     out->index = index;
     out->acquired = acquired;
     out->rendered = c.rendered[index];
+    out->swapchain = c.swapchain;
+    // The copy of the game's picture into this image keeps the picture's 16:9 (gpu/present_blit.h).
+    Gpu::MarkWindowImage(out->image, out->view);
     return true;
 }
 
@@ -888,22 +1114,31 @@ bool PresentTarget(const Target& target) {
     present.waitSemaphoreCount = 1;
     present.pWaitSemaphores = &target.rendered;
     present.swapchainCount = 1;
-    present.pSwapchains = &c.swapchain;
+    present.pSwapchains = &target.swapchain;
     present.pImageIndices = &target.index;
     const VkResult result = Vk::vkQueuePresentKHR(c.queue, &present);
+    if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+        c.out_of_date = true; // the window changed size: the next AcquireTarget makes the swapchain again
+        return true;
+    }
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
         LOG_ERROR(kLog, "vkQueuePresentKHR: %s", Vk::ResultName(result));
         return false;
     }
+    c.suboptimal = c.suboptimal || result == VK_SUBOPTIMAL_KHR;
     return true;
 }
 
 void SetStatus(const wchar_t* text) {
     Context& c = g_context;
     AcquireSRWLockExclusive(&c.status_lock);
+    const bool changed = std::wcsncmp(c.status, text, std::size(c.status) - 1) != 0;
     std::wcsncpy(c.status, text, std::size(c.status) - 1);
     c.status[std::size(c.status) - 1] = 0;
     ReleaseSRWLockExclusive(&c.status_lock);
+    if (changed) { // was in the window's title until 28/11/2026
+        LOG_INFO(kLog, "the window shows: %ls", text);
+    }
 }
 
 void ShowPicture(const u32* pixels) {

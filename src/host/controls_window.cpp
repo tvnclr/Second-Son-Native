@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cwchar>
+#include <initializer_list>
 #include <iterator>
 #include <mutex>
 #include <string>
@@ -25,13 +26,39 @@ using Gamepad::Control;
 using Gamepad::Input;
 
 constexpr const char* kLog = "host.controls";
-constexpr int kList = 101, kText = 102, kStatus = 103, kRestore = 104;
+constexpr int kList = 101, kText = 102, kStatus = 103, kRestore = 104, kTitle = 105;
 constexpr UINT_PTR kPadTimer = 1;
 constexpr UINT kPadMilliseconds = 30;
 // The controller's bits, as the PS4 numbers them (libs/pad.cpp, host/gamepad.cpp).
 constexpr u32 kUp = 0x10, kDown = 0x40, kCircle = 0x2000, kCross = 0x4000;
-constexpr int kWidth = 700, kMargin = 16, kButtonWidth = 180, kButtonHeight = 36, kTextHeight = 76;
-constexpr int kRowHeight = 28, kListHeight = 17 * kRowHeight, kNameWidth = 360, kStatusHeight = 48;
+// The layout, in pixels of the window's inside: a kicker and a title, the help text, the list, the
+// status box and the two buttons, as the launcher's pages lay them out (launcher\...\Themes\Theme.xaml).
+constexpr int kWidth = 720, kMargin = 24, kButtonWidth = 180, kButtonHeight = 36;
+constexpr int kKickerTop = 20, kTitleTop = 44, kTitleHeight = 40, kTextTop = 88, kTextHeight = 40;
+constexpr int kListTop = 140, kListHeight = 432, kStatusHeight = 62;
+constexpr int kStatusTop = kListTop + kListHeight + 14, kButtonsTop = kStatusTop + kStatusHeight + 16;
+constexpr int kHeight = kButtonsTop + kButtonHeight + 20;
+// A row of the list, the group title above the first row of a group, and the columns of a row: the
+// control's name from the left, its key (or a speed's bar) from kValueLeft.
+constexpr int kRowHeight = 36, kHeaderHeight = 30, kNameLeft = 16, kNameWidth = 290, kValueLeft = 316;
+
+// The launcher's colours (Theme.xaml): smoke-dark greys with Delsin's red-orange.
+constexpr COLORREF kBg = RGB(0x0E, 0x0F, 0x12);
+constexpr COLORREF kCard = RGB(0x19, 0x1C, 0x22);
+constexpr COLORREF kCardHover = RGB(0x21, 0x25, 0x2C);
+constexpr COLORREF kInput = RGB(0x1B, 0x1E, 0x24);
+constexpr COLORREF kBorder = RGB(0x2B, 0x30, 0x38);
+constexpr COLORREF kBorderHover = RGB(0x45, 0x4B, 0x55);
+constexpr COLORREF kDivider = RGB(0x22, 0x26, 0x2D);
+constexpr COLORREF kTextColour = RGB(0xEC, 0xED, 0xEF);
+constexpr COLORREF kSubText = RGB(0x95, 0x9B, 0xA4);
+constexpr COLORREF kFaint = RGB(0x6B, 0x71, 0x7A);
+constexpr COLORREF kAccent = RGB(0xE0, 0x45, 0x2B);
+constexpr COLORREF kAccentHover = RGB(0xF2, 0x5A, 0x3F);
+constexpr COLORREF kAccentPressed = RGB(0xC2, 0x38, 0x20);
+constexpr COLORREF kAccentSoft = RGB(0x41, 0x24, 0x24); // the accent at 20% over a card (AccentSoftBrush)
+constexpr COLORREF kTrack = RGB(0x3A, 0x3F, 0x47);
+constexpr COLORREF kWhite = RGB(0xFF, 0xFF, 0xFF);
 
 // A row of the list: the first key or mouse button bound to `control`, or (`way` 0..3: up, left,
 // down, right) one key of its four-key binding (the d-pad, the sticks).
@@ -81,6 +108,41 @@ constexpr const wchar_t* kSpeedRows[] = {
 constexpr int kSpeedCount = static_cast<int>(std::size(kSpeedRows));
 constexpr int kItemCount = kSpeedCount + kRowCount;
 constexpr u32 kPadLeft = 0x80, kPadRight = 0x20;
+
+// The group titles of the list, over the first item of each group (the items keep their numbers).
+static_assert(kRows[11].control == Control::kTouchPad && kRows[14].control == Control::kDpad &&
+              kRows[18].control == Control::kLeftStick && kRows[22].control == Control::kRightStick);
+const wchar_t* HeaderOf(int item) {
+    switch (item) {
+    case 0: return L"SPEEDS";
+    case kSpeedCount: return L"BUTTONS";
+    case kSpeedCount + 11: return L"TOUCH PAD";
+    case kSpeedCount + 14: return L"D-PAD";
+    case kSpeedCount + 18: return L"LEFT STICK";
+    case kSpeedCount + 22: return L"RIGHT STICK";
+    default: return nullptr;
+    }
+}
+
+int ItemHeight(int item) {
+    return kRowHeight + (HeaderOf(item) != nullptr ? kHeaderHeight : 0);
+}
+
+// The part of an item's rectangle that is its row (below the group title, when it has one).
+RECT RowRect(RECT item_rect, int item) {
+    if (HeaderOf(item) != nullptr) {
+        item_rect.top += kHeaderHeight;
+    }
+    return item_rect;
+}
+
+// Where a speed row draws its bar (from 5 to 300 percent); the number goes to the right of it.
+struct Bar {
+    int left, right, middle;
+};
+Bar SpeedBar(const RECT& row) {
+    return Bar{row.left + kValueLeft, row.right - 80, (row.top + row.bottom) / 2};
+}
 
 using List = std::array<Binding, Gamepad::kMostBindings>;
 
@@ -324,11 +386,12 @@ std::wstring InputName(const Binding& binding) {
     return L"(none)";
 }
 
-// The text of a row's second column: its key or mouse button, and the extra ones the control has.
-std::wstring RowText(const Bindings& bindings, const Row& row) {
+// The second column of a row: its key or mouse button (`*main`, drawn as a key cap), and the extra
+// ones the control has (the return value; empty: none).
+std::wstring RowText(const Bindings& bindings, const Row& row, std::wstring* main_name) {
     const List& list = ListOf(bindings, row.control);
     const Binding main = RowInput(bindings, row);
-    std::wstring text = InputName(main);
+    *main_name = InputName(main);
     std::wstring extras;
     if (row.way < 0) {
         const int first = FirstSingle(list);
@@ -342,7 +405,7 @@ std::wstring RowText(const Bindings& bindings, const Row& row) {
             extras = binding.input == Input::kMouseMove ? L"the mouse" : extras;
         }
     }
-    return extras.empty() ? text : text + L" (also " + extras + L")";
+    return extras.empty() ? extras : L"also " + extras;
 }
 
 // Why the port keeps a key for itself, or null when it may be bound.
@@ -401,8 +464,14 @@ bool MouseOf(const MSG& message, Binding* out) {
 struct Dialog {
     Bindings bindings;
     bool done = false;
-    HWND window = nullptr, list = nullptr, status = nullptr, restore = nullptr, close = nullptr;
-    HFONT font = nullptr;
+    HWND window = nullptr, list = nullptr, status = nullptr, restore = nullptr, close = nullptr, title = nullptr;
+    // The launcher's fonts: Bahnschrift for the titles, Segoe UI (Variable) for the text, the icon
+    // font for the status box's sign.
+    HFONT font = nullptr, small_font = nullptr, strong_font = nullptr, title_font = nullptr, header_font = nullptr,
+          kicker_font = nullptr, icon_font = nullptr;
+    HBRUSH background = nullptr, card = nullptr; // for the list's and the texts' backgrounds
+    HWND hot = nullptr;                          // the button under the mouse
+    WNDPROC button_procedure = nullptr;          // the buttons' own, under ButtonProcedure
     int waiting = -1;          // the row waiting for its new key, -1 none
     ULONGLONG mouse_from = 0;  // a wait started by a click: mouse buttons count from then (not the double click)
     int place = 0;             // where the controller is: 0 the list, 1 Restore defaults, 2 Close
@@ -595,65 +664,209 @@ void LookAtPad(Dialog& d) {
     }
 }
 
+// ---- The look: flat fills and rounded boxes with GDI's stock DC brush and pen ----
+
+void Fill(HDC dc, const RECT& area, COLORREF colour) {
+    SetDCBrushColor(dc, colour);
+    FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+}
+
+// A box with rounded corners (`radius`), filled with `fill` and edged with `edge`.
+void RoundBox(HDC dc, const RECT& area, int radius, COLORREF fill, COLORREF edge) {
+    const HGDIOBJ brush_before = SelectObject(dc, GetStockObject(DC_BRUSH));
+    const HGDIOBJ pen_before = SelectObject(dc, GetStockObject(DC_PEN));
+    SetDCBrushColor(dc, fill);
+    SetDCPenColor(dc, edge);
+    RoundRect(dc, area.left, area.top, area.right, area.bottom, 2 * radius, 2 * radius);
+    SelectObject(dc, pen_before);
+    SelectObject(dc, brush_before);
+}
+
+void Write(HDC dc, HFONT font, COLORREF colour, const std::wstring& text, RECT area, UINT format) {
+    const HGDIOBJ font_before = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, colour);
+    DrawTextW(dc, text.c_str(), -1, &area, format | DT_NOPREFIX);
+    SelectObject(dc, font_before);
+}
+
+int TextWidth(HDC dc, HFONT font, const std::wstring& text) {
+    const HGDIOBJ font_before = SelectObject(dc, font);
+    SIZE size{};
+    GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &size);
+    SelectObject(dc, font_before);
+    return size.cx;
+}
+
+// One item of the list, as the launcher draws a settings line: the group's title in the accent
+// colour over the first row of a group; a row with its name on the left and its key as a key cap
+// (or a speed's bar) on the right, a thin line under it, and a card for the chosen row, with an
+// accent edge while the list has the keyboard or while the row waits for its key.
 void DrawRow(const Dialog& d, const DRAWITEMSTRUCT& item) {
     if (item.itemID >= static_cast<UINT>(kItemCount)) {
         return;
     }
-    const bool speed = item.itemID < static_cast<UINT>(kSpeedCount);
-    const int row_number = static_cast<int>(item.itemID) - kSpeedCount;
+    const int number = static_cast<int>(item.itemID);
+    const bool speed = number < kSpeedCount;
+    const int row_number = number - kSpeedCount;
     const bool selected = (item.itemState & ODS_SELECTED) != 0;
+    const bool waiting = !speed && d.waiting == row_number;
     const HDC dc = item.hDC;
-    FillRect(dc, &item.rcItem, GetSysColorBrush(selected ? COLOR_HIGHLIGHT : COLOR_WINDOW));
-    const HGDIOBJ font_before = SelectObject(dc, d.font);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, GetSysColor(selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
-    constexpr UINT kFormat = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
-    RECT name = item.rcItem;
-    name.left += 8;
-    name.right = name.left + kNameWidth < item.rcItem.right ? name.left + kNameWidth : item.rcItem.right;
-    DrawTextW(dc, speed ? kSpeedRows[item.itemID] : kRows[row_number].name, -1, &name, kFormat);
-    RECT place = item.rcItem;
-    place.left = name.right + 8;
-    place.right -= 8;
+    constexpr UINT kLine = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
+    Fill(dc, item.rcItem, kBg);
+    if (const wchar_t* header = HeaderOf(number)) {
+        const RECT place{item.rcItem.left + kNameLeft - 2, item.rcItem.top, item.rcItem.right - kNameLeft,
+                         item.rcItem.top + kHeaderHeight - 6};
+        Write(dc, d.header_font, kAccent, header, place, DT_SINGLELINE | DT_BOTTOM);
+    }
+    const RECT row = RowRect(item.rcItem, number);
+    if (selected || waiting) {
+        const bool edge = waiting || (item.itemState & ODS_FOCUS) != 0;
+        RoundBox(dc, RECT{row.left + 1, row.top + 1, row.right - 1, row.bottom - 1}, 8, kCard,
+                 edge ? kAccent : kBorder);
+    } else {
+        Fill(dc, RECT{row.left + kNameLeft - 4, row.bottom - 1, row.right - kNameLeft + 4, row.bottom}, kDivider);
+    }
+    const RECT name{row.left + kNameLeft, row.top, row.left + kNameLeft + kNameWidth, row.bottom};
+    Write(dc, d.font, kTextColour, speed ? kSpeedRows[number] : kRows[row_number].name, name, kLine);
     if (speed) { // a bar from 5 to 300 percent with a mark at 100, and the number
         const Gamepad::Speeds speeds = Gamepad::CurrentSpeeds();
         const u32 values[] = {speeds.mouse, speeds.mouse_aim, speeds.spray_stick, speeds.map_keys};
-        const u32 value = values[item.itemID];
-        RECT bar{place.left, item.rcItem.top + 9, place.right - 64, item.rcItem.bottom - 9};
-        const int width = bar.right - bar.left;
-        FrameRect(dc, &bar, GetSysColorBrush(selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
-        RECT fill{bar.left + 1, bar.top + 1,
-                  bar.left + 1 + (width - 2) * static_cast<int>(value) / static_cast<int>(Gamepad::kSpeedHighest),
-                  bar.bottom - 1};
-        FillRect(dc, &fill, GetSysColorBrush(selected ? COLOR_HIGHLIGHTTEXT : COLOR_HIGHLIGHT));
-        RECT mark{bar.left + width * 100 / static_cast<int>(Gamepad::kSpeedHighest), bar.top - 3,
-                  bar.left + width * 100 / static_cast<int>(Gamepad::kSpeedHighest) + 1, bar.bottom + 3};
-        FillRect(dc, &mark, GetSysColorBrush(selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
-        const std::wstring number = std::to_wstring(value) + L"%";
-        RECT text{place.right - 56, item.rcItem.top, place.right, item.rcItem.bottom};
-        DrawTextW(dc, number.c_str(), -1, &text, kFormat | DT_RIGHT);
-    } else {
-        const std::wstring keys =
-            d.waiting == row_number ? std::wstring(L"press the new key…") : RowText(d.bindings, kRows[row_number]);
-        DrawTextW(dc, keys.c_str(), -1, &place, kFormat);
+        const int value = static_cast<int>(values[number]);
+        const Bar bar = SpeedBar(row);
+        const int width = bar.right - bar.left, highest = static_cast<int>(Gamepad::kSpeedHighest);
+        const int at = bar.left + width * value / highest, mark = bar.left + width * 100 / highest;
+        RoundBox(dc, RECT{bar.left, bar.middle - 2, bar.right, bar.middle + 2}, 2, kTrack, kTrack);
+        RoundBox(dc, RECT{bar.left, bar.middle - 2, at, bar.middle + 2}, 2, kAccent, kAccent);
+        Fill(dc, RECT{mark - 1, bar.middle - 8, mark + 1, bar.middle + 8}, selected ? kSubText : kFaint);
+        const HGDIOBJ brush_before = SelectObject(dc, GetStockObject(DC_BRUSH));
+        const HGDIOBJ pen_before = SelectObject(dc, GetStockObject(DC_PEN));
+        SetDCBrushColor(dc, selected ? kWhite : kTextColour);
+        SetDCPenColor(dc, selected ? kWhite : kTextColour);
+        Ellipse(dc, at - 7, bar.middle - 7, at + 8, bar.middle + 8);
+        SelectObject(dc, pen_before);
+        SelectObject(dc, brush_before);
+        const RECT text{bar.right + 8, row.top, row.right - kNameLeft, row.bottom};
+        Write(dc, d.strong_font, selected ? kTextColour : kSubText, std::to_wstring(value) + L"%", text,
+              kLine | DT_RIGHT);
+        return;
     }
-    SelectObject(dc, font_before);
-    if ((item.itemState & ODS_FOCUS) != 0) {
-        DrawFocusRect(dc, &item.rcItem);
+    // The key cap: the key or mouse button, or "press the new key" while the row waits for it.
+    std::wstring main;
+    const std::wstring extras = RowText(d.bindings, kRows[row_number], &main);
+    const bool none = RowInput(d.bindings, kRows[row_number]).input == Input::kNone;
+    const std::wstring cap = waiting ? std::wstring(L"press the new key…") : main;
+    const int right = static_cast<int>(row.right) - kNameLeft;
+    const int cap_width =
+        std::min(TextWidth(dc, d.strong_font, cap) + 26, right - static_cast<int>(row.left) - kValueLeft);
+    const int middle = (row.top + row.bottom) / 2;
+    const RECT box{row.left + kValueLeft, middle - 13, row.left + kValueLeft + cap_width, middle + 13};
+    RoundBox(dc, box, 6, waiting ? kAccentSoft : kInput, waiting ? kAccent : kBorder);
+    Write(dc, d.strong_font, waiting ? kAccentHover : none ? kFaint : kTextColour, cap,
+          RECT{box.left + 12, box.top, box.right - 12, box.bottom}, kLine | DT_CENTER);
+    if (!waiting && !extras.empty() && box.right + 12 < right) {
+        Write(dc, d.small_font, kSubText, extras, RECT{box.right + 12, row.top, right, row.bottom}, kLine);
     }
+}
+
+// The two buttons as the launcher's: "Restore defaults" a plain one (an accent edge while it has the
+// keyboard), "Close" the accent one (a light edge then).
+void DrawButton(const Dialog& d, const DRAWITEMSTRUCT& item) {
+    const bool accent = item.CtlID == IDCANCEL;
+    const bool pressed = (item.itemState & ODS_SELECTED) != 0;
+    const bool focused = (item.itemState & ODS_FOCUS) != 0;
+    const bool hot = d.hot == item.hwndItem;
+    const HDC dc = item.hDC;
+    Fill(dc, item.rcItem, kBg);
+    COLORREF fill = pressed ? kCard : hot ? kCardHover : kInput;
+    COLORREF edge = focused ? kAccent : hot ? kBorderHover : kBorder;
+    if (accent) {
+        fill = pressed ? kAccentPressed : hot ? kAccentHover : kAccent;
+        edge = focused ? kTextColour : fill;
+    }
+    RoundBox(dc, item.rcItem, 6, fill, edge);
+    wchar_t text[64] = {};
+    GetWindowTextW(item.hwndItem, text, static_cast<int>(std::size(text)));
+    Write(dc, d.font, accent ? kWhite : kTextColour, text, item.rcItem, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+}
+
+// What the window paints around its controls: the kicker over the title, and the status box with
+// its sign (the launcher's InfoBox).
+void PaintFrame(const Dialog& d, HDC dc) {
+    const std::wstring game = L"SECOND SON";
+    const int game_width = TextWidth(dc, d.header_font, game);
+    const RECT kicker{kMargin, kKickerTop, kWidth - kMargin, kKickerTop + 20};
+    Write(dc, d.header_font, kTextColour, game, kicker, DT_SINGLELINE | DT_VCENTER);
+    Write(dc, d.kicker_font, kSubText, L"  /  CONTROLS",
+          RECT{kicker.left + game_width, kicker.top, kicker.right, kicker.bottom}, DT_SINGLELINE | DT_VCENTER);
+    const RECT box{kMargin, kStatusTop, kWidth - kMargin, kStatusTop + kStatusHeight};
+    RoundBox(dc, box, 8, kCard, kBorder);
+    Write(dc, d.icon_font, kSubText, L"\xE946", RECT{box.left + 16, box.top, box.left + 40, box.bottom},
+          DT_SINGLELINE | DT_VCENTER);
+}
+
+// A button under the mouse is drawn lighter: the button's own procedure, with the mouse's coming
+// and going noted.
+LRESULT CALLBACK ButtonProcedure(HWND button, UINT message, WPARAM w, LPARAM l) {
+    Dialog* d = reinterpret_cast<Dialog*>(GetWindowLongPtrW(GetParent(button), GWLP_USERDATA));
+    if (d == nullptr || d->button_procedure == nullptr) {
+        return DefWindowProcW(button, message, w, l);
+    }
+    if (message == WM_MOUSEMOVE && d->hot != button) {
+        const HWND before = d->hot;
+        d->hot = button;
+        TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, button, 0};
+        TrackMouseEvent(&track);
+        InvalidateRect(button, nullptr, FALSE);
+        if (before != nullptr) {
+            InvalidateRect(before, nullptr, FALSE);
+        }
+    } else if (message == WM_MOUSELEAVE && d->hot == button) {
+        d->hot = nullptr;
+        InvalidateRect(button, nullptr, FALSE);
+    }
+    return CallWindowProcW(d->button_procedure, button, message, w, l);
 }
 
 LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM w, LPARAM l) {
     Dialog* d = reinterpret_cast<Dialog*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     switch (message) {
-    case WM_MEASUREITEM:
-        reinterpret_cast<MEASUREITEMSTRUCT*>(l)->itemHeight = kRowHeight;
+    case WM_MEASUREITEM: {
+        auto* measure = reinterpret_cast<MEASUREITEMSTRUCT*>(l);
+        measure->itemHeight = static_cast<UINT>(ItemHeight(static_cast<int>(measure->itemID)));
         return TRUE;
+    }
     case WM_DRAWITEM:
         if (d != nullptr && w == kList) {
             DrawRow(*d, *reinterpret_cast<const DRAWITEMSTRUCT*>(l));
+        } else if (d != nullptr && (w == kRestore || w == IDCANCEL)) {
+            DrawButton(*d, *reinterpret_cast<const DRAWITEMSTRUCT*>(l));
         }
         return TRUE;
+    case WM_PAINT: {
+        PAINTSTRUCT paint;
+        const HDC dc = BeginPaint(window, &paint);
+        if (d != nullptr) {
+            PaintFrame(*d, dc);
+        }
+        EndPaint(window, &paint);
+        return 0;
+    }
+    case WM_CTLCOLORLISTBOX:
+        if (d != nullptr) {
+            SetBkColor(reinterpret_cast<HDC>(w), kBg);
+            return reinterpret_cast<LRESULT>(d->background);
+        }
+        return DefWindowProcW(window, message, w, l);
+    case WM_CTLCOLORSTATIC:
+        if (d != nullptr) { // the status on its card, the title in the text colour, the help text dimmer
+            const HDC dc = reinterpret_cast<HDC>(w);
+            const bool status = reinterpret_cast<HWND>(l) == d->status;
+            SetTextColor(dc, status || reinterpret_cast<HWND>(l) == d->title ? kTextColour : kSubText);
+            SetBkColor(dc, status ? kCard : kBg);
+            return reinterpret_cast<LRESULT>(status ? d->card : d->background);
+        }
+        return DefWindowProcW(window, message, w, l);
     case WM_COMMAND:
         if (d != nullptr) {
             const int id = LOWORD(w);
@@ -714,6 +927,16 @@ bool Intercept(Dialog& d, const MSG& message) {
             StartWaiting(d, Selected(d) - kSpeedCount, false);
             return true;
         }
+        // Enter on a button presses it, as Space does (the buttons are drawn here, and Windows would
+        // send Enter to the window as "OK" instead).
+        if (fresh && key == VK_RETURN && (GetFocus() == d.restore || GetFocus() == d.close)) {
+            if (GetFocus() == d.restore) {
+                Restore(d);
+            } else {
+                Finish(d);
+            }
+            return true;
+        }
         if (fresh && (key == VK_ESCAPE || key == VK_F1)) {
             Finish(d);
             return true;
@@ -733,16 +956,23 @@ bool Intercept(Dialog& d, const MSG& message) {
     if (message.hwnd == d.list && button.code[0] == Gamepad::kMouseLeft) {
         DispatchMessageW(&message); // the list box chooses the row
         const LRESULT item = SendMessageW(d.list, LB_ITEMFROMPOINT, 0, message.lParam);
-        if (HIWORD(item) == 0 && LOWORD(item) < kSpeedCount) { // a speed: the bar's left half lowers it, the right raises
-            RECT area{};
-            GetClientRect(d.list, &area);
-            const int x = static_cast<short>(LOWORD(message.lParam));
-            const int middle = (8 + kNameWidth + 8 + area.right - 72) / 2;
-            if (x > 8 + kNameWidth) {
-                ChangeSpeed(d, LOWORD(item), x >= middle ? 1 : -1);
+        if (HIWORD(item) != 0) {
+            return true;
+        }
+        const int at = LOWORD(item);
+        RECT place{};
+        SendMessageW(d.list, LB_GETITEMRECT, static_cast<WPARAM>(at), reinterpret_cast<LPARAM>(&place));
+        const int x = static_cast<short>(LOWORD(message.lParam)), y = static_cast<short>(HIWORD(message.lParam));
+        if (y < RowRect(place, at).top) {
+            return true; // the group's title over the row: the row is only chosen
+        }
+        if (at < kSpeedCount) { // a speed: the bar's left half lowers it, the right raises
+            const Bar bar = SpeedBar(RowRect(place, at));
+            if (x >= bar.left - 8) {
+                ChangeSpeed(d, at, x >= (bar.left + bar.right) / 2 ? 1 : -1);
             }
-        } else if (HIWORD(item) == 0) {
-            StartWaiting(d, LOWORD(item) - kSpeedCount, true);
+        } else {
+            StartWaiting(d, at - kSpeedCount, true);
         }
         return true;
     }
@@ -756,19 +986,63 @@ const wchar_t* ClassName() {
         c.lpfnWndProc = &Procedure;
         c.hInstance = GetModuleHandleW(nullptr);
         c.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); // the arrow (IDC_ARROW)
-        c.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+        c.hbrBackground = CreateSolidBrush(kBg);                    // kept for the whole run
         c.lpszClassName = L"SecondSonNativeControls";
         RegisterClassExW(&c);
     });
     return L"SecondSonNativeControls";
 }
 
+// The first of `faces` this PC has, at `height` pixels (Segoe UI Variable is Windows 11's, Segoe UI
+// Windows 10's); Windows' own font when none is there.
+HFONT MakeFont(int height, std::initializer_list<const wchar_t*> faces) {
+    const HDC screen = GetDC(nullptr);
+    HFONT found = nullptr;
+    for (const wchar_t* face : faces) {
+        const HFONT font = CreateFontW(-height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
+        wchar_t got[LF_FACESIZE] = {};
+        const HGDIOBJ before = SelectObject(screen, font);
+        GetTextFaceW(screen, LF_FACESIZE, got);
+        SelectObject(screen, before);
+        if (_wcsicmp(got, face) == 0) {
+            found = font;
+            break;
+        }
+        DeleteObject(font);
+    }
+    ReleaseDC(nullptr, screen);
+    return found != nullptr ? found : static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+}
+
+// A dark title bar (Windows 10 20H1 on) in the window's own colours (Windows 11), and dark scroll
+// bars for the list, as the launcher's window has. Both are asked of Windows at run time: an older
+// one keeps its own look.
+void MakeDark(HWND window, HWND list) {
+    using SetAttribute = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+    using SetTheme = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
+    if (const HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) {
+        if (const auto set = reinterpret_cast<SetAttribute>(GetProcAddress(dwm, "DwmSetWindowAttribute"))) {
+            const BOOL dark = TRUE;
+            set(window, 20, &dark, sizeof(dark)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+            const COLORREF caption = kBg, border = kBorder, text = kTextColour;
+            set(window, 35, &caption, sizeof(caption)); // DWMWA_CAPTION_COLOR
+            set(window, 34, &border, sizeof(border));   // DWMWA_BORDER_COLOR
+            set(window, 36, &text, sizeof(text));       // DWMWA_TEXT_COLOR
+        }
+    }
+    if (const HMODULE theme = LoadLibraryW(L"uxtheme.dll")) {
+        if (const auto set = reinterpret_cast<SetTheme>(GetProcAddress(theme, "SetWindowTheme"))) {
+            set(list, L"DarkMode_Explorer", nullptr);
+        }
+    }
+}
+
 void Run(bool take_mouse_back) {
     Dialog d;
     d.bindings = Gamepad::CurrentBindings();
     const HINSTANCE instance = GetModuleHandleW(nullptr);
-    const int buttons_top = kMargin + kTextHeight + kListHeight + 8 + kStatusHeight + kMargin;
-    RECT size{0, 0, kWidth, buttons_top + kButtonHeight + kMargin};
+    RECT size{0, 0, kWidth, kHeight};
     const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     const DWORD extended = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT | WS_EX_TOPMOST;
     AdjustWindowRectEx(&size, style, FALSE, extended);
@@ -788,35 +1062,49 @@ void Run(bool take_mouse_back) {
         return;
     }
     SetWindowLongPtrW(d.window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&d));
-    d.font = CreateFontW(-18, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                         CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    // The launcher's type: Bahnschrift for titles, Segoe UI (Variable) for the text.
+    d.font = MakeFont(16, {L"Segoe UI Variable Text", L"Segoe UI"});
+    d.small_font = MakeFont(14, {L"Segoe UI Variable Text", L"Segoe UI"});
+    d.strong_font = MakeFont(14, {L"Segoe UI Variable Text Semibold", L"Segoe UI Semibold"});
+    d.title_font = MakeFont(32, {L"Bahnschrift Light", L"Segoe UI Light"});
+    d.header_font = MakeFont(14, {L"Bahnschrift SemiBold", L"Segoe UI Semibold"});
+    d.kicker_font = MakeFont(14, {L"Bahnschrift", L"Segoe UI"});
+    d.icon_font = MakeFont(18, {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"});
+    d.background = CreateSolidBrush(kBg);
+    d.card = CreateSolidBrush(kCard);
     const auto child = [&](const wchar_t* kind, const wchar_t* text, DWORD child_style, int left, int top, int w,
-                           int h, int id, DWORD child_extended = 0) {
-        const HWND made = CreateWindowExW(child_extended, kind, text, WS_CHILD | WS_VISIBLE | child_style, left, top, w,
-                                          h, d.window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance,
+                           int h, int id, HFONT font) {
+        const HWND made = CreateWindowExW(0, kind, text, WS_CHILD | WS_VISIBLE | child_style, left, top, w, h,
+                                          d.window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance,
                                           nullptr);
-        SendMessageW(made, WM_SETFONT, reinterpret_cast<WPARAM>(d.font), TRUE);
+        SendMessageW(made, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         return made;
     };
+    d.title = child(L"STATIC", L"Keys and speeds", SS_LEFT | SS_NOPREFIX, kMargin - 2, kTitleTop,
+                    kWidth - 2 * kMargin, kTitleHeight, kTitle, d.title_font);
     child(L"STATIC",
           L"Speeds: left and right change them. Keys: choose a control and press Enter (or click it), then "
           L"press the new key or mouse button. On the controller: cross chooses, circle closes.",
-          SS_LEFT, kMargin, kMargin, kWidth - 2 * kMargin, kTextHeight, kText);
-    int top = kMargin + kTextHeight;
+          SS_LEFT | SS_NOPREFIX, kMargin, kTextTop, kWidth - 2 * kMargin, kTextHeight, kText, d.small_font);
     d.list = child(L"LISTBOX", L"",
-                   LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, kMargin, top,
-                   kWidth - 2 * kMargin, kListHeight, kList, WS_EX_CLIENTEDGE);
+                   LBS_NOTIFY | LBS_OWNERDRAWVARIABLE | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP,
+                   kMargin - kNameLeft, kListTop, kWidth - 2 * (kMargin - kNameLeft), kListHeight, kList, d.font);
     for (int r = 0; r < kItemCount; ++r) {
         SendMessageW(d.list, LB_ADDSTRING, 0, static_cast<LPARAM>(r)); // owner-drawn: the item's number
     }
     SendMessageW(d.list, LB_SETCURSEL, 0, 0);
-    top += kListHeight + 8;
-    d.status = child(L"STATIC", L"Each change works at once and is kept for next time.", SS_LEFT, kMargin, top,
-                     kWidth - 2 * kMargin, kStatusHeight, kStatus);
-    d.restore = child(L"BUTTON", L"Restore defaults", BS_PUSHBUTTON | WS_TABSTOP, kMargin, buttons_top, kButtonWidth,
-                      kButtonHeight, kRestore);
-    d.close = child(L"BUTTON", L"Close", BS_PUSHBUTTON | WS_TABSTOP, kWidth - kMargin - kButtonWidth, buttons_top,
-                    kButtonWidth, kButtonHeight, IDCANCEL);
+    d.status = child(L"STATIC", L"Each change works at once and is kept for next time.", SS_LEFT | SS_NOPREFIX,
+                     kMargin + 48, kStatusTop + 12, kWidth - 2 * kMargin - 64, kStatusHeight - 22, kStatus,
+                     d.small_font);
+    d.restore = child(L"BUTTON", L"Restore defaults", BS_OWNERDRAW | WS_TABSTOP, kMargin, kButtonsTop, kButtonWidth,
+                      kButtonHeight, kRestore, d.font);
+    d.close = child(L"BUTTON", L"Close", BS_OWNERDRAW | WS_TABSTOP, kWidth - kMargin - kButtonWidth, kButtonsTop,
+                    kButtonWidth, kButtonHeight, IDCANCEL, d.font);
+    for (const HWND button : {d.restore, d.close}) {
+        d.button_procedure = reinterpret_cast<WNDPROC>(
+            SetWindowLongPtrW(button, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&ButtonProcedure)));
+    }
+    MakeDark(d.window, d.list);
     // While the window is open the game sees the controller at rest (it is used here); the
     // keyboard is the window's, and the game's window gave the mouse back when it lost the focus.
     Gamepad::HeldBySystem(true);
@@ -837,7 +1125,12 @@ void Run(bool take_mouse_back) {
         }
     }
     g_window.store(nullptr);
-    DeleteObject(d.font);
+    for (const HFONT font : {d.font, d.small_font, d.strong_font, d.title_font, d.header_font, d.kicker_font,
+                             d.icon_font}) {
+        DeleteObject(font); // a stock font (none of the faces was there) is left alone by Windows
+    }
+    DeleteObject(d.background);
+    DeleteObject(d.card);
     Gamepad::HeldBySystem(false);
     if (take_mouse_back) {
         Window::HoldMouseAgain();
