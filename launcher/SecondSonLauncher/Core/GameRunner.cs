@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 
 namespace SecondSonLauncher.Core;
@@ -37,6 +38,7 @@ public static class GameRunner
             args.Add("--sharpness=" + s.Sharpness);
         if (s.Dlss != "off")
             args.Add("--dlss=" + s.Dlss);
+        args.AddRange(PictureArguments(s));
         // Both folders as the launcher found them: the port does not look for the update itself, and
         // local\ssn.cfg's update may be of the other copy.
         if (!string.IsNullOrWhiteSpace(game.GameFolder))
@@ -52,6 +54,41 @@ public static class GameRunner
         if (!string.IsNullOrWhiteSpace(game.DlcFolder) && Directory.Exists(game.DlcFolder))
             args.Add("--dlc_dir=" + game.DlcFolder);
         return args;
+    }
+
+    /// The other picture, speed, control and sound choices: each only when it differs from the port's
+    /// default (src/core/runtime.h), so a choice left alone never overrides local\ssn.cfg, and a copy
+    /// of the port older than a setting still starts while that setting is left alone.
+    static IEnumerable<string> PictureArguments(LauncherSettings s)
+    {
+        var dlss = s.Dlss != "off";
+        if (s.Gamma is >= 0.1 and <= 2.0)
+            yield return "--video_gamma_override=" + s.Gamma.ToString("0.0#", CultureInfo.InvariantCulture);
+        if (dlss && s.DlssPreset is "E" or "F" or "J" or "K" or "L" or "M")
+            yield return "--dlss_preset=" + s.DlssPreset;
+        // With DLSS the scene's size follows its mode; this is the size without it.
+        if (!dlss && s.SceneHeight is >= 360 and < 1080)
+            yield return "--render_scene_height=" + s.SceneHeight;
+        if (!s.DofPs4Step)
+            yield return "--dof_ps4_step=0";
+        if (dlss && s.DlssKeepFxaa)
+            yield return "--dlss_skip_fxaa=0";
+        if (dlss && !s.SteadyLights)
+            yield return "--dlss_steady_bloom=0";
+        if (s.WaitForMonitor)
+            yield return "--gpu_present_wait=1";
+        if (!s.PrepareAtStart)
+            yield return "--gpu_prepare_at_start=0";
+        if (s.ButtonPictures is "keyboard" or "xbox" or "sony")
+            yield return "--icon_family=" + s.ButtonPictures;
+        if (s.WindowTheme is "dark" or "light")
+            yield return "--window_theme=" + s.WindowTheme;
+        if (s.InvertMouseY)
+            yield return "--mouse_camera_flip_y=1";
+        if (s.InvertMouseX)
+            yield return "--mouse_camera_flip_x=1";
+        if (s.ControllerSpeakerVolume != 35 && s.ControllerSpeakerVolume is >= 0 and <= 200)
+            yield return "--pad_speaker_volume=" + s.ControllerSpeakerVolume;
     }
 
     /// Starts the port with these arguments and no console window. Its own window is the game.

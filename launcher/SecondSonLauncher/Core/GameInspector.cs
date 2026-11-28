@@ -62,7 +62,7 @@ public static class GameInspector
     public static string CopyLabel(string titleId) => titleId switch
     {
         EuTitleId => Lang.Pick("EU copy", "cópia europeia"),
-        UsTitleId => Lang.Pick("US copy", "cópia americana"),
+        UsTitleId => Lang.Pick("US copy", "cópia estadunidense"),
         _ => Lang.Pick("copy", "cópia"),
     };
 

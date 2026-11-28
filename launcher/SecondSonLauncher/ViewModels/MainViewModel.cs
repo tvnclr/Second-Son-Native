@@ -88,7 +88,7 @@ public sealed class MainViewModel : ObservableObject
     public IReadOnlyList<Section> Sections { get; } = new[]
     {
         new Section("Picture", Lang.Pick("Screen and picture", "Tela e imagem"),
-            Lang.Pick("Monitor, DLSS, frame limit", "Monitor, DLSS, limite de quadros"), ""),
+            Lang.Pick("Monitor, DLSS, speed, controls, sound", "Monitor, DLSS, desempenho, controles, som"), ""),
         new Section("Game", Lang.Pick("Game and saves", "Jogo e saves"),
             Lang.Pick("Game folders, languages, DLC, saves", "Pastas do jogo, idiomas, DLC, saves"),""),
         new Section("Sessions", Lang.Pick("Sessions and reports", "Sessões e relatos"),
@@ -251,6 +251,7 @@ public sealed class MainViewModel : ObservableObject
         new Option("quality", Lang.Pick("Quality (recommended)", "Qualidade (recomendado)")),
         new Option("balanced", Lang.Pick("Balanced", "Balanceado")),
         new Option("performance", Lang.Pick("Performance", "Desempenho")),
+        new Option("ultra_performance", Lang.Pick("Ultra performance", "Ultra desempenho")),
     };
 
     public string Dlss
@@ -338,6 +339,164 @@ public sealed class MainViewModel : ObservableObject
                 _settings.Sound = value;
                 Saved();
             }
+        }
+    }
+
+    // ---- more of the port's own settings, each passed only when it differs from the port's default
+
+    /// Keeps a changed choice and saves the file.
+    void Change<T>(T current, T value, Action<T> store)
+    {
+        if (value is null || EqualityComparer<T>.Default.Equals(current, value))
+            return;
+        store(value);
+        Saved();
+    }
+
+    /// The DLSS-only choices are open while DLSS is chosen; the scene's size only without it.
+    public bool DlssChosen => _settings.Dlss != "off";
+    public bool DlssNotChosen => !DlssChosen;
+
+    public IReadOnlyList<Option> Brightnesses { get; } = new[]
+    {
+        new Option("0.8", Lang.Pick("Brighter", "Mais clara")),
+        new Option("0.9", Lang.Pick("A little brighter", "Um pouco mais clara")),
+        new Option("0", Lang.Pick("As the game makes it (recommended)", "Como o jogo faz (recomendado)")),
+        new Option("1.1", Lang.Pick("A little darker", "Um pouco mais escura")),
+        new Option("1.2", Lang.Pick("Darker", "Mais escura")),
+    };
+
+    public string Gamma
+    {
+        get => _settings.Gamma > 0 ? _settings.Gamma.ToString("0.0#", CultureInfo.InvariantCulture) : "0";
+        set
+        {
+            if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var gamma))
+                Change(_settings.Gamma, gamma, v => _settings.Gamma = v);
+        }
+    }
+
+    public IReadOnlyList<Option> DlssPresets { get; } = new[]
+    {
+        new Option("", Lang.Pick("Automatic, by mode (recommended)", "Automático, pelo modo (recomendado)")),
+        new Option("K", Lang.Pick("K: transformer (Quality and Balanced's)", "K: transformer (o do Qualidade e Balanceado)")),
+        new Option("J", Lang.Pick("J: transformer, less trailing, more shimmer", "J: transformer, menos rastro, mais cintilação")),
+        new Option("M", Lang.Pick("M: newer transformer (Performance's)", "M: transformer mais novo (o do Desempenho)")),
+        new Option("L", Lang.Pick("L: newer transformer (Ultra performance's)", "L: transformer mais novo (o do Ultra desempenho)")),
+        new Option("E", Lang.Pick("E: older model (CNN)", "E: modelo antigo (CNN)")),
+        new Option("F", Lang.Pick("F: older model (CNN), for small pictures", "F: modelo antigo (CNN), para imagens pequenas")),
+    };
+
+    public string DlssPreset
+    {
+        get => _settings.DlssPreset;
+        set => Change(_settings.DlssPreset, value, v => _settings.DlssPreset = v);
+    }
+
+    public IReadOnlyList<Option> SceneHeights { get; } = new[]
+    {
+        new Option("0", Lang.Pick("1920 x 1080, the game's own (recommended)", "1920 x 1080, o do jogo (recomendado)")),
+        new Option("900", "1600 x 900"),
+        new Option("720", "1280 x 720"),
+        new Option("540", "960 x 540"),
+    };
+
+    public string SceneHeight
+    {
+        get => _settings.SceneHeight.ToString();
+        set
+        {
+            if (int.TryParse(value, out var n))
+                Change(_settings.SceneHeight, n, v => _settings.SceneHeight = v);
+        }
+    }
+
+    public bool DofPs4Step
+    {
+        get => _settings.DofPs4Step;
+        set => Change(_settings.DofPs4Step, value, v => _settings.DofPs4Step = v);
+    }
+
+    public bool DlssKeepFxaa
+    {
+        get => _settings.DlssKeepFxaa;
+        set => Change(_settings.DlssKeepFxaa, value, v => _settings.DlssKeepFxaa = v);
+    }
+
+    public bool SteadyLights
+    {
+        get => _settings.SteadyLights;
+        set => Change(_settings.SteadyLights, value, v => _settings.SteadyLights = v);
+    }
+
+    public bool WaitForMonitor
+    {
+        get => _settings.WaitForMonitor;
+        set => Change(_settings.WaitForMonitor, value, v => _settings.WaitForMonitor = v);
+    }
+
+    public bool PrepareAtStart
+    {
+        get => _settings.PrepareAtStart;
+        set => Change(_settings.PrepareAtStart, value, v => _settings.PrepareAtStart = v);
+    }
+
+    public IReadOnlyList<Option> ButtonPictureFamilies { get; } = new[]
+    {
+        new Option("", Lang.Pick("Automatic (recommended)", "Automático (recomendado)")),
+        new Option("keyboard", Lang.Pick("Keyboard and mouse", "Teclado e mouse")),
+        new Option("xbox", "Xbox"),
+        new Option("sony", "PlayStation"),
+    };
+
+    public string ButtonPictures
+    {
+        get => _settings.ButtonPictures;
+        set => Change(_settings.ButtonPictures, value, v => _settings.ButtonPictures = v);
+    }
+
+    public IReadOnlyList<Option> WindowThemes { get; } = new[]
+    {
+        new Option("system", Lang.Pick("Follow Windows", "Seguir o Windows")),
+        new Option("dark", Lang.Pick("Dark", "Escuro")),
+        new Option("light", Lang.Pick("Light", "Claro")),
+    };
+
+    public string WindowTheme
+    {
+        get => _settings.WindowTheme;
+        set => Change(_settings.WindowTheme, value, v => _settings.WindowTheme = v);
+    }
+
+    public bool InvertMouseY
+    {
+        get => _settings.InvertMouseY;
+        set => Change(_settings.InvertMouseY, value, v => _settings.InvertMouseY = v);
+    }
+
+    public bool InvertMouseX
+    {
+        get => _settings.InvertMouseX;
+        set => Change(_settings.InvertMouseX, value, v => _settings.InvertMouseX = v);
+    }
+
+    public IReadOnlyList<Option> SpeakerVolumes { get; } = new[]
+    {
+        new Option("0", Lang.Pick("Off", "Desligado")),
+        new Option("20", "20%"),
+        new Option("35", Lang.Pick("35% (recommended)", "35% (recomendado)")),
+        new Option("50", "50%"),
+        new Option("75", "75%"),
+        new Option("100", Lang.Pick("100% (as loud as the game)", "100% (alto como o jogo)")),
+    };
+
+    public string ControllerSpeakerVolume
+    {
+        get => _settings.ControllerSpeakerVolume.ToString();
+        set
+        {
+            if (int.TryParse(value, out var n))
+                Change(_settings.ControllerSpeakerVolume, n, v => _settings.ControllerSpeakerVolume = v);
         }
     }
 
@@ -648,6 +807,9 @@ public sealed class MainViewModel : ObservableObject
     {
         _settings.Save();
         RaiseAll(nameof(Display), nameof(Fullscreen), nameof(Dlss), nameof(Sharpness), nameof(FrameLimit), nameof(Sound), nameof(ShowFps),
+                 nameof(DlssChosen), nameof(DlssNotChosen), nameof(Gamma), nameof(DlssPreset), nameof(SceneHeight),
+                 nameof(DofPs4Step), nameof(DlssKeepFxaa), nameof(SteadyLights), nameof(WaitForMonitor), nameof(PrepareAtStart),
+                 nameof(ButtonPictures), nameof(WindowTheme), nameof(InvertMouseY), nameof(InvertMouseX), nameof(ControllerSpeakerVolume),
                  nameof(BackupBeforePlay), nameof(TextLanguage), nameof(VoiceLanguage),
                  nameof(DlcFolder), nameof(HasDlcFolder), nameof(DlcStatus), nameof(DlcStatusBrush),
                  nameof(AskAfterPlay), nameof(Language), nameof(PictureCard));

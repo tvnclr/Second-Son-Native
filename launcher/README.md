@@ -6,7 +6,15 @@ It is the way to play without a command line.
 ## What it does
 
 - **Play** starts `ssn.exe` with no console window, with the choices below as arguments. It never edits `local\ssn.cfg`.
-- **Screen and picture:** which monitor, full screen or a window, DLSS (off, Quality, Balanced, Performance), sharpness, a frame limit, the frames-a-second number in the corner, sound on or off.
+- **Screen and picture:** the port's settings a player may want, in groups, each with a line of explanation:
+  - *Display:* which monitor, full screen or a window, the window's title bar (`window_theme`: follow Windows, dark, light), brightness (`video_gamma_override`: 0.8, 0.9, 1.1 or 1.2; the game's own by default).
+  - *Image quality:* DLSS (off, Quality, Balanced, Performance, Ultra performance), its model (`dlss_preset`: automatic, K, J, M, L, E, F), steady far lights (`dlss_steady_bloom=0` when off), the game's FXAA before DLSS (`dlss_skip_fxaa=0` when on), the scene's size without DLSS (`render_scene_height`: 900, 720 or 540), the background blur as on the PS4 (`dof_ps4_step`), sharpness.
+  - *Performance:* a frame limit (`vblank_hz`), waiting for the monitor (`gpu_present_wait`), preparing the graphics before the game starts (`gpu_prepare_at_start`).
+  - *Interface:* the frames-a-second number in the corner, the button pictures (`icon_family`: automatic, keyboard, Xbox, PlayStation).
+  - *Mouse:* the camera's up/down and left/right inverted (`mouse_camera_flip_y`, `mouse_camera_flip_x`); speeds and keys are in the game's F1 window.
+  - *Sound:* sound on or off, the controller speaker's volume in the PC (`pad_speaker_volume`).
+
+  The DLSS-only rows are greyed out with DLSS off, the scene's size with DLSS on (DLSS's mode sets it). The settings added on 28/11/2026 are passed only when they differ from the port's default, so a choice left alone never overrides `local\ssn.cfg`.
 - **Game and saves:** the game's folder and its update's, checked: `eboot.bin`, the right game, update 1.07 (an error when it is missing, is another version or is the other copy's), files that are not empty.
   - **The copy:** the launcher works the same with the EU copy (CUSA00004) and the US copy (CUSA00223). It reads the copy from the game's `sce_sys\param.sfo` (title id; the update's version from its own) and shows it, e.g. "inFAMOUS Second Son — US copy (CUSA00223), update 1.07". Choosing another game folder drops an update folder chosen for the other copy; the update is then found next to the game (`<id>-patch` or `-UPDATE`; a game folder named `<id>-app` has its update in `<id>-patch`). Play always hands the port both folders (`--game_base_dir`, `--game_patch_dir`).
   - **Text language and voice language:** two lists with only what the copy carries: a text language for each `art\cache\lang_<name>_text.xpps`, a voice language for each `lang_<name>_audio.xpps` (the US copy: English, French, Brazilian Portuguese, Latin American Spanish; the EU copy: 15 for the text, 10 of them with voices). The game turns the PS4's language number into that name with a table in its program, in the PS4's order (0 japanese, 1 english, 2 french, 3 spanish, 4 german, 5 italian, 6 dutch, 7 portuguese, 8 russian, 9 korean, 10 chinese, 11 chinese_s, 12 finnish, 13 swedish, 14 danish, 15 norwegian, 16 polish, 17 brazilian, 18 british, 19 turkish, 20 latino, 21 arabic, 22 quebecois): the launcher passes that number as `--game_language` and `--game_voice_language` (the voice one only when it differs from the text). Until the player chooses, both start at the player's language when the copy has it (Windows' display language, or Brazilian Portuguese when the launcher itself is in Portuguese: Brazilian Portuguese on the US copy, Portuguese from Portugal on the EU one), else English. Each copy keeps its own choice.
@@ -40,7 +48,8 @@ Needs the .NET 8 SDK. From the repository's root:
 
 The port refuses a setting it does not know, so a copy of the port in `local\play` older than
 `game_voice_language` and `dlc_dir` does not start when a voice language other than the text's or a
-DLC folder is chosen: publish the port together with the launcher.
+DLC folder is chosen (the same for the settings added on 28/11/2026, once changed from their
+default): publish the port together with the launcher.
 
 The exe needs the .NET 8 Desktop Runtime on the PC that runs it. For development,
 `SECONDSON_LAUNCHER_ROOT` points the launcher at another project folder and

@@ -27,6 +27,35 @@ public sealed class LauncherSettings
     /// The frames-a-second number in the top right corner of the game's picture.
     public bool ShowFps { get; set; } = true;
 
+    // The settings below go to the port only when they differ from its own default (GameRunner),
+    // so that each starts at the port's default.
+
+    /// The final picture's gamma (--video_gamma_override, 0.1 to 2.0; above 1 darker); 0: the game's own.
+    public double Gamma { get; set; }
+    /// DLSS's model (--dlss_preset): a letter of the kit (E, F, J, K, L, M); empty: the kit's choice for the mode.
+    public string DlssPreset { get; set; } = "";
+    /// Without DLSS, the height the 3D scene is drawn at (--render_scene_height); 0: the game's own 1080.
+    public int SceneHeight { get; set; }
+    /// With a scene smaller than 1080 lines, the depth of field's blur reaches as far as on the PS4 (--dof_ps4_step).
+    public bool DofPs4Step { get; set; } = true;
+    /// With DLSS, the game's own anti-aliasing (FXAA) still runs before it (--dlss_skip_fxaa=0).
+    public bool DlssKeepFxaa { get; set; }
+    /// With DLSS, small far lights keep their glow in every frame (--dlss_steady_bloom; off: 0).
+    public bool SteadyLights { get; set; } = true;
+    /// The game waits for the monitor to take each frame (--gpu_present_wait).
+    public bool WaitForMonitor { get; set; }
+    /// Every graphics program is made before the game's first frame (--gpu_prepare_at_start).
+    public bool PrepareAtStart { get; set; } = true;
+    /// The family of the button pictures (--icon_family: keyboard, xbox or sony); empty: the hands used last.
+    public string ButtonPictures { get; set; } = "";
+    /// The game window's title bar (--window_theme: system, dark or light).
+    public string WindowTheme { get; set; } = "system";
+    /// The mouse turns the camera the other way (--mouse_camera_flip_y, --mouse_camera_flip_x).
+    public bool InvertMouseY { get; set; }
+    public bool InvertMouseX { get; set; }
+    /// Percent: the sounds of the controller's own speaker, in the PC's speakers (--pad_speaker_volume).
+    public int ControllerSpeakerVolume { get; set; } = 35;
+
     public bool BackupBeforePlay { get; set; } = true;
     public bool AskAfterPlay { get; set; } = true;
     /// auto (Windows' display language), en or pt.

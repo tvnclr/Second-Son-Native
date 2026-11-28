@@ -46,7 +46,7 @@
 
                 <!-- ============================== Screen and picture -->
                 <StackPanel Visibility="{Binding SectionKey, Converter={StaticResource EqualsToVis}, ConverterParameter=Picture}">
-                    <TextBlock Text="{core:T En='SCREEN', Pt='TELA'}" Style="{StaticResource GroupHeader}"/>
+                    <TextBlock Text="{core:T En='DISPLAY', Pt='TELA'}" Style="{StaticResource GroupHeader}"/>
                     <ui:SettingRow Title="{core:T En='Monitor', Pt='Monitor'}"
                                    Description="{core:T En='The screen the game opens on.', Pt='Em qual tela o jogo abre.'}">
                         <ComboBox ItemsSource="{Binding Displays}" SelectedValuePath="Value" SelectedValue="{Binding Display}"/>
@@ -55,8 +55,16 @@
                                    Description="{core:T En='Covers the whole screen with no border. Off: a window.', Pt='Cobre a tela inteira sem borda. Desligado: uma janela.'}">
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding Fullscreen}"/>
                     </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='Window title bar', Pt='Barra de título da janela'}"
+                                   Description="{core:T En='Dark or light bar on top of the game window. Follow Windows uses your Windows colour mode.', Pt='Barra escura ou clara no topo da janela do jogo. Seguir o Windows usa o modo de cor do seu Windows.'}">
+                        <ComboBox ItemsSource="{Binding WindowThemes}" SelectedValuePath="Value" SelectedValue="{Binding WindowTheme}"/>
+                    </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='Brightness', Pt='Brilho'}"
+                                   Description="{core:T En='Makes the whole picture darker or brighter.', Pt='Deixa a imagem toda mais escura ou mais clara.'}">
+                        <ComboBox ItemsSource="{Binding Brightnesses}" SelectedValuePath="Value" SelectedValue="{Binding Gamma}"/>
+                    </ui:SettingRow>
 
-                    <TextBlock Text="{core:T En='PICTURE', Pt='IMAGEM'}" Style="{StaticResource GroupHeader}"/>
+                    <TextBlock Text="{core:T En='IMAGE QUALITY', Pt='QUALIDADE DA IMAGEM'}" Style="{StaticResource GroupHeader}"/>
                     <ui:SettingRow Title="DLSS"
                                    Description="{core:T En='NVIDIA RTX cards only. The game draws a smaller picture and DLSS completes it: more frames a second. Quality looks best.', Pt='Só placas NVIDIA RTX. O jogo desenha uma imagem menor e o DLSS completa: mais quadros por segundo. Qualidade é o que fica mais bonito.'}">
                         <ComboBox ItemsSource="{Binding DlssModes}" SelectedValuePath="Value" SelectedValue="{Binding Dlss}"/>
@@ -69,24 +77,73 @@
                                        VerticalAlignment="Center"/>
                         </DockPanel>
                     </Border>
+                    <ui:SettingRow Title="{core:T En='DLSS model', Pt='Modelo do DLSS'}" IsEnabled="{Binding DlssChosen}"
+                                   Description="{core:T En='How DLSS rebuilds the picture. Automatic: the one NVIDIA picks for each mode.', Pt='Como o DLSS refaz a imagem. Automático: o que a NVIDIA escolhe para cada modo.'}">
+                        <ComboBox ItemsSource="{Binding DlssPresets}" SelectedValuePath="Value" SelectedValue="{Binding DlssPreset}"/>
+                    </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='Steady far lights', Pt='Luzes distantes estáveis'}" IsEnabled="{Binding DlssChosen}"
+                                   Description="{core:T En='With DLSS: small far lights keep their glow in every frame instead of blinking.', Pt='Com DLSS: luzes pequenas e distantes mantêm o brilho em todo quadro em vez de piscar.'}">
+                        <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding SteadyLights}"/>
+                    </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='Game anti-aliasing before DLSS', Pt='Antisserrilhado do jogo antes do DLSS'}" IsEnabled="{Binding DlssChosen}"
+                                   Description="{core:T En='With DLSS: the game softens the edges first (FXAA). Off gives DLSS a sharper picture.', Pt='Com DLSS: o jogo suaviza as bordas antes (FXAA). Desligado entrega ao DLSS uma imagem mais nítida.'}">
+                        <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding DlssKeepFxaa}"/>
+                    </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='Scene size without DLSS', Pt='Tamanho da cena sem DLSS'}" IsEnabled="{Binding DlssNotChosen}"
+                                   Description="{core:T En='Draws the 3D scene smaller for more frames a second; menus and text stay sharp. With DLSS, its mode decides.', Pt='Desenha a cena 3D menor para ter mais quadros por segundo; menus e textos continuam nítidos. Com DLSS, o modo dele decide.'}">
+                        <ComboBox ItemsSource="{Binding SceneHeights}" SelectedValuePath="Value" SelectedValue="{Binding SceneHeight}"/>
+                    </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='Background blur as on the PS4', Pt='Desfoque do fundo como no PS4'}"
+                                   Description="{core:T En='With a smaller scene (DLSS or the size above): far things blur as much as on the PS4. Off: less blur.', Pt='Com a cena menor (DLSS ou o tamanho acima): o que está longe desfoca tanto quanto no PS4. Desligado: desfoca menos.'}">
+                        <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding DofPs4Step}"/>
+                    </ui:SettingRow>
                     <ui:SettingRow Title="{core:T En='Sharpness', Pt='Nitidez'}"
                                    Description="{core:T En='Makes edges and far detail crisper. The game is soft and hazy by design; this does not remove its fog.', Pt='Deixa bordas e detalhes distantes mais definidos. O jogo é suave e enevoado de propósito; isto não tira a névoa dele.'}">
                         <ComboBox ItemsSource="{Binding SharpnessLevels}" SelectedValuePath="Value" SelectedValue="{Binding Sharpness}"/>
                     </ui:SettingRow>
+
+                    <TextBlock Text="{core:T En='PERFORMANCE', Pt='DESEMPENHO'}" Style="{StaticResource GroupHeader}"/>
                     <ui:SettingRow Title="{core:T En='Frame limit', Pt='Limite de quadros'}"
                                    Description="{core:T En='At most this many frames a second.', Pt='No máximo esta quantidade de quadros por segundo.'}">
                         <ComboBox ItemsSource="{Binding FrameLimits}" SelectedValuePath="Value" SelectedValue="{Binding FrameLimit}"/>
                     </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='Wait for the monitor', Pt='Esperar o monitor'}"
+                                   Description="{core:T En='No more frames than the monitor shows: can look smoother, but never above its rate. Off: frames it has no room for are skipped.', Pt='Não faz mais quadros do que o monitor mostra: pode ficar mais suave, mas nunca passa da taxa dele. Desligado: os quadros que não cabem são pulados.'}">
+                        <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding WaitForMonitor}"/>
+                    </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='Prepare the graphics first', Pt='Preparar os gráficos antes'}"
+                                   Description="{core:T En='Makes every graphics program before the game starts, with a progress window. Off: starts sooner, may stutter the first time.', Pt='Prepara todos os programas gráficos antes do jogo começar, com uma janela de progresso. Desligado: abre mais rápido, pode engasgar na primeira vez.'}">
+                        <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding PrepareAtStart}"/>
+                    </ui:SettingRow>
 
+                    <TextBlock Text="{core:T En='INTERFACE', Pt='INTERFACE'}" Style="{StaticResource GroupHeader}"/>
                     <ui:SettingRow Title="{core:T En='Show frames a second', Pt='Mostrar quadros por segundo'}"
                                    Description="{core:T En='A small number in the top right corner of the game.', Pt='Um número pequeno no canto superior direito do jogo.'}">
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding ShowFps}"/>
+                    </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='Button pictures', Pt='Imagens dos botões'}"
+                                   Description="{core:T En='The buttons the game shows in its hints. Automatic follows the keyboard or the controller you used last.', Pt='Os botões que o jogo mostra nas dicas. Automático segue o teclado ou o controle que você usou por último.'}">
+                        <ComboBox ItemsSource="{Binding ButtonPictureFamilies}" SelectedValuePath="Value" SelectedValue="{Binding ButtonPictures}"/>
+                    </ui:SettingRow>
+
+                    <TextBlock Text="{core:T En='MOUSE', Pt='MOUSE'}" Style="{StaticResource GroupHeader}"/>
+                    <ui:SettingRow Title="{core:T En='Invert up and down', Pt='Inverter para cima e para baixo'}"
+                                   Description="{core:T En='Moving the mouse forward looks down. Speeds and keys: F1 in the game.', Pt='Mover o mouse para frente olha para baixo. Velocidades e teclas: F1 no jogo.'}">
+                        <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding InvertMouseY}"/>
+                    </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='Invert left and right', Pt='Inverter esquerda e direita'}"
+                                   Description="{core:T En='Moving the mouse right turns the camera left.', Pt='Mover o mouse para a direita vira a câmera para a esquerda.'}">
+                        <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding InvertMouseX}"/>
                     </ui:SettingRow>
 
                     <TextBlock Text="{core:T En='SOUND', Pt='SOM'}" Style="{StaticResource GroupHeader}"/>
                     <ui:SettingRow Title="{core:T En='Game sound', Pt='Som do jogo'}"
                                    Description="{core:T En='Off: the game runs silent.', Pt='Desligado: o jogo roda mudo.'}">
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding Sound}"/>
+                    </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='Controller speaker', Pt='Alto-falante do controle'}"
+                                   Description="{core:T En='How loud the sounds the game plays on the controller speaker come out of the PC.', Pt='O volume, no PC, dos sons que o jogo toca no alto-falante do controle.'}">
+                        <ComboBox ItemsSource="{Binding SpeakerVolumes}" SelectedValuePath="Value" SelectedValue="{Binding ControllerSpeakerVolume}"/>
                     </ui:SettingRow>
                 </StackPanel>
 
