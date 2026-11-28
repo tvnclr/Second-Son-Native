@@ -25,6 +25,7 @@
 #include "hle/hle.h"
 #include "host/mouse_camera.h"
 #include "host/presenter.h"
+#include "host/progress_window.h"
 #include "libs/gnm_gpu.h"
 
 namespace {
@@ -268,7 +269,19 @@ int wmain(int argc, wchar_t** argv) {
 
     Runtime::StartWatchdog(config.timeout_seconds);
     // A start that sometimes took 34 s, with nothing in the log: where the game waits.
-    Runtime::WatchProgress([] { return Gpu::GetCounters().flips; }, 10, "picture to the screen");
+    // The first-start preparation screen (host/progress_window.h) counts as progress: the game sends
+    // no picture while it shows, and that is not a stop (it logged every thread's place 10 s into
+    // a first start). While it shows, the value changes every second; the count logged on a real
+    // stop is the plain number of pictures.
+    Runtime::WatchProgress([] {
+        static bool tick = false;
+        const u64 flips = Gpu::GetCounters().flips;
+        if (Host::ProgressWindow::Shown()) {
+            tick = !tick;
+            return flips | (tick ? 1ull << 62 : 1ull << 61);
+        }
+        return flips;
+    }, 10, "picture to the screen");
 
     // The game's main thread: a thread of its own, because the stack Windows gave this one is
     // small and PS4 code does not grow its stack page by page.

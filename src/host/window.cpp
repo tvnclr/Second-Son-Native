@@ -44,9 +44,13 @@ SRWLOCK g_note_lock = SRWLOCK_INIT; // SetTitle's last line in the log
 std::wstring g_note_kind;
 ULONGLONG g_note_time = 0;
 
-// The project's icon (assets\ssn.ico, the launcher's spray can) at `size` pixels: from the project
-// folder, else from next to the program; null when neither has it (Windows' default icon then).
+// The project's icon (assets\ssn.ico, the launcher's spray can) at `size` pixels: from the program
+// itself (resource 1, CMakeLists.txt), else from the project folder or from next to the program;
+// null when none has it (Windows' default icon then).
 HICON LoadPortIcon(int size) {
+    if (const HANDLE icon = LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, size, size, 0)) {
+        return static_cast<HICON>(icon);
+    }
     std::vector<std::wstring> places{Config::Get().root_dir + L"\\assets\\ssn.ico"};
     wchar_t program[MAX_PATH] = {};
     const DWORD length = GetModuleFileNameW(nullptr, program, MAX_PATH);

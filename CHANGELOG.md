@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 28/11/2026: ssn.exe carries its icon; no false "frozen" report during the first-start preparation
+
+- `CMakeLists.txt`: `assets\ssn.ico` is resource 1 of `ssn.exe` (a generated `ssn.rc`, Windows' resource compiler from the Visual Studio environment), so Explorer shows the spray can; `LoadPortIcon` (`src/host/window.cpp`) reads it from the program first, the loose file stays a fallback.
+- `src/main.cpp`: the watch on pictures sent to the screen (10 s without one logs where every game thread is) counts the preparation screen as progress; on a first start it fired 10 s in, while the screen showed the preparation. The number logged on a real stop is still the plain count of pictures.
+- Checked: the icon read back from `build\RelWithDebInfo\ssn.exe` (32x32, the spray can); a first start with an empty shader cache (`out\prog2.log`): the preparation screen up 25.7 s, no report, no warning about the icon, pictures after it.
+
 ## 28/11/2026: the game's window: the game's name and an icon, free size, a dark title bar, the preparation inside it, a new frame-rate counter
 
 - The owner (28/11): a clean title, an icon, a window that can be resized and maximised, the preparation before the game inside the game's window instead of a pop-up, and the frame-rate counter in his company's standard (the launcher's look: `launcher\SecondSonLauncher\Themes\Theme.xaml`).
@@ -11,7 +17,7 @@ One step per entry, with the date.
 - The frame-rate counter (`src/gpu/fps_counter.cpp`): a pill in the launcher's card colour, a little see-through, with its outline, the number in Bahnschrift SemiBold and a small "FPS" beside it, in the top right corner of the game's picture; the glyphs drawn once by Windows for each size the window asks for. Still only over the window's image.
 - The title bar (owner, 28/11: "janela em modo escuro ou com opção de seguir o sistema"): new setting `window_theme` = `system` (the default: Windows' app colour mode, `AppsUseLightTheme`, followed live on `WM_SETTINGCHANGE` "ImmersiveColorSet"), `dark` or `light`. Dark is the launcher's colours (caption, border and text through `DwmSetWindowAttribute`, set before the window shows). The launcher has the choice under DISPLAY ("Window title bar": Follow Windows, Dark, Light). The F1 controls window stays dark.
 - Checked: `.\build.ps1`; the progress screen and the counter's pill drawn on the CPU alone with the same code and math (1280x720, 1920x1080, 1600x700, 480x270; on light and dark ground). In the game: a run with an empty shader cache (`out\prog-*.png`: the card "Reading the game's files" then "Preparing the visual effects (1 of 3)" inside the game's window; the owner saw it live); a run with the validation layer on save 01 (`out\rs-*.png`): resized to 1600x700 (black side bars), dragged by hand along the bottom edge (about 40 sizes in 3 s, the swapchain made again each time), maximised (1920x1009) and restored, the pill in the picture's top right corner each time, the title bar dark with the icon (Windows in dark mode), 0 validation messages; `.\tools\replay.ps1 -Name all -Check`: the four recordings the same.
-- Not done: the icon of `ssn.exe` itself in Explorer needs a resource in the build (`CMakeLists.txt`, outside this step); the geometry view (`gpu_view=0`, a CPU picture of 1280x720) shows black when the window has another size.
+- Not done: the icon of `ssn.exe` itself in Explorer needs a resource in the build (done in the entry above); the geometry view (`gpu_view=0`, a CPU picture of 1280x720) shows black when the window has another size.
 
 ## 28/11/2026: the launcher offers every setting a player may want
 

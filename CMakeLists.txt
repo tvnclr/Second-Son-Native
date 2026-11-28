@@ -18,7 +18,15 @@ list(FILTER SSN_SOURCES EXCLUDE REGEX "/tests/")
 # helpers in other forms then stay calls on every draw. /Ob2 lets the compiler choose (task 45).
 string(REPLACE "/Ob1" "/Ob2" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
 
-add_executable(ssn ${SSN_SOURCES})
+# The program's icon in Explorer (assets\ssn.ico, the launcher's spray can) as resource 1; the window
+# reads it from there too (src/host/window.cpp, LoadPortIcon). Windows' resource compiler comes with
+# the Visual Studio environment build.ps1 sets up.
+enable_language(RC)
+set(SSN_RESOURCES "${CMAKE_BINARY_DIR}/generated/ssn.rc")
+file(CONFIGURE OUTPUT "${SSN_RESOURCES}" CONTENT "1 ICON \"@CMAKE_SOURCE_DIR@/assets/ssn.ico\"\n" @ONLY)
+set_property(SOURCE "${SSN_RESOURCES}" APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/assets/ssn.ico")
+
+add_executable(ssn ${SSN_SOURCES} "${SSN_RESOURCES}")
 target_include_directories(ssn PRIVATE "${CMAKE_SOURCE_DIR}/src")
 # Official Vulkan API declarations, fetched by tools/fetch-deps.ps1 (not part of this repository).
 if(NOT EXISTS "${CMAKE_SOURCE_DIR}/third_party/Vulkan-Headers/include/vulkan/vulkan_core.h")
