@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 28/11/2026: a voice file and its update's file always come from the same language
+
+- The review of 28/11, item 5 (the owner asked to close it): with `game_voice_language`, each voice file fell back to the game's own language on its own when the voice language lacked it, so a base file could come in one language and its update's file (`_p`) in another. `src/kernel/vfs.cpp`: the six voice files are three pairs (`lang_<x>_audio.xpps` with `_audio_p`, `<x>_a.psarc` with `_a_p`, `<x>_b.psarc` with `_b_p`); a pair changes language only when the voice language has every file of the pair the game's language has, else both stay in the game's language (one warning per pair).
+- Both real copies have every voice file in every language (EU: ten languages, US: four), so on them nothing changes: all six files are still read in the voice language.
+- Checked, US copy, text Brazilian Portuguese (17), voices English (1), no window: with the real update all six read in English, as before; with a test update folder made of links to the real one minus `lang_english_audio_p.xpps`: the `audio` pair stays Brazilian (one warning) and the four psarc files are read in English. The code before this change, on the same folder, read the English `lang_english_audio.xpps` with the Brazilian `_audio_p` (the mix the review described). The test folder was links only, removed afterwards; the game's folders were not touched.
+
 ## 28/11/2026: the preparation screen's bar is blue
 
 - The owner (28/11): the bar in blue, green or another positive colour; the launcher's red accent reads as an error there. `src/host/progress_window.cpp`: `kAccent` is 0x3D9BE9, a blue like the game's good karma (the launcher keeps its own accent). Checked: a first start with an empty shader cache (`out\blue-16.png`).

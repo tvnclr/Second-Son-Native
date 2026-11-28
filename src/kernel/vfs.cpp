@@ -617,8 +617,11 @@ s32 Resolve(Node* out, bool* from_patch) {
 // The cut-scene films (art/movies/*.bsf) are pictures only, the same in both copies; music_*.psarc
 // has no language. With game_voice_language set, each voice file the game opens is taken in that
 // language instead, when the copy has it, and the game keeps the name it asked for (so the sizes it
-// reads and the files it opens agree). Not covered: a language the copy has only partly (a file
-// missing in the voice language is taken in the game's own: logged).
+// reads and the files it opens agree). Each file goes with its update's file (`_audio` with
+// `_audio_p`, `_a` with `_a_p`, `_b` with `_b_p`): a pair changes language only when the voice
+// language has every file of the pair the game's own language has, so a base file and its update's
+// never come from two languages (review of 28/11, item 5); a pair left in the game's language is
+// logged once.
 constexpr std::string_view kLanguageNames[] = {
     "japanese", "english",   "french",  "spanish",   "german",  "italian",  "dutch",  "portuguese",
     "russian",  "korean",    "chinese", "chinese_s", "finnish", "swedish",  "danish", "norwegian",
@@ -635,6 +638,16 @@ constexpr VoiceFile kVoiceFiles[] = {
     {"/app0/art/cache/psarc/", "_a.psarc"},    {"/app0/art/cache/psarc/", "_b.psarc"},
     {"/app0/art/cache/psarc/", "_a_p.psarc"},  {"/app0/art/cache/psarc/", "_b_p.psarc"},
 };
+// The other file of each one's pair (a base file and its update's), by place in kVoiceFiles.
+constexpr size_t kVoicePartner[] = {1, 0, 4, 5, 2, 3};
+static_assert(std::size(kVoicePartner) == std::size(kVoiceFiles));
+
+// Whether the copy has voice file `kind` (a place in kVoiceFiles) in the language `name`.
+bool HasVoiceFile(size_t kind, std::string_view name) {
+    Node node;
+    node.guest.append(kVoiceFiles[kind].before).append(name).append(kVoiceFiles[kind].after);
+    return Resolve(&node, nullptr) == 0 && node.kind == Kind::File;
+}
 
 // The voice language's name, set once by ChooseVoice before any lookup; empty: no redirection.
 std::string g_voice;
@@ -664,13 +677,14 @@ void ChooseVoice(const Config::Settings& cfg) {
              number, g_voice.c_str(), cfg.game_language);
 }
 
-// The same voice file in the voice language; empty when `guest` is no voice file or already one of
-// that language.
+// The same voice file in the voice language; empty when `guest` is no voice file, already one of
+// that language, or of a pair the voice language does not have whole.
 std::string VoiceCounterpart(std::string_view guest) {
     if (g_voice.empty() || !guest.starts_with(kVoiceFolder)) {
         return {};
     }
-    for (const VoiceFile& file : kVoiceFiles) {
+    for (size_t kind = 0; kind < std::size(kVoiceFiles); ++kind) {
+        const VoiceFile& file = kVoiceFiles[kind];
         if (guest.size() <= file.before.size() + file.after.size() || !guest.starts_with(file.before) ||
             !guest.ends_with(file.after)) {
             continue;
@@ -680,6 +694,22 @@ std::string VoiceCounterpart(std::string_view guest) {
         if (name == g_voice || std::find(std::begin(kLanguageNames), std::end(kLanguageNames), name) ==
                                    std::end(kLanguageNames)) {
             return {};
+        }
+        for (const size_t member : {kind, kVoicePartner[kind]}) {
+            if (HasVoiceFile(member, name) && !HasVoiceFile(member, g_voice)) {
+                const size_t first = std::min(kind, kVoicePartner[kind]);
+                if (FirstTime("voice-pair:" + std::string(name) + ":" + std::to_string(first))) {
+                    LOG_WARN(kLog,
+                             "voice: this copy has no %.*s%s%.*s, so %.*s%.*s%.*s and its update's file stay in %.*s",
+                             static_cast<int>(kVoiceFiles[member].before.size()), kVoiceFiles[member].before.data(),
+                             g_voice.c_str(), static_cast<int>(kVoiceFiles[member].after.size()),
+                             kVoiceFiles[member].after.data(), static_cast<int>(kVoiceFiles[first].before.size()),
+                             kVoiceFiles[first].before.data(), static_cast<int>(name.size()), name.data(),
+                             static_cast<int>(kVoiceFiles[first].after.size()), kVoiceFiles[first].after.data(),
+                             static_cast<int>(name.size()), name.data());
+                }
+                return {};
+            }
         }
         std::string out;
         out.append(file.before).append(g_voice).append(file.after);
