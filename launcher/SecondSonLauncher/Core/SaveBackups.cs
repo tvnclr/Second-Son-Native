@@ -39,17 +39,32 @@ public static class SaveBackups
 
     static string When(string name) => name.Length > 0 && char.IsDigit(name[0]) ? name : name[(name.IndexOf(' ') + 1)..];
 
-    /// Returns the backup's name, or null when there is nothing to back up yet.
+    /// Returns the backup's name, or null when there is nothing to back up yet. Throws IOException
+    /// when the copy fails; then nothing of it is left.
     public static string? Create(string titleId)
     {
         if (!HasSaves(titleId))
             return null;
         Directory.CreateDirectory(AppPaths.BackupDir);
+        foreach (var left in Directory.GetFiles(AppPaths.BackupDir, "*.zip.tmp"))
+            File.Delete(left); // from a launcher closed in the middle of a copy
         var name = titleId + " " + DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss");
         var zip = Path.Combine(AppPaths.BackupDir, name + ".zip");
         if (File.Exists(zip))
             return name;
-        ZipFile.CreateFromDirectory(AppPaths.SavesDir(titleId), zip);
+        // Written under another name and renamed only when whole: a copy cut short (full disk, a
+        // save file held open) is never counted as one of the backups kept, nor pushes a good one out.
+        var temp = zip + ".tmp";
+        try
+        {
+            ZipFile.CreateFromDirectory(AppPaths.SavesDir(titleId), temp);
+            File.Move(temp, zip);
+        }
+        catch (Exception e)
+        {
+            File.Delete(temp);
+            throw e as IOException ?? new IOException(e.Message, e);
+        }
         foreach (var old in List(titleId).Skip(Keep))
             File.Delete(Path.Combine(AppPaths.BackupDir, old + ".zip"));
         return name;

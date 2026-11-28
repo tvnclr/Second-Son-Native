@@ -241,6 +241,9 @@ bool CreateDirectories(const std::wstring& path) {
     return CreateDirectoryW(path.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS;
 }
 
+// Whether a failed FindFirstFileW means only that the folder is not there (as opposed to unreadable).
+bool NothingThere(DWORD error) { return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND; }
+
 // Removes a directory with everything in it. Links are removed, never followed.
 bool RemoveTree(const std::wstring& path, int depth = 0) {
     if (depth > 16) {
@@ -248,7 +251,7 @@ bool RemoveTree(const std::wstring& path, int depth = 0) {
     }
     WIN32_FIND_DATAW fd;
     const HANDLE find = FindFirstFileW((path + L"\\*").c_str(), &fd);
-    bool ok = true;
+    bool ok = find != INVALID_HANDLE_VALUE || NothingThere(GetLastError());
     if (find != INVALID_HANDLE_VALUE) {
         do {
             const std::wstring name = fd.cFileName;
@@ -281,7 +284,9 @@ bool CopyTree(const std::wstring& from, const std::wstring& to, int depth = 0) {
     }
     WIN32_FIND_DATAW fd;
     const HANDLE find = FindFirstFileW((from + L"\\*").c_str(), &fd);
-    bool ok = true;
+    // A folder that cannot be read (access denied) is a failed copy, not an empty one; a missing
+    // folder has nothing to copy.
+    bool ok = find != INVALID_HANDLE_VALUE || NothingThere(GetLastError());
     if (find != INVALID_HANDLE_VALUE) {
         do {
             const std::wstring name = fd.cFileName;
@@ -442,7 +447,9 @@ std::wstring ParamPath(const std::wstring& save_dir) { return save_dir + L"\\sce
 
 Psf ReadPsf(const std::wstring& path) {
     Psf psf;
-    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    // FILE_SHARE_DELETE: WritePsf may put a new file in its place while this one reads.
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                                    OPEN_EXISTING, 0, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         return psf;
     }
@@ -494,14 +501,34 @@ bool WritePsf(const std::wstring& path, const Psf& psf) {
     file_data += entries + keys + values;
     const std::wstring folder = path.substr(0, path.find_last_of(L'\\'));
     CreateDirectoryW(folder.c_str(), nullptr);
-    const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    // Written whole beside the old file, then put in its place in one step: a crash or a full disk
+    // halfway leaves the old file as it was, never an empty or cut one.
+    const std::wstring temp = path + L".tmp";
+    const HANDLE file =
+        CreateFileW(temp.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         return false;
     }
     DWORD written = 0;
-    const bool ok = WriteFile(file, file_data.data(), static_cast<DWORD>(file_data.size()), &written, nullptr) &&
-                    written == file_data.size();
+    bool ok = WriteFile(file, file_data.data(), static_cast<DWORD>(file_data.size()), &written, nullptr) &&
+              written == file_data.size() && FlushFileBuffers(file);
+    bool moved = false;
+    if (ok) {
+        // The POSIX-style replace works while the save dialog reads the old file (opened with
+        // FILE_SHARE_DELETE); MoveFileExW refuses that (access denied), so it is only the fallback
+        // for disks without it.
+        std::vector<u8> info(sizeof(FILE_RENAME_INFO) + path.size() * sizeof(wchar_t));
+        auto* rename = reinterpret_cast<FILE_RENAME_INFO*>(info.data());
+        rename->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+        rename->FileNameLength = static_cast<DWORD>(path.size() * sizeof(wchar_t));
+        std::memcpy(rename->FileName, path.c_str(), rename->FileNameLength);
+        moved = SetFileInformationByHandle(file, FileRenameInfoEx, rename, static_cast<DWORD>(info.size())) != 0;
+    }
     CloseHandle(file);
+    ok = ok && (moved || MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH));
+    if (!ok) {
+        DeleteFileW(temp.c_str());
+    }
     return ok;
 }
 

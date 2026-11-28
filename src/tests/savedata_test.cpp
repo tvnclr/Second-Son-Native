@@ -3,7 +3,8 @@
 // Tests of src/libs/savedata.cpp without the game: the reader of a save's sce_sys\param.sfo (a good
 // file is read; damaged ones, with an offset that wraps past 4 GB or an absurd size, neither crash
 // the program nor yield a value) and the port's own copies of a save before the game changes it (a
-// copy that fails leaves nothing half-made; a delete always copies first). Works in
+// copy that fails leaves nothing half-made; a delete always copies first), and the write of
+// param.sfo while the save dialog reads it (it succeeds, through a temporary file). Works in
 // out\savedata-test\user, never in local\user.
 //
 //   powershell -NoProfile -File tools\check.ps1 -Exe out\savedata-test\t.exe src\tests\savedata_test.cpp
@@ -39,6 +40,13 @@ std::vector<Export>& Exports() {
 }
 void Register(const Export& e) { Exports().push_back(e); }
 } // namespace Hle
+
+namespace Runtime {
+const std::string& TitleId() {
+    static const std::string id = "CUSA00004"; // the EU copy, as the paths below expect
+    return id;
+}
+} // namespace Runtime
 
 namespace Vfs {
 bool Mount(std::string_view, const std::vector<std::wstring>&, bool, Layout) { return true; }
@@ -226,6 +234,29 @@ void TestCopies() {
     Expect(copies.size() == 2 && copies.back(), "a delete right after a copy copies again, with the latest writes");
 }
 
+// The save's param.sfo is written while the save dialog reads it (as ReadPsf opens it): the write
+// succeeds, the new text is there, and no temporary file is left.
+void TestParamWhileRead() {
+    const auto mount = Function<MountFn>("sceSaveDataMount2");
+    const auto umount = Function<UmountFn>("sceSaveDataUmount");
+    const auto set_param = Function<PS4_ABI s32 (*)(const void*, u32, const void*, u64)>("sceSaveDataSetParam");
+
+    MakeSave("named", MakePsf({{"MAINTITLE", "Old title", 128, 0}}));
+    DirName named{"named"};
+    Mount2 m{kUser, 0, &named, 0, kReadWrite, {}};
+    MountResult r{};
+    Expect(mount(&m, &r) == 0, "a save is mounted for writing");
+    const std::wstring param = SaveDir("named") + L"\\sce_sys\\param.sfo";
+    const HANDLE reader = CreateFileW(param.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                                      OPEN_EXISTING, 0, nullptr);
+    const char title[] = "New title";
+    Expect(set_param(r.mount_point, 1, title, sizeof(title)) == 0, "param.sfo is written while it is being read");
+    CloseHandle(reader);
+    umount(r.mount_point);
+    Expect(Libs::SaveData::Describe("named").title == "New title", "the new title is in param.sfo");
+    Expect(GetFileAttributesW((param + L".tmp").c_str()) == INVALID_FILE_ATTRIBUTES, "no temporary file is left");
+}
+
 } // namespace
 
 int main() {
@@ -251,6 +282,7 @@ int main() {
     Expect(absurd.exists && absurd.title.empty(), "a value with an absurd size is ignored");
 
     TestCopies();
+    TestParamWhileRead();
 
     std::printf("%d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;

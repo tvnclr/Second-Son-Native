@@ -26,6 +26,19 @@ bool Enabled(Level) { return false; }
 void Write(Level, const char*, const char*, ...) {}
 } // namespace Log
 
+namespace Runtime {
+void AddShutdownReport(void (*)()) {}
+} // namespace Runtime
+
+namespace Host::Window {
+void* Handle() { return nullptr; }
+bool Focused() { return false; }
+} // namespace Host::Window
+
+namespace Host::Notice {
+void Show(const wchar_t*, unsigned) {}
+} // namespace Host::Notice
+
 namespace {
 std::wstring g_root;
 }

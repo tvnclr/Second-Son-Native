@@ -57,12 +57,26 @@ public sealed class MainViewModel : ObservableObject
         OpenBackupsCommand = new RelayCommand(() => GameRunner.OpenFolder(AppPaths.BackupDir));
         BackupNowCommand = new RelayCommand(() =>
         {
-            var name = SaveBackups.Create(TitleId);
-            StatusMessage = name == null
-                ? Lang.Pick("There are no saves to back up yet.", "Ainda não há saves para guardar.")
-                : Lang.Pick("Saves backed up: ", "Saves guardados: ") + name;
+            // The game holds its save files open while it runs: a copy then would be cut short.
+            if (GameRunner.PortIsOpen())
+            {
+                StatusMessage = Lang.Pick("The port is open (a test may be running): close it before backing up saves.",
+                                          "O port está aberto (pode ser um teste rodando): feche antes de guardar os saves.");
+                return;
+            }
+            try
+            {
+                var name = SaveBackups.Create(TitleId);
+                StatusMessage = name == null
+                    ? Lang.Pick("There are no saves to back up yet.", "Ainda não há saves para guardar.")
+                    : Lang.Pick("Saves backed up: ", "Saves guardados: ") + name;
+            }
+            catch (IOException e)
+            {
+                StatusMessage = Lang.Pick("The saves could not be backed up: ", "Os saves não puderam ser guardados: ") + e.Message;
+            }
             Raise(nameof(GameCard));
-        });
+        }, () => !IsPlaying);
         CopySavesCommand = new RelayCommand(() => ConfirmingCopy = true, CanCopySaves);
         ConfirmCopySavesCommand = new RelayCommand(CopySaves, CanCopySaves);
         CancelCopySavesCommand = new RelayCommand(() => ConfirmingCopy = false);

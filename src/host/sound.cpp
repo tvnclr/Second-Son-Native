@@ -25,11 +25,12 @@ constexpr REFERENCE_TIME kBufferTime = 1000000; // 100 ms, in 100 ns units
 
 struct Device {
     std::mutex lock;
-    bool tried = false;
+    ULONGLONG next_try = 0; // when to open the default device again (none open, or the last one failed)
     IAudioClient* client = nullptr;
     IAudioRenderClient* render = nullptr;
     UINT32 frames = 0; // the device buffer's size
     bool started = false;
+    bool warned = false; // "no sound" said once, not every second
     u64 dropped = 0, played = 0;
     float peak = 0;
     ULONGLONG next_report = 0;
@@ -81,12 +82,16 @@ bool Open(Device& d) {
         hr = d.client->GetService(__uuidof(IAudioRenderClient), reinterpret_cast<void**>(&d.render));
     }
     if (FAILED(hr)) {
-        LOG_WARN(kChannel, "no sound: the default output device could not be opened (0x%08lx)",
-                 static_cast<unsigned long>(hr));
+        if (!d.warned) {
+            d.warned = true;
+            LOG_WARN(kChannel, "no sound: the default output device could not be opened (0x%08lx); tried again every second",
+                     static_cast<unsigned long>(hr));
+        }
         Drop(d.render);
         Drop(d.client);
         return false;
     }
+    d.warned = false;
     LOG_INFO(kChannel, "sound goes to the default output device (48 kHz stereo, a buffer of %u frames)", d.frames);
     return true;
 }
@@ -171,15 +176,23 @@ bool Play(const float* stereo, u32 frames) {
     if (!Config::Get().sound) {
         return false;
     }
-    if (!d.tried) {
-        d.tried = true;
+    // Opened again at most once a second: no device at the start, or the device went away (a
+    // headset switched off). A change of the default device while the old one stays is not seen.
+    if (d.client == nullptr && now >= d.next_try) {
+        d.next_try = now + 1000;
         Open(d);
     }
     if (d.client == nullptr) {
         return false;
     }
     UINT32 queued = 0;
-    if (FAILED(d.client->GetCurrentPadding(&queued))) {
+    if (const HRESULT hr = d.client->GetCurrentPadding(&queued); FAILED(hr)) {
+        LOG_WARN(kChannel, "the sound device stopped (0x%08lx); it is opened again in a second",
+                 static_cast<unsigned long>(hr));
+        Drop(d.render);
+        Drop(d.client);
+        d.started = false;
+        d.next_try = now + 1000;
         return false;
     }
     const u32 room = d.frames - queued;
