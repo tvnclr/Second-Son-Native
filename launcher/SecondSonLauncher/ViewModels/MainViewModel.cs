@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -16,19 +17,24 @@ public sealed class MainViewModel : ObservableObject
     static readonly Brush Good = new SolidColorBrush(Color.FromRgb(0x82, 0xD9, 0x9D));
     static readonly Brush Warn = new SolidColorBrush(Color.FromRgb(0xF2, 0xC2, 0x5A));
     static readonly Brush Bad = new SolidColorBrush(Color.FromRgb(0xFF, 0x8E, 0x86));
+    static readonly Brush SubText = new SolidColorBrush(Color.FromRgb(0x95, 0x9B, 0xA4)); // Theme.xaml's SubTextBrush
 
     readonly LauncherSettings _settings = LauncherSettings.Load();
     GameReport _report;
+    AddOnCount _addOns = new(0, 0);
     (bool Ready, string Text) _dlss;
     Process? _game;
+    List<string> _playArguments = new();
     DateTime _started;
     string _page = "Home";
     string _sectionKey = "Picture";
     string _statusMessage = "";
+    bool _confirmingCopy;
 
     public MainViewModel()
     {
-        _report = GameInspector.Inspect(GameFolder);
+        _report = GameInspector.Inspect(GameFolder, PatchFolder);
+        _addOns = CountAddOns();
         _dlss = DlssCheck.Check();
 
         PlayCommand = new RelayCommand(() => Play(), () => _game == null);
@@ -40,16 +46,26 @@ public sealed class MainViewModel : ObservableObject
         BrowseGameCommand = new RelayCommand(() => Browse(true));
         BrowsePatchCommand = new RelayCommand(() => Browse(false));
         CheckGameCommand = new RelayCommand(Recheck);
-        OpenSavesCommand = new RelayCommand(() => GameRunner.OpenFolder(AppPaths.SavesDir));
+        BrowseDlcCommand = new RelayCommand(BrowseDlc, () => _report.Found);
+        ClearDlcCommand = new RelayCommand(() =>
+        {
+            _settings.For(TitleId).DlcFolder = null;
+            _addOns = CountAddOns();
+            Saved();
+        });
+        OpenSavesCommand = new RelayCommand(() => GameRunner.OpenFolder(AppPaths.SavesDir(TitleId)));
         OpenBackupsCommand = new RelayCommand(() => GameRunner.OpenFolder(AppPaths.BackupDir));
         BackupNowCommand = new RelayCommand(() =>
         {
-            var name = SaveBackups.Create();
+            var name = SaveBackups.Create(TitleId);
             StatusMessage = name == null
                 ? Lang.Pick("There are no saves to back up yet.", "Ainda não há saves para guardar.")
                 : Lang.Pick("Saves backed up: ", "Saves guardados: ") + name;
             Raise(nameof(GameCard));
         });
+        CopySavesCommand = new RelayCommand(() => ConfirmingCopy = true, CanCopySaves);
+        ConfirmCopySavesCommand = new RelayCommand(CopySaves, CanCopySaves);
+        CancelCopySavesCommand = new RelayCommand(() => ConfirmingCopy = false);
         OpenSessionsCommand = new RelayCommand(() => GameRunner.OpenFolder(AppPaths.SessionsDir));
         OpenLastSessionCommand = new RelayCommand(() =>
         {
@@ -74,7 +90,7 @@ public sealed class MainViewModel : ObservableObject
         new Section("Picture", Lang.Pick("Screen and picture", "Tela e imagem"),
             Lang.Pick("Monitor, DLSS, frame limit", "Monitor, DLSS, limite de quadros"), ""),
         new Section("Game", Lang.Pick("Game and saves", "Jogo e saves"),
-            Lang.Pick("Game folders, backups", "Pastas do jogo, cópias dos saves"), ""),
+            Lang.Pick("Game folders, languages, DLC, saves", "Pastas do jogo, idiomas, DLC, saves"),""),
         new Section("Sessions", Lang.Pick("Sessions and reports", "Sessões e relatos"),
             Lang.Pick("What is kept each time you play", "O que fica guardado de cada partida"), ""),
         new Section("Launcher", "Launcher", Lang.Pick("Language, shortcut", "Idioma, atalho"), ""),
@@ -122,10 +138,8 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
-    public string GameLine =>
-        _report.Found
-            ? Lang.Pick("Update ", "Atualização ") + _report.Version + "  ·  " + _report.Folder
-            : "";
+    /// "US copy (CUSA00223), update 1.07  ·  <folder>".
+    public string GameLine => _report.Found ? _report.CopyName + "  ·  " + _report.Folder : "";
 
     public string PlayLabel => IsPlaying ? Lang.Pick("Playing", "Jogando") : Lang.Pick("Play", "Jogar");
 
@@ -173,8 +187,8 @@ public sealed class MainViewModel : ObservableObject
     {
         get
         {
-            var backups = SaveBackups.List().Count;
-            return SaveBackups.HasSaves
+            var backups = SaveBackups.List(TitleId).Count;
+            return SaveBackups.HasSaves(TitleId)
                 ? Lang.Pick($"Saves found  ·  {backups} backups", $"Saves encontrados  ·  {backups} cópias")
                 : Lang.Pick("No saves yet", "Nenhum save ainda");
         }
@@ -332,10 +346,193 @@ public sealed class MainViewModel : ObservableObject
     /// The player's choice, or the folder the port's own settings file names.
     public string GameFolder => _settings.GameFolder ?? PortConfig.Read("game_base_dir") ?? "";
 
+    /// The player's choice; else the port's settings file's, when the game folder is its too; else the
+    /// -patch / -UPDATE folder next to the game.
     public string PatchFolder =>
-        _settings.PatchFolder ?? PortConfig.Read("game_patch_dir") ?? GameInspector.FindUpdateFolder(GameFolder) ?? "";
+        _settings.PatchFolder
+        ?? (_settings.GameFolder == null ? PortConfig.Read("game_patch_dir") : null)
+        ?? GameInspector.FindUpdateFolder(GameFolder) ?? "";
 
     public IReadOnlyList<Issue> Issues => _report.Issues;
+
+    /// The copy in the game folder (the port files its saves under this id).
+    public string TitleId => _report.TitleId.Length > 0 ? _report.TitleId : AppPaths.DefaultTitleId;
+
+    /// "inFAMOUS Second Son — US copy (CUSA00223), update 1.07".
+    public string CopyTitle => _report.Found ? "inFAMOUS Second Son — " + _report.CopyName : "";
+
+    // ---- languages: only what the copy carries; each copy keeps its own choice
+
+    public IReadOnlyList<Option> TextLanguages => _report.TextLanguages.Select(l => new Option(l.Number.ToString(), l.Label)).ToList();
+    public IReadOnlyList<Option> VoiceLanguages => _report.VoiceLanguages.Select(l => new Option(l.Number.ToString(), l.Label)).ToList();
+    public bool HasTextLanguages => _report.TextLanguages.Count > 0;
+    public bool HasVoiceLanguages => _report.VoiceLanguages.Count > 0;
+
+    /// The saved choice when the copy carries it, else the player's language or English. Null: no copy.
+    static int? ChooseLanguage(IReadOnlyList<GameLanguage> carried, int? saved) =>
+        carried.Count == 0 ? null
+        : saved is { } n && carried.Any(l => l.Number == n) ? n
+        : GameLanguages.Default(carried, PlayerCulture());
+
+    /// Windows' display language, unless the launcher is in Portuguese on a Windows in another
+    /// language: then the player reads Brazilian Portuguese (the launcher's own).
+    static CultureInfo PlayerCulture() =>
+        Lang.Portuguese && CultureInfo.CurrentUICulture.TwoLetterISOLanguageName != "pt"
+            ? CultureInfo.GetCultureInfo("pt-BR")
+            : CultureInfo.CurrentUICulture;
+
+    int? TextChoice => ChooseLanguage(_report.TextLanguages, _settings.Of(TitleId)?.TextLanguage);
+    int? VoiceChoice => ChooseLanguage(_report.VoiceLanguages, _settings.Of(TitleId)?.VoiceLanguage);
+
+    public string? TextLanguage
+    {
+        get => TextChoice?.ToString();
+        set
+        {
+            if (int.TryParse(value, out var n) && n != TextChoice && _report.TextLanguages.Any(l => l.Number == n))
+            {
+                _settings.For(TitleId).TextLanguage = n;
+                Saved();
+            }
+        }
+    }
+
+    public string? VoiceLanguage
+    {
+        get => VoiceChoice?.ToString();
+        set
+        {
+            if (int.TryParse(value, out var n) && n != VoiceChoice && _report.VoiceLanguages.Any(l => l.Number == n))
+            {
+                _settings.For(TitleId).VoiceLanguage = n;
+                Saved();
+            }
+        }
+    }
+
+    // ---- add-ons (DLC)
+
+    public string DlcFolder => _settings.Of(TitleId)?.DlcFolder ?? "";
+    public bool HasDlcFolder => DlcFolder.Length > 0;
+
+    AddOnCount CountAddOns() =>
+        _report.Found && DlcFolder.Length > 0 && Directory.Exists(DlcFolder)
+            ? AddOns.Count(DlcFolder, TitleId, _report.ContentId)
+            : new AddOnCount(0, 0);
+
+    public string DlcStatus
+    {
+        get
+        {
+            if (DlcFolder.Length == 0)
+                return Lang.Pick("No folder chosen: the game runs without its DLC.",
+                                 "Nenhuma pasta escolhida: o jogo roda sem as DLCs.");
+            if (!Directory.Exists(DlcFolder))
+                return Lang.Pick("This folder is not there any more: the game runs without its DLC.",
+                                 "Esta pasta não existe mais: o jogo roda sem as DLCs.");
+            var text = _addOns.ForThisCopy > 0
+                ? Lang.Pick($"{_addOns.ForThisCopy} DLC package(s) of this copy ({TitleId}) in this folder.",
+                            $"{_addOns.ForThisCopy} pacote(s) de DLC desta cópia ({TitleId}) nesta pasta.")
+                : Lang.Pick($"No DLC package of this copy ({TitleId}) in this folder.",
+                            $"Nenhum pacote de DLC desta cópia ({TitleId}) nesta pasta.");
+            if (_addOns.ForOtherCopies > 0)
+                text += Lang.Pick($" {_addOns.ForOtherCopies} other package(s) are of another copy and do not count for this one.",
+                                  $" Outros {_addOns.ForOtherCopies} pacote(s) são de outra cópia e não valem para esta.");
+            return text;
+        }
+    }
+
+    public Brush DlcStatusBrush => _addOns.ForThisCopy > 0 ? Good : DlcFolder.Length == 0 ? SubText : Warn;
+
+    void BrowseDlc()
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = Lang.Pick("The folder with the game's DLC (.pkg files)", "A pasta com as DLCs do jogo (arquivos .pkg)"),
+            InitialDirectory = Directory.Exists(DlcFolder) ? DlcFolder : "",
+        };
+        if (dialog.ShowDialog() != true)
+            return;
+        _settings.For(TitleId).DlcFolder = dialog.FolderName;
+        _addOns = CountAddOns();
+        Saved();
+    }
+
+    // ---- saves of the other copy (EU <-> US)
+
+    /// The other copy of the same game, whose saves can be brought here; null when the copy is neither.
+    string? OtherTitleId => _report.Found ? GameInspector.OtherCopy(TitleId) : null;
+
+    public bool ShowSaveCopy => OtherTitleId != null;
+
+    string OtherCopyName => OtherTitleId is { } other ? $"{GameInspector.CopyLabel(other)} ({other})" : "";
+
+    public string SaveCopyText
+    {
+        get
+        {
+            if (OtherTitleId is not { } other)
+                return "";
+            var count = SaveBackups.Count(other);
+            return count > 0
+                ? Lang.Pick($"The {OtherCopyName} has {count} save(s). Copying brings them into this copy; the saves here are backed up first.",
+                            $"A {OtherCopyName} tem {count} save(s). Copiar traz para esta cópia; os saves daqui são guardados antes.")
+                : Lang.Pick($"The {OtherCopyName} has no saves yet.", $"A {OtherCopyName} ainda não tem saves.");
+        }
+    }
+
+    bool CanCopySaves() => !IsPlaying && OtherTitleId is { } other && SaveBackups.Count(other) > 0;
+
+    public bool ConfirmingCopy
+    {
+        get => _confirmingCopy;
+        set
+        {
+            if (Set(ref _confirmingCopy, value))
+                Raise(nameof(ConfirmCopyText));
+        }
+    }
+
+    public string ConfirmCopyText
+    {
+        get
+        {
+            if (OtherTitleId is not { } other)
+                return "";
+            var count = SaveBackups.Count(other);
+            var here = $"{GameInspector.CopyLabel(TitleId)} ({TitleId})";
+            return SaveBackups.HasSaves(TitleId)
+                ? Lang.Pick($"Copy the {count} save(s) of the {OtherCopyName} into the {here}? A save here with the same name is replaced. A zip of the saves here is kept first.",
+                            $"Copiar os {count} save(s) da {OtherCopyName} para a {here}? Um save daqui com o mesmo nome é substituído. Antes, um zip dos saves daqui fica guardado.")
+                : Lang.Pick($"Copy the {count} save(s) of the {OtherCopyName} into the {here}? This copy has no saves yet.",
+                            $"Copiar os {count} save(s) da {OtherCopyName} para a {here}? Esta cópia ainda não tem saves.");
+        }
+    }
+
+    void CopySaves()
+    {
+        ConfirmingCopy = false;
+        if (OtherTitleId is not { } other)
+            return;
+        if (GameRunner.PortIsOpen())
+        {
+            StatusMessage = Lang.Pick("The port is open (a test may be running): close it before copying saves.",
+                                      "O port está aberto (pode ser um teste rodando): feche antes de copiar saves.");
+            return;
+        }
+        try
+        {
+            var (copied, backup) = SaveBackups.CopyBetween(other, TitleId);
+            var from = GameInspector.CopyLabel(other);
+            StatusMessage = Lang.Pick($"{copied} save(s) copied from the {from}.", $"{copied} save(s) copiado(s) da {from}.") +
+                            (backup == null ? "" : Lang.Pick(" The saves that were here: backup ", " Os saves que estavam aqui: cópia ") + backup);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            StatusMessage = Lang.Pick("The saves could not be copied: ", "Os saves não puderam ser copiados: ") + e.Message;
+        }
+        RaiseAll(nameof(GameCard), nameof(SaveCopyText));
+    }
 
     public bool BackupBeforePlay
     {
@@ -353,9 +550,14 @@ public sealed class MainViewModel : ObservableObject
     public ICommand BrowseGameCommand { get; }
     public ICommand BrowsePatchCommand { get; }
     public ICommand CheckGameCommand { get; }
+    public ICommand BrowseDlcCommand { get; }
+    public ICommand ClearDlcCommand { get; }
     public ICommand OpenSavesCommand { get; }
     public ICommand OpenBackupsCommand { get; }
     public ICommand BackupNowCommand { get; }
+    public ICommand CopySavesCommand { get; }
+    public ICommand ConfirmCopySavesCommand { get; }
+    public ICommand CancelCopySavesCommand { get; }
 
     void Browse(bool game)
     {
@@ -369,19 +571,36 @@ public sealed class MainViewModel : ObservableObject
         if (dialog.ShowDialog() != true)
             return;
         if (game)
+        {
             _settings.GameFolder = dialog.FolderName;
+            // Another game folder may be the other copy: an update chosen for a different copy is
+            // dropped, and the one next to the new game is found instead.
+            if (_settings.PatchFolder != null &&
+                GameInspector.TitleIdOf(_settings.PatchFolder) != GameInspector.TitleIdOf(dialog.FolderName))
+                _settings.PatchFolder = null;
+        }
         else
+        {
             _settings.PatchFolder = dialog.FolderName;
-        Saved();
+        }
+        _settings.Save();
         Recheck();
     }
 
     void Recheck()
     {
-        _report = GameInspector.Inspect(GameFolder);
+        _report = GameInspector.Inspect(GameFolder, PatchFolder);
+        _addOns = CountAddOns();
         _dlss = DlssCheck.Check();
-        RaiseAll(nameof(GameFolder), nameof(PatchFolder), nameof(Issues), nameof(Summary), nameof(GameLine),
+        ConfirmingCopy = false;
+        // The lists before the choices: a drop-down given a new list first keeps the right choice.
+        RaiseAll(nameof(TextLanguages), nameof(VoiceLanguages));
+        RaiseAll(nameof(GameFolder), nameof(PatchFolder), nameof(Issues), nameof(Summary), nameof(GameLine), nameof(CopyTitle),
+                 nameof(TitleId), nameof(HasTextLanguages), nameof(HasVoiceLanguages), nameof(TextLanguage), nameof(VoiceLanguage),
+                 nameof(DlcFolder), nameof(HasDlcFolder), nameof(DlcStatus), nameof(DlcStatusBrush),
+                 nameof(ShowSaveCopy), nameof(SaveCopyText), nameof(GameCard),
                  nameof(StatusText), nameof(StatusBrush), nameof(BackgroundImage), nameof(DlssStatus), nameof(DlssStatusBrush));
+        CommandManager.InvalidateRequerySuggested();
     }
 
     // ---------------------------------------------------------------- settings: sessions, launcher
@@ -429,9 +648,18 @@ public sealed class MainViewModel : ObservableObject
     {
         _settings.Save();
         RaiseAll(nameof(Display), nameof(Fullscreen), nameof(Dlss), nameof(Sharpness), nameof(FrameLimit), nameof(Sound), nameof(ShowFps),
-                 nameof(BackupBeforePlay),
+                 nameof(BackupBeforePlay), nameof(TextLanguage), nameof(VoiceLanguage),
+                 nameof(DlcFolder), nameof(HasDlcFolder), nameof(DlcStatus), nameof(DlcStatusBrush),
                  nameof(AskAfterPlay), nameof(Language), nameof(PictureCard));
     }
+
+    /// The copy and its choices, as checked: what Play hands to the port.
+    GameChoice Choice() => new(
+        GameFolder,
+        _report.UpdateFolder ?? (PatchFolder.Length > 0 ? PatchFolder : null),
+        TextChoice,
+        VoiceChoice,
+        DlcFolder.Length > 0 ? DlcFolder : null);
 
     // ---------------------------------------------------------------- play
 
@@ -460,9 +688,10 @@ public sealed class MainViewModel : ObservableObject
         try
         {
             if (_settings.BackupBeforePlay)
-                SaveBackups.Create();
+                SaveBackups.Create(TitleId);
             _started = DateTime.Now;
-            _game = GameRunner.Start(_settings);
+            _playArguments = GameRunner.Arguments(_settings, Choice());
+            _game = GameRunner.Start(_playArguments);
             _game.Exited += (_, _) => Application.Current.Dispatcher.BeginInvoke(GameClosed);
         }
         catch (Exception e) when (e is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
@@ -496,7 +725,7 @@ public sealed class MainViewModel : ObservableObject
         SessionSummary session;
         try
         {
-            session = Sessions.Close(_started, code, GameRunner.Arguments(_settings));
+            session = Sessions.Close(_started, code, _playArguments);
         }
         catch (IOException e)
         {
@@ -522,7 +751,8 @@ public sealed class MainViewModel : ObservableObject
     void PlayingChanged()
     {
         RaiseAll(nameof(IsPlaying), nameof(Summary), nameof(PlayLabel), nameof(StatusText), nameof(StatusBrush),
-                 nameof(SessionsCard), nameof(GameCard));
+                 nameof(SessionsCard), nameof(GameCard), nameof(SaveCopyText));
+        ConfirmingCopy = false;
         CommandManager.InvalidateRequerySuggested();
     }
 

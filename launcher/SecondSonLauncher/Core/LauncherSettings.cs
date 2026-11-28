@@ -32,13 +32,32 @@ public sealed class LauncherSettings
     /// auto (Windows' display language), en or pt.
     public string Language { get; set; } = "auto";
 
+    /// The choices that belong to one copy of the game, by its title id (CUSA00004 EU, CUSA00223 US):
+    /// each copy carries its own languages and add-ons, and a player may switch between them.
+    public Dictionary<string, CopySettings> Copies { get; set; } = new();
+
+    /// The saved choices of a copy, or null when nothing was chosen for it yet.
+    public CopySettings? Of(string titleId) => Copies.GetValueOrDefault(titleId);
+
+    /// The saved choices of a copy, made when missing (to change them).
+    public CopySettings For(string titleId)
+    {
+        if (!Copies.TryGetValue(titleId, out var copy))
+            Copies[titleId] = copy = new CopySettings();
+        return copy;
+    }
+
     public static LauncherSettings Load()
     {
         try
         {
             if (File.Exists(AppPaths.LauncherSettings))
-                return JsonSerializer.Deserialize<LauncherSettings>(File.ReadAllText(AppPaths.LauncherSettings), Options)
-                       ?? new LauncherSettings();
+            {
+                var loaded = JsonSerializer.Deserialize<LauncherSettings>(File.ReadAllText(AppPaths.LauncherSettings), Options)
+                             ?? new LauncherSettings();
+                loaded.Copies ??= new();
+                return loaded;
+            }
         }
         catch (JsonException)
         {
@@ -47,6 +66,17 @@ public sealed class LauncherSettings
     }
 
     public void Save() => AtomicFile.WriteAllText(AppPaths.LauncherSettings, JsonSerializer.Serialize(this, Options));
+}
+
+/// The choices of one copy of the game. Null: not chosen (the launcher's default for that copy).
+public sealed class CopySettings
+{
+    /// The PS4's language number of the menus and subtitles (--game_language).
+    public int? TextLanguage { get; set; }
+    /// The PS4's language number of the voices (--game_voice_language).
+    public int? VoiceLanguage { get; set; }
+    /// A folder with the copy's add-on packages (--dlc_dir).
+    public string? DlcFolder { get; set; }
 }
 
 /// Reads "key = value" lines of the port's settings file (local\ssn.cfg). Never writes it.

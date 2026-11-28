@@ -6,7 +6,8 @@ namespace SecondSonLauncher.Core;
 /// AGENTS.md and src\ (the same rule ssn.exe uses). For development SECONDSON_LAUNCHER_ROOT names it.
 public static class AppPaths
 {
-    public const string Serial = "CUSA00004";
+    /// The title id the port uses when it cannot read the copy's own (Runtime::TitleId).
+    public const string DefaultTitleId = "CUSA00004";
 
     public static string Root { get; } = ResolveRoot();
     public static string Local => Path.Combine(Root, "local");
@@ -20,7 +21,9 @@ public static class AppPaths
     public static string SessionsDir => Path.Combine(Local, "logs", "sessions");
     public static string CapturesDir => Path.Combine(Local, "captures");
 
-    public static string SavesDir => Path.Combine(Local, "user", "savedata", Serial);
+    /// Each copy of the game keeps its own saves: the port files them under its title id
+    /// (src/libs/savedata.cpp), CUSA00004 for the EU copy and CUSA00223 for the US one.
+    public static string SavesDir(string titleId) => Path.Combine(Local, "user", "savedata", titleId);
     public static string BackupDir => Path.Combine(Local, "user", "save-backups");
     public static string LauncherSettings => Path.Combine(Local, "launcher.json");
 

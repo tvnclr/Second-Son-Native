@@ -10,21 +10,42 @@ public sealed record GameReport(
     string Folder,
     string Title,
     string TitleId,
+    string ContentId,
     string Version,
     string? UpdateFolder,
+    string? UpdateVersion,
     string? Background,
+    IReadOnlyList<GameLanguage> TextLanguages,
+    IReadOnlyList<GameLanguage> VoiceLanguages,
     IReadOnlyList<Issue> Issues)
 {
     public bool HasErrors => Issues.Any(i => i.Level == IssueLevel.Error);
     public bool HasWarnings => Issues.Any(i => i.Level == IssueLevel.Warning);
     public bool Ready => Found && !HasErrors;
+
+    /// "US copy (CUSA00223), update 1.07", in the launcher's language; empty when no game was found.
+    public string CopyName
+    {
+        get
+        {
+            if (!Found)
+                return "";
+            var copy = GameInspector.CopyLabel(TitleId) + (TitleId.Length > 0 ? $" ({TitleId})" : "");
+            return copy + ", " + (UpdateVersion == null
+                ? Lang.Pick("no update", "sem atualização")
+                : Lang.Pick("update ", "atualização ") + GameInspector.ShortVersion(UpdateVersion));
+        }
+    }
 }
 
-/// Checks a game folder the way this build needs it: eboot.bin, the right game, update 1.07 in a
-/// -UPDATE / -patch folder next to it (src/core/file_sys/fs.cpp), and files that are not empty.
+/// Checks a game folder the way this build needs it: eboot.bin, the right game (the EU copy CUSA00004
+/// or the US copy CUSA00223), its update 1.07 (in a -patch / -UPDATE folder next to it, or the one
+/// chosen), and files that are not empty.
 public static class GameInspector
 {
-    public static readonly string[] SupportedSerials = { "CUSA00004", "CUSA00223" };
+    public const string EuTitleId = "CUSA00004";
+    public const string UsTitleId = "CUSA00223";
+    public static readonly string[] SupportedSerials = { EuTitleId, UsTitleId };
 
     /// PKG Extractor 1.0 wrote zeros instead of data for parts of packages over 2 GB (fixed in 1.1);
     /// the game then crashed right after loading its language files. These files show it fastest.
@@ -33,21 +54,49 @@ public static class GameInspector
         @"art\cache\all_shaders.xpps",
         @"art\cache\lang_english_text.xpps",
         @"art\cache\lang_portuguese_text.xpps",
+        @"art\cache\lang_brazilian_text.xpps",
         @"art\cache\a1.xpps",
     };
 
-    public static GameReport Inspect(string? folder)
+    /// "EU copy" / "US copy" in the launcher's language.
+    public static string CopyLabel(string titleId) => titleId switch
+    {
+        EuTitleId => Lang.Pick("EU copy", "cópia europeia"),
+        UsTitleId => Lang.Pick("US copy", "cópia americana"),
+        _ => Lang.Pick("copy", "cópia"),
+    };
+
+    /// The other copy of the same game: the EU one for the US one and the other way round.
+    public static string? OtherCopy(string titleId) => titleId switch
+    {
+        EuTitleId => UsTitleId,
+        UsTitleId => EuTitleId,
+        _ => null,
+    };
+
+    /// "01.07" -> "1.07".
+    public static string ShortVersion(string version) =>
+        version.Length > 1 && version[0] == '0' && char.IsDigit(version[1]) ? version[1..] : version;
+
+    /// The title id in a game or update folder's param.sfo, or "" when it has none.
+    public static string TitleIdOf(string? folder) =>
+        string.IsNullOrWhiteSpace(folder) ? "" : SfoReader.Read(Path.Combine(folder, "sce_sys", "param.sfo")).GetValueOrDefault("TITLE_ID", "");
+
+    public static GameReport Inspect(string? folder, string? updateFolder = null)
     {
         var issues = new List<Issue>();
+        var none = Array.Empty<GameLanguage>();
         if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
         {
-            issues.Add(new(IssueLevel.Error, "Choose the game folder: the one that holds eboot.bin and sce_sys."));
-            return new GameReport(false, folder ?? "", "inFAMOUS Second Son", "", "", null, null, issues);
+            issues.Add(new(IssueLevel.Error, Lang.Pick("Choose the game folder: the one that holds eboot.bin and sce_sys.",
+                                                       "Escolha a pasta do jogo: a que tem o eboot.bin e a sce_sys.")));
+            return new GameReport(false, folder ?? "", "inFAMOUS Second Son", "", "", "", null, null, null, none, none, issues);
         }
         if (!File.Exists(Path.Combine(folder, "eboot.bin")))
         {
-            issues.Add(new(IssueLevel.Error, "This folder has no eboot.bin. Choose the game's own folder."));
-            return new GameReport(false, folder, "inFAMOUS Second Son", "", "", null, null, issues);
+            issues.Add(new(IssueLevel.Error, Lang.Pick("This folder has no eboot.bin. Choose the game's own folder.",
+                                                       "Esta pasta não tem o eboot.bin. Escolha a pasta do próprio jogo.")));
+            return new GameReport(false, folder, "inFAMOUS Second Son", "", "", "", null, null, null, none, none, issues);
         }
 
         var sfo = SfoReader.Read(Path.Combine(folder, "sce_sys", "param.sfo"));
@@ -56,27 +105,57 @@ public static class GameInspector
         var contentId = sfo.GetValueOrDefault("CONTENT_ID", "");
         var version = sfo.GetValueOrDefault("APP_VER") ?? sfo.GetValueOrDefault("VERSION", "");
 
+        if (sfo.GetValueOrDefault("CATEGORY") == "gp")
+        {
+            issues.Add(new(IssueLevel.Error, Lang.Pick(
+                "This is the update's folder, not the game's. Choose the game's own folder as the game folder, and this one as the update's.",
+                "Esta é a pasta da atualização, não a do jogo. Escolha a pasta do próprio jogo como pasta do jogo, e esta como a da atualização.")));
+            return new GameReport(false, folder, title, titleId, contentId, version, null, null, null, none, none, issues);
+        }
         if (sfo.GetValueOrDefault("CATEGORY") == "ac" || contentId.Contains("UNLOCK", StringComparison.Ordinal))
-            issues.Add(new(IssueLevel.Error,
+            issues.Add(new(IssueLevel.Error, Lang.Pick(
                 "The game's sce_sys folder was overwritten by a DLC package. Extract the base game again " +
-                "into an empty folder (DLCs go to their own folder)."));
+                "into an empty folder (DLCs go to their own folder).",
+                "A pasta sce_sys do jogo foi substituída pela de uma DLC. Extraia o jogo de novo numa pasta " +
+                "vazia (as DLCs vão para uma pasta só delas).")));
         else if (titleId.Length > 0 && !SupportedSerials.Contains(titleId))
-            issues.Add(new(IssueLevel.Warning,
-                $"{titleId} is not inFAMOUS Second Son (CUSA00004 / CUSA00223); this build is made for that game only."));
+            issues.Add(new(IssueLevel.Warning, Lang.Pick(
+                $"{titleId} is not inFAMOUS Second Son (CUSA00004 / CUSA00223); this build is made for that game only.",
+                $"{titleId} não é o inFAMOUS Second Son (CUSA00004 / CUSA00223); este port é feito só para ele.")));
 
-        var update = FindUpdateFolder(folder);
+        var update = !string.IsNullOrWhiteSpace(updateFolder) && Directory.Exists(Path.Combine(updateFolder, "sce_sys"))
+            ? updateFolder
+            : FindUpdateFolder(folder);
+        string? updateVersion = null;
         if (update == null)
         {
-            issues.Add(new(IssueLevel.Warning,
-                $"Update 1.07 not found. Put it next to the game as \"{Path.GetFileName(folder)}-patch\" " +
-                "or \"-UPDATE\"; this build is tested with 1.07."));
+            var stem = Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar));
+            if (stem.EndsWith("-app", StringComparison.OrdinalIgnoreCase))
+                stem = stem[..^4];
+            issues.Add(new(IssueLevel.Error, Lang.Pick(
+                $"Update 1.07 is missing, and the game needs it. Put the update's folder next to the game's, " +
+                $"named \"{stem}-patch\", or choose it in Game and saves.",
+                $"Falta a atualização 1.07, e o jogo precisa dela. Coloque a pasta da atualização ao lado da do jogo, " +
+                $"com o nome \"{stem}-patch\", ou escolha-a em Jogo e saves.")));
         }
         else
         {
             var usfo = SfoReader.Read(Path.Combine(update, "sce_sys", "param.sfo"));
-            version = usfo.GetValueOrDefault("APP_VER") ?? version;
-            if (version != "01.07")
-                issues.Add(new(IssueLevel.Warning, $"The update is version {version}; this build is tested with 01.07."));
+            updateVersion = usfo.GetValueOrDefault("APP_VER") ?? "";
+            version = updateVersion.Length > 0 ? updateVersion : version;
+            var updateId = usfo.GetValueOrDefault("TITLE_ID", "");
+            if (titleId.Length == 0)
+                titleId = updateId; // the port takes the update's when the game's has none (Runtime::TitleId)
+            if (updateId.Length > 0 && updateId != titleId)
+                issues.Add(new(IssueLevel.Error, Lang.Pick(
+                    $"The update is of another copy ({CopyLabel(updateId)}, {updateId}); this game is the {CopyLabel(titleId)} " +
+                    $"({titleId}). Choose the update of {titleId}.",
+                    $"A atualização é de outra cópia ({CopyLabel(updateId)}, {updateId}); este jogo é a {CopyLabel(titleId)} " +
+                    $"({titleId}). Escolha a atualização da {titleId}.")));
+            else if (updateVersion != "01.07")
+                issues.Add(new(IssueLevel.Error, Lang.Pick(
+                    $"The update is version {ShortVersion(updateVersion)}; the game needs update 1.07.",
+                    $"A atualização é a versão {ShortVersion(updateVersion)}; o jogo precisa da atualização 1.07.")));
         }
 
         var empty = SampleFiles
@@ -86,19 +165,28 @@ public static class GameInspector
             .Distinct()
             .ToList();
         if (empty.Count > 0)
-            issues.Add(new(IssueLevel.Error,
+            issues.Add(new(IssueLevel.Error, Lang.Pick(
                 $"Some game files are empty ({string.Join(", ", empty)}). PKG Extractor 1.0 does this with " +
-                "packages over 2 GB: extract the PKGs again with version 1.1 or newer."));
+                "packages over 2 GB: extract the PKGs again with version 1.1 or newer.",
+                $"Alguns arquivos do jogo estão vazios ({string.Join(", ", empty)}). O PKG Extractor 1.0 faz isso com " +
+                "pacotes de mais de 2 GB: extraia os PKGs de novo com a versão 1.1 ou mais nova.")));
+
+        var (text, voice) = GameLanguages.Find(folder);
+        if (text.Count == 0)
+            issues.Add(new(IssueLevel.Warning, Lang.Pick(
+                "No language files in art\\cache (lang_..._text.xpps): the game may not start.",
+                "Nenhum arquivo de idioma em art\\cache (lang_..._text.xpps): o jogo pode não abrir.")));
 
         if (issues.Count == 0)
-            issues.Add(new(IssueLevel.Ok, "Game files look good."));
+            issues.Add(new(IssueLevel.Ok, Lang.Pick("Game files look good.", "Os arquivos do jogo estão certos.")));
 
         var background = new[] { update, folder }
             .Where(d => d != null)
             .SelectMany(d => new[] { Path.Combine(d!, "sce_sys", "pic1.png"), Path.Combine(d!, "sce_sys", "pic0.png") })
             .FirstOrDefault(File.Exists);
 
-        return new GameReport(true, folder, title, titleId, version, update, background, issues);
+        return new GameReport(true, folder, title, titleId, contentId, version, update, updateVersion, background,
+                              text, voice, issues);
     }
 
     public static string? FindUpdateFolder(string folder)

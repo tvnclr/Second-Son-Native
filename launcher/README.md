@@ -7,7 +7,11 @@ It is the way to play without a command line.
 
 - **Play** starts `ssn.exe` with no console window, with the choices below as arguments. It never edits `local\ssn.cfg`.
 - **Screen and picture:** which monitor, full screen or a window, DLSS (off, Quality, Balanced, Performance), sharpness, a frame limit, the frames-a-second number in the corner, sound on or off.
-- **Game and saves:** the game's folder and its update's (checked: `eboot.bin`, the right game, update 1.07, files that are not empty), a zip of the saves before each Play (the last 10), the saves folder.
+- **Game and saves:** the game's folder and its update's, checked: `eboot.bin`, the right game, update 1.07 (an error when it is missing, is another version or is the other copy's), files that are not empty.
+  - **The copy:** the launcher works the same with the EU copy (CUSA00004) and the US copy (CUSA00223). It reads the copy from the game's `sce_sys\param.sfo` (title id; the update's version from its own) and shows it, e.g. "inFAMOUS Second Son — US copy (CUSA00223), update 1.07". Choosing another game folder drops an update folder chosen for the other copy; the update is then found next to the game (`<id>-patch` or `-UPDATE`; a game folder named `<id>-app` has its update in `<id>-patch`). Play always hands the port both folders (`--game_base_dir`, `--game_patch_dir`).
+  - **Text language and voice language:** two lists with only what the copy carries: a text language for each `art\cache\lang_<name>_text.xpps`, a voice language for each `lang_<name>_audio.xpps` (the US copy: English, French, Brazilian Portuguese, Latin American Spanish; the EU copy: 15 for the text, 10 of them with voices). The game turns the PS4's language number into that name with a table in its program, in the PS4's order (0 japanese, 1 english, 2 french, 3 spanish, 4 german, 5 italian, 6 dutch, 7 portuguese, 8 russian, 9 korean, 10 chinese, 11 chinese_s, 12 finnish, 13 swedish, 14 danish, 15 norwegian, 16 polish, 17 brazilian, 18 british, 19 turkish, 20 latino, 21 arabic, 22 quebecois): the launcher passes that number as `--game_language` and `--game_voice_language` (the voice one only when it differs from the text). Until the player chooses, both start at the player's language when the copy has it (Windows' display language, or Brazilian Portuguese when the launcher itself is in Portuguese: Brazilian Portuguese on the US copy, Portuguese from Portugal on the EU one), else English. Each copy keeps its own choice.
+  - **DLC folder** (optional): a folder with the game's add-on `.pkg` files, passed as `--dlc_dir`. The launcher says how many packages in it are this copy's: a package's content id is at byte 0x40 (36 characters, `UP9000-CUSA00223_00-UNLOCKCOLEJACKET`), its title id is characters 7 to 15, and the game's own package and update (the game's own content id) do not count. Only the folder itself is read, not the folders inside it. Kept per copy.
+  - **Saves:** each copy has its own (`local\user\savedata\<title id>`, as the port files them). A zip of the copy's saves before each Play (the last 10 of each copy), and **Copy saves from the other version**: after a question on the page, the other copy's saves come into this one; a save here with the same name is replaced whole, the others stay, and a zip of what was here is made first (an EU save loads on the US copy).
 - **Sessions and reports:** each time the game is played, a folder in `local\logs\sessions\<date time>` gets the port's log, the marks made with F8 in the game (`moment-<frame>.txt`, the game's state; `moment-<frame>-drawn.txt`, what that frame drew and what it could not draw as the game asked; `moment-<frame>-p0.png` to `p7.png`, the pictures of that frame and the seven after it; `moment-<frame>-draws.txt`, every draw of that frame; and what came before the mark: `-before.zip` with the 240 small pictures of the frames before it, `-sound.wav` with the last thirty seconds, `-input.txt` with the controller, `-save.zip` with the saves at that moment), `session.txt` (length, exit code, error lines, the count of health warnings and the last line of health totals, the arguments) and, if the player writes it when the game closes, `what-i-saw.txt`. The last 30 sessions are kept.
 - English and Brazilian Portuguese.
 
@@ -17,10 +21,11 @@ It is the way to play without a command line.
 |---|---|
 | `local\play\SecondSon.exe` | The launcher. |
 | `local\play\ssn.exe`, `ssn_dlss.dll` | The copy of the port it starts: a tested build, refreshed only by `publish.ps1`. A build in progress in `build\` never changes the game under the player. |
-| `local\launcher.json` | The player's choices. |
+| `local\launcher.json` | The player's choices; those of one copy (languages, DLC folder) under `Copies` by title id. |
 | `local\logs\play\ssn.log` | The log of the session in progress. |
 | `local\logs\sessions\` | The kept sessions. |
-| `local\user\save-backups\` | The zips of the saves. |
+| `local\user\savedata\<title id>\` | The saves of each copy (CUSA00004 EU, CUSA00223 US), written by the port. |
+| `local\user\save-backups\` | The zips of the saves: `<title id> <date time>.zip` (those named by the date alone are older, of CUSA00004). |
 
 ## Build
 
@@ -32,6 +37,10 @@ Needs the .NET 8 SDK. From the repository's root:
 .\launcher\shot.ps1                    # pictures of its screens (its own window, on screen 2), into out\launcher
 .\launcher\shot.ps1 -Play              # also presses Play, lets the game run, closes it
 ```
+
+The port refuses a setting it does not know, so a copy of the port in `local\play` older than
+`game_voice_language` and `dlc_dir` does not start when a voice language other than the text's or a
+DLC folder is chosen: publish the port together with the launcher.
 
 The exe needs the .NET 8 Desktop Runtime on the PC that runs it. For development,
 `SECONDSON_LAUNCHER_ROOT` points the launcher at another project folder and

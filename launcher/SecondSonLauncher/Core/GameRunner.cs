@@ -3,10 +3,14 @@ using System.IO;
 
 namespace SecondSonLauncher.Core;
 
+/// The copy of the game to start and its choices, as the launcher checked them. Null or empty: the
+/// port's own setting (local\ssn.cfg or its default).
+public sealed record GameChoice(string? GameFolder, string? PatchFolder, int? TextLanguage, int? VoiceLanguage, string? DlcFolder);
+
 public static class GameRunner
 {
     /// The arguments ssn.exe gets for these choices. Everything else comes from local\ssn.cfg.
-    public static List<string> Arguments(LauncherSettings s)
+    public static List<string> Arguments(LauncherSettings s, GameChoice game)
     {
         var args = new List<string>
         {
@@ -33,15 +37,25 @@ public static class GameRunner
             args.Add("--sharpness=" + s.Sharpness);
         if (s.Dlss != "off")
             args.Add("--dlss=" + s.Dlss);
-        if (!string.IsNullOrWhiteSpace(s.GameFolder))
-            args.Add("--game_base_dir=" + s.GameFolder);
-        if (!string.IsNullOrWhiteSpace(s.PatchFolder))
-            args.Add("--game_patch_dir=" + s.PatchFolder);
+        // Both folders as the launcher found them: the port does not look for the update itself, and
+        // local\ssn.cfg's update may be of the other copy.
+        if (!string.IsNullOrWhiteSpace(game.GameFolder))
+            args.Add("--game_base_dir=" + game.GameFolder);
+        if (!string.IsNullOrWhiteSpace(game.PatchFolder))
+            args.Add("--game_patch_dir=" + game.PatchFolder);
+        if (game.TextLanguage is { } text)
+            args.Add("--game_language=" + text);
+        // Only when the voices differ from the text: the same language is the port's default (0), and
+        // a copy of the port older than this setting refuses settings it does not know.
+        if (game.VoiceLanguage is { } voice && voice != game.TextLanguage)
+            args.Add("--game_voice_language=" + voice);
+        if (!string.IsNullOrWhiteSpace(game.DlcFolder) && Directory.Exists(game.DlcFolder))
+            args.Add("--dlc_dir=" + game.DlcFolder);
         return args;
     }
 
-    /// Starts the port with no console window. Its own window is the game.
-    public static Process Start(LauncherSettings s)
+    /// Starts the port with these arguments and no console window. Its own window is the game.
+    public static Process Start(IEnumerable<string> arguments)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(AppPaths.PlayLog)!);
         var psi = new ProcessStartInfo(AppPaths.PortExe)
@@ -50,7 +64,7 @@ public static class GameRunner
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        foreach (var arg in Arguments(s))
+        foreach (var arg in arguments)
             psi.ArgumentList.Add(arg);
         var process = Process.Start(psi) ?? throw new InvalidOperationException("ssn.exe did not start.");
         process.EnableRaisingEvents = true;

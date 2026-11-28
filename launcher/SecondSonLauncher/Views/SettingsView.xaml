@@ -108,23 +108,71 @@
                         <TextBox Text="{Binding PatchFolder, Mode=OneWay}" IsReadOnly="True"/>
                     </DockPanel>
                     <Border Style="{StaticResource InfoBox}">
-                        <ItemsControl ItemsSource="{Binding Issues}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <TextBlock Text="{Binding Text}" FontSize="13" TextWrapping="Wrap" Margin="0,2"/>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                        <StackPanel>
+                            <TextBlock Text="{Binding CopyTitle}" FontFamily="{StaticResource DisplayFont}" FontSize="16" TextWrapping="Wrap"
+                                       Margin="0,0,0,6" Visibility="{Binding CopyTitle, Converter={StaticResource TruthyToVis}}"/>
+                            <ItemsControl ItemsSource="{Binding Issues}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Text}" FontSize="13" TextWrapping="Wrap" Margin="0,2"/>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
                     </Border>
                     <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                         <Button Content="{core:T En='Check again', Pt='Conferir de novo'}" Command="{Binding CheckGameCommand}"/>
                     </StackPanel>
+
+                    <TextBlock Text="{core:T En='LANGUAGE', Pt='IDIOMA'}" Style="{StaticResource GroupHeader}"/>
+                    <ui:SettingRow Title="{core:T En='Text language', Pt='Idioma do texto'}" IsEnabled="{Binding HasTextLanguages}"
+                                   Description="{core:T En='Menus and subtitles. Only the languages this copy of the game has.', Pt='Menus e legendas. Só os idiomas que esta cópia do jogo tem.'}">
+                        <ComboBox ItemsSource="{Binding TextLanguages}" SelectedValuePath="Value" SelectedValue="{Binding TextLanguage}"/>
+                    </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='Voice language', Pt='Idioma das vozes'}" IsEnabled="{Binding HasVoiceLanguages}"
+                                   Description="{core:T En='The voices of the characters. Only the languages this copy has voices for.', Pt='As vozes dos personagens. Só os idiomas que esta cópia tem dublados.'}">
+                        <ComboBox ItemsSource="{Binding VoiceLanguages}" SelectedValuePath="Value" SelectedValue="{Binding VoiceLanguage}"/>
+                    </ui:SettingRow>
+
+                    <TextBlock Text="DLC" Style="{StaticResource GroupHeader}"/>
+                    <TextBlock Text="{core:T En='The folder with the DLC of the game (.pkg files; optional)', Pt='A pasta com as DLCs do jogo (arquivos .pkg; opcional)'}"
+                               Foreground="{StaticResource SubTextBrush}" FontSize="13" Margin="0,0,0,6"/>
+                    <DockPanel Margin="0,0,0,12">
+                        <Button DockPanel.Dock="Right" Content="{core:T En='Remove', Pt='Tirar'}" Command="{Binding ClearDlcCommand}"
+                                Margin="10,0,0,0" Width="110" Visibility="{Binding HasDlcFolder, Converter={StaticResource TruthyToVis}}"/>
+                        <Button DockPanel.Dock="Right" Content="{core:T En='Choose', Pt='Escolher'}" Command="{Binding BrowseDlcCommand}"
+                                Margin="10,0,0,0" Width="110"/>
+                        <TextBox Text="{Binding DlcFolder, Mode=OneWay}" IsReadOnly="True"/>
+                    </DockPanel>
+                    <Border Style="{StaticResource InfoBox}">
+                        <DockPanel>
+                            <TextBlock Style="{StaticResource Icon}" Text="&#xE946;" Foreground="{Binding DlcStatusBrush}" Margin="0,0,12,0"
+                                       DockPanel.Dock="Left"/>
+                            <TextBlock Text="{Binding DlcStatus}" Foreground="{Binding DlcStatusBrush}" FontSize="13" TextWrapping="Wrap"
+                                       VerticalAlignment="Center"/>
+                        </DockPanel>
+                    </Border>
 
                     <TextBlock Text="SAVES" Style="{StaticResource GroupHeader}"/>
                     <ui:SettingRow Title="{core:T En='Back up before playing', Pt='Guardar cópia antes de jogar'}"
                                    Description="{core:T En='Keeps a zip of your saves each time you press Play (the last 10).', Pt='Guarda um zip dos seus saves cada vez que você aperta Jogar (os 10 últimos).'}">
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding BackupBeforePlay}"/>
                     </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='Copy saves from the other version', Pt='Copiar saves da outra versão'}"
+                                   Description="{Binding SaveCopyText}" Visibility="{Binding ShowSaveCopy, Converter={StaticResource TruthyToVis}}">
+                        <Button Content="{core:T En='Copy saves', Pt='Copiar saves'}" Command="{Binding CopySavesCommand}" Width="140"/>
+                    </ui:SettingRow>
+                    <Border Style="{StaticResource InfoBox}" BorderBrush="{StaticResource AccentBrush}"
+                            Visibility="{Binding ConfirmingCopy, Converter={StaticResource TruthyToVis}}">
+                        <StackPanel>
+                            <TextBlock Text="{Binding ConfirmCopyText}" FontSize="13" TextWrapping="Wrap"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                <Button Style="{StaticResource AccentButton}" Content="{core:T En='Yes, copy', Pt='Sim, copiar'}"
+                                        Command="{Binding ConfirmCopySavesCommand}" Margin="0,0,8,0" Width="140"/>
+                                <Button Content="{core:T En='Cancel', Pt='Cancelar'}" Command="{Binding CancelCopySavesCommand}" Width="110"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
                     <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                         <Button Content="{core:T En='Back up now', Pt='Guardar cópia agora'}" Command="{Binding BackupNowCommand}" Margin="0,0,8,0"/>
                         <Button Content="{core:T En='Open saves folder', Pt='Abrir pasta dos saves'}" Command="{Binding OpenSavesCommand}" Margin="0,0,8,0"/>
