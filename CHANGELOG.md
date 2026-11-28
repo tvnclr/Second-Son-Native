@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 28/11/2026: the preparation screen's bar is blue
+
+- The owner (28/11): the bar in blue, green or another positive colour; the launcher's red accent reads as an error there. `src/host/progress_window.cpp`: `kAccent` is 0x3D9BE9, a blue like the game's good karma (the launcher keeps its own accent). Checked: a first start with an empty shader cache (`out\blue-16.png`).
+
 ## 28/11/2026: two fixes from the review of the day's commits
 
 - The review (inFAMOUS Secundário, `local\handoff\review-2026-11-28.md`, reading only) found one real bug and four risks in the day's commits.

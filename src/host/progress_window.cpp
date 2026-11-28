@@ -27,7 +27,9 @@ constexpr u32 kTrack = 0x3A3F47;      // TrackBrush
 constexpr u32 kText = 0xECEDEF;       // TextBrush
 constexpr u32 kSubText = 0x959BA4;    // SubTextBrush
 constexpr u32 kFaint = 0x6B717A;      // FaintTextBrush
-constexpr u32 kAccent = 0xE0452B;     // AccentBrush: the bar only (one accent, used sparingly)
+// The bar: a blue like the game's good karma, not the launcher's red accent, which reads as an
+// error on a bar (owner, 28/11/2026: "azul, verde ou outras cores positivas").
+constexpr u32 kAccent = 0x3D9BE9;
 constexpr const wchar_t* kGameName = L"inFAMOUS Second Son";
 constexpr const wchar_t* kFooter = L"Only on a first start or after an update of the port.";
 
