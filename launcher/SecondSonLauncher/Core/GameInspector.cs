@@ -104,11 +104,18 @@ public static class GameInspector
     public static string? FindUpdateFolder(string folder)
     {
         var trimmed = folder.TrimEnd(Path.DirectorySeparatorChar);
-        foreach (var suffix in new[] { "-UPDATE", "-patch" })
+        // "CUSA00223-app" (as PS4 dumping tools name the game) has its update as "CUSA00223-patch".
+        var stems = new List<string> { trimmed };
+        if (trimmed.EndsWith("-app", StringComparison.OrdinalIgnoreCase))
+            stems.Add(trimmed[..^4]);
+        foreach (var stem in stems)
         {
-            var candidate = trimmed + suffix;
-            if (File.Exists(Path.Combine(candidate, "eboot.bin")) || Directory.Exists(Path.Combine(candidate, "sce_sys")))
-                return candidate;
+            foreach (var suffix in new[] { "-UPDATE", "-patch" })
+            {
+                var candidate = stem + suffix;
+                if (File.Exists(Path.Combine(candidate, "eboot.bin")) || Directory.Exists(Path.Combine(candidate, "sce_sys")))
+                    return candidate;
+            }
         }
         return null;
     }
