@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 27/11/2026: the walker's speed settings measured again on the replays (no change)
+
+Measured live these were inside the noise; on the market replay (`local\handoff\work\sweep-27-11.ps1`, 5 alternating plays a side, the walker's time) the current values hold: `gpu_touch_thread` on 10.04 against off 10.88 ms; `gpu_record_thread` on 10.79 against off 10.91; `gpu_touch_table_words` 64 10.11 against 32 10.54; `gpu_sync_gap` 16 against 8 and 32, `gpu_submit_thread` on against off: within 0.1 ms. `gpu_sync_heat` 30 and 120 both looked better than 60 on the market (the market's plays drifted 0.3-0.6 ms between batches that hour); on the rooftop replay, which varies less, 60 / 30 / 120 gave 8.538 / 8.516 / 8.559 ms: no change. Lesson: A/B on the market replay needs both values in the same batch and a second scene before a change.
+
 ## 27/11/2026: batches cut into pieces of 512 draws instead of 256 (task 44, measured with the replay)
 
 - `gpu_piece_draws` 256 → 512 (`src/core/runtime.h`): a long batch goes to the card every 512 draws and dispatches instead of every 256. Live it had looked like no change (noise of ±0.4 ms); on the replays (`tools\replay.ps1 -Option gpu_piece_draws -Values 256,512 -Runs 5`, plays alternating): market walker 9.430 → 9.319 and 9.736 → 9.566 ms (frame 14.94 → 14.83, 15.36 → 15.17); rooftop with DLSS Balanced walker 8.427 → 7.981 ms, frame 12.85 → 12.39. The picture check on the four recordings at 512: all the same (worst tile 0.01-0.03).
