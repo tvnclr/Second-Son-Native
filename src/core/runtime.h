@@ -37,6 +37,8 @@ struct Settings {
                                  // the mouse is moved in a slow circle (as counts the real mouse would give)
     u32 notice_at = 0;           // test runs: the port's notice is shown at this second (to see where it sits)
     u32 moment_at = 0;           // test runs, with moment_report: as if F8 were pressed at this second
+    u32 cloth_step_log_at = 0;   // tests: start five seconds of cloth step logging at this second
+    u32 cloth_step_probe_dt_us = 0; // tests, with cloth_step_log_at: use a steady delta for the comparison
     u32 timeout_seconds = 0;     // watchdog: 0 = none
     bool load_only = false;      // stop after LoadGame and print what was mapped and bound
     bool stop_at_first_gpu_submit = false;
@@ -335,6 +337,7 @@ struct Settings {
                                     // make the walker wait for the card, one log line each
     float video_gamma_override = 0.0f; // 0 uses the game's VideoOut gamma
     u32 video_flip_rate_override = ~0u; // ~0u uses the game's VideoOut flip rate
+    bool cloth_time_scale = true; // use a time-scaled cloth link correction above 60 FPS
     u32 vblank_hz = 240;            // vertical blanks a second (60 is the PS4's 59.94); 240 lets the game
                                     // show more frames a second (libs/videoout.cpp), as the legacy build
                                     // runs it. At 60 the game's motion blur came out far stronger than

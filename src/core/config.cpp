@@ -247,6 +247,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.notice_at) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"moment_at") {
         return ParseU32(value, &s.moment_at) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"cloth_step_log_at") {
+        return ParseU32(value, &s.cloth_step_log_at) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"cloth_step_probe_dt_us") {
+        return ParseU32(value, &s.cloth_step_probe_dt_us) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"moment_report") {
         return ParseBool(value, &s.moment_report) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"timeout_seconds") {
@@ -585,6 +589,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_scan_programs) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_copy_trace") {
         return ParseU32(value, &s.gpu_copy_trace) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"cloth_time_scale") {
+        return ParseBool(value, &s.cloth_time_scale) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"vblank_hz") {
         return ParseU32(value, &s.vblank_hz) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"video_gamma_override") {

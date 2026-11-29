@@ -2,6 +2,7 @@
 #include "core/runtime.h"
 
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -18,6 +19,7 @@
 #include "core/modules.h"
 #include "core/tls.h"
 #include "hle/hle.h"
+#include "libs/videoout.h"
 #include "loader/module_image.h"
 
 // Puts the game's program files into memory and connects them to each other and to this program.
@@ -548,6 +550,72 @@ void PatchRenderSize(Modules::Module* module) {
     LOG_INFO("linker", "render_height: the game draws at %ux%u (render, output and HUD sizes)", width, height);
 }
 
+// The 1.07 cloth solver retains (1 - stiffness)^(1 / passes) after each isolated link
+// correction. Scale that exponent by min(delta * 60, 1) so short updates apply the
+// 60 Hz correction over the same elapsed time. The force delta and pass count still
+// come from the game. VideoOut rates 1 and 2 select the original lower frame limits.
+void PatchClothTimeScale(Modules::Module* module) {
+    const auto& config = Config::Get();
+    if (module->name != "eboot.bin" || !config.cloth_time_scale || config.vblank_hz <= 60) {
+        return;
+    }
+    constexpr u64 kOffset = 0x12c802;
+    constexpr u8 kOriginal[] = {0xC5, 0xAA, 0x5E, 0xC9, 0xC5, 0xFA, 0x11, 0x4D, 0xB4};
+    // xmm9 holds delta, xmm10 is 1 and xmm12 is zero. r11, xmm2 and flags are dead here.
+    // The x86-64 aligned load of the published flip rate is a relaxed atomic read.
+    static_assert(std::atomic<u32>::is_always_lock_free && sizeof(std::atomic<u32>) == sizeof(u32) &&
+                  alignof(std::atomic<u32>) >= alignof(u32));
+    constexpr size_t kFlipRatePointer = 0x38;
+    u8 code[] = {
+        0xC5, 0xAA, 0x5E, 0xC9,                         // vdivss xmm1, xmm10, xmm1
+        0x4C, 0x8B, 0x1D, 0x2D, 0, 0, 0,                // mov r11, [rip + flip_rate]
+        0x41, 0x83, 0x3B, 0,                            // cmp dword ptr [r11], 0
+        0x75, 0x18,                                     // jne store
+        0xC5, 0xB2, 0x59, 0x15, 0x17, 0, 0, 0,          // vmulss xmm2, xmm9, [rip + rate]
+        0xC4, 0xC1, 0x78, 0x2E, 0xD4,                   // vucomiss xmm2, xmm12
+        0x76, 0x09,                                     // jbe store
+        0xC4, 0xC1, 0x6A, 0x5D, 0xD2,                   // vminss xmm2, xmm2, xmm10
+        0xC5, 0xF2, 0x59, 0xCA,                         // vmulss xmm1, xmm1, xmm2
+        0xC5, 0xFA, 0x11, 0x4D, 0xB4,                   // store: vmovss [rbp - 0x4c], xmm1
+        0xC3, 0x90,                                     // ret; alignment
+        0, 0, 0x70, 0x42,                               // rate: 60.0f
+        0x0F, 0x1F, 0x40, 0,                            // alignment
+        0, 0, 0, 0, 0, 0, 0, 0,                        // flip_rate: address of VideoOut's rate
+    };
+    static_assert(kFlipRatePointer + sizeof(u64) == sizeof(code));
+    const u64 site = module->base + kOffset;
+    if (module->size < kOffset + sizeof(kOriginal) ||
+        std::memcmp(reinterpret_cast<const void*>(site), kOriginal, sizeof(kOriginal)) != 0) {
+        LOG_WARN("linker", "cloth_time_scale: the cloth link exponent differs from update 1.07");
+        return;
+    }
+    const u64 stub = AddrSpace::Reserve(module->base + module->size + 64_MB, AddrSpace::kPageSize,
+                                        AddrSpace::kPageSize, false);
+    const s64 span = static_cast<s64>(stub) - static_cast<s64>(site + 5);
+    if (!stub || span < std::numeric_limits<s32>::min() || span > std::numeric_limits<s32>::max() ||
+        !AddrSpace::Commit(stub, AddrSpace::kPageSize, AddrSpace::kRead | AddrSpace::kWrite)) {
+        if (stub) {
+            AddrSpace::Release(stub, AddrSpace::kPageSize);
+        }
+        LOG_WARN("linker", "cloth_time_scale: could not allocate the cloth link stub");
+        return;
+    }
+    const auto flip_rate = reinterpret_cast<u64>(&VideoOut::EffectiveFlipRate());
+    std::memcpy(code + kFlipRatePointer, &flip_rate, sizeof(flip_rate));
+    std::memcpy(reinterpret_cast<void*>(stub), code, sizeof(code));
+    if (!AddrSpace::Protect(stub, AddrSpace::kPageSize, AddrSpace::kRead | AddrSpace::kExec)) {
+        AddrSpace::Release(stub, AddrSpace::kPageSize);
+        LOG_WARN("linker", "cloth_time_scale: could not seal the cloth link stub");
+        return;
+    }
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(stub), sizeof(code));
+    u8 call[sizeof(kOriginal)]{0xE8, 0, 0, 0, 0, 0x90, 0x90, 0x90, 0x90};
+    const auto displacement = static_cast<s32>(span);
+    std::memcpy(call + 1, &displacement, sizeof(displacement));
+    std::memcpy(reinterpret_cast<void*>(site), call, sizeof(call));
+    LOG_INFO("linker", "cloth_time_scale: 60 Hz reference for the cloth link correction");
+}
+
 // Rewrites the thread-pointer loads in the code and gives every segment its final access rights.
 bool Seal(Modules::Module* module, Counters& counters, std::string* error) {
     for (const Loader::Segment& segment : module->image.segments) {
@@ -557,6 +625,7 @@ bool Seal(Modules::Module* module, Counters& counters, std::string* error) {
         }
     }
     PatchRenderSize(module);
+    PatchClothTimeScale(module);
     for (const Loader::Segment& segment : module->image.segments) {
         const u64 begin = AlignDown(module->base + segment.vaddr, AddrSpace::kPageSize);
         const u64 end = AlignUp(module->base + segment.vaddr + segment.memsz, AddrSpace::kPageSize);

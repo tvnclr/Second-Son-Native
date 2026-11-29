@@ -95,7 +95,7 @@ struct PendingFlip {
 struct State {
     Kernel::Sync::Lock lock;
     bool open = false;
-    u32 flip_rate = 0; // effective rate, including the test override
+    std::atomic<u32> flip_rate{0}; // also read by the animation workers without this lock
     std::atomic<u64> presentation_flip{0}; // last completion with a window waiter
     Buffer buffers[kMaxBuffers];
     s32 next_group = 0;
@@ -119,8 +119,9 @@ u32 VerticalBlank(u32 rate) {
     s64 argument = 0;
     {
         Kernel::Sync::Guard guard(state.lock);
-        if (state.flip_rate != rate) {
-            return state.flip_rate;
+        const u32 current_rate = state.flip_rate.load(std::memory_order_relaxed);
+        if (current_rate != rate) {
+            return current_rate;
         }
         if (!state.flips.empty() && state.flips.front().ready) {
             const PendingFlip flip = state.flips.front();
@@ -166,7 +167,7 @@ DWORD WINAPI VblankThread(void*) {
     {
         State& state = GetState();
         Kernel::Sync::Guard guard(state.lock);
-        rate = state.flip_rate;
+        rate = state.flip_rate.load(std::memory_order_relaxed);
     }
     u64 period = FlipPeriodNs(hz, rate);
     u64 next = period;
@@ -222,7 +223,8 @@ PS4_ABI s32 sceVideoOutOpen(s32 user, s32 bus_type, s32 index, const void* param
         return kErrorResourceBusy;
     }
     const Config::Settings& settings = Config::Get();
-    state.flip_rate = settings.video_flip_rate_override == ~0u ? 0 : settings.video_flip_rate_override;
+    const u32 rate = settings.video_flip_rate_override == ~0u ? 0 : settings.video_flip_rate_override;
+    state.flip_rate.store(rate, std::memory_order_relaxed);
     if (!state.vblank_thread_started) {
         const HANDLE thread = CreateThread(nullptr, 0, &VblankThread, nullptr, 0, nullptr);
         if (thread == nullptr) {
@@ -233,7 +235,7 @@ PS4_ABI s32 sceVideoOutOpen(s32 user, s32 bus_type, s32 index, const void* param
     }
     state.open = true;
     LOG_INFO(kLog, "sceVideoOutOpen(user %#x, parameters %p) -> handle %d; flips are paced at %.2f Hz",
-             user, parameters, kHandle, 1e9 / static_cast<double>(FlipPeriodNs(settings.vblank_hz, state.flip_rate)));
+             user, parameters, kHandle, 1e9 / static_cast<double>(FlipPeriodNs(settings.vblank_hz, rate)));
     return kHandle;
 }
 
@@ -343,11 +345,12 @@ PS4_ABI s32 sceVideoOutSetFlipRate(s32 handle, s32 rate) {
         return kErrorInvalidValue;
     }
     const Config::Settings& settings = Config::Get();
-    state.flip_rate = settings.video_flip_rate_override == ~0u
-                          ? static_cast<u32>(rate)
-                          : settings.video_flip_rate_override;
-    LOG_INFO(kLog, "sceVideoOutSetFlipRate(%d): effective rate %u (%.2f Hz)", rate, state.flip_rate,
-             1e9 / static_cast<double>(FlipPeriodNs(settings.vblank_hz, state.flip_rate)));
+    const u32 effective_rate = settings.video_flip_rate_override == ~0u
+                                   ? static_cast<u32>(rate)
+                                   : settings.video_flip_rate_override;
+    state.flip_rate.store(effective_rate, std::memory_order_relaxed);
+    LOG_INFO(kLog, "sceVideoOutSetFlipRate(%d): effective rate %u (%.2f Hz)", rate, effective_rate,
+             1e9 / static_cast<double>(FlipPeriodNs(settings.vblank_hz, effective_rate)));
     return 0;
 }
 
@@ -485,7 +488,7 @@ void FlipReady(bool wait_for_presentation) {
                 if (state.status.gc_queue_num > 0) {
                     state.status.gc_queue_num -= 1;
                 }
-                if (!wait_for_presentation || state.flip_rate == 0) {
+                if (!wait_for_presentation || state.flip_rate.load(std::memory_order_relaxed) == 0) {
                     return;
                 }
                 flip.wait_for_presentation = true;
@@ -516,6 +519,10 @@ u64 FlipCount() {
 float OutputGamma() {
     const float override_gamma = Config::Get().video_gamma_override;
     return override_gamma == 0.0f ? g_gamma.load(std::memory_order_relaxed) : override_gamma;
+}
+
+const std::atomic<u32>& EffectiveFlipRate() {
+    return GetState().flip_rate;
 }
 
 bool GetBuffer(u32 buffer_index, Buffer* out) {

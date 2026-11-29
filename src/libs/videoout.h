@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <atomic>
+
 #include "base/types.h"
 
 // The display side of the PS4 as the graphics driver sees it (src/libs/videoout.cpp).
@@ -30,6 +32,9 @@ s32 QueueFlip(s32 handle, u32 buffer_index, u32 mode, s64 argument);
 // before presenting a capped flip. The rate-0 path always returns immediately.
 void FlipReady(bool wait_for_presentation = false);
 float OutputGamma();
+
+// Shared with the cloth timing patch, which reads the aligned rate word on the animation workers.
+const std::atomic<u32>& EffectiveFlipRate();
 
 bool GetBuffer(u32 buffer_index, Buffer* out);
 

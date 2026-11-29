@@ -2,6 +2,16 @@
 
 One step per entry, with the date.
 
+## 29/11/2026: scale the cloth link correction to the elapsed time
+
+- With frame-ahead, the US infirmary replay sampled about 82 cloth updates a second. The 1.07 solver uses nine or ten constraint passes per update for the sampled records. Above 60 FPS the byte-checked linker patch scales the link correction exponent by the step relative to 1/60 s. The game's force step, collisions and pass count are unchanged. The original correction applies at longer steps, at launcher limits of 60 or lower and while the game's frame-rate limit is active. `cloth_time_scale=0` restores the original correction.
+- The isolated link check matches the 60 Hz correction over the same elapsed time at 120 Hz. The cut-scene's raw motion readback slowed the captured bursts to roughly 60 FPS or lower. High-frame-rate visual confirmation is still open.
+
+## 29/11/2026: trace the cloth step in the infirmary
+
+- The US replay reached the animation cloth step with the same delta as the game clock at 60 and 240 Hz blank settings. At the 240 Hz setting with frame-ahead, 479 of 482 sampled updates received less than 1/60 s. The solver applies a fixed number of constraint passes per eligible update. Betty's sleeve still needs to be matched to its cloth record before changing those passes.
+- `cloth_step_log_at` (default 0) logs the step arguments, clock values and constraint counts for five seconds. Both call sites must match update 1.07. The game still runs its original solver.
+
 ## 28/11/2026: the audit of 28/11, part 1: sound slot, touch points, no-window delete, in-game TVs, unmap, tests, dead code
 
 - Part 1 of the plan for the audit's 16 open findings (the owner's PLAU); part 2 (the renderer, textures, replay and the linker) waits until Codex's tasks 40 and 42 are in `dev`, since they touch the same files.

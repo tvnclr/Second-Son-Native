@@ -421,6 +421,33 @@ PS4_ABI void DetachTexture(u64 registry, u64 reference) {
     reinterpret_cast<void(PS4_ABI*)(u64, u64)>(kDetach)(registry, reference);
 }
 
+constexpr u64 kClothStep = 0x80012AF90;
+constexpr u64 kGuestClock = 0x800E16290;
+constexpr u64 kGuestUpdate = 0x801D20384;
+
+// The animation job calls this step with the saved delta in xmm0, once per cloth record.
+PS4_ABI void TraceClothStep(u64 state, u64 data, u64 job, u64 inputs, u64 output, float dt) {
+    const u32 probe_dt_us = Config::Get().cloth_step_probe_dt_us;
+    const float step = probe_dt_us && dt > 0.0f && dt < 0.05f ? static_cast<float>(probe_dt_us) * 1e-6f : dt;
+    const u64 us = Log::Microseconds();
+    const u64 begin = static_cast<u64>(Config::Get().cloth_step_log_at) * 1'000'000;
+    if (us >= begin && us - begin < 5'000'000) {
+        LOG_INFO("cloth.probe",
+                 "us=%llu update=%u state=%#llx data=%#llx particles=%d "
+                 "dt=%.9f previous=%.9f raw=%.9f sim=%.9f alternate=%.9f "
+                 "input=%.9f "
+                 "iterations=%d override=%d link_groups=%d reset=%d",
+                 us, Read<u32>(kGuestUpdate).value_or(0), state, data,
+                 Read<s32>(data + 0x18).value_or(-1), step, Read<float>(state + 0x30).value_or(-1.0f),
+                 Read<float>(kGuestClock).value_or(-1.0f), Read<float>(kGuestClock + 0x08).value_or(-1.0f),
+                 Read<float>(kGuestClock + 0x28).value_or(-1.0f), dt, Read<s32>(data + 0x08).value_or(-1),
+                 Read<s32>(state + 0x3c).value_or(-1), Read<s32>(data + 0x28).value_or(-1),
+                 Read<u8>(state + 0x34).value_or(0));
+    }
+    reinterpret_cast<void(PS4_ABI*)(u64, u64, u64, u64, u64, float)>(kClothStep)(
+        state, data, job, inputs, output, step);
+}
+
 struct Hook {
     u64 site, original, replacement;
     u8 opcode = 0xe8;
@@ -470,8 +497,8 @@ bool InstallHooks(const Hook (&hooks)[N]) {
     for (size_t i = 0; i < N; ++i) {
         if (!VirtualProtect(reinterpret_cast<void*>(hooks[i].site), 5, PAGE_EXECUTE_READWRITE, &previous[i])) {
             DWORD old;
-            for (size_t j = 0; j < i; ++j) {
-                VirtualProtect(reinterpret_cast<void*>(hooks[j].site), 5, previous[j], &old);
+            for (size_t j = i; j > 0; --j) {
+                VirtualProtect(reinterpret_cast<void*>(hooks[j - 1].site), 5, previous[j - 1], &old);
             }
             AddrSpace::Release(page, AddrSpace::kPageSize);
             return false;
@@ -480,11 +507,15 @@ bool InstallHooks(const Hook (&hooks)[N]) {
     for (size_t i = 0; i < N; ++i) {
         const Hook& h = hooks[i];
         const auto branch = Branch(h.opcode, h.site, page + i * 16);
+        std::memcpy(reinterpret_cast<void*>(h.site), branch.data(), branch.size());
+    }
+    // Two calls can share a page. Finish every write, then unwind protection
+    // changes in reverse order so that the first change restores the original protection.
+    for (size_t i = N; i > 0; --i) {
         DWORD old;
-        auto* site = reinterpret_cast<void*>(h.site);
-        std::memcpy(site, branch.data(), branch.size());
-        VirtualProtect(site, branch.size(), previous[i], &old);
-        FlushInstructionCache(GetCurrentProcess(), site, branch.size());
+        auto* site = reinterpret_cast<void*>(hooks[i - 1].site);
+        VirtualProtect(site, 5, previous[i - 1], &old);
+        FlushInstructionCache(GetCurrentProcess(), site, 5);
     }
     return true;
 }
@@ -493,17 +524,22 @@ bool InstallHooks(const Hook (&hooks)[N]) {
 
 bool IsSupportedImage(const u8* file, size_t bytes) {
     const auto& config = Config::Get();
-    return (config.stream_log || config.texture_timeline || config.moment_report) &&
+    return (config.stream_log || config.texture_timeline || config.moment_report || config.cloth_step_log_at) &&
            Sha1::ToHex(Sha1::Compute(file, bytes)) == "d0fce0094e27a31e866cce6e400b373144035770";
 }
 
 void Install(bool supported) {
     const auto& config = Config::Get();
-    if (!config.stream_log && !config.texture_timeline && !config.moment_report) {
+    if (!config.stream_log && !config.texture_timeline && !config.moment_report && !config.cloth_step_log_at) {
         return;
     }
     if (!supported || !Modules::Main() || Modules::Main()->base != AddrSpace::kImageBase) {
-        LOG_WARN(kStreamLog, "fixed guest state and pack provenance are unknown for this executable");
+        if (config.cloth_step_log_at) {
+            LOG_WARN("cloth.probe", "cloth step logging requires the supported 1.07 executable");
+        }
+        if (config.stream_log || config.texture_timeline || config.moment_report) {
+            LOG_WARN(kStreamLog, "fixed guest state and pack provenance are unknown for this executable");
+        }
         return;
     }
     if (config.stream_log || config.moment_report) {
@@ -516,6 +552,17 @@ void Install(bool supported) {
         g_installed = InstallHooks(hooks);
         if (!g_installed) {
             LOG_WARN(kStreamLog, "could not install the streaming snapshot hooks");
+        }
+    }
+    if (config.cloth_step_log_at) {
+        const Hook hooks[] = {
+            {0x800071B6D, kClothStep, reinterpret_cast<u64>(&TraceClothStep)},
+            {0x800071BB4, kClothStep, reinterpret_cast<u64>(&TraceClothStep)},
+        };
+        if (InstallHooks(hooks)) {
+            LOG_INFO("cloth.probe", "logging enabled for five seconds from second %u", config.cloth_step_log_at);
+        } else {
+            LOG_WARN("cloth.probe", "could not install the cloth step hooks");
         }
     }
     if (config.texture_timeline) {
