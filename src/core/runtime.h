@@ -140,6 +140,9 @@ struct Settings {
     u32 dlss_test_fail_for = 0;     // ... for this many seconds (it must come back afterwards)
     bool dlss_jitter_small = true; // DLSS: flat objects of two triangles are shifted with the scene (false: as
                                    // before 26/11/2026, taken for full-screen passes)
+    bool dlss_motion_depth_bias = false; // DLSS, an experiment: the motion pass's object draws pass their depth test
+                                         // against the shifted scene (renderer.cpp, DrawOne). Off: on 28/11/2026 it
+                                         // made no measurable difference to the flicker of the clothes (CHANGELOG)
     bool gpu_trace_brief = false; // with gpu_trace_pass: one line a draw, in every frame gpu_probe_frames covers
     u32 gpu_trace_pass = 0;      // with gpu_trace: also log every draw of this pass (the registers
                                  // that decide what it does, and where its vertices end up)

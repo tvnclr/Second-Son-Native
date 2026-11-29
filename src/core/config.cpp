@@ -315,6 +315,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.dlss_test_fail_for) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_jitter_small") {
         return ParseBool(value, &s.dlss_jitter_small) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_motion_depth_bias") {
+        return ParseBool(value, &s.dlss_motion_depth_bias) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_trace_brief") {
         return ParseBool(value, &s.gpu_trace_brief) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_trace_pass") {

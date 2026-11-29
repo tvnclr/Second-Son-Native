@@ -738,7 +738,8 @@ PS4_ABI s32 sceSaveDataDirNameSearch(const DirNameSearchCond* cond, DirNameSearc
     }
     result->hit_num = hits;
     result->set_num = written;
-    SYSLIB_CALL(kChannel, "sceSaveDataDirNameSearch(pattern=\"%s\", key=%u, order=%u, room=%u) -> %u found",
+    SYSLIB_CALL(kChannel, "sceSaveDataDirNameSearch(title \"%s\"%s, pattern=\"%s\", key=%u, order=%u, room=%u) -> %u found",
+                title.c_str(), cond->title_id == nullptr ? " (none given: the running copy's)" : "",
                 pattern.c_str(), cond->key, cond->order, result->dir_names_num, hits);
     return 0;
 }

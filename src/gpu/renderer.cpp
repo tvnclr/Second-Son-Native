@@ -770,6 +770,8 @@ struct State {
     bool moment_before_due = false; // F8: MomentBefore runs when the frame before the mark is in the ring
     std::string moment_draws;    // the reported frame's passes and draws, one line each
     bool moment_shifted = false; // DrawOne: the draw just recorded was shifted by DLSS
+    s8 motion_depth_bias = 0;    // DrawOne: an object draw of the motion pass under DLSS's shift: +1 or -1, the
+                                 // way its depth test lets nearer pixels pass (SetDrawState); 0 otherwise
     u32 frame_submits = 0;      // batches of commands sent to the card and waited for
     double frame_submit_ms = 0; // time spent sending them and waiting
     // gpu_times: where that time was spent, by the reason for waiting (State::wait_site, set by
@@ -9301,11 +9303,20 @@ void SetDrawState(State& s, const Scope& scope) {
     if (differs(kSetFrontFace, (polygon >> 2) & 1)) {
         NoteCommand(c, kRecFrontFace, ((polygon >> 2) & 1) != 0 ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
     }
-    const u32 bias_on = ((polygon >> 11) & 3) != 0 ? 1 : 0;
+    // DLSS's motion pass (DrawOne, motion_depth_bias): its object draws toward the camera by one
+    // pixel's depth step (slope factor 1) and a few steps of the format, whatever the game asked.
+    // The values noted for `differs` are ones no register holds, so the game's own come back after.
+    const s8 motion_bias = s.motion_depth_bias;
+    const u32 bias_on = motion_bias != 0 || ((polygon >> 11) & 3) != 0 ? 1 : 0;
     if (differs(kSetDepthBiasOn, bias_on)) {
         NoteCommand(c, kRecDepthBiasOn, bias_on != 0 ? 1u : 0u);
     }
-    if (differs(kSetDepthBias, s.ctx[0x2E1], s.ctx[0x2DF], s.ctx[0x2E0])) {
+    if (motion_bias != 0) {
+        if (differs(kSetDepthBias, 0xFFFFFFFFu, 0xFFFFFFFFu, motion_bias > 0 ? 1u : 2u)) {
+            const float sign = motion_bias > 0 ? 1.0f : -1.0f;
+            NoteCommand(c, kRecDepthBias, std::array<float, 3>{4.0f * sign, 0.0f, 1.0f * sign});
+        }
+    } else if (differs(kSetDepthBias, s.ctx[0x2E1], s.ctx[0x2DF], s.ctx[0x2E0])) {
         NoteCommand(c, kRecDepthBias, std::array<float, 3>{F(s.ctx[0x2E1]), F(s.ctx[0x2DF]), F(s.ctx[0x2E0]) / 16.0f});
     }
     if (bias_on != 0) { // each set of depth offset registers the game uses, once
@@ -11024,6 +11035,30 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
             noted = true;
             LOG_INFO(kLog, "DLSS: the motion pass's depth control is %#x (test %u, write %u, function %u)", depth_control,
                      (depth_control >> 1) & 1, (depth_control >> 2) & 1, (depth_control >> 4) & 7);
+        }
+    }
+    // DLSS: the motion pass draws the moving objects again, without the shift (its vectors stay
+    // free of it), but tests them against the depth the shifted scene left (greater or equal, no
+    // write). On a slanted surface part of an object's pixels then failed, another part with each
+    // place of the shift: holes in the motion picture that moved from frame to frame, and DLSS made
+    // the clothes of the people flicker (owner, 28/11/2026, the infirmary's cut-scene). Such a draw
+    // is moved toward the camera by the depth one pixel's step covers (SetDrawState): the shift is at
+    // most half a pixel each way, so its own surface passes again, as without DLSS. An experiment
+    // (dlss_motion_depth_bias, off): on 28/11 it did not measurably change the clothes' flicker.
+    s.motion_depth_bias = 0;
+    if (Host::Dlss::Ready() && !s.dlss_off && Config::Get().dlss_motion_depth_bias && s.dlss_jitter_frame == s.frame &&
+        scope.colours[0] != nullptr && scope.colours[0]->format == VK_FORMAT_R16G16_SFLOAT &&
+        scope.colours[0]->width < kWidth && scope.depth != nullptr && scope.depth->address == s.dlss_scene_depth &&
+        (depth_control & 2) != 0 && (depth_control & 4) == 0) {
+        const u32 function = (depth_control >> 4) & 7; // 1 less, 3 less or equal, 4 greater, 6 greater or equal
+        s.motion_depth_bias = function == 4 || function == 6 ? 1 : function == 1 || function == 3 ? -1 : 0;
+        static bool noted = false;
+        if (!noted) {
+            noted = true;
+            LOG_INFO(kLog, "DLSS: the motion pass's object draws are moved %s by one pixel's depth step (depth control "
+                           "%#x), so the shifted scene's depth does not cut holes in the motion picture",
+                     s.motion_depth_bias > 0 ? "up" : s.motion_depth_bias < 0 ? "down" : "nowhere (an equal test)",
+                     depth_control);
         }
     }
     s.sampler_bias = jittered ? s.dlss_texture_bias : 0;

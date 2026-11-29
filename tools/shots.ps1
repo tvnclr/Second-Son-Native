@@ -124,8 +124,9 @@ foreach ($t in "CUSA00004", "CUSA00223") {
 }
 $user = "local\user-test\savedata\$title"
 New-Item -ItemType Directory -Force $user | Out-Null
-$from = if (Test-Path "local\test-saves\$Save\$title") { "local\test-saves\$Save\$title" } else { "local\test-saves\$Save\CUSA00004" }
-Copy-Item "$from\*" $user -Recurse -Force
+# (not $from: PowerShell's names ignore case, and -From is this script's number parameter)
+$saveDir = if (Test-Path "local\test-saves\$Save\$title") { "local\test-saves\$Save\$title" } else { "local\test-saves\$Save\CUSA00004" }
+Copy-Item "$saveDir\*" $user -Recurse -Force -ErrorAction Stop
 $arguments = @("--window=1", "--gpu_view=1", "--timeout_seconds=$Seconds", "--user_dir=local\user-test",
                "--log_file=local\logs\tests\ssn.log") + $A
 $game = Start-Process -FilePath $Exe -ArgumentList $arguments -PassThru -NoNewWindow `
