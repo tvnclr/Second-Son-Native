@@ -75,6 +75,50 @@ float SpeedFactor(u32 which) {
 }
 // When the game last drew its OPTIONS page (GetTickCount64; NoteOptionsPageDrawn).
 std::atomic<ULONGLONG> g_options_page_drawn{0};
+// When the renderer last drew a spray can's motion prompt (the sideways hand, the shake strip) and
+// an R2 block (GetTickCount64; NoteSprayPrompt).
+std::atomic<ULONGLONG> g_spray_motion_drawn{0}, g_spray_r2_drawn{0};
+
+// Whether the spray can's painting is on the screen (owner, 28/11/2026: the mouse did not move the
+// can in the prologue's painting, and nothing said that Z had to be held). A motion prompt starts
+// it (those pictures show only there); an R2 block keeps it going but never starts it (the R2
+// stencils may show elsewhere). It ends 3 s after the last of its pictures once the game's own
+// camera runs again (play is back), or 30 s after it whatever the camera does (the pictures may
+// hide while the can sprays). Read is called on several threads: all of it atomic.
+bool SprayOn() {
+    static std::atomic<bool> on{false};
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG motion = g_spray_motion_drawn.load(std::memory_order_relaxed);
+    const ULONGLONG r2 = g_spray_r2_drawn.load(std::memory_order_relaxed);
+    if (motion != 0 && now - motion < 1500) {
+        if (!on.exchange(true, std::memory_order_relaxed)) {
+            LOG_INFO("host.gamepad", "the spray can's painting is on the screen: the mouse aims the can");
+        }
+        return true;
+    }
+    if (!on.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    const ULONGLONG quiet = now - std::max(motion, r2);
+    if (quiet >= 30000 || (quiet >= 3000 && MouseCamera::Active())) {
+        if (on.exchange(false, std::memory_order_relaxed)) {
+            LOG_INFO("host.gamepad", "the spray can's painting is over (no picture of it for %llu ms)", quiet);
+        }
+        return false;
+    }
+    return true;
+}
+
+// A binding's name for the hints: the key ("Z"), or the mouse button ("Left button").
+std::wstring HintName(const std::string& icon) {
+    std::string name = icon.rfind("key_", 0) == 0     ? icon.substr(4)
+                       : icon == "mouse_left"          ? "Left button"
+                       : icon == "mouse_right"         ? "Right button"
+                       : icon == "mouse_middle"        ? "Middle button"
+                       : icon.rfind("mouse_", 0) == 0 ? "Mouse " + icon.substr(6)
+                                                       : icon;
+    return std::wstring(name.begin(), name.end());
+}
 
 using GetStateFunction = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 using SetStateFunction = DWORD(WINAPI*)(DWORD, XINPUT_VIBRATION*);
@@ -823,8 +867,9 @@ void QuatMul(const float a[4], const float b[4], float out[4]) {
 
 // The pose for this read, into `out` (only while it is used: otherwise the controller rests flat).
 // `key_sideways` / `key_shake`: the keyboard's Z / X held; `mouse_dx` / `mouse_dy`: the mouse's
-// counts taken for aiming while one of them is held.
-void MakePose(State* out, bool key_sideways, bool key_shake, s32 mouse_dx, s32 mouse_dy) {
+// counts taken for aiming while one of them is held, or while `spray_aim` (the spray can's painting
+// on the screen with the keyboard and mouse: the pose stays as aimed with no key held).
+void MakePose(State* out, bool key_sideways, bool key_shake, s32 mouse_dx, s32 mouse_dy, bool spray_aim) {
     Pose& p = GetPose();
     constexpr float kPi = 3.14159265f;
     LARGE_INTEGER now, frequency;
@@ -887,7 +932,7 @@ void MakePose(State* out, bool key_sideways, bool key_shake, s32 mouse_dx, s32 m
         p.shake_from = ms;
     }
     p.shaking = shake;
-    if (!sideways && !shake && p.roll < 0.01f && !p.pad_mode) {
+    if (!sideways && !shake && p.roll < 0.01f && !p.pad_mode && !spray_aim) {
         p.yaw = p.pitch = p.roll = 0.0f; // back at rest: the next pose starts flat and straight
         p.last_q[0] = p.last_q[1] = p.last_q[2] = 0.0f;
         p.last_q[3] = 1.0f;
@@ -1055,6 +1100,10 @@ bool AtRestForGame(const State& now) {
 
 void NoteOptionsPageDrawn() {
     g_options_page_drawn.store(GetTickCount64(), std::memory_order_relaxed);
+}
+
+void NoteSprayPrompt(bool motion) {
+    (motion ? g_spray_motion_drawn : g_spray_r2_drawn).store(GetTickCount64(), std::memory_order_relaxed);
 }
 
 Family IconFamily() {
@@ -1306,12 +1355,16 @@ void Read(State* out) {
     const bool shake_held = Window::Focused() && KeyHeld(bindings, Control::kShake);
     const bool key_sideways = !sensor && sideways_held;
     const bool key_shake = !sensor && shake_held;
+    // The spray can's painting on the screen (SprayOn) with the keyboard and mouse in use: the mouse
+    // aims the can with no key held (the camera is the game's own there).
+    const bool spray = !sensor && SprayOn();
+    const bool spray_aim = spray && IconFamily() == Family::kKeyboardMouse; // as the prompt pictures show it
     // T held: a finger on the touch pad (no press), moved by the mouse; it starts in the middle.
     static float finger_x = 960.0f, finger_y = 471.0f;
     static bool finger_down = false;
     const bool finger = Window::Focused() && KeyHeld(bindings, Control::kFinger);
     s32 taken_dx = 0, taken_dy = 0;
-    const bool clicked = ReadMouse(out, key_sideways || key_shake || finger, &taken_dx, &taken_dy, bindings);
+    const bool clicked = ReadMouse(out, key_sideways || key_shake || finger || spray_aim, &taken_dx, &taken_dy, bindings);
     if (finger) {
         if (!finger_down) {
             finger_x = 960.0f;
@@ -1374,7 +1427,6 @@ void Read(State* out) {
     {
         // Read is called by the game, by the controls window and by the port's question windows,
         // each on its own thread: what is kept between calls is atomic.
-        static std::atomic<bool> hint_shown{false};
         static std::atomic<ULONGLONG> menu_read{0};
         static std::atomic<bool> menu_is_options{false};
         const ULONGLONG tick = GetTickCount64();
@@ -1393,18 +1445,42 @@ void Read(State* out) {
         // match other textures that land on them: the hint showed in the middle of play (owner,
         // 26/11/2026, at the D.U.P. checkpoint).
         const bool options_page = menu_is_options;
-        const bool want = options_page && KeyboardMouseLast();
-        if (want != hint_shown) {
-            if (want) {
+        // The spray can's painting (owner, 28/11/2026: "se tem que avisar na tela"): the keys that
+        // stand for the controller's motion, by the hands in use; a Sony controller has its own
+        // sensor and needs none. Both hints share the one place at the bottom left.
+        static std::atomic<u8> hint_kind{0}; // 0 none, 1 F1, 2 spray (keyboard), 3 spray (Xbox)
+        const Family family = IconFamily();
+        const u8 kind = options_page && KeyboardMouseLast()               ? 1
+                        : spray && family == Family::kKeyboardMouse      ? 2
+                        : spray && family == Family::kXbox && !GetPose().pad_mode ? 3
+                                                                          : 0;
+        if (kind != hint_kind.load(std::memory_order_relaxed)) {
+            hint_kind.store(kind, std::memory_order_relaxed);
+            if (kind == 1) {
                 Notice::ShowHint(L"F1   Keyboard controls");
+            } else if (kind == 2) {
+                const std::wstring text = L"Spray can:   hold " + HintName(IconName(Control::kSideways)) +
+                                          L" = sideways   •   hold " + HintName(IconName(Control::kShake)) +
+                                          L" = shake   •   mouse = aim   •   " +
+                                          HintName(IconName(Control::kR2)) + L" = spray";
+                Notice::ShowHint(text.c_str());
+            } else if (kind == 3) {
+                Notice::ShowHint(L"Spray can:  press L3 + R3 together for the motion sensor");
             } else {
                 Notice::HideHint();
             }
-            hint_shown = want;
         }
     }
+    // Tests (pad_spray_aim): from that second, while the painting is on and the mouse aims it, the
+    // mouse is moved in a slow circle, as counts of the real mouse (one turn in 4 s, 6 counts a read).
+    if (const u32 aim_test = Config::Get().pad_spray_aim;
+        aim_test != 0 && spray_aim && Log::Milliseconds() >= 1000ull * aim_test) {
+        const float angle = static_cast<float>(Log::Milliseconds() % 4000) * (2.0f * 3.14159265f / 4000.0f);
+        taken_dx += static_cast<s32>(std::lround(6.0f * std::cos(angle)));
+        taken_dy += static_cast<s32>(std::lround(6.0f * std::sin(angle)));
+    }
     if (!sensor) {
-        MakePose(out, key_sideways, key_shake, taken_dx, taken_dy);
+        MakePose(out, key_sideways, key_shake, taken_dx, taken_dy, spray_aim);
     }
     const u32 walk = Config::Get().pad_walk; // test runs without hands: walk and look around
     const u32 walk_until = Config::Get().pad_walk_until; // ... and stop at this second (0: never)

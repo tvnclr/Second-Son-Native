@@ -174,6 +174,12 @@ void Pass(Gamepad::State* state) {
                 }
             }
             if (++t.next == t.entries.size()) {
+                if (Config::Get().input_replay_then_live) { // tests: the hands from here (and pad_* inputs)
+                    LOG_INFO(kChannel, "the replay reached its end at %llu ms: the hands from here", now);
+                    t.replaying = false;
+                    g_replaying.store(false);
+                    return;
+                }
                 LOG_INFO(kChannel, "the replay reached its end at %llu ms: the controller is at rest from here", now);
                 t.last = Gamepad::State{};
             }

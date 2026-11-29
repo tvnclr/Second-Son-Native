@@ -226,6 +226,8 @@ private:
         bool four_times = false;        // button icons: the glyph atlas, on the card at four times its size
         bool prompt_rgba = false;       // prompt_pictures: sent as 8-bit colour (painted, or the game's own decoded)
         bool prompt_picture = false;    // prompt_pictures: one of the listed pictures (painted or not)
+        u8 prompt_spray = 0;            // and one of the spray can's: 1 a motion prompt (sideways, shake),
+                                        // 2 an R2 block; told to Host::Gamepad each time it is drawn
         u8 prompt_family = 1;           // and the hands it was sent for (Host::Gamepad::Family; 1 = Sony)
         bool options_page = false;      // one of the pictures only the game's OPTIONS page draws with
         u64 options_frame = 0;          // the frame it was last drawn with (options_this_frame_)

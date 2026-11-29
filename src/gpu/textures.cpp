@@ -1324,6 +1324,16 @@ constexpr PromptPicture kPromptPictures[] = {
     {0x81261329a6873e62ull, 64, 128, 37, 8, PromptPaint::kStencilText, 0x30, // red L2, a8 574 (30 copies)
      {0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0xb1, 0x00, 0x00, 0x55, 0x55, 0x55, 0x95},
      Host::Gamepad::Control::kL2},
+    // The same two in the large size of a8.hires.xpps (entries 1 and 199, 30 copies each): the one
+    // the game shows at 1080p. The R2 is the spray can's "R2 Spray" block of the prologue's first
+    // painting (the owner's session of 28/11/2026 22:00 replayed, local\captures\moment-5209-draws.txt,
+    // pass 118 draw 1); keys and probes from the packs (local\handoff\work\secundario\r2spray-find.py).
+    {0x25a6f0f5582207ddull, 128, 256, 37, 9, PromptPaint::kStencilText, 0x0, // R2, a8.hires 1
+     {0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x61, 0x88, 0x21, 0x80, 0xaa, 0xaa, 0xa8, 0xa8},
+     Host::Gamepad::Control::kR2},
+    {0x4c78efd41b8e9847ull, 128, 256, 37, 9, PromptPaint::kStencilText, 0x0, // L2, a8.hires 199
+     {0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa2, 0x60, 0xa2, 0x58, 0x00, 0x7d, 0x07, 0x8d},
+     Host::Gamepad::Control::kL2},
     // The spray can's motion prompts, each in the two sizes the packs hold (30 copies of each in
     // the a8 family). Keys and probes from the packs (local\handoff\work\secundario\hcan-keys.py,
     // hcan-probe.py, 28/11/2026: the method gives exactly the keys hcan.md had for the small ones);
@@ -2274,8 +2284,10 @@ bool Cache::SteadySlot(const Gcn::TextureWords& texture, u32* slot) {
     }
     Entry* entry = Find(KeyOf(texture));
     // As PlainSlot's way for a known entry, with the cases that do more than give its slot left out:
-    // pending (Finish), no room (tried again), changed (sent again), the OPTIONS page's note.
-    if (entry == nullptr || entry->pending != nullptr || entry->no_room || entry->options_page || Changed(*entry)) {
+    // pending (Finish), no room (tried again), changed (sent again), the OPTIONS page's and the spray
+    // can's notes.
+    if (entry == nullptr || entry->pending != nullptr || entry->no_room || entry->options_page ||
+        entry->prompt_spray != 0 || Changed(*entry)) {
         return false;
     }
     *slot = entry->slot != 0 && four_times_seen_ && entry->four_times ? entry->slot | Gcn::kSlotFourTimes : entry->slot;
@@ -2380,6 +2392,11 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
             if (++options_this_frame_ == 2) {
                 Host::Gamepad::NoteOptionsPageDrawn();
             }
+        }
+        // The spray can's prompts on the screen: the keyboard's aim and its hint follow them
+        // (Host::Gamepad::NoteSprayPrompt; owner, 28/11/2026).
+        if (entry.prompt_spray != 0) {
+            Host::Gamepad::NoteSprayPrompt(entry.prompt_spray == 1);
         }
         return entry.slot;
     }
@@ -2939,6 +2956,12 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     entry->four_times = four_times;
     entry->prompt_rgba = prompt_rgba;
     entry->prompt_picture = work.prompt_key != 0 && PromptByKey(work.prompt_key) != nullptr;
+    entry->prompt_spray = 0;
+    if (const PromptPicture* p = entry->prompt_picture ? PromptByKey(work.prompt_key) : nullptr) {
+        entry->prompt_spray = p->paint == PromptPaint::kBadgeSideways || p->paint == PromptPaint::kBadgeShake ? 1
+                              : p->paint == PromptPaint::kStencilText && p->control == Host::Gamepad::Control::kR2 ? 2
+                                                                                                                  : 0;
+    }
     entry->prompt_family = prompt_family;
     entry->icons_family = icons_family;
     entry->icons_bindings = icons_bindings_;

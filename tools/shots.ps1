@@ -115,10 +115,17 @@ function Save-WindowPicture([byte[]]$Pixels, [int]$Width, [int]$Height, [string]
     return $true
 }
 New-Item -ItemType Directory -Force out, local\logs\tests | Out-Null
-$user = "local\user-test\savedata\CUSA00004"
-Get-ChildItem $user -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+# The saves go to the folder of the copy the run uses (the port names it by the copy's title id:
+# CUSA00004 for the EU copy, CUSA00223 for the US one, passed with --game_base_dir). A test save
+# kept for the other copy loads too (an EU save loads on the US copy, 28/11/2026).
+$title = if (($A -join ' ') -match 'CUSA00223') { "CUSA00223" } else { "CUSA00004" }
+foreach ($t in "CUSA00004", "CUSA00223") {
+    Get-ChildItem "local\user-test\savedata\$t" -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+}
+$user = "local\user-test\savedata\$title"
 New-Item -ItemType Directory -Force $user | Out-Null
-Copy-Item "local\test-saves\$Save\CUSA00004\*" $user -Recurse -Force
+$from = if (Test-Path "local\test-saves\$Save\$title") { "local\test-saves\$Save\$title" } else { "local\test-saves\$Save\CUSA00004" }
+Copy-Item "$from\*" $user -Recurse -Force
 $arguments = @("--window=1", "--gpu_view=1", "--timeout_seconds=$Seconds", "--user_dir=local\user-test",
                "--log_file=local\logs\tests\ssn.log") + $A
 $game = Start-Process -FilePath $Exe -ArgumentList $arguments -PassThru -NoNewWindow `
@@ -130,7 +137,7 @@ if ($ControlsAt -gt 0) {
     $wait = $ControlsAt - ((Get-Date) - $started).TotalSeconds
     if ($wait -gt 0) { Start-Sleep -Milliseconds ([int]($wait * 1000)) }
     $game.Refresh()
-    [void][PortWindow]::PostMessageW($game.MainWindowHandle, 0x100, [IntPtr]0x70, [IntPtr]1) # WM_KEYDOWN, VK_F1
+    [void][PortWindow]::PostMessageW([PortWindow]::Find([uint32]$game.Id, 'SecondSonNativeWindow'), 0x100, [IntPtr]0x70, [IntPtr]1) # WM_KEYDOWN, VK_F1
     Start-Sleep -Milliseconds 1200
     $controls = [PortWindow]::Find([uint32]$game.Id, "SecondSonNativeControls")
     if ($controls -eq [IntPtr]::Zero) { "the controls window did not open" } else {
@@ -156,7 +163,7 @@ foreach ($second in $At) {
     if ($wait -gt 0) { Start-Sleep -Milliseconds ([int]($wait * 1000)) }
     if ($game.HasExited) { "the game had ended by second $second"; break }
     $game.Refresh()
-    $window = $game.MainWindowHandle
+    $window = [PortWindow]::Find([uint32]$game.Id, 'SecondSonNativeWindow')
     if ($window -eq [IntPtr]::Zero) { "second ${second}: no window"; continue }
     $rect = New-Object PortWindow+RECT
     [void][PortWindow]::GetClientRect($window, [ref]$rect)
@@ -187,7 +194,7 @@ foreach ($second in $At) {
 # see something that changes from frame to frame.
 for ($n = 1; $n -le $Burst -and -not $game.HasExited; $n++) {
     $game.Refresh()
-    $window = $game.MainWindowHandle
+    $window = [PortWindow]::Find([uint32]$game.Id, 'SecondSonNativeWindow')
     $rect = New-Object PortWindow+RECT
     [void][PortWindow]::GetClientRect($window, [ref]$rect)
     $width = $rect.Right - $rect.Left; $height = $rect.Bottom - $rect.Top

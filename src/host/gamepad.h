@@ -81,6 +81,10 @@ Family IconFamily();
 // The renderer saw the game draw its OPTIONS page (the controller picture's programs) this frame:
 // the pause menu's F1 hint shows only while that page is on the screen. Any thread.
 void NoteOptionsPageDrawn();
+// The renderer drew one of the spray can's prompt pictures (gpu/textures.cpp): `motion` for the
+// "hold it sideways" hand or the "shake" strip, else an "R2" block. While the painting is on the
+// screen, the mouse aims the can without a key held and a hint names the keys. Any thread.
+void NoteSprayPrompt(bool motion);
 
 // ---- Bindings: the keys and mouse buttons that stand for each PS4 control ----
 // Read() reads the keyboard and the mouse buttons through this table. A control may have several

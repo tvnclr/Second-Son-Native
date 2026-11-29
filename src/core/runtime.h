@@ -31,6 +31,10 @@ struct Settings {
                                  // content key (k0: not asked for, or not readable); it costs about a second
     std::wstring input_record;   // what the game is handed (controller and mouse turns) is kept in this file
     std::wstring input_replay;   // a run is handed that file again instead of the hands (host/input_tape.h)
+    bool input_replay_then_live = false; // tests: once the replay reaches its end, the hands (and the test
+                                         // inputs pad_*) are handed to the game again instead of a resting controller
+    u32 pad_spray_aim = 0;       // tests: from this second, while the spray can's painting is on the screen,
+                                 // the mouse is moved in a slow circle (as counts the real mouse would give)
     u32 notice_at = 0;           // test runs: the port's notice is shown at this second (to see where it sits)
     u32 moment_at = 0;           // test runs, with moment_report: as if F8 were pressed at this second
     u32 timeout_seconds = 0;     // watchdog: 0 = none

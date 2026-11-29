@@ -239,6 +239,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         s.input_record = value;
     } else if (key == L"input_replay") {
         s.input_replay = value;
+    } else if (key == L"input_replay_then_live") {
+        return ParseBool(value, &s.input_replay_then_live) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_spray_aim") {
+        return ParseU32(value, &s.pad_spray_aim) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"notice_at") {
         return ParseU32(value, &s.notice_at) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"moment_at") {
