@@ -522,6 +522,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_watch_textures) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_dump_textures") {
         return ParseU32(value, &s.gpu_dump_textures) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_save_motion") {
+        return ParseBool(value, &s.gpu_save_motion) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_save_burst") {
         return ParseU32(value, &s.gpu_save_burst) && s.gpu_save_burst != 0 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_probe_x") {

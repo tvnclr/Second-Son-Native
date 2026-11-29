@@ -60,6 +60,8 @@ struct Settings {
                                  // (passes are numbered as gpu_trace lists them)
     bool gpu_save_all = false;   // with gpu_save: also save every picture that frame drew into
     bool gpu_save_alpha = false; // the saved pictures hold the fourth channel (as grey) instead of the colours
+    bool gpu_save_motion = false; // with gpu_save or an F8 mark: each saved frame's motion picture as it is
+                                  // (renderer.cpp, local\captures\gpu-<frame>-motion-*.bin)
     bool gpu_save_window = false; // the saved picture of the frame is made as small as the window's copy,
                                   // into its top left corner (the rest keeps what it had)
     u32 gpu_save_burst = 1;      // with gpu_save: save that many frames in a row from that one on
@@ -140,9 +142,9 @@ struct Settings {
     u32 dlss_test_fail_for = 0;     // ... for this many seconds (it must come back afterwards)
     bool dlss_jitter_small = true; // DLSS: flat objects of two triangles are shifted with the scene (false: as
                                    // before 26/11/2026, taken for full-screen passes)
-    bool dlss_motion_depth_bias = false; // DLSS, an experiment: the motion pass's object draws pass their depth test
-                                         // against the shifted scene (renderer.cpp, DrawOne). Off: on 28/11/2026 it
-                                         // made no measurable difference to the flicker of the clothes (CHANGELOG)
+    bool dlss_motion_depth_bias = true; // DLSS: the motion pass's object draws pass their depth test against the
+                                        // shifted scene (renderer.cpp, DrawOne): without it the motion picture had
+                                        // holes on the clothes that moved every frame (28/11/2026); false: as before
     bool gpu_trace_brief = false; // with gpu_trace_pass: one line a draw, in every frame gpu_probe_frames covers
     u32 gpu_trace_pass = 0;      // with gpu_trace: also log every draw of this pass (the registers
                                  // that decide what it does, and where its vertices end up)

@@ -11043,8 +11043,9 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     // place of the shift: holes in the motion picture that moved from frame to frame, and DLSS made
     // the clothes of the people flicker (owner, 28/11/2026, the infirmary's cut-scene). Such a draw
     // is moved toward the camera by the depth one pixel's step covers (SetDrawState): the shift is at
-    // most half a pixel each way, so its own surface passes again, as without DLSS. An experiment
-    // (dlss_motion_depth_bias, off): on 28/11 it did not measurably change the clothes' flicker.
+    // most half a pixel each way, so its own surface passes again, as without DLSS. Proof on the
+    // owner's cut-scene (gpu_save_motion): without it whole sleeves and parts of the shirt were
+    // missing from the motion picture, in other places every frame; with it the picture is whole.
     s.motion_depth_bias = 0;
     if (Host::Dlss::Ready() && !s.dlss_off && Config::Get().dlss_motion_depth_bias && s.dlss_jitter_frame == s.frame &&
         scope.colours[0] != nullptr && scope.colours[0]->format == VK_FORMAT_R16G16_SFLOAT &&
@@ -14248,6 +14249,60 @@ void Present(State& s) {
                 }
             }
         }
+    }
+    // gpu_save_motion (tests): in each saved frame, the motion picture (two 16-bit floats a pixel:
+    // the vectors DLSS reads; an 8-bit picture of it reads 0) as it is, rows from the top:
+    // local\captures\gpu-<frame>-motion-<address>-<w>x<h>.bin (owner, 28/11/2026: the clothes that
+    // flicker with DLSS).
+    if ((by_number || by_moment) && Config::Get().gpu_save_motion) { // a saved frame, or one of an F8 mark's
+        u32 motion_targets = 0, motion_saved = 0;
+        for (Target& target : s.targets) {
+            if (target.depth || target.format != VK_FORMAT_R16G16_SFLOAT || target.width > kWidth ||
+                target.height > kHeight) {
+                continue;
+            }
+            ++motion_targets;
+            if (target.written_in_frame + 1 < s.frame) { // drawn this frame (or the last, when saved at its end)
+                continue;
+            }
+            ++motion_saved;
+            if (s.raw_readback == VK_NULL_HANDLE) {
+                void* data = nullptr;
+                if (CreateHostBuffer(s, 8ull * kWidth * kHeight, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.raw_readback,
+                                     &data, true)) {
+                    s.raw_readback_data = static_cast<const u8*>(data);
+                }
+            }
+            if (s.raw_readback == VK_NULL_HANDLE || s.raw_readback_data == nullptr) {
+                break;
+            }
+            Vk::vkResetCommandBuffer(s.side, 0);
+            Vk::vkBeginCommandBuffer(s.side, &begin);
+            MoveTo(s.side, target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            VkBufferImageCopy whole{};
+            whole.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            whole.imageExtent = VkExtent3D{target.width, target.height, 1};
+            Vk::vkCmdCopyImageToBuffer(s.side, target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.raw_readback, 1,
+                                       &whole);
+            Vk::vkEndCommandBuffer(s.side);
+            if (!SubmitAndWait(s, s.side, nullptr)) {
+                return;
+            }
+            wchar_t name[96];
+            std::swprintf(name, std::size(name), L"%llu-motion-%llx-%ux%u", s.frame, target.address, target.width,
+                          target.height);
+            const std::wstring path = Config::Get().root_dir + L"\\local\\captures\\gpu-" + name + L".bin";
+            const HANDLE file =
+                CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file != INVALID_HANDLE_VALUE) {
+                DWORD written = 0;
+                WriteFile(file, s.raw_readback_data, static_cast<DWORD>(4ull * target.width * target.height), &written,
+                          nullptr);
+                CloseHandle(file);
+            }
+        }
+        LOG_INFO(kLog, "frame %llu: %u motion pictures, %u of them drawn lately and saved raw", s.frame, motion_targets,
+                 motion_saved);
     }
     // button_icons_find_all: a press of F9 also saves, once each, every colour picture the port holds
     // that this frame did not draw into: pictures the game copied in by the card, such as the
