@@ -83,6 +83,8 @@ void Drop(T*& object) {
 
 // The decoder's "worker threads" setting (CODECAPI_AVDecNumWorkerThreads).
 constexpr GUID kWorkerThreads = {0x9561c3e8, 0xea9e, 0x4435, {0x9b, 0x1e, 0xa9, 0x3e, 0x69, 0x18, 0x94, 0xd8}};
+// Its low-latency mode (CODECAPI_AVLowLatencyMode).
+constexpr GUID kLowLatency = {0x9c27891a, 0xed7a, 0x40e1, {0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}};
 constexpr LONGLONG kPictureTime = 333667; // 1/29.97 s in 100 ns units: only for the samples' order
 
 void JoinCom() {
@@ -260,6 +262,10 @@ bool H264Decoder::Open(u32 width, u32 height, std::string* error) {
     IMFAttributes* attributes = nullptr;
     if (SUCCEEDED(s->decoder->GetAttributes(&attributes)) && attributes != nullptr) {
         attributes->SetUINT32(kWorkerThreads, height >= 720 ? 4 : 1);
+        // Pictures out as soon as they can be shown: otherwise the decoder first fills the whole
+        // picture store the level allows (16 at 544x304), so an in-game TV started ~15 pictures
+        // late and a stream deleted midway lost its last 15.
+        attributes->SetUINT32(kLowLatency, TRUE);
         Drop(attributes);
     }
     IMFMediaType* input = nullptr;
@@ -357,8 +363,8 @@ void H264Decoder::Discard() {
     }
     s->ReleaseShown();
     s->decoder->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
-    for (IMFSample* sample : s->ready) {
-        s->spare.push_back(sample);
+    for (IMFSample*& sample : s->ready) {
+        Drop(sample); // filled: the decoder refuses it as an output sample (see ReleaseShown)
     }
     s->ready.clear();
     s->time = 0;
@@ -380,7 +386,7 @@ bool H264Decoder::Next(Picture* out) {
     DWORD length = 0;
     if (FAILED(sample->ConvertToContiguousBuffer(&buffer)) || FAILED(buffer->Lock(&bytes, nullptr, &length))) {
         Drop(buffer);
-        s->spare.push_back(sample);
+        Drop(sample); // filled: not reused (see ReleaseShown)
         return false;
     }
     s->shown = sample;

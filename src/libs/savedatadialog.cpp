@@ -322,7 +322,9 @@ PS4_ABI s32 sceSaveDataDialogOpen(const void* param) {
     if (!asked.ask || !Config::Get().save_dialog_window) {
         // Without a window (test runs): nothing is deleted, and a save goes to a new one when the
         // list offers it, so that no save is lost to an answer nobody gave.
-        const bool keep = g_mode == kModeList && kind == kKindDelete;
+        // A delete is refused as a list and as a question ("Delete this save?" with YES/NO or OK/CANCEL).
+        const bool keep = kind == kKindDelete && (g_mode == kModeList || asked.buttons == kButtonsYesNo ||
+                                                  asked.buttons == kButtonsOkCancel);
         const size_t line = g_mode == kModeList && kind == kKindSave && !asked.saves.empty() && asked.saves[0].empty()
                                 ? 0
                                 : asked.question.focus;
@@ -330,7 +332,7 @@ PS4_ABI s32 sceSaveDataDialogOpen(const void* param) {
         g_status = kFinished;
         if (g_mode == kModeList || asked.ask) {
             LOG_INFO(kChannel, "sceSaveDataDialogOpen: answered at once (%s%s)", g_dir_name.empty() ? "" : "save ",
-                     g_dir_name.empty() ? "OK/YES" : g_dir_name.c_str());
+                     !g_dir_name.empty() ? g_dir_name.c_str() : keep ? "NO/cancel" : "OK/YES");
         }
         return 0;
     }

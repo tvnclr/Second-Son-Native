@@ -234,6 +234,53 @@ void TestCopies() {
     Expect(copies.size() == 2 && copies.back(), "a delete right after a copy copies again, with the latest writes");
 }
 
+// The search of saves by name (sceSaveDataDirNameSearch): '%' any text, '_' any one character,
+// letters in either case.
+struct SearchCond {
+    s32 user_id;
+    u32 padding;
+    const void* title_id;
+    const DirName* dir_name;
+    u32 key, order;
+    u8 reserved[32];
+};
+struct SearchResult {
+    u32 hit_num, padding;
+    DirName* dir_names;
+    u32 dir_names_num, set_num;
+    void* params;
+    void* infos;
+    u8 reserved[16];
+};
+static_assert(sizeof(SearchCond) == 0x40 && sizeof(SearchResult) == 0x38);
+
+void TestSearch() {
+    const auto search = Function<PS4_ABI s32 (*)(const SearchCond*, SearchResult*)>("sceSaveDataDirNameSearch");
+    for (const char* name : {"SaveA1", "SaveB12", "other"}) {
+        MakeSave(name, MakePsf({{"MAINTITLE", name, 128, 0}}));
+    }
+    const auto hits = [&](const char* pattern) {
+        DirName wanted{};
+        std::snprintf(wanted.data, sizeof(wanted.data), "%s", pattern);
+        DirName names[16]{};
+        SearchCond cond{kUser, 0, nullptr, &wanted, 0, 0, {}};
+        SearchResult result{0, 0, names, 16, 0, nullptr, nullptr, {}};
+        std::string found;
+        if (search(&cond, &result) != 0) {
+            return std::string("error");
+        }
+        for (u32 i = 0; i < result.set_num; ++i) {
+            found += std::string(found.empty() ? "" : " ") + names[i].data;
+        }
+        return found;
+    };
+    Expect(hits("save%") == "SaveA1 SaveB12", "'%' matches any text, letters in either case");
+    Expect(hits("SAVE__") == "SaveA1", "'_' matches exactly one character");
+    Expect(hits("%12") == "SaveB12", "'%' at the start");
+    Expect(hits("s%a_") == "SaveA1", "'%' and '_' together");
+    Expect(hits("nothing%").empty(), "no save matches");
+}
+
 // The save's param.sfo is written while the save dialog reads it (as ReadPsf opens it): the write
 // succeeds, the new text is there, and no temporary file is left.
 void TestParamWhileRead() {
@@ -283,6 +330,7 @@ int main() {
 
     TestCopies();
     TestParamWhileRead();
+    TestSearch();
 
     std::printf("%d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;

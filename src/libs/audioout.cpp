@@ -170,11 +170,14 @@ void ToSpeakers(s32 slot, const Port& port, const void* data) {
         }
         return;
     }
+    if (data == nullptr || port.frames == 0) { // a "wait until played" call brings no sound: it takes no slot
+        return;
+    }
     s32 speaker = g_speaker_slot.load(std::memory_order_relaxed);
     if (speaker < 0 && g_speaker_slot.compare_exchange_strong(speaker, slot)) {
         speaker = slot;
     }
-    if (speaker != slot || data == nullptr || port.frames == 0) {
+    if (speaker != slot) {
         return;
     }
     const Format& format = kFormats[port.format];
@@ -395,6 +398,9 @@ PS4_ABI s32 sceAudioOutClose(s32 handle) {
         LOG_WARN(kChannel, "sceAudioOutClose: port 0x%x is not open", handle);
         return kErrNotOpened;
     }
+    // The speakers go to the next port that brings sound (a reopened main port gets another slot).
+    s32 speaker = slot;
+    g_speaker_slot.compare_exchange_strong(speaker, -1);
     LOG_INFO(kChannel, "sceAudioOutClose(handle=0x%x) after %llu buffers", handle,
              static_cast<unsigned long long>(port.buffers));
     return 0;

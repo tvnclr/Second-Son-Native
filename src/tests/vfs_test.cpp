@@ -49,6 +49,7 @@ const Settings& Get() {
         Settings s;
         s.user_dir = g_root + L"\\user";
         s.game_base_dir = g_root + L"\\game";
+        s.game_voice_language = 1; // the voices in English (the test's game folder has some of them)
         return s;
     }();
     return settings;
@@ -86,8 +87,16 @@ int main() {
     std::error_code ignored;
     std::filesystem::remove_all(g_root + L"\\user", ignored);
     std::filesystem::create_directories(g_root + L"\\game", ignored);
-    if (FILE* f = _wfopen((g_root + L"\\game\\eboot.bin").c_str(), L"wb")) {
-        std::fclose(f);
+    // The voice files: Brazilian has all four of these; English has the base file of the "audio"
+    // pair but not its update's, and the whole "a" pair.
+    std::filesystem::create_directories(g_root + L"\\game\\art\\cache\\psarc", ignored);
+    for (const wchar_t* name : {L"eboot.bin", L"art\\cache\\lang_brazilian_audio.xpps",
+                                L"art\\cache\\lang_brazilian_audio_p.xpps", L"art\\cache\\lang_english_audio.xpps",
+                                L"art\\cache\\psarc\\brazilian_a.psarc", L"art\\cache\\psarc\\brazilian_a_p.psarc",
+                                L"art\\cache\\psarc\\english_a.psarc", L"art\\cache\\psarc\\english_a_p.psarc"}) {
+        if (FILE* f = _wfopen((g_root + L"\\game\\" + name).c_str(), L"wb")) {
+            std::fclose(f);
+        }
     }
 
     std::string normal;
@@ -113,6 +122,24 @@ int main() {
     Expect(Vfs::Lookup("relative.bin", &node) == Kernel::kENOENT && node.guest == "/app0/relative.bin" &&
                node.read_only,
            "a relative path is taken inside the read-only game folder");
+
+    // The voice language (game_voice_language=1, English): a pair changes language only whole.
+    Expect(Vfs::Lookup("/app0/art/cache/psarc/brazilian_a.psarc", &node) == 0 &&
+               EndsWith(node.host, L"\\psarc\\english_a.psarc") &&
+               node.guest == "/app0/art/cache/psarc/brazilian_a.psarc",
+           "a voice file of a pair English has whole is read in English, under the name asked for");
+    Expect(Vfs::Lookup("/app0/art/cache/psarc/brazilian_a_p.psarc", &node) == 0 &&
+               EndsWith(node.host, L"\\psarc\\english_a_p.psarc"),
+           "its update's file too");
+    Expect(Vfs::Lookup("/app0/art/cache/lang_brazilian_audio.xpps", &node) == 0 &&
+               EndsWith(node.host, L"\\lang_brazilian_audio.xpps"),
+           "a base file whose update's file English lacks stays in Brazilian");
+    Expect(Vfs::Lookup("/app0/art/cache/lang_brazilian_audio_p.xpps", &node) == 0 &&
+               EndsWith(node.host, L"\\lang_brazilian_audio_p.xpps"),
+           "and so does its update's file: never two languages in one pair");
+    Expect(Vfs::Lookup("/app0/art/cache/psarc/english_a.psarc", &node) == 0 &&
+               EndsWith(node.host, L"\\psarc\\english_a.psarc"),
+           "a file already in the voice language is read as it is");
 
     std::printf("%d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;

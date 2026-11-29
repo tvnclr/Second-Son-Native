@@ -152,10 +152,6 @@ Pthread* Self() {
     return AdoptCurrentThread();
 }
 
-s32 SelfPriority() {
-    return Self()->attr.priority;
-}
-
 namespace {
 
 // ---------------------------------------------------------------------------------------------

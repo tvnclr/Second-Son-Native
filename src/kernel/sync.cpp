@@ -682,7 +682,6 @@ struct Queue {
     char name[32] = {};
     std::vector<Source> sources;
     WaitSignal signal; // bumped whenever something becomes pending or the queue dies
-    std::atomic<u32> sleepers{0};
     bool deleted = false;
 
     Source* Find(u64 ident, s16 filter) {

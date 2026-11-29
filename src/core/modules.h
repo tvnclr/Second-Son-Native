@@ -33,11 +33,9 @@ struct Module {
 const std::vector<Module*>& All(); // load order; element 0 is the executable
 Module* Add(Module&& m);           // linker only
 Module* Main();
-Module* ByHandle(s32 handle);
 Module* ByAddress(u64 addr);
 Module* ByName(std::string_view file_name); // case-insensitive, with or without extension
 
-u64 FindExport(std::string_view nid); // first module that exports it; 0 when none
 std::string Describe(u64 addr);       // "eboot.bin+0x1eff00", or the bare address when unknown
 
 } // namespace Modules

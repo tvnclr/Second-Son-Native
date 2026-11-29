@@ -73,10 +73,6 @@ inline bool Mount(std::string_view guest_dir, const std::wstring& host_dir, bool
 }
 bool Unmount(std::string_view guest_dir);
 
-// "<Config user_dir>\<sub_folder>", created if needed, for libraries that keep data of the game
-// (save data, trophies). Empty when no user folder is configured or it cannot be created.
-std::wstring UserDir(std::wstring_view sub_folder);
-
 // Resolves "//", "." and ".." and checks the lengths the PS4 allows (1023 bytes in all, 255 per
 // name). A path that does not start with '/' is taken as relative to /app0. Returns 0 or an
 // errno value (Kernel::kENOENT for an empty path, Kernel::kENAMETOOLONG).
@@ -97,9 +93,6 @@ struct DirEntry {
 // Contents of a directory, merged over the layers of its location, sorted by name, without "."
 // and "..". Returns 0 or an errno value (kENOENT, kENOTDIR).
 s32 List(std::string_view path, std::vector<DirEntry>* out);
-
-// Convenience for host code: the whole content of a game file. False when it cannot be read.
-bool ReadWhole(std::string_view path, std::vector<u8>* out);
 
 // The errno value for a Windows error code (GetLastError).
 s32 ErrnoFromWin32(u32 code);
@@ -225,8 +218,5 @@ s32 Mkdir(const char* path, u32 mode);
 s32 Rmdir(const char* path);
 s32 Unlink(const char* path);
 s32 Rename(const char* from, const char* to);
-
-// Number of descriptors open right now, the three standard streams included.
-u32 OpenCount();
 
 } // namespace Kernel::Fs

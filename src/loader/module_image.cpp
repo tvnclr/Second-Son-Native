@@ -2,6 +2,7 @@
 #include "loader/module_image.h"
 
 #include <algorithm>
+#include <bit>
 #include <exception>
 
 #include <windows.h>
@@ -35,10 +36,6 @@ constexpr u64 kMaxTlsSize = 1ull << 30;
 
 unsigned long long Hex(u64 value) {
     return static_cast<unsigned long long>(value); // for "%llx"
-}
-
-bool IsPowerOfTwo(u64 value) {
-    return value != 0 && (value & (value - 1)) == 0;
 }
 
 // The segment whose memory holds [vaddr, vaddr + size), or null.
@@ -138,7 +135,7 @@ bool CollectSegments(const ProgramFile& program, ModuleImage* image, std::string
             LOG_WARN("loader", "%s: program header %u (%s) starts at 0x%llx, not on a 0x%llx page boundary",
                      image->file_name.c_str(), i, type_name.c_str(), Hex(ph.vaddr), Hex(kPageSize));
         }
-        if (ph.align != 0 && !IsPowerOfTwo(ph.align)) {
+        if (ph.align != 0 && !std::has_single_bit(ph.align)) {
             LOG_WARN("loader", "%s: program header %u (%s) has alignment 0x%llx, not a power of two",
                      image->file_name.c_str(), i, type_name.c_str(), Hex(ph.align));
         }
@@ -206,7 +203,7 @@ bool ReadTlsTemplate(const ProgramFile& program, ModuleImage* image, std::string
         return Fail(error, "TLS template (PT_TLS): memory size 0x%llx is not plausible", Hex(ph.memsz));
     }
     const u64 align = ph.align != 0 ? ph.align : 1;
-    if (!IsPowerOfTwo(align)) {
+    if (!std::has_single_bit(align)) {
         return Fail(error, "TLS template (PT_TLS): alignment 0x%llx is not a power of two", Hex(align));
     }
     // The initialised bytes are copied from the mapped image, so they must be part of it.

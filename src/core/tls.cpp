@@ -2,6 +2,7 @@
 #include "core/tls.h"
 
 #include <atomic>
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -74,10 +75,6 @@ State& GetState() {
     return *state;
 }
 
-bool IsPowerOfTwo(u64 value) {
-    return value != 0 && (value & (value - 1)) == 0;
-}
-
 ControlBlock* ControlOf(void* tp) {
     auto* control = static_cast<ControlBlock*>(tp);
     return (control != nullptr && control->magic == kControlMagic) ? control : nullptr;
@@ -117,7 +114,7 @@ u32 RegisterModule(const ModuleTls& m) {
         return 0;
     }
     ModuleTls module = m;
-    if (!IsPowerOfTwo(module.align)) {
+    if (!std::has_single_bit(module.align)) {
         if (module.align != 0) {
             LOG_ERROR("tls", "module TLS alignment 0x%llx is not a power of two; using 16",
                       module.align);

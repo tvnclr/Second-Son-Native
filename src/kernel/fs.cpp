@@ -173,15 +173,6 @@ public:
         return std::exchange(slots_[static_cast<size_t>(fd)], nullptr);
     }
 
-    u32 Count() {
-        std::shared_lock lock{mutex_};
-        u32 n = 0;
-        for (const FilePtr& f : slots_) {
-            n += f ? 1 : 0;
-        }
-        return n;
-    }
-
 private:
     static void PrepareTimeline(OpenFile& file, s32 fd) {
         if (file.timeline) {
@@ -1312,10 +1303,6 @@ s32 Rename(const char* from, const char* to) {
         return -Vfs::ErrnoFromWin32(error);
     }
     return 0;
-}
-
-u32 OpenCount() {
-    return Files().Count();
 }
 
 } // namespace Kernel::Fs

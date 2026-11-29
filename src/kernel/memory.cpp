@@ -2,6 +2,7 @@
 #include "kernel/memory.h"
 
 #include <atomic>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -61,10 +62,6 @@ State& GetState() {
 // remembers hold only while it stays the same.
 std::atomic<u64> g_mapping_changes{1};
 
-bool IsPowerOfTwo(u64 value) {
-    return value != 0 && (value & (value - 1)) == 0;
-}
-
 // Host access rights for PS4 protection bits. Memory only the GPU may touch still has to be
 // readable and writable by us, because this program plays the GPU's part.
 u32 HostProt(u32 prot) {
@@ -120,7 +117,7 @@ s32 Map(u64* in_out, u64 size, u32 prot, u32 flags, u64 alignment, s64 direct_of
     if (alignment == 0) {
         alignment = kPage;
     }
-    if (!IsPowerOfTwo(alignment) || alignment < kPage) {
+    if (!std::has_single_bit(alignment) || alignment < kPage) {
         return kEINVAL;
     }
     const u64 wanted = *in_out;
@@ -213,9 +210,19 @@ s32 Unmap(u64 address, u64 size) {
     size = AlignUp(size, kPage);
     State& state = GetState();
     Sync::Guard guard(state.lock);
+    // Each mapping inside the range is given back on its own: the range may have holes (a piece
+    // unmapped before) or run past the last mapping, and AddrSpace::Release refuses a range that
+    // is not all reserved. Parts with no mapping of ours are left alone.
+    SplitAt(state, address);
+    SplitAt(state, address + size);
+    bool all_ours = true;
+    for (auto it = state.mappings.lower_bound(address); it != state.mappings.end() && it->first < address + size;
+         ++it) {
+        all_ours &= AddrSpace::Release(it->second.address, it->second.size);
+    }
     EraseRange(state, address, size);
-    if (!AddrSpace::Release(address, size)) {
-        LOG_DEBUG(kLog, "unmap of %#llx..%#llx: not (all) ours", address, address + size);
+    if (!all_ours) {
+        LOG_DEBUG(kLog, "unmap of %#llx..%#llx: a mapping in it could not be given back", address, address + size);
     }
     return 0;
 }
@@ -239,7 +246,7 @@ PS4_ABI u64 sceKernelGetDirectMemorySize() {
 PS4_ABI s32 sceKernelAllocateDirectMemory(s64 search_start, s64 search_end, u64 length,
                                           u64 alignment, s32 type, s64* out_offset) {
     if (search_start < 0 || search_end < 0 || length == 0 || (length & (kPage - 1)) != 0 ||
-        (alignment != 0 && (!IsPowerOfTwo(alignment) || (alignment & (kPage - 1)) != 0)) ||
+        (alignment != 0 && (!std::has_single_bit(alignment) || (alignment & (kPage - 1)) != 0)) ||
         type < 0 || type > 10 || out_offset == nullptr) {
         return Sync::Sce(kEINVAL);
     }

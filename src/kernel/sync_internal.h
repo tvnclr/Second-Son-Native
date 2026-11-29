@@ -197,8 +197,6 @@ struct Pthread {
 // The calling thread's record; created on the spot for a thread that did not come from
 // scePthreadCreate (the game's main thread). Never null except when memory ran out.
 Pthread* Self();
-// Priority used to order waiters of objects created with the "by thread priority" attribute.
-s32 SelfPriority();
 
 // "sceKernel" form of an errno value; 0 stays 0.
 constexpr s32 Sce(s32 errno_value) {

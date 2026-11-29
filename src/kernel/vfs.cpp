@@ -871,45 +871,6 @@ bool Unmount(std::string_view guest_dir) {
     return true;
 }
 
-std::wstring UserDir(std::wstring_view sub_folder) {
-    const std::wstring& user = Config::Get().user_dir;
-    if (user.empty()) {
-        return {};
-    }
-    // The sub-folder comes from our own code, but it gets the same scrutiny as a game path:
-    // plain names only, so the result stays inside the user folder.
-    std::wstring rel;
-    size_t pos = 0;
-    while (pos <= sub_folder.size()) {
-        size_t end = sub_folder.find_first_of(L"\\/", pos);
-        if (end == std::wstring_view::npos) {
-            end = sub_folder.size();
-        }
-        const std::wstring_view name = sub_folder.substr(pos, end - pos);
-        if (!name.empty()) {
-            if (!HostNameOk(name)) {
-                LOG_WARN(kLog, "refused user folder '%s'", WideToUtf8(sub_folder).c_str());
-                return {};
-            }
-            if (!rel.empty()) {
-                rel.push_back(L'\\');
-            }
-            rel.append(name);
-        }
-        pos = end + 1;
-    }
-    const std::wstring root = ExtendedPath(user);
-    if (root.empty()) {
-        return {};
-    }
-    const std::wstring dir = Join(root, rel);
-    if (!MakeDirs(dir)) {
-        LOG_WARN(kLog, "cannot create user folder %s", WideToUtf8(dir).c_str());
-        return {};
-    }
-    return dir;
-}
-
 s32 Normalize(std::string_view path, std::string* out) {
     out->clear();
     if (path.empty()) {
@@ -1081,41 +1042,6 @@ s32 List(std::string_view path, std::vector<DirEntry>* out) {
     std::sort(out->begin(), out->end(),
               [](const DirEntry& a, const DirEntry& b) { return a.name < b.name; });
     return 0;
-}
-
-bool ReadWhole(std::string_view path, std::vector<u8>* out) {
-    out->clear();
-    Node node;
-    if (Lookup(path, &node) != 0 || node.kind != Kind::File) {
-        return false;
-    }
-    const HANDLE h = CreateFileW(node.host.c_str(), GENERIC_READ,
-                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    LARGE_INTEGER size{};
-    bool ok = GetFileSizeEx(h, &size) != 0 && size.QuadPart >= 0 && size.QuadPart <= 0x7FFF'FFFF;
-    if (ok) {
-        out->resize(static_cast<size_t>(size.QuadPart));
-        size_t done = 0;
-        while (done < out->size()) {
-            DWORD got = 0;
-            if (!ReadFile(h, out->data() + done, static_cast<DWORD>(out->size() - done), &got,
-                          nullptr) ||
-                got == 0) {
-                ok = false;
-                break;
-            }
-            done += got;
-        }
-    }
-    CloseHandle(h);
-    if (!ok) {
-        out->clear();
-    }
-    return ok;
 }
 
 s32 ErrnoFromWin32(u32 code) {

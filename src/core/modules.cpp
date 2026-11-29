@@ -87,14 +87,6 @@ Module* Main() {
     return table.list.empty() ? nullptr : table.list.front();
 }
 
-Module* ByHandle(s32 handle) {
-    Table& table = GetTable();
-    SharedLock guard{table.lock};
-    if (handle < 0 || static_cast<size_t>(handle) >= table.list.size()) {
-        return nullptr;
-    }
-    return table.list[static_cast<size_t>(handle)];
-}
 
 Module* ByAddress(u64 addr) {
     Table& table = GetTable();
@@ -122,18 +114,6 @@ Module* ByName(std::string_view file_name) {
     return nullptr;
 }
 
-u64 FindExport(std::string_view nid) {
-    const std::string key{nid};
-    Table& table = GetTable();
-    SharedLock guard{table.lock};
-    for (const Module* module : table.list) {
-        const auto it = module->exports.find(key);
-        if (it != module->exports.end()) {
-            return it->second;
-        }
-    }
-    return 0;
-}
 
 std::string Describe(u64 addr) {
     char text[96];

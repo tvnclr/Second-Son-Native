@@ -70,23 +70,6 @@ public static class SaveBackups
         return name;
     }
 
-    /// Backs the current saves up first, then replaces them with the chosen backup.
-    public static void Restore(string titleId, string name)
-    {
-        var zip = Path.Combine(AppPaths.BackupDir, name + ".zip");
-        if (!File.Exists(zip))
-            throw new FileNotFoundException("Backup not found", zip);
-        Create(titleId);
-        var saves = AppPaths.SavesDir(titleId);
-        var staging = saves + ".restoring";
-        if (Directory.Exists(staging))
-            Directory.Delete(staging, true);
-        ZipFile.ExtractToDirectory(zip, staging);
-        if (Directory.Exists(saves))
-            Directory.Delete(saves, true);
-        Directory.Move(staging, saves);
-    }
-
     /// Copies every save of one copy into another (EU <-> US: the same game, and an EU save loads on
     /// the US copy). The saves already there are backed up first; one with the same name as a copied
     /// save is replaced whole, the others stay. Returns how many saves were copied and the backup's name.

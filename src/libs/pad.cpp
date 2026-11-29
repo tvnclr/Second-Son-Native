@@ -6,7 +6,9 @@
 // DualSense or DualShock 4 (its own sensor), an Xbox-style controller or the keyboard and mouse
 // (a pose made from keys: host/gamepad.cpp).
 // The light bar colour goes to a Sony controller; vibration goes to the controller in use.
+#include <algorithm>
 #include <cstring>
+#include <iterator>
 
 #include "base/log.h"
 #include "base/types.h"
@@ -247,8 +249,10 @@ PS4_ABI s32 scePadReadState(s32 handle, PadData* data) {
         static u8 touch_id = 0;
         static bool touching = false;
         if (hands.fingers > 0) { // a Sony controller's own fingers, where they are (swipes, two fingers)
-            data->touch_data.touch_num = hands.fingers;
-            for (u32 i = 0; i < hands.fingers; ++i) {
+            // At most the two points PadData has room for, whatever the source says.
+            const u32 fingers = std::min<u32>(hands.fingers, std::size(data->touch_data.touch));
+            data->touch_data.touch_num = static_cast<u8>(fingers);
+            for (u32 i = 0; i < fingers; ++i) {
                 data->touch_data.touch[i] = TouchPoint{hands.finger[i].x, hands.finger[i].y, hands.finger[i].id, {}};
             }
             touching = false;

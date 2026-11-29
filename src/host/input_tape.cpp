@@ -51,7 +51,7 @@ void Clean(Gamepad::State* to, const Gamepad::State& from) {
     std::memcpy(to->orientation, from.orientation, sizeof(to->orientation));
     std::memcpy(to->acceleration, from.acceleration, sizeof(to->acceleration));
     std::memcpy(to->angular_velocity, from.angular_velocity, sizeof(to->angular_velocity));
-    to->fingers = from.fingers;
+    to->fingers = from.fingers < 2 ? from.fingers : 2; // a damaged tape entry cannot ask for more than there are
     for (int i = 0; i < 2; ++i) {
         to->finger[i].x = from.finger[i].x;
         to->finger[i].y = from.finger[i].y;
