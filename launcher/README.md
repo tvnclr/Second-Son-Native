@@ -46,7 +46,9 @@ Needs the .NET 8 SDK. From the repository's root:
 .\launcher\shot.ps1 -Play              # also presses Play, lets the game run, closes it
 ```
 
-The port refuses a setting it does not know, so a copy of the port in `local\play` older than
+The port refuses a setting it does not know on the command line (`unknown setting "--x"`, exit 1; in
+`local\ssn.cfg` an unknown key is only a warning and is ignored, while a bad value stops the start in
+both places), and the launcher passes settings on the command line, so a copy of the port in `local\play` older than
 `game_voice_language` and `dlc_dir` does not start when a voice language other than the text's or a
 DLC folder is chosen (the same for the settings added on 28/11/2026, once changed from their
 default): publish the port together with the launcher.

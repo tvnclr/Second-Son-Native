@@ -29,7 +29,7 @@
 namespace Thunks {
 namespace {
 
-constexpr u32 kMaxStubs = 4096; // the game and its two libraries import 413 system functions
+constexpr u32 kMaxStubs = 4096; // the game and its two libraries import 417 system functions
 constexpr u64 kStubSize = 16;
 constexpr u64 kCommonSize = AddrSpace::kPageSize; // the shared trampoline has the first page
 constexpr u64 kCodeSize = kCommonSize + kMaxStubs * kStubSize;

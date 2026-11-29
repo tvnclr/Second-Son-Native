@@ -109,6 +109,8 @@ None of their code is here. What each one taught:
 
 ## 8. X-ray of a frame (14/11/2026)
 
+*(Note of 29/11: sections 8 to 14 are a snapshot of 14/11 taken in the opening scene, for example "Pixel shaders translated 124, none refused" and "241 draws per frame at 59.9 fps". The game has since run to the night market; read these numbers as history.)*
+
 Taken with `ssn.exe --frame_census=1200` (frame 1,200, about 20 s after start, a new game without touching the controller). The full report is in `local\captures\`; here are only the numbers that guide milestone 3.
 
 | What | How much |

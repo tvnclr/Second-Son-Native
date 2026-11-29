@@ -1,6 +1,8 @@
 
 # Design: first automatic check of translated compute programs against the interpreter
 
+*(Note of 29/11: this is the design of 16/11. Its line numbers (R:4779 and so on), "step 1 scope: 7 programs" and the "Not verified by me" list are stale: the check that runs today covers far more (CHANGELOG 16/11, steps 1 to 9; the pass criteria are in `AGENTS.md`, "Safe running").)*
+
 ## 0. Sources, legend, what I checked
 
 I only read files. Nothing was run, built, created or changed.

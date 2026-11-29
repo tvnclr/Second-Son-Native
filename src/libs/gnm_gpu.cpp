@@ -44,8 +44,9 @@
 //                       2 = the value in [1]); [1] source low or value, [2] source high;
 //                       [3] destination low, [4] high; [5] bits 0..20 byte count
 //   INDIRECT_BUFFER [0] address low, [1] address high (bits 0..15), [2] bits 0..19 word count
-//   WAIT_REG_MEM    the GPU waits for a memory word to take a value. Skipped: this GPU finishes
-//                   everything at once, so there is nothing to wait for.
+//   WAIT_REG_MEM    the GPU waits for a memory word to take a value. This GPU finishes
+//                   everything at once, so the renderer only counts the waits not yet met
+//                   (OnPacket in renderer.cpp); with gpu_honor_waits it also waits for the word.
 namespace Gpu {
 namespace {
 

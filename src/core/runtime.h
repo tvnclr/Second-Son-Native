@@ -382,7 +382,8 @@ struct Settings {
                                     // by commas ("40:options,41.5:down,42:cross:500"; 250 ms when not given)
     u32 pad_walk_until = 0;         // test runs: the pad_walk walk stops at this second (0: it never stops)
     // Prompt pictures outside the glyph atlas painted for the hands used last (textures.cpp,
-    // kPromptPictures). Off until the owner has chosen the look.
+    // kPromptPictures). The port's own default is still off, but the launcher always passes
+    // --prompt_pictures=1 (the look was chosen; see the CHANGELOG of 26/11 to 28/11).
     bool prompt_pictures = false;
     std::wstring icon_family;            // tests: "keyboard", "xbox" or "sony" forces the prompt pictures' family;
                                          // empty: the hands used last

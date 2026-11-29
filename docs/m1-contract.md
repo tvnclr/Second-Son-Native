@@ -1,6 +1,6 @@
 # Milestone 1 contract
 
-Technical agreement between the parts of the program for milestone 1: load the game and run its start-up until the first GPU command submission. The owner-facing description is `docs/PROJECT.md`; this file is for whoever writes the code.
+Technical agreement between the parts of the program for milestone 1: load the game and run its start-up until the first GPU command submission. The owner-facing description is `docs/PROJECT.md`; this file is for whoever writes the code. (Note of 29/11: this is the contract of 14/11. Section 5 now has a fourth step in the linker; sections 7 and 8 ("Do not run `git`. Do not open windows.", the package and owner tables) were instructions for the M1 helpers of 14/11, not rules for today (see `AGENTS.md`); and section 1 lacks the window, `WatchProgress` and the replay path that `main.cpp` has now.)
 
 ## 1. What runs
 
@@ -41,7 +41,8 @@ A symbol is `NID#library#module`. Binding order for an imported symbol:
 
 1. an export with the same NID in another loaded game module (the game's own `libc.prx`, `libSceFios2.prx`, or the executable);
 2. a registered `Hle` export (exact library match first, then any library with that NID);
-3. otherwise a stub from `Thunks`: functions get a stub that counts the call, logs the first one with its integer arguments and returns 0; objects get zero-filled placeholder memory.
+3. (added after this contract was written: any game module that exports the NID under another library name; the linker logs `bound to ..., which exports it under another library name`, `Resolve` in `src\core\linker.cpp`; it comes before the stub)
+4. otherwise a stub from `Thunks`: functions get a stub that counts the call, logs the first one with its integer arguments and returns 0; objects get zero-filled placeholder memory.
 
 Weak imports follow the same order. The summary of stubs that were actually called is the work list for the next round.
 
