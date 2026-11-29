@@ -38,7 +38,9 @@ Remove-Item $staging -Recurse -Force
 Write-Host "SecondSon.exe -> $play"
 
 if (-not $LauncherOnly) {
-    foreach ($file in "ssn.exe", "ssn_dlss.dll") {
+    # AMD's signed FSR runtime goes with the FSR bridge, with AMD's licence notice (MIT).
+    Copy-Item (Join-Path $root "third_party\FidelityFX\LICENSE.txt") (Join-Path $play "amd_fidelityfx-LICENSE.txt") -Force -ErrorAction SilentlyContinue
+    foreach ($file in "ssn.exe", "ssn_dlss.dll", "ssn_fsr.dll", "amd_fidelityfx_vk.dll") {
         $from = Join-Path $build $file
         if (Test-Path $from) {
             Copy-Item $from $play -Force

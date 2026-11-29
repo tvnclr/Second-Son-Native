@@ -38,8 +38,8 @@ endif()
 target_include_directories(ssn SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/Vulkan-Headers/include"
                                               "${CMAKE_SOURCE_DIR}/third_party/SPIRV-Headers/include")
 target_compile_definitions(ssn PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
-# The interface of the optional DLSS bridge (plain C, see the end of this file).
-target_include_directories(ssn PRIVATE "${CMAKE_SOURCE_DIR}/dlss-bridge")
+# The interfaces of the optional upscaler bridges (plain C, see the end of this file).
+target_include_directories(ssn PRIVATE "${CMAKE_SOURCE_DIR}/dlss-bridge" "${CMAKE_SOURCE_DIR}/fsr-bridge")
 # The shader translator's own source files: translations kept between runs are named after their
 # hash (src/gpu/renderer.cpp, TranslatorStamp), so a build that leaves them alone keeps them.
 set(SSN_TRANSLATOR_FILES src/gpu/gcn_spirv.cpp src/gpu/gcn_spirv.h src/gpu/gcn_opcodes.h src/gpu/spirv.cpp src/gpu/spirv.h)
@@ -90,4 +90,22 @@ if(EXISTS "${SSN_DLSS_SDK}/include/nvsdk_ngx_vk.h" AND EXISTS "${SSN_DLSS_SDK}/l
     add_dependencies(ssn ssn_dlss)
 else()
     message(STATUS "NVIDIA's DLSS SDK is not in third_party (tools/fetch-deps.ps1 -Dlss): the DLSS bridge is not built")
+endif()
+
+# The only target that uses AMD's API. The bridge loads the signed runtime from its own folder.
+set(SSN_FSR_SDK "${CMAKE_SOURCE_DIR}/third_party/FidelityFX")
+set(SSN_FSR_RUNTIME "${SSN_FSR_SDK}/PrebuiltSignedDLL/amd_fidelityfx_vk.dll")
+if(EXISTS "${SSN_FSR_SDK}/ffx-api/include/ffx_api/vk/ffx_api_vk.h" AND EXISTS "${SSN_FSR_RUNTIME}")
+    add_library(ssn_fsr SHARED "${CMAKE_SOURCE_DIR}/fsr-bridge/ssn_fsr.cpp")
+    target_include_directories(ssn_fsr SYSTEM PRIVATE "${SSN_FSR_SDK}/ffx-api/include"
+                                                      "${CMAKE_SOURCE_DIR}/third_party/Vulkan-Headers/include")
+    target_compile_definitions(ssn_fsr PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_compile_options(ssn_fsr PRIVATE /W3 /EHsc /Zi /utf-8)
+    target_link_options(ssn_fsr PRIVATE /DEBUG)
+    add_custom_target(ssn_fsr_runtime
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${SSN_FSR_RUNTIME}" "$<TARGET_FILE_DIR:ssn_fsr>"
+        VERBATIM)
+    add_dependencies(ssn ssn_fsr ssn_fsr_runtime)
+else()
+    message(STATUS "AMD's FidelityFX SDK is not in third_party (tools/fetch-deps.ps1 -Fsr): the FSR bridge is not built")
 endif()

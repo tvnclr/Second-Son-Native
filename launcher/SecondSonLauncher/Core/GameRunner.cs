@@ -36,8 +36,19 @@ public static class GameRunner
         };
         if (s.Sharpness > 0)
             args.Add("--sharpness=" + s.Sharpness);
-        if (s.Dlss != "off")
-            args.Add("--dlss=" + s.Dlss);
+        switch (s.SelectedUpscaler)
+        {
+            case "dlss":
+                args.Add("--dlss=" + s.SelectedMode);
+                break;
+            case "fsr":
+                args.Add("--dlss=off");
+                args.Add("--fsr=" + s.SelectedMode);
+                break;
+            default:
+                args.Add("--upscaler=off");
+                break;
+        }
         args.AddRange(PictureArguments(s));
         // Both folders as the launcher found them: the port does not look for the update itself, and
         // local\ssn.cfg's update may be of the other copy.
@@ -61,19 +72,20 @@ public static class GameRunner
     /// of the port older than a setting still starts while that setting is left alone.
     static IEnumerable<string> PictureArguments(LauncherSettings s)
     {
-        var dlss = s.Dlss != "off";
+        var dlss = s.SelectedUpscaler == "dlss";
+        var upscaling = s.SelectedUpscaler != "off";
         if (s.Gamma is >= 0.1 and <= 2.0)
             yield return "--video_gamma_override=" + s.Gamma.ToString("0.0#", CultureInfo.InvariantCulture);
         if (dlss && s.DlssPreset is "E" or "F" or "J" or "K" or "L" or "M")
             yield return "--dlss_preset=" + s.DlssPreset;
-        // With DLSS the scene's size follows its mode; this is the size without it.
-        if (!dlss && s.SceneHeight is >= 360 and < 1080)
+        // With an upscaler the scene size follows its mode.
+        if (!upscaling && s.SceneHeight is >= 360 and < 1080)
             yield return "--render_scene_height=" + s.SceneHeight;
         if (!s.DofPs4Step)
             yield return "--dof_ps4_step=0";
-        if (dlss && s.DlssKeepFxaa)
+        if (upscaling && s.DlssKeepFxaa)
             yield return "--dlss_skip_fxaa=0";
-        if (dlss && !s.SteadyLights)
+        if (upscaling && !s.SteadyLights)
             yield return "--dlss_steady_bloom=0";
         if (s.WaitForMonitor)
             yield return "--gpu_present_wait=1";

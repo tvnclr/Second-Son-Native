@@ -207,6 +207,8 @@ struct Settings {
                                      // 2 or quality, 3 or balanced, 4 or performance, 5 or ultra_performance. The scene is
                                      // drawn smaller and DLSS completes it at the game's last pass. DLAA (the scene at
                                      // full size) is not done yet: it leaves DLSS off
+    u32 fsr = 0;                    // 0/off, 1/native, 2/quality, 3/balanced, 4/performance, 5/ultra_performance
+    bool fsr_files = false;         // ssn_fsr.dll and amd_fidelityfx_vk.dll beside the executable
     u32 dlss_preset = 0;             // DLSS's model ("render preset"): 0 the kit's own choice for the mode (K for
                                      // Quality and Balanced in kit 310); else the kit's letter as a number (E 5, F 6,
                                      // J 10, K 11, L 12, M 13), given as a letter: dlss_preset=E
@@ -441,6 +443,9 @@ struct Settings {
 // Reads <root>\local\ssn.cfg ("key = value" lines, # comments) and then "--key=value" arguments,
 // which win. Keys are the field names above.
 bool Load(int argc, wchar_t** argv, std::string* error);
+// Applies the automatic scene size after choosing an upscaler and before loading the game.
+void ChooseUpscalerSize(u32 fsr_mode);
+u32 FsrSceneHeight(u32 mode);
 const Settings& Get();
 // One setting changed after Load, as "--key=value" would set it (the replay, src/core/replay.cpp).
 // Only for settings read after the change.

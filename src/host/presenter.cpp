@@ -14,6 +14,7 @@
 #include "gpu/present_blit.h"
 #include "gpu/timing_limits.h"
 #include "host/dlss.h"
+#include "host/upscaler.h"
 #include "host/progress_window.h"
 #include "host/vk.h"
 #include "host/window.h"
@@ -78,6 +79,7 @@ struct Context {
     SRWLOCK picture_lock = SRWLOCK_INIT;
     bool have_picture = false;
     bool started = false;
+    bool fsr_separate_depth_stencil = false;
     Graphics graphics;
     VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
     // Held while a thread uses the queue or the swapchain.
@@ -295,6 +297,7 @@ bool CreateDevice(Context& c, std::string* error) {
     VkPhysicalDeviceFeatures2 offered{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     VkPhysicalDeviceVulkan12Features offered12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     offered.pNext = &offered12;
+    VkPhysicalDeviceVulkan13Features offered13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     // A draw that reads a picture it also draws into (the game's decals read the material
     // pictures they blend into): the picture stays where it is, in a layout made for that,
     // instead of being copied first.
@@ -307,6 +310,10 @@ bool CreateDevice(Context& c, std::string* error) {
     if (loop_extensions) {
         offered12.pNext = &offered_loop;
         offered_loop.pNext = &offered_loop_state;
+    }
+    if (Config::Get().fsr_files) {
+        offered13.pNext = offered12.pNext;
+        offered12.pNext = &offered13;
     }
     Vk::vkGetPhysicalDeviceFeatures2(c.physical, &offered);
     g.feedback_loop = loop_extensions && offered_loop.attachmentFeedbackLoopLayout == VK_TRUE &&
@@ -370,6 +377,14 @@ bool CreateDevice(Context& c, std::string* error) {
     VkPhysicalDeviceVulkan13Features features13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     features13.dynamicRendering = VK_TRUE;
     features13.synchronization2 = VK_TRUE;
+    if (Config::Get().fsr_files) {
+        features12.separateDepthStencilLayouts = offered12.separateDepthStencilLayouts;
+        c.fsr_separate_depth_stencil = features12.separateDepthStencilLayouts == VK_TRUE;
+        features12.shaderFloat16 = offered12.shaderFloat16;
+        features.features.shaderInt16 = offered.features.shaderInt16;
+        features13.subgroupSizeControl = offered13.subgroupSizeControl;
+        features13.computeFullSubgroups = offered13.computeFullSubgroups;
+    }
     features.pNext = &features13;
     VkPhysicalDeviceTransformFeedbackFeaturesEXT feedback{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT};
@@ -1025,6 +1040,7 @@ bool Start(std::string* error) {
         return false;
     }
     CloseHandle(thread);
+    Host::Upscaler::StartFsr(c.physical, c.device, c.fsr_separate_depth_stencil);
     c.started = true;
     return true;
 }

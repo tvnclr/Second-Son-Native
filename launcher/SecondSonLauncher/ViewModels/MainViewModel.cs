@@ -195,7 +195,8 @@ public sealed class MainViewModel : ObservableObject
 
     public string PictureCard =>
         (Fullscreen ? Lang.Pick("Full screen", "Tela cheia") : Lang.Pick("Window", "Janela")) + "  ·  " +
-        (Dlss == "off" ? Lang.Pick("DLSS off", "DLSS desligado") : "DLSS " + DlssModes.First(m => m.Value == Dlss).Label);
+        (Upscaling ? Upscaler.ToUpperInvariant() + " " + UpscalerModes.First(m => m.Value == UpscalerMode).Label
+                   : Lang.Pick("Upscaler off", "Reconstrução desligada"));
 
     public string GameCard
     {
@@ -259,26 +260,35 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
-    public IReadOnlyList<Option> DlssModes { get; } = new[]
+    public IReadOnlyList<Option> Upscalers { get; } = new[]
     {
+        new Option("dlss", "DLSS"),
+        new Option("fsr", "FSR"),
         new Option("off", Lang.Pick("Off", "Desligado")),
+    };
+
+    readonly Option[] _upscaleModes =
+    {
         new Option("quality", Lang.Pick("Quality (recommended)", "Qualidade (recomendado)")),
         new Option("balanced", Lang.Pick("Balanced", "Balanceado")),
         new Option("performance", Lang.Pick("Performance", "Desempenho")),
         new Option("ultra_performance", Lang.Pick("Ultra performance", "Ultra desempenho")),
     };
 
-    public string Dlss
+    public IReadOnlyList<Option> UpscalerModes => Upscaler == "fsr"
+        ? [new Option("native", Lang.Pick("Native AA", "Antisserrilhado nativo")), .. _upscaleModes]
+        : _upscaleModes;
+
+    public string Upscaler
     {
-        get => _settings.Dlss;
-        set
-        {
-            if (value != null && value != _settings.Dlss)
-            {
-                _settings.Dlss = value;
-                Saved();
-            }
-        }
+        get => _settings.SelectedUpscaler;
+        set => Change(Upscaler, value, v => _settings.Upscaler = v);
+    }
+
+    public string UpscalerMode
+    {
+        get => _settings.SelectedMode;
+        set => Change(UpscalerMode, value, v => _settings.UpscalerMode = v);
     }
 
     public string DlssStatus => _dlss.Ready
@@ -367,9 +377,9 @@ public sealed class MainViewModel : ObservableObject
         Saved();
     }
 
-    /// The DLSS-only choices are open while DLSS is chosen; the scene's size only without it.
-    public bool DlssChosen => _settings.Dlss != "off";
-    public bool DlssNotChosen => !DlssChosen;
+    public bool DlssChosen => Upscaler == "dlss";
+    public bool Upscaling => Upscaler != "off";
+    public bool UpscalingOff => !Upscaling;
 
     public IReadOnlyList<Option> Brightnesses { get; } = new[]
     {
@@ -820,8 +830,9 @@ public sealed class MainViewModel : ObservableObject
     void Saved()
     {
         _settings.Save();
-        RaiseAll(nameof(Display), nameof(Fullscreen), nameof(Dlss), nameof(Sharpness), nameof(FrameLimit), nameof(Sound), nameof(ShowFps),
-                 nameof(DlssChosen), nameof(DlssNotChosen), nameof(Gamma), nameof(DlssPreset), nameof(SceneHeight),
+        RaiseAll(nameof(Display), nameof(Fullscreen), nameof(Upscaler), nameof(Sharpness), nameof(FrameLimit), nameof(Sound), nameof(ShowFps),
+                 nameof(UpscalerModes), nameof(UpscalerMode), nameof(Upscaling), nameof(UpscalingOff),
+                 nameof(DlssChosen), nameof(Gamma), nameof(DlssPreset), nameof(SceneHeight),
                  nameof(DofPs4Step), nameof(DlssKeepFxaa), nameof(SteadyLights), nameof(WaitForMonitor), nameof(PrepareAtStart),
                  nameof(ButtonPictures), nameof(WindowTheme), nameof(InvertMouseY), nameof(InvertMouseX), nameof(ControllerSpeakerVolume),
                  nameof(BackupBeforePlay), nameof(TextLanguage), nameof(VoiceLanguage),

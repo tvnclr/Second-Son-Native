@@ -26,6 +26,7 @@
 #include "host/mouse_camera.h"
 #include "host/presenter.h"
 #include "host/progress_window.h"
+#include "host/upscaler.h"
 #include "libs/gnm_gpu.h"
 
 namespace {
@@ -243,6 +244,7 @@ int wmain(int argc, wchar_t** argv) {
         if (config.window && !Host::Presenter::Start(&error)) {
             LOG_ERROR("main", "no window: %s (the replay continues without one)", error.c_str());
         }
+        Config::ChooseUpscalerSize(Host::Upscaler::InitialFsrMode());
         Runtime::StartWatchdog(config.timeout_seconds);
         // The walker runs on the game's thread with its big stack: here a thread with one as big.
         HANDLE thread = CreateThread(nullptr, 64_MB, &ReplayMain, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
@@ -253,6 +255,13 @@ int wmain(int argc, wchar_t** argv) {
         return 0;
     }
 
+    // FSR and DLSS can ask for different scene sizes. With FSR installed, choose on the
+    // Vulkan device before the linker patches the render size into the game's executable.
+    const bool early_presenter = config.window && !config.load_only && config.fsr_files;
+    if (early_presenter && !Host::Presenter::Start(&error)) {
+        LOG_ERROR("main", "no window: %s (the run continues without one)", error.c_str());
+    }
+    Config::ChooseUpscalerSize(Host::Upscaler::InitialFsrMode());
     if (!Linker::LoadGame(&error)) {
         Runtime::Shutdown(1, "the game could not be loaded: %s", error.c_str());
     }
@@ -263,7 +272,7 @@ int wmain(int argc, wchar_t** argv) {
         Host::MouseCamera::Install(); // before the game's entry: the camera's store gets the mouse's routine
     }
 
-    if (config.window && !Host::Presenter::Start(&error)) {
+    if (config.window && !early_presenter && !Host::Presenter::Start(&error)) {
         LOG_ERROR("main", "no window: %s (the run continues without one)", error.c_str());
     }
 

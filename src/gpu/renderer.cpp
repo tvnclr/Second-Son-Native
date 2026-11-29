@@ -33,6 +33,7 @@
 #include "core/addrspace.h"
 #include "gpu/shader_packs.h"
 #include "host/dlss.h"
+#include "host/upscaler.h"
 #include "host/gamepad.h"
 #include "host/notice.h"
 #include "host/sound.h"
@@ -902,10 +903,10 @@ struct State {
     // DLSS (docs/dlss.md): the motion picture of this frame, a copy of the scene's depth taken when
     // the motion pass ended (the game clears its depth before the last pass), the last frame DLSS
     // ran in, how many frames it ran, and whether it was given up.
-    Target* dlss_motion = nullptr;
-    u64 dlss_motion_frame = 0;
-    std::unique_ptr<Target> dlss_depth;
-    std::unique_ptr<Target> dlss_output; // what DLSS makes, read by the game's last pass
+    Target* upscaler_motion = nullptr;
+    u64 upscaler_motion_frame = 0;
+    std::unique_ptr<Target> upscaler_depth;
+    std::unique_ptr<Target> upscaler_output; // what DLSS makes, read by the game's last pass
     // dlss_steady_bloom: the running mean of the lit scene's squares (two pictures in turns: the one
     // written last is steady_index), its root, which the game's bloom reads (the third picture), and
     // the frame they were last brought up to date.
@@ -918,47 +919,51 @@ struct State {
         u64 frame = ~0ull;
         u64 source = 0; // the lit scene (its address) the mean of this frame was made from
     } steady_chain[2];
-    // Draws over the scene at full size (DlssOverlay): the scene picture the last pass scales, a
+    // Draws over the scene at full size (UpscalerOverlay): the scene picture the last pass scales, a
     // depth picture of the full size for those draws, the frame the scene was written whole after
     // the motion pass (the anti-aliasing), the frame and answer of the per-frame decisions, and the
     // last frame in which a draw wrote depth.
-    Target* dlss_scene = nullptr;
-    std::unique_ptr<Target> dlss_overlay_depth;
-    u64 dlss_overlay_depth_frame = ~0ull;
-    u64 dlss_resolve_frame = ~0ull;
-    u64 dlss_flat_frame = ~0ull;
-    bool dlss_flat = false;
-    u64 dlss_overlay_frame = ~0ull;
-    bool dlss_overlay_on = false;
-    u64 dlss_depth_written_frame = ~0ull;
-    VkImageView dlss_depth_view = VK_NULL_HANDLE;
-    u64 dlss_frame = 0;
-    u64 dlss_failed_frame = ~0ull; // the frame in which RunDlss last failed
-    u64 dlss_frames = 0;
-    u64 dlss_time = 0; // GetTickCount64 at the last frame DLSS ran
-    Timing::DlssFailures dlss_failures;
-    u32 dlss_returns = 0;  // times DLSS ran again after frames without it (logged, the first 100)
-    bool dlss_off = false;
+    Target* upscaler_scene = nullptr;
+    std::unique_ptr<Target> upscaler_overlay_depth;
+    u64 upscaler_overlay_depth_frame = ~0ull;
+    u64 upscaler_resolve_frame = ~0ull;
+    u64 upscaler_flat_frame = ~0ull;
+    bool upscaler_flat = false;
+    u64 upscaler_overlay_frame = ~0ull;
+    bool upscaler_overlay_on = false;
+    u64 upscaler_depth_written_frame = ~0ull;
+    VkImageView upscaler_depth_view = VK_NULL_HANDLE;
+    u64 upscaler_frame = 0;
+    u64 upscaler_failed_frame = ~0ull; // the frame in which RunUpscaler last failed
+    u64 upscaler_frames = 0;
+    u64 upscaler_time = 0; // GetTickCount64 at the last frame DLSS ran
+    Timing::DlssFailures upscaler_failures;
+    u32 upscaler_returns = 0;  // times DLSS ran again after frames without it (logged, the first 100)
+    Host::Upscaler::Kind upscaler = Host::Upscaler::Kind::Dlss;
+    Target* fsr_native_colour = nullptr;
+    u64 fsr_native_frame = ~0ull;
+    u64 fsr_time_us = 0;
+    bool upscaler_off = false;
     // DLSS tried again after it stopped (owner, 28/11/2026: "se for uma pequena falha e ele conseguir
     // ligar depois, ele tenta pelo menos?"): whether this stop may be tried again (the bridge did not
     // come up, or a run of frames failed; not a picture format DLSS cannot write), the tries so far
     // in the run, and when the next one is due (Log::Milliseconds).
-    bool dlss_retry = false;
-    bool dlss_restart = false; // the stop came from failed frames: a try stops NGX and starts it anew
-    bool dlss_trying = false;  // a try runs on its own thread (Host::Dlss::BeginTry)
-    u32 dlss_try_limit = 0;
-    u32 dlss_tries = 0;
-    u64 dlss_try_at = 0;
+    bool upscaler_retry = false;
+    bool upscaler_restart = false; // the stop came from failed frames: a try stops NGX and starts it anew
+    bool upscaler_trying = false;  // a try runs on its own thread (Host::Dlss::BeginTry)
+    u32 upscaler_try_limit = 0;
+    u32 upscaler_tries = 0;
+    u64 upscaler_try_at = 0;
     // DLSS's jitter: the scene's depth (the one the motion pass draws with; its draws are the ones
     // shifted), this frame's shift in render pixels, the frame it is for, and the last frame in which
     // a draw was shifted.
-    u64 dlss_scene_depth = 0;
-    s32 dlss_texture_bias = 0; // for the shifted draws' samplers, in 1/256 of a mip level
+    u64 upscaler_scene_depth = 0;
+    s32 upscaler_texture_bias = 0; // for the shifted draws' samplers, in 1/256 of a mip level
     s32 sampler_bias = 0;      // the current draw's (PixelFor)
-    float dlss_jitter[2] = {};
-    u64 dlss_jitter_frame = ~0ull;
-    u64 dlss_jittered_frame = ~0ull;
-    u32 dlss_jittered_draws = 0; // in the frame dlss_jittered_frame
+    float upscaler_jitter[2] = {};
+    u64 upscaler_jitter_frame = ~0ull;
+    u64 upscaler_jittered_frame = ~0ull;
+    u32 upscaler_jittered_draws = 0; // in the frame upscaler_jittered_frame
     std::array<Target*, kMaxTargets> pass_colours{};
     Target* pass_depth = nullptr;
     // gpu_probe: one pixel of each picture a pass drew into, copied here when the pass ends.
@@ -2173,6 +2178,7 @@ bool Init(State& s) {
                   g.push_constant_bytes, sizeof(Gcn::ShaderConstants));
         return false;
     }
+    s.upscaler = Host::Upscaler::Initial();
     Host::Presenter::TakeOver();
     Host::Presenter::SetStatus(L"game scene drawn by the graphics card");
 
@@ -9566,12 +9572,25 @@ void ProbeTable(State& s, u32 draw) {
     }
 }
 
+bool UsesFsr(const State& s) {
+    return s.upscaler == Host::Upscaler::Kind::Fsr;
+}
+
+const char* UpscalerName(const State& s) {
+    return UsesFsr(s) ? "FSR" : "DLSS";
+}
+
+bool UpscalerScene(const State& s, const Target& target) {
+    return target.width < kWidth ||
+           (UsesFsr(s) && target.width == kWidth && target.height == kHeight && Host::Upscaler::NativeFsr());
+}
+
 // DLSS (docs/dlss.md). The motion pass is over: a picture of two 16-bit floats at the scene's
 // size, drawn with the scene's depth. That depth is kept as it is now in a picture of our own: the
 // game clears it before its last pass, where DLSS runs.
-void KeepDepthForDlss(State& s, Target& motion, Target& depth) {
-    if (s.dlss_depth == nullptr || s.dlss_depth->width != depth.width || s.dlss_depth->height != depth.height ||
-        s.dlss_depth->format != depth.format) {
+void KeepUpscalerDepth(State& s, Target& motion, Target& depth) {
+    if (s.upscaler_depth == nullptr || s.upscaler_depth->width != depth.width || s.upscaler_depth->height != depth.height ||
+        s.upscaler_depth->format != depth.format) {
         auto copy = std::make_unique<Target>();
         copy->depth = true;
         copy->width = depth.width;
@@ -9585,13 +9604,14 @@ void KeepDepthForDlss(State& s, Target& motion, Target& depth) {
         view.viewType = VK_IMAGE_VIEW_TYPE_2D;
         view.format = copy->format;
         view.subresourceRange = VkImageSubresourceRange{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-        if (!Check(s, Vk::vkCreateImageView(s.g->device, &view, nullptr, &s.dlss_depth_view), "vkCreateImageView")) {
+        if (!Check(s, Vk::vkCreateImageView(s.g->device, &view, nullptr, &s.upscaler_depth_view), "vkCreateImageView")) {
             return;
         }
-        s.dlss_depth = std::move(copy); // a picture it replaces stays behind (sizes change only at the start)
-        LOG_INFO(kLog, "DLSS: the motion picture is at %#llx (%ux%u, Vulkan format %d); the scene's depth at %#llx "
+        s.upscaler_depth = std::move(copy); // a picture it replaces stays behind (sizes change only at the start)
+        LOG_INFO(kLog, "%s: the motion picture is at %#llx (%ux%u, Vulkan format %d); the scene's depth at %#llx "
                        "is kept from there on",
-                 motion.address, motion.width, motion.height, static_cast<int>(motion.format), depth.address);
+                 UpscalerName(s), motion.address, motion.width, motion.height, static_cast<int>(motion.format),
+                 depth.address);
     }
     if (!s.recording) {
         BeginRecording(s);
@@ -9600,17 +9620,17 @@ void KeepDepthForDlss(State& s, Target& motion, Target& depth) {
     VkCommandBuffer commands = Direct(s);
     ClearFresh(commands, depth);
     MoveTo(commands, depth, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    MoveTo(commands, *s.dlss_depth, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
-    s.dlss_depth->fresh = false;
+    MoveTo(commands, *s.upscaler_depth, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+    s.upscaler_depth->fresh = false;
     VkImageCopy region{};
     region.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
     region.dstSubresource = region.srcSubresource;
     region.extent = VkExtent3D{depth.width, depth.height, 1};
-    Vk::vkCmdCopyImage(commands, depth.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.dlss_depth->image,
+    Vk::vkCmdCopyImage(commands, depth.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.upscaler_depth->image,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    s.dlss_motion = &motion;
-    s.dlss_motion_frame = s.frame;
-    s.dlss_scene_depth = depth.address;
+    s.upscaler_motion = &motion;
+    s.upscaler_motion_frame = s.frame;
+    s.upscaler_scene_depth = depth.address;
 }
 
 // The radical inverse of `index` in `base` (the Halton sequence): 0..1, evenly spread.
@@ -9634,13 +9654,13 @@ float Halton(u32 index, u32 base) {
 // and stayed in place while everything around it moved, so two sheets lying on each other, seen
 // at a low angle, changed which one was in front with every place of the shift (the owner saw
 // them fight). True when this draw is shifted; `jitter` gets the shift in render pixels.
-bool DlssJitter(State& s, const Scope& scope, u64 index_address, u32 index_count, u32 depth_control, float jitter[2]) {
+bool UpscalerJitter(State& s, const Scope& scope, u64 index_address, u32 index_count, u32 depth_control, float jitter[2]) {
     const bool small = index_count <= 6 && s.instances <= 1 && s.indirect_args == 0;
     const bool full_screen = small && (index_address == 0 || s.uconfig[0x242] == 0x11 ||
                                        !Config::Get().dlss_jitter_small);
-    if (s.dlss_scene_depth == 0 || s.dlss_off || scope.depth == nullptr ||
-        scope.depth->address != s.dlss_scene_depth || scope.depth->width >= kWidth ||
-        s.dlss_motion_frame == s.frame || (depth_control & 2) == 0 || full_screen ||
+    if (s.upscaler_scene_depth == 0 || s.upscaler_off || scope.depth == nullptr ||
+        scope.depth->address != s.upscaler_scene_depth || !UpscalerScene(s, *scope.depth) ||
+        s.upscaler_motion_frame == s.frame || (depth_control & 2) == 0 || full_screen ||
         (scope.colours[0] != nullptr && scope.colours[0]->format == VK_FORMAT_R16G16_SFLOAT)) {
         return false;
     }
@@ -9648,28 +9668,28 @@ bool DlssJitter(State& s, const Scope& scope, u64 index_address, u32 index_count
         static std::set<u64> seen;
         const u64 vertex = (static_cast<u64>(s.sh[0x048]) << 8) | (static_cast<u64>(s.sh[0x049] & 0xFF) << 40);
         if (seen.size() < 64 && seen.insert(vertex).second) {
-            LOG_INFO(kLog, "DLSS: a draw of %u indices with an index buffer is shifted as an object: vs %#llx, ps %#llx, "
+            LOG_INFO(kLog, "%s: a draw of %u indices with an index buffer is shifted as an object: vs %#llx, ps %#llx, "
                            "primitive %#x, pass %u, %s, depth control %#x",
-                     index_count, vertex,
+                     UpscalerName(s), index_count, vertex,
                      (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) | (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40),
                      s.uconfig[0x242], s.pass_number, scope.colours[0] != nullptr ? "with colour" : "depth only",
                      depth_control);
         }
     }
-    if (s.dlss_jitter_frame != s.frame) {
+    if (s.upscaler_jitter_frame != s.frame) {
         const float ratio = static_cast<float>(kWidth) / static_cast<float>(scope.depth->width);
         const u32 places = std::max<u32>(8, static_cast<u32>(std::ceil(8.0f * ratio * ratio)));
         const u32 index = static_cast<u32>(s.frame % places) + 1;
-        s.dlss_jitter[0] = Halton(index, 2) - 0.5f;
-        s.dlss_jitter[1] = Halton(index, 3) - 0.5f;
-        s.dlss_jitter_frame = s.frame;
+        s.upscaler_jitter[0] = Halton(index, 2) - 0.5f;
+        s.upscaler_jitter[1] = Halton(index, 3) - 0.5f;
+        s.upscaler_jitter_frame = s.frame;
         // NVIDIA's guide: textures read log2(render / output) - 1 levels sharper (-1.58 at Quality).
-        s.dlss_texture_bias = static_cast<s32>(std::lround((std::log2(1.0f / ratio) - 1.0f) * 256.0f));
+        s.upscaler_texture_bias = static_cast<s32>(std::lround((std::log2(1.0f / ratio) - 1.0f) * 256.0f));
     }
-    jitter[0] = s.dlss_jitter[0];
-    jitter[1] = s.dlss_jitter[1];
-    s.dlss_jittered_draws = s.dlss_jittered_frame == s.frame ? s.dlss_jittered_draws + 1 : 1;
-    s.dlss_jittered_frame = s.frame;
+    jitter[0] = s.upscaler_jitter[0];
+    jitter[1] = s.upscaler_jitter[1];
+    s.upscaler_jittered_draws = s.upscaler_jittered_frame == s.frame ? s.upscaler_jittered_draws + 1 : 1;
+    s.upscaler_jittered_frame = s.frame;
     return true;
 }
 
@@ -9691,28 +9711,39 @@ u32 SlotWithKey(State& s, Target& target, u64 key) {
 
 // DLSS at the game's last pass: the scene (`colour`, after the game's anti-aliasing and the draws
 // that follow it), the depth kept when the motion pass ended and the motion picture go in; a
-// picture of our own the size of the game's finished picture (`picture`), s.dlss_output, comes
+// picture of our own the size of the game's finished picture (`picture`), s.upscaler_output, comes
 // out. The game's last pass then reads that picture instead of the scene (as in kam0n4ik's port:
 // whatever else the pass does stays). True when DLSS's picture is there for this frame (it runs
 // once a frame: a second such draw reads the same picture).
 // DLSS stops: the game's own last pass and FXAA from the next frame on. `retry`: a stop that may
-// pass, tried again later by DlssTryAgain after 2, 5, 10, 20 and 30 seconds; a notice says so on
+// pass, tried again later by UpscalerTryAgain after 2, 5, 10, 20 and 30 seconds; a notice says so on
 // the screen. Two kinds (Secundario's review of cd383e8): the bridge did not come up (`restart`
 // false): a start of NGX costs a hitch and a lasting cause (an old driver, no nvngx_dlss.dll)
 // fails every time, so three tries, in the first 17 seconds; a run of failed frames (`restart`
 // true): each try stops NGX and starts it anew (Host::Dlss::Restart), not the same DLSS again.
-constexpr u32 kDlssTries = 5;
-constexpr u32 kDlssStartTries = 3;
-constexpr u64 kDlssTryDelayMs[kDlssTries] = {2000, 5000, 10000, 20000, 30000};
+constexpr u32 kUpscalerTries = 5;
+constexpr u32 kUpscalerStartTries = 3;
+constexpr u64 kUpscalerTryDelayMs[kUpscalerTries] = {2000, 5000, 10000, 20000, 30000};
 
-void DlssStop(State& s, bool retry, const wchar_t* notice, bool restart = false) {
-    s.dlss_off = true;
+void UpscalerStop(State& s, bool retry, const wchar_t* notice, bool restart = false) {
+    if (!UsesFsr(s) && Host::Upscaler::FsrFallback() && s.upscaler_motion != nullptr &&
+        Host::Upscaler::FitsFsrScene(s.upscaler_motion->width, s.upscaler_motion->height)) {
+        s.upscaler = Host::Upscaler::Kind::Fsr;
+        s.upscaler_tries = 0;
+        s.upscaler_failures.Reset();
+        s.upscaler_retry = false;
+        s.upscaler_frame = 0;
+        s.upscaler_frames = 0;
+        s.upscaler_time = 0;
+        return;
+    }
+    s.upscaler_off = true;
     Linker::RestoreGameFxaa();
-    s.dlss_restart = restart;
-    s.dlss_try_limit = restart ? kDlssTries : kDlssStartTries;
-    s.dlss_retry = retry && s.dlss_tries < s.dlss_try_limit;
-    if (s.dlss_retry) {
-        s.dlss_try_at = Log::Milliseconds() + kDlssTryDelayMs[s.dlss_tries];
+    s.upscaler_restart = restart;
+    s.upscaler_try_limit = restart ? kUpscalerTries : kUpscalerStartTries;
+    s.upscaler_retry = retry && s.upscaler_tries < s.upscaler_try_limit;
+    if (s.upscaler_retry) {
+        s.upscaler_try_at = Log::Milliseconds() + kUpscalerTryDelayMs[s.upscaler_tries];
     }
     if (notice != nullptr) {
         Host::Notice::Show(notice, 4000);
@@ -9722,64 +9753,70 @@ void DlssStop(State& s, bool retry, const wchar_t* notice, bool restart = false)
 // A stopped DLSS tried again when its time has come: the bridge started again if it was not up;
 // when DLSS can run, the FXAA is left out again and the next frame uses DLSS (its history starts
 // again by itself: the frame before had none). Called at the game's last pass, before DLSS.
-void DlssTryAgain(State& s) {
-    if (!s.dlss_off || !s.dlss_retry) {
+void UpscalerTryAgain(State& s) {
+    if (!s.upscaler_off || !s.upscaler_retry) {
         return;
     }
-    if (!s.dlss_trying) {
+    bool started = false;
+    if (!s.upscaler_trying) {
         // A restart releases NGX's feature: the last frame DLSS ran in must be off the card, and
         // with at most a frame ahead of the card one four frames back is (besides the seconds).
-        if (Log::Milliseconds() < s.dlss_try_at || (s.dlss_restart && s.frame < s.dlss_frame + 4)) {
+        if (Log::Milliseconds() < s.upscaler_try_at || (s.upscaler_restart && s.frame < s.upscaler_frame + 4)) {
             return;
         }
-        ++s.dlss_tries;
-        s.dlss_trying = Host::Dlss::BeginTry(s.dlss_restart); // NGX starts on its own thread
-        if (s.dlss_trying) {
-            return; // the game goes on with its own anti-aliasing meanwhile; its result at a later frame
+        ++s.upscaler_tries;
+        if (UsesFsr(s)) {
+            Flush(s); // the GPU must be done with the context before the bridge destroys it
+            started = Host::Upscaler::ResetFsr();
+        } else {
+            s.upscaler_trying = Host::Dlss::BeginTry(s.upscaler_restart); // NGX starts on its own thread
+            if (s.upscaler_trying) {
+                return;
+            }
         }
     }
-    bool started = false;
-    if (s.dlss_trying) {
+    if (s.upscaler_trying) {
         const int result = Host::Dlss::TryResult();
         if (result < 0) {
             return; // still starting
         }
-        s.dlss_trying = false;
+        s.upscaler_trying = false;
         started = result == 1;
     }
-    if (!started || !Host::Dlss::Ready()) {
-        s.dlss_retry = s.dlss_tries < s.dlss_try_limit;
-        if (s.dlss_retry) {
-            s.dlss_try_at = Log::Milliseconds() + kDlssTryDelayMs[s.dlss_tries];
-            LOG_INFO(kLog, "DLSS: try %u of %u failed; the next one in %llu s", s.dlss_tries, s.dlss_try_limit,
-                     kDlssTryDelayMs[s.dlss_tries] / 1000);
+    if (!started || !Host::Upscaler::Ready(s.upscaler)) {
+        s.upscaler_retry = s.upscaler_tries < s.upscaler_try_limit;
+        if (s.upscaler_retry) {
+            s.upscaler_try_at = Log::Milliseconds() + kUpscalerTryDelayMs[s.upscaler_tries];
+            LOG_INFO(kLog, "%s: try %u of %u failed; the next one in %llu s", UpscalerName(s), s.upscaler_tries, s.upscaler_try_limit,
+                     kUpscalerTryDelayMs[s.upscaler_tries] / 1000);
         } else {
-            LOG_WARN(kLog, "DLSS: %u tries failed; the game's own anti-aliasing for the rest of the run",
-                     s.dlss_try_limit);
-            Host::Notice::Show(L"DLSS could not start again:\nthe game's own anti-aliasing until the next start", 5000);
+            LOG_WARN(kLog, "%s: %u tries failed; the game's own anti-aliasing for the rest of the run",
+                     UpscalerName(s), s.upscaler_try_limit);
+            Host::Notice::Show(UsesFsr(s) ? L"FSR could not start again:\nthe game's own anti-aliasing until the next start"
+                                        : L"DLSS could not start again:\nthe game's own anti-aliasing until the next start", 5000);
         }
         return;
     }
-    s.dlss_off = false;
-    s.dlss_retry = false;
-    s.dlss_failures.Reset();
+    s.upscaler_off = false;
+    s.upscaler_retry = false;
+    s.upscaler_failures.Reset();
     Linker::ReapplyGameFxaa();
-    LOG_INFO(kLog, "DLSS: it runs again (try %u of %u%s)", s.dlss_tries, s.dlss_try_limit,
-             s.dlss_restart ? ", NGX started anew" : "");
-    Host::Notice::Show(L"DLSS is back", 3000);
+    LOG_INFO(kLog, "%s: it runs again (try %u of %u%s)", UpscalerName(s), s.upscaler_tries, s.upscaler_try_limit,
+             s.upscaler_restart && !UsesFsr(s) ? ", NGX started anew" : "");
+    Host::Notice::Show(UsesFsr(s) ? L"FSR is back" : L"DLSS is back", 3000);
 }
 
-// DLSS's picture (s.dlss_output): the finished picture's size, the scene's format.
-bool DlssOutput(State& s, const Target& colour, u32 width, u32 height) {
-    if (s.dlss_output == nullptr || s.dlss_output->width != width || s.dlss_output->height != height ||
-        s.dlss_output->format != colour.format) {
+// DLSS's picture (s.upscaler_output): the finished picture's size, the scene's format.
+bool UpscalerOutput(State& s, const Target& colour, u32 width, u32 height) {
+    if (s.upscaler_output == nullptr || s.upscaler_output->width != width || s.upscaler_output->height != height ||
+        s.upscaler_output->format != colour.format) {
         VkFormatProperties properties{};
         Vk::vkGetPhysicalDeviceFormatProperties(s.g->physical, colour.format, &properties);
         if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) == 0) {
-            LOG_WARN(kLog, "DLSS cannot write a picture of Vulkan format %d (it takes no stores): the game's own last "
+            LOG_WARN(kLog, "%s cannot write a picture of Vulkan format %d (it takes no stores): the game's own last "
                            "pass from now on",
-                     static_cast<int>(colour.format));
-            DlssStop(s, false, nullptr); // a format it never takes: not tried again
+                     UpscalerName(s), static_cast<int>(colour.format));
+            UpscalerStop(s, false, nullptr); // a format it never takes: not tried again
             return false;
         }
         auto output = std::make_unique<Target>();
@@ -9788,38 +9825,88 @@ bool DlssOutput(State& s, const Target& colour, u32 width, u32 height) {
         output->format = colour.format;
         output->swap = colour.swap;
         if (!CreateTargetImage(s, output.get())) {
-            DlssStop(s, false, nullptr);
+            UpscalerStop(s, false, nullptr);
             return false;
         }
-        s.dlss_output = std::move(output); // a picture it replaces stays behind (sizes change only at the start)
+        s.upscaler_output = std::move(output); // a picture it replaces stays behind (sizes change only at the start)
     }
     return true;
 }
 
-bool RunDlss(State& s, Target& colour, u32 out_width, u32 out_height) {
-    if (s.dlss_frame == s.frame && s.dlss_output != nullptr) {
+// The camera passed to the motion pass at eboot 0x193d98 is stored at 0x807f2d2b8.
+struct FsrCamera {
+    float near_plane = 10.0f;
+    float far_plane = 10'000'000.0f;
+    float vertical_fov = 1.0f;
+};
+
+FsrCamera ReadFsrCamera() {
+    constexpr u64 kRenderCamera = 0x807f2d2b8;
+    constexpr u64 kProjection = 0x584;
+    HANDLE process = GetCurrentProcess();
+    u64 camera = 0;
+    std::array<float, 6> projection{};
+    // 0x581c90 builds the projection from near/far (+0x584/+0x588). The cropped vertical
+    // FOV at +0x598 comes from 0x5810c0 and 0x581c00. Replays may lack the camera's pages.
+    if (ReadProcessMemory(process, reinterpret_cast<const void*>(kRenderCamera), &camera, sizeof(camera), nullptr) &&
+        camera >= AddrSpace::kImageBase &&
+        camera <= AddrSpace::kArenaBase + AddrSpace::kArenaSize - kProjection - sizeof(projection) &&
+        ReadProcessMemory(process, reinterpret_cast<const void*>(camera + kProjection),
+                          projection.data(), sizeof(projection), nullptr) &&
+        std::isfinite(projection[0]) && std::isfinite(projection[1]) && std::isfinite(projection[5]) &&
+        projection[0] > 0.0f && projection[1] > projection[0] && projection[5] > 0.0f && projection[5] < 3.14f) {
+        return {projection[0], projection[1], projection[5]};
+    }
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        LOG_WARN(kLog, "FSR: camera data unavailable; using the default near/far and vertical FOV");
+    }
+    return {};
+}
+
+bool RunUpscaler(State& s, Target& colour, u32 out_width, u32 out_height) {
+    if (s.upscaler_frame == s.frame && s.upscaler_output != nullptr) {
         return true;
     }
-    if (s.dlss_failed_frame == s.frame) {
+    if (s.upscaler_failed_frame == s.frame) {
         return false; // it already failed in this frame: not evaluated a second time
     }
-    if (s.dlss_off || s.dlss_motion == nullptr || s.dlss_motion_frame != s.frame || s.dlss_depth == nullptr ||
-        colour.layer_views.empty() || s.dlss_motion->layer_views.empty() ||
-        !DlssOutput(s, colour, out_width, out_height)) {
+    if (s.upscaler_off || s.upscaler_motion == nullptr || s.upscaler_motion_frame != s.frame || s.upscaler_depth == nullptr ||
+        colour.layer_views.empty() || s.upscaler_motion->layer_views.empty() ||
+        !UpscalerOutput(s, colour, out_width, out_height)) {
         return false;
     }
-    Target& motion = *s.dlss_motion;
-    Target& depth = *s.dlss_depth;
-    Target& output = *s.dlss_output;
+    Target& motion = *s.upscaler_motion;
+    Target& depth = *s.upscaler_depth;
+    Target& output = *s.upscaler_output;
+    const bool fsr = UsesFsr(s);
+    bool prepared = true;
+    bool new_context = false;
+    if (fsr) {
+        if (colour.layers != 1 || motion.layers != 1 || depth.layers != 1 ||
+            motion.width != colour.width || motion.height != colour.height ||
+            depth.width != colour.width || depth.height != colour.height) {
+            return false;
+        }
+        const SsnFsrContext context{colour.width, colour.height, out_width, out_height,
+                                    static_cast<int>(Host::Upscaler::FsrMode()), 1, 0};
+        new_context = !Host::Upscaler::FsrPrepared(context);
+        if (new_context) {
+            Flush(s);
+            prepared = Host::Upscaler::PrepareFsr(context);
+        }
+    }
     if (!s.recording) {
         BeginRecording(s);
     }
     ComputeBarrier(s); // the scene or the motion may have been written by a compute program last
     EndScope(s);
     VkCommandBuffer commands = Direct(s);
-    MoveTo(commands, colour, ReadLayout(colour));
-    MoveTo(commands, motion, ReadLayout(motion));
-    MoveTo(commands, depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    MoveTo(commands, colour, fsr ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : ReadLayout(colour));
+    MoveTo(commands, motion, fsr ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : ReadLayout(motion));
+    MoveTo(commands, depth, fsr ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                               : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     MoveTo(commands, output, VK_IMAGE_LAYOUT_GENERAL, false);
     output.fresh = false;
     const auto image = [](const Target& target, VkImageView view, VkImageAspectFlags aspect) {
@@ -9828,7 +9915,7 @@ bool RunDlss(State& s, Target& colour, u32 out_width, u32 out_height) {
     SsnDlssFrame frame{};
     frame.commands = commands;
     frame.colour = image(colour, colour.layer_views[0], VK_IMAGE_ASPECT_COLOR_BIT);
-    frame.depth = image(depth, s.dlss_depth_view, VK_IMAGE_ASPECT_DEPTH_BIT);
+    frame.depth = image(depth, s.upscaler_depth_view, VK_IMAGE_ASPECT_DEPTH_BIT);
     frame.motion = image(motion, motion.layer_views[0], VK_IMAGE_ASPECT_COLOR_BIT);
     frame.output = image(output, output.layer_views[0], VK_IMAGE_ASPECT_COLOR_BIT);
     frame.render_width = colour.width;
@@ -9840,18 +9927,49 @@ bool RunDlss(State& s, Target& colour, u32 out_width, u32 out_height) {
     frame.motion_scale_x = sign * static_cast<float>(motion.width);
     frame.motion_scale_y = sign * static_cast<float>(motion.height);
     frame.depth_inverted = 1; // the game's depth is reversed (D32F, the sky is 0)
-    if (s.dlss_jittered_frame == s.frame) { // the same shift as the scene's draws, sign (+, +) as kam0n4ik measured
-        frame.jitter_x = s.dlss_jitter[0];
-        frame.jitter_y = s.dlss_jitter[1];
+    if (s.upscaler_jittered_frame == s.frame) { // the same shift as the scene's draws, sign (+, +) as kam0n4ik measured
+        frame.jitter_x = s.upscaler_jitter[0];
+        frame.jitter_y = s.upscaler_jitter[1];
     }
     // History starts again after a frame without DLSS, or a pause of over a quarter of a second (a
     // menu, a load: kam0n4ik's port does the same).
     // While a replay is recorded the game runs at a few frames a second (the recorder's work): the
     // pause rule would start the history again every frame there, and the replay would not.
     const u64 now = GetTickCount64();
-    const bool paused = now - s.dlss_time > 250 && !Replay::Recording() && !Replay::Playing(); // review N9
-    frame.reset = s.dlss_frame + 1 != s.frame || paused ? 1 : 0;
-    const bool ran = Host::Dlss::Evaluate(&frame);
+    const bool paused = now - s.upscaler_time > 250 && !Replay::Recording() && !Replay::Playing(); // review N9
+    frame.reset = s.upscaler_frame + 1 != s.frame || paused ? 1 : 0;
+    const u64 fsr_now = fsr ? Log::Microseconds() : 0;
+    bool ran = false;
+    if (fsr && prepared) {
+        const auto fsr_image = [](const Target& image) {
+            return SsnFsrImage{image.image, image.format, image.width, image.height, image.levels};
+        };
+        const FsrCamera camera = ReadFsrCamera();
+        if (s.upscaler_frames == 0) {
+            LOG_INFO(kLog, "FSR: camera near %.4g, far %.4g, vertical FOV %.4g radians",
+                     camera.near_plane, camera.far_plane, camera.vertical_fov);
+        }
+        SsnFsrFrame fsr_frame{};
+        fsr_frame.commands = commands;
+        fsr_frame.colour = fsr_image(colour);
+        fsr_frame.depth = fsr_image(depth);
+        fsr_frame.motion = fsr_image(motion);
+        fsr_frame.output = fsr_image(output);
+        fsr_frame.jitter_x = frame.jitter_x;
+        fsr_frame.jitter_y = frame.jitter_y;
+        fsr_frame.motion_scale_x = frame.motion_scale_x;
+        fsr_frame.motion_scale_y = frame.motion_scale_y;
+        fsr_frame.near_plane = camera.near_plane;
+        fsr_frame.far_plane = camera.far_plane;
+        fsr_frame.vertical_fov = camera.vertical_fov;
+        fsr_frame.view_space_to_meters = 0.01f;
+        fsr_frame.reset = frame.reset || new_context || s.upscaler_frames == 0;
+        fsr_frame.frame_time_ms = fsr_frame.reset ? 1000.0f / 60.0f
+                                                  : static_cast<float>(fsr_now - s.fsr_time_us) / 1000.0f;
+        ran = Host::Upscaler::EvaluateFsr(fsr_frame);
+    } else if (!fsr) {
+        ran = Host::Dlss::Evaluate(&frame);
+    }
     // What DLSS wrote is seen by what comes next, and the draws' state is set again: NGX's own
     // commands change the command buffer's state (NVIDIA's guide).
     VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -9863,40 +9981,57 @@ bool RunDlss(State& s, Target& colour, u32 out_width, u32 out_height) {
     Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
     s.state_is_set = s.view_is_set = false;
     s.set_pipeline = VK_NULL_HANDLE;
+    if (fsr) {
+        MoveTo(commands, colour, ReadLayout(colour));
+        MoveTo(commands, motion, ReadLayout(motion));
+        MoveTo(commands, depth, ReadLayout(depth));
+    }
     if (!ran) { // this frame gets the game's own last pass; DLSS is tried again in the next one
-        s.dlss_failed_frame = s.frame;
-        if (s.dlss_failures.Record(s.frame, Log::Microseconds())) {
-            LOG_WARN(kLog, "DLSS failed on at least %u consecutive frames over at least %.3f s: "
-                           "the game's own last pass from now on",
-                     Timing::kDlssMinFailures, Timing::kDlssFailureUs / 1'000'000.0);
-            DlssStop(s, true, L"DLSS stopped working:\nthe game's own anti-aliasing for now", true);
+        s.upscaler_failed_frame = s.frame;
+        if (!prepared || s.upscaler_failures.Record(s.frame, Log::Microseconds())) {
+            if (prepared) {
+                LOG_WARN(kLog, "%s failed on at least %u consecutive frames over at least %.3f s: "
+                               "the game's own last pass for this frame",
+                         UpscalerName(s), Timing::kDlssMinFailures, Timing::kDlssFailureUs / 1'000'000.0);
+            } else {
+                LOG_WARN(kLog, "FSR could not prepare the context");
+            }
+            UpscalerStop(s, true, fsr ? L"FSR stopped working:\nthe game's own anti-aliasing for now"
+                                       : L"DLSS stopped working:\nthe game's own anti-aliasing for now", true);
         }
         return false;
     }
-    s.dlss_failures.Reset();
+    s.upscaler_failures.Reset();
     MoveTo(commands, output, ReadLayout(output));
-    if (s.dlss_frames > 0 && s.dlss_frame + 1 != s.frame && s.dlss_returns++ < 100) {
-        LOG_INFO(kLog, "frame %llu: DLSS runs again after %llu frames without it (the scene at %ux%u)", s.frame,
-                 s.frame - s.dlss_frame - 1, colour.width, colour.height);
+    if (s.upscaler_frames > 0 && s.upscaler_frame + 1 != s.frame && s.upscaler_returns++ < 100) {
+        LOG_INFO(kLog, "frame %llu: %s runs again after %llu frames without it (the scene at %ux%u)", s.frame,
+                 UpscalerName(s), s.frame - s.upscaler_frame - 1, colour.width, colour.height);
     }
-    if (s.dlss_frames % 600 == 100) { // now and then: is the scene shifted (DLSS needs it)?
-        LOG_INFO(kLog, "frame %llu: DLSS frame %llu; the scene shifted by (%.3f, %.3f) render pixels in %u draws",
-                 s.frame, s.dlss_frames, frame.jitter_x, frame.jitter_y,
-                 s.dlss_jittered_frame == s.frame ? s.dlss_jittered_draws : 0);
+    if (s.upscaler_frames % 600 == 100) { // now and then: is the scene shifted (DLSS needs it)?
+        LOG_INFO(kLog, "frame %llu: %s frame %llu; the scene shifted by (%.3f, %.3f) render pixels in %u draws",
+                 s.frame, UpscalerName(s), s.upscaler_frames, frame.jitter_x, frame.jitter_y,
+                 s.upscaler_jittered_frame == s.frame ? s.upscaler_jittered_draws : 0);
     }
-    if (s.dlss_frames++ == 0) {
-        LOG_INFO(kLog, "frame %llu: DLSS completes the scene at %#llx (%ux%u) to %ux%u; the game's last pass reads it",
-                 s.frame, colour.address, colour.width, colour.height, output.width, output.height);
+    if (s.upscaler_frames++ == 0) {
+        if (fsr && Host::Upscaler::FsrFallback()) {
+            // Start the notice's timer when a reconstructed picture can reach the window.
+            Host::Upscaler::AnnounceFsrFallback();
+        }
+        LOG_INFO(kLog, "frame %llu: %s completes the scene at %#llx (%ux%u) to %ux%u; %s",
+                 s.frame, UpscalerName(s), colour.address, colour.width, colour.height, output.width, output.height,
+                 fsr && colour.width == output.width ? "the game draws over the result at native size"
+                                                    : "the game's last pass reads it");
     }
-    s.dlss_frame = s.frame;
-    s.dlss_time = now;
+    s.upscaler_frame = s.frame;
+    s.upscaler_time = now;
+    s.fsr_time_us = fsr_now;
     return true;
 }
 
 // The depth picture of the draws over the scene at full size: like the game's (`like`), cleared once
 // a frame (the game clears its own scene depth just before those draws).
 Target* OverlayDepth(State& s, const Target& like) {
-    if (s.dlss_overlay_depth == nullptr || s.dlss_overlay_depth->format != like.format) {
+    if (s.upscaler_overlay_depth == nullptr || s.upscaler_overlay_depth->format != like.format) {
         auto depth = std::make_unique<Target>();
         depth->depth = true;
         depth->width = kWidth;
@@ -9905,18 +10040,18 @@ Target* OverlayDepth(State& s, const Target& like) {
         if (!CreateTargetImage(s, depth.get())) {
             return nullptr;
         }
-        s.dlss_overlay_depth = std::move(depth);
+        s.upscaler_overlay_depth = std::move(depth);
     }
-    if (s.dlss_overlay_depth_frame != s.frame) {
-        s.dlss_overlay_depth_frame = s.frame;
+    if (s.upscaler_overlay_depth_frame != s.frame) {
+        s.upscaler_overlay_depth_frame = s.frame;
         if (!s.recording) {
             BeginRecording(s);
         }
         EndScope(s);
-        s.dlss_overlay_depth->fresh = true;
-        ClearFresh(Direct(s), *s.dlss_overlay_depth);
+        s.upscaler_overlay_depth->fresh = true;
+        ClearFresh(Direct(s), *s.upscaler_overlay_depth);
     }
-    return s.dlss_overlay_depth.get();
+    return s.upscaler_overlay_depth.get();
 }
 
 // dlss_steady_bloom: brings the running mean of the lit scene up to date, once a frame, and gives
@@ -9930,10 +10065,10 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
         // picture of the same shape keeps what it reads (fifth review, R1).
         return lit.address == c.source ? c.mean[2].get() : nullptr;
     }
-    if (s.dlss_motion == nullptr) {
+    if (s.upscaler_motion == nullptr) {
         return nullptr;
     }
-    Target& motion = *s.dlss_motion;
+    Target& motion = *s.upscaler_motion;
     if (lit.layer_views.empty() || motion.layer_views.empty() || !s.steady.Ready(s.g->device)) {
         return nullptr;
     }
@@ -9974,7 +10109,7 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
     const VkImageLayout layouts[3] = {ReadLayout(lit), ReadLayout(before), ReadLayout(motion)};
     s.steady.SetSources(slot, views, layouts);
     // The game's motion values are this frame's place minus the previous frame's, as a part of the
-    // picture (RunDlss).
+    // picture (RunUpscaler).
     const float sign = Config::Get().dlss_motion_flip ? -1.0f : 1.0f;
     const float weight = follows ? 1.0f / static_cast<float>(std::max<u32>(1, Config::Get().dlss_steady_bloom)) : 1.0f;
     s.steady.Draw(commands, slot, to.layer_views[0], root.layer_views[0], VkExtent2D{to.width, to.height}, weight,
@@ -10008,35 +10143,35 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
 // written before the first draw into the scene picture): all of them, the film and its subtitles
 // too. The game's last pass then reads DLSS's picture (DrawOne), so these keep the full size that
 // the smaller scene took from them.
-bool DlssOverlay(State& s, u32 index_count, u64 index_address) {
-    Target& scene = *s.dlss_scene;
-    if (s.dlss_flat_frame != s.frame) { // the first draw into the scene picture in this frame
-        s.dlss_flat_frame = s.frame;
+bool UpscalerOverlay(State& s, u32 index_count, u64 index_address) {
+    Target& scene = *s.upscaler_scene;
+    if (s.upscaler_flat_frame != s.frame) { // the first draw into the scene picture in this frame
+        s.upscaler_flat_frame = s.frame;
         // A film is playing (a picture was decoded just now), with no motion pass in this frame or
         // the one before, and no depth written yet. Only films: a menu over a frozen scene draws
         // pictures the menu reads itself (the pause menu's map: owner, 21/11/2026), which must stay.
-        s.dlss_flat = Libs::Videodec::PlayingRecently() && s.dlss_motion_frame + 1 < s.frame &&
-                      s.dlss_depth_written_frame != s.frame;
+        s.upscaler_flat = Libs::Videodec::PlayingRecently() && s.upscaler_motion_frame + 1 < s.frame &&
+                      s.upscaler_depth_written_frame != s.frame;
     }
-    if (s.dlss_flat && s.dlss_motion_frame == s.frame) { // a 3D frame after all (the first after a film)
-        s.dlss_flat = false;
-        s.dlss_overlay_frame = ~0ull; // decided again, with DLSS, at the first draw over the scene
+    if (s.upscaler_flat && s.upscaler_motion_frame == s.frame) { // a 3D frame after all (the first after a film)
+        s.upscaler_flat = false;
+        s.upscaler_overlay_frame = ~0ull; // decided again, with DLSS, at the first draw over the scene
     }
-    if (!s.dlss_flat) {
-        if (s.dlss_motion_frame != s.frame) {
+    if (!s.upscaler_flat) {
+        if (s.upscaler_motion_frame != s.frame) {
             return false; // the scene is being made
         }
-        if (s.dlss_resolve_frame != s.frame) {
+        if (s.upscaler_resolve_frame != s.frame) {
             if (index_count == 3 && index_address == 0 && s.indirect_args == 0) {
-                s.dlss_resolve_frame = s.frame; // the anti-aliasing: into the scene, as the game draws it
+                s.upscaler_resolve_frame = s.frame; // the anti-aliasing: into the scene, as the game draws it
             }
             return false;
         }
     }
-    if (s.dlss_overlay_frame != s.frame) { // the first draw over the scene: decided for the whole frame
-        s.dlss_overlay_frame = s.frame;
-        s.dlss_overlay_on = s.dlss_flat ? DlssOutput(s, scene, kWidth, kHeight) : RunDlss(s, scene, kWidth, kHeight);
-        if (s.dlss_overlay_on && s.dlss_frames > 0 && s.dlss_flat) {
+    if (s.upscaler_overlay_frame != s.frame) { // the first draw over the scene: decided for the whole frame
+        s.upscaler_overlay_frame = s.frame;
+        s.upscaler_overlay_on = s.upscaler_flat ? UpscalerOutput(s, scene, kWidth, kHeight) : RunUpscaler(s, scene, kWidth, kHeight);
+        if (s.upscaler_overlay_on && s.upscaler_frames > 0 && s.upscaler_flat) {
             static u32 noted = 0;
             if (noted++ < 20) {
                 LOG_INFO(kLog, "frame %llu: no 3D scene (a film or a menu): its draws into the scene picture go into "
@@ -10044,7 +10179,7 @@ bool DlssOverlay(State& s, u32 index_count, u64 index_address) {
             }
         }
     }
-    return s.dlss_overlay_on;
+    return s.upscaler_overlay_on;
 }
 
 // A pass is over. Keeps a copy of one of its pictures when a setting asks to see it as it is now
@@ -10053,10 +10188,10 @@ void EndPass(State& s) {
     if (s.pass_number == 0) {
         return;
     }
-    if (Host::Dlss::Ready() && !s.dlss_off && !s.broken && s.pass_colours[0] != nullptr &&
-        s.pass_colours[0]->format == VK_FORMAT_R16G16_SFLOAT && s.pass_colours[0]->width < kWidth &&
-        s.pass_depth != nullptr && s.pass_depth->width == s.pass_colours[0]->width) {
-        KeepDepthForDlss(s, *s.pass_colours[0], *s.pass_depth);
+    if (Host::Upscaler::Ready(s.upscaler) && !s.upscaler_off && !s.broken && s.pass_colours[0] != nullptr &&
+        s.pass_colours[0]->format == VK_FORMAT_R16G16_SFLOAT && UpscalerScene(s, *s.pass_colours[0]) &&
+        s.pass_depth != nullptr && s.pass_depth->width == s.pass_colours[0]->width && s.pass_depth->height == s.pass_colours[0]->height) {
+        KeepUpscalerDepth(s, *s.pass_colours[0], *s.pass_depth);
     }
     Target* wanted = nullptr;
     if (Config::Get().gpu_show_pass == s.pass_number) {
@@ -10486,7 +10621,7 @@ void Draw(State& s, u64 index_address, u32 index_count) {
             (static_cast<u64>(s.sh[0x048]) << 8) | (static_cast<u64>(s.sh[0x049] & 0xFF) << 40),
             (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) | (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40),
             s.ctx[0x200], s.ctx[0x205], F(s.ctx[0x2E0]), F(s.ctx[0x2E1]), s.ctx[0x1E0], s.ctx[0x08E],
-            s.moment_shifted ? ", shifted by DLSS" : "");
+            s.moment_shifted ? (UsesFsr(s) ? ", shifted by FSR" : ", shifted by DLSS") : "");
         s.moment_draws.append(line, static_cast<size_t>(std::min<int>(length, sizeof(line) - 1)));
         if (after[0] != before[0] || after[3] != before[3]) { // what its pixel program read
             // Each texture's format, levels and content key (the key button_icons_find logs), so
@@ -10823,23 +10958,23 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
             memo.any_colour = any_colour;
         }
     }
-    // DLSS: a draw over the scene goes into DLSS's picture at the finished picture's size (DlssOverlay).
+    // DLSS: a draw over the scene goes into DLSS's picture at the finished picture's size (UpscalerOverlay).
     bool overlay = false;
-    if (s.dlss_scene != nullptr && scope.colours[0] == s.dlss_scene && scope.colours[1] == nullptr &&
-        (render_control & 3) == 0 && Host::Dlss::Ready() && !s.dlss_off &&
-        DlssOverlay(s, index_count, index_address)) {
+    if (s.upscaler_scene != nullptr && scope.colours[0] == s.upscaler_scene && scope.colours[1] == nullptr &&
+        (render_control & 3) == 0 && Host::Upscaler::Ready(s.upscaler) && !s.upscaler_off &&
+        UpscalerOverlay(s, index_count, index_address)) {
         Target* depth = scope.depth != nullptr ? OverlayDepth(s, *scope.depth) : nullptr;
         if (scope.depth == nullptr || depth != nullptr) {
             overlay = true;
-            scope.colours[0] = s.dlss_output.get();
+            scope.colours[0] = s.upscaler_output.get();
             scope.layers[0] = 0;
             scope.depth = depth;
             scope.depth_layer = 0;
-            s.dlss_overlay_frame = s.frame;
+            s.upscaler_overlay_frame = s.frame;
         }
     }
     if (scope.depth != nullptr && (s.ctx[0x200] & 4) != 0 && (render_control & 3) == 0 && !overlay) {
-        s.dlss_depth_written_frame = s.frame; // a 3D scene is drawn in this frame
+        s.upscaler_depth_written_frame = s.frame; // a 3D scene is drawn in this frame
     }
     const u32 depth_control = scope.depth != nullptr ? s.ctx[0x200] : 0;
     if (scope.depth != nullptr && (render_control & 3) != 0) {
@@ -11023,17 +11158,18 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         s.textures.BeginDraw();
     }
     VertexTextureSlots(s, &constants, &uses, &textures_waiting);
-    // DLSS: a draw of the scene is shifted by part of a pixel (DlssJitter), and its textures are
+    // DLSS: a draw of the scene is shifted by part of a pixel (UpscalerJitter), and its textures are
     // read a little sharper.
     float jitter[2] = {};
-    const bool jittered = Host::Dlss::Ready() && DlssJitter(s, scope, index_address, index_count, depth_control, jitter);
+    const bool jittered = Host::Upscaler::Ready(s.upscaler) && UpscalerJitter(s, scope, index_address, index_count, depth_control, jitter);
     s.moment_shifted = jittered;
-    if (Host::Dlss::Ready() && scope.colours[0] != nullptr && scope.colours[0]->format == VK_FORMAT_R16G16_SFLOAT &&
-        scope.colours[0]->width < kWidth && scope.depth != nullptr) {
+    if (Host::Upscaler::Ready(s.upscaler) && scope.colours[0] != nullptr && scope.colours[0]->format == VK_FORMAT_R16G16_SFLOAT &&
+        UpscalerScene(s, *scope.colours[0]) && scope.depth != nullptr) {
         static bool noted = false; // the motion pass is not shifted: does it test the shifted depth?
         if (!noted) {
             noted = true;
-            LOG_INFO(kLog, "DLSS: the motion pass's depth control is %#x (test %u, write %u, function %u)", depth_control,
+            LOG_INFO(kLog, "%s: the motion pass's depth control is %#x (test %u, write %u, function %u)",
+                     UpscalerName(s), depth_control,
                      (depth_control >> 1) & 1, (depth_control >> 2) & 1, (depth_control >> 4) & 7);
         }
     }
@@ -11047,9 +11183,9 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     // owner's cut-scene (gpu_save_motion): without it whole sleeves and parts of the shirt were
     // missing from the motion picture, in other places every frame; with it the picture is whole.
     s.motion_depth_bias = 0;
-    if (Host::Dlss::Ready() && !s.dlss_off && Config::Get().dlss_motion_depth_bias && s.dlss_jitter_frame == s.frame &&
+    if (Host::Upscaler::Ready(s.upscaler) && !s.upscaler_off && Config::Get().dlss_motion_depth_bias && s.upscaler_jitter_frame == s.frame &&
         scope.colours[0] != nullptr && scope.colours[0]->format == VK_FORMAT_R16G16_SFLOAT &&
-        scope.colours[0]->width < kWidth && scope.depth != nullptr && scope.depth->address == s.dlss_scene_depth &&
+        UpscalerScene(s, *scope.colours[0]) && scope.depth != nullptr && scope.depth->address == s.upscaler_scene_depth &&
         (depth_control & 2) != 0 && (depth_control & 4) == 0) {
         const u32 function = (depth_control >> 4) & 7; // 1 less, 3 less or equal, 4 greater, 6 greater or equal
         s.motion_depth_bias = function == 4 || function == 6 ? 1 : function == 1 || function == 3 ? -1 : 0;
@@ -11062,7 +11198,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
                      depth_control);
         }
     }
-    s.sampler_bias = jittered ? s.dlss_texture_bias : 0;
+    s.sampler_bias = jittered ? s.upscaler_texture_bias : 0;
     const PixelVariant* pixel =
         stand_in ? nullptr : PixelFor(s, *vertex, scope, &constants, &uses, &textures_waiting);
     s.sampler_bias = 0;
@@ -11087,14 +11223,14 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     constexpr u32 kBloomWidth = 480, kBloomHeight = 270;
     static const bool steady_bloom = Config::Get().dlss_steady_bloom != 0;
     if (steady_bloom && pixel != nullptr && index_count == 3 && index_address == 0 &&
-        s.dlss_motion_frame == s.frame && s.dlss_motion != nullptr && s.dlss_depth != nullptr &&
-        Host::Dlss::Ready() && !s.dlss_off && scope.colours[0] != nullptr && scope.colours[1] == nullptr &&
+        s.upscaler_motion_frame == s.frame && s.upscaler_motion != nullptr && s.upscaler_depth != nullptr &&
+        Host::Upscaler::Ready(s.upscaler) && !s.upscaler_off && scope.colours[0] != nullptr && scope.colours[1] == nullptr &&
         scope.colours[0]->format == VK_FORMAT_R16G16B16A16_SFLOAT) {
         const Target& to = *scope.colours[0];
         for (const TextureUse& use : uses) {
             Target* lit = use.target;
-            if (lit == nullptr || lit->format != VK_FORMAT_R16G16B16A16_SFLOAT || lit->width >= kWidth ||
-                lit->width != s.dlss_depth->width || lit->height != s.dlss_depth->height ||
+            if (lit == nullptr || lit->format != VK_FORMAT_R16G16B16A16_SFLOAT || !UpscalerScene(s, *lit) ||
+                lit->width != s.upscaler_depth->width || lit->height != s.upscaler_depth->height ||
                 to.width != kBloomWidth || to.height != kBloomHeight) {
                 continue;
             }
@@ -11123,8 +11259,8 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     // the owner circled beside the Poem Tree (26/11/2026; docs/dlss.md).
     static const bool steady_focus = steady_bloom && Config::Get().dlss_steady_focus;
     if (steady_focus && pixel != nullptr && index_count == 3 && index_address == 0 &&
-        s.dlss_motion_frame == s.frame && s.dlss_motion != nullptr && s.dlss_depth != nullptr &&
-        Host::Dlss::Ready() && !s.dlss_off && scope.colours[0] != nullptr && scope.colours[1] == nullptr &&
+        s.upscaler_motion_frame == s.frame && s.upscaler_motion != nullptr && s.upscaler_depth != nullptr &&
+        Host::Upscaler::Ready(s.upscaler) && !s.upscaler_off && scope.colours[0] != nullptr && scope.colours[1] == nullptr &&
         scope.depth == nullptr && uses.size() == 2 &&
         scope.colours[0]->format == VK_FORMAT_R16G16B16A16_SFLOAT) {
         const Target& to = *scope.colours[0];
@@ -11133,15 +11269,15 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         // review, R1; pixel program 0x10ece11400 in the city).
         bool depth_too = false;
         for (const TextureUse& use : uses) {
-            depth_too = depth_too || (use.target != nullptr && use.target != s.dlss_motion &&
+            depth_too = depth_too || (use.target != nullptr && use.target != s.upscaler_motion &&
                                       use.target->format != VK_FORMAT_R16G16B16A16_SFLOAT &&
-                                      use.target->width == s.dlss_depth->width &&
-                                      use.target->height == s.dlss_depth->height);
+                                      use.target->width == s.upscaler_depth->width &&
+                                      use.target->height == s.upscaler_depth->height);
         }
         for (const TextureUse& use : uses) {
             Target* lit = use.target;
             if (!depth_too || lit == nullptr || lit->format != VK_FORMAT_R16G16B16A16_SFLOAT ||
-                lit->width >= kWidth || lit->width != s.dlss_depth->width || lit->height != s.dlss_depth->height ||
+                !UpscalerScene(s, *lit) || lit->width != s.upscaler_depth->width || lit->height != s.upscaler_depth->height ||
                 to.width != lit->width / 2 || to.height != lit->height / 2) {
                 continue;
             }
@@ -11162,9 +11298,45 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
             break;
         }
     }
+    // At native size the game's resolve can share its target with the HUD. Use the tone-map draw
+    // (full-size linear scene plus 480x270 bloom into RGBA8) and process its result before its next
+    // consumer. When FXAA is kept, let the single-input full-size resolve consume it first.
+    Target* native_colour = nullptr;
+    if (UsesFsr(s) && Host::Upscaler::NativeFsr()) {
+        if (s.upscaler_off && s.upscaler_retry) {
+            UpscalerTryAgain(s);
+        }
+        Target* target = scope.colours[0];
+        const bool full_colour = pixel != nullptr && index_count == 3 && index_address == 0 &&
+                                 target != nullptr && scope.colours[1] == nullptr && target->width == kWidth &&
+                                 target->height == kHeight && target->format == VK_FORMAT_R8G8B8A8_UNORM;
+        Target* pending = s.fsr_native_frame == s.frame ? s.fsr_native_colour : nullptr;
+        const auto reads = [&](auto matches) {
+            return std::any_of(uses.begin(), uses.end(), [&](const auto& use) {
+                return use.target != nullptr && matches(*use.target);
+            });
+        };
+        const bool reads_pending = pending != nullptr && reads([&](const Target& t) { return &t == pending; });
+        if (pending != nullptr && (target == pending || reads_pending)) {
+            if (!Config::Get().dlss_skip_fxaa && reads_pending && full_colour && target != pending &&
+                uses.size() == 1) {
+                native_colour = target;
+            } else if (RunUpscaler(s, *pending, kWidth, kHeight)) {
+                CopyForReading(s, *s.upscaler_output, *pending);
+            }
+            s.fsr_native_colour = nullptr;
+        } else if (full_colour && s.upscaler_motion_frame == s.frame && s.upscaler_frame != s.frame &&
+                   reads([](const Target& t) {
+                       return t.width == kWidth && t.height == kHeight && t.format == VK_FORMAT_R16G16B16A16_SFLOAT;
+                   }) &&
+                   reads([](const Target& t) { return t.width == kWidth / 4 && t.height == kHeight / 4; })) {
+            native_colour = target;
+        }
+    }
+
     // The game's last pass (docs/dlss.md): one triangle over a 1920x1080 picture that reads one
     // smaller picture, the scene, which it scales up (render_scene_height; the PS4 Pro's path). Only
-    // noted once per run and per size; with DLSS (RunDlss) it reads DLSS's picture instead.
+    // noted once per run and per size; with DLSS (RunUpscaler) it reads DLSS's picture instead.
     // The scene's width is the linker's (render_scene_height): 16:9 rounded up to a multiple of 8.
     static const bool scene_smaller = Config::Get().render_scene_height != 0;
     if (scene_smaller && pixel != nullptr && index_count == 3 && index_address == 0 && uses.size() == 1 &&
@@ -11174,27 +11346,27 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         uses[0].target->width == ((uses[0].target->height * 16 / 9 + 7) & ~7u)) {
         static std::set<u64> noted;
         const u64 size = (static_cast<u64>(uses[0].target->width) << 32) | uses[0].target->height;
-        s.dlss_scene = uses[0].target;
-        const bool drawn_over = s.dlss_overlay_frame == s.frame && s.dlss_overlay_on && s.dlss_output != nullptr;
-        DlssTryAgain(s); // a stopped DLSS, when its next try is due
-        if (!Host::Dlss::Ready() && !s.dlss_off) {
+        s.upscaler_scene = uses[0].target;
+        const bool drawn_over = s.upscaler_overlay_frame == s.frame && s.upscaler_overlay_on && s.upscaler_output != nullptr;
+        UpscalerTryAgain(s); // a stopped DLSS, when its next try is due
+        if (!Host::Upscaler::Ready(s.upscaler) && !s.upscaler_off) {
             // The bridge did not come up: the game's own anti-aliasing, and no more shifting of the
             // scene's draws for a DLSS that does not run (Secundario's review of 998cacc); tried again.
-            DlssStop(s, true, L"DLSS did not start:\nthe game's own anti-aliasing for now");
+            UpscalerStop(s, true, L"DLSS did not start:\nthe game's own anti-aliasing for now");
         }
-        if (Host::Dlss::Ready() &&
-            (RunDlss(s, *uses[0].target, scope.colours[0]->width, scope.colours[0]->height) || drawn_over)) {
+        if (Host::Upscaler::Ready(s.upscaler) &&
+            (RunUpscaler(s, *uses[0].target, scope.colours[0]->width, scope.colours[0]->height) || drawn_over)) {
             Target& scene = *uses[0].target;
             if (!s.recording) {
                 BeginRecording(s);
             }
             EndScope(s);
-            MoveTo(Direct(s), *s.dlss_output, ReadLayout(*s.dlss_output));
+            MoveTo(Direct(s), *s.upscaler_output, ReadLayout(*s.upscaler_output));
             for (u32 i = 0; i < Gcn::kMaxProgramTextures; ++i) {
                 for (const auto& [key, view] : scene.texture_views) {
                     if (view.slot != 0 && constants.texture_slot[i] == view.slot) {
                         // DLSS's picture instead of the scene, through a view of the same shape
-                        const u32 slot = SlotWithKey(s, *s.dlss_output, key);
+                        const u32 slot = SlotWithKey(s, *s.upscaler_output, key);
                         if (slot != 0) {
                             constants.texture_slot[i] = static_cast<u16>(slot);
                         }
@@ -11205,11 +11377,11 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         }
         if (noted.insert(size).second) {
             LOG_INFO(kLog, "frame %llu: the game's last pass (pixel program %#llx) scales the scene at %#llx (%ux%u) "
-                           "up to the picture at %#llx (%ux%u): where DLSS goes",
+                           "up to the picture at %#llx (%ux%u): where %s goes",
                      s.frame, (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
                                   (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40),
                      uses[0].target->address, uses[0].target->width, uses[0].target->height,
-                     scope.colours[0]->address, kWidth, kHeight);
+                     scope.colours[0]->address, kWidth, kHeight, UpscalerName(s));
         }
     }
     if (pixel == nullptr && any_colour && !stand_in) {
@@ -11495,6 +11667,10 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     ++s.frame_draws;
     s.frame_stand_in += stand_in ? 1 : 0;
     s.recorded.push_back({draw.program, pixel_program, target_address});
+    if (native_colour != nullptr) {
+        s.fsr_native_colour = native_colour;
+        s.fsr_native_frame = s.frame;
+    }
     part(5);
 }
 
@@ -13590,9 +13766,11 @@ void WriteMoment(State& s) {
                  use.flat, Gcn::kTextureSlots - 1, use.views_refused, use.views_reused, use.refused, use.given_back);
     std::fprintf(out, "pictures_drawn_into=%zu pipelines_made=%u compute_programs=%zu\n", s.targets.size(), s.made.load(),
                  s.compute_programs.size());
-    std::fprintf(out, "dlss=%s draws_shifted_by_dlss=%u sharpness=%u (the pictures are as the player saw them: sharpened "
+    const char* upscaler = UsesFsr(s) ? "fsr" : "dlss";
+    std::fprintf(out, "%s=%s draws_shifted_by_%s=%u sharpness=%u (the pictures are as the player saw them: sharpened "
                       "by that much, with the game's Brightness)\n",
-                 Host::Dlss::Ready() ? "on" : "off", s.dlss_jittered_frame == s.frame ? s.dlss_jittered_draws : 0,
+                 upscaler, Host::Upscaler::Ready(s.upscaler) ? "on" : "off", upscaler,
+                 s.upscaler_jittered_frame == s.frame ? s.upscaler_jittered_draws : 0,
                  Config::Get().sharpness);
     if (shown != nullptr) {
         std::fprintf(out, "shown_picture=%#llx %ux%u vulkan_format=%d\n", shown->address, shown->width, shown->height,

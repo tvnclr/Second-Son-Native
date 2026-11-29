@@ -65,11 +65,15 @@
                     </ui:SettingRow>
 
                     <TextBlock Text="{core:T En='IMAGE QUALITY', Pt='QUALIDADE DA IMAGEM'}" Style="{StaticResource GroupHeader}"/>
-                    <ui:SettingRow Title="DLSS"
-                                   Description="{core:T En='NVIDIA RTX cards only. The game draws a smaller picture and DLSS completes it: more frames a second. Quality looks best.', Pt='Só placas NVIDIA RTX. O jogo desenha uma imagem menor e o DLSS completa: mais quadros por segundo. Qualidade é o que fica mais bonito.'}">
-                        <ComboBox ItemsSource="{Binding DlssModes}" SelectedValuePath="Value" SelectedValue="{Binding Dlss}"/>
+                    <ui:SettingRow Title="{core:T En='Upscaler', Pt='Reconstrução de imagem'}"
+                                   Description="{core:T En='DLSS uses an NVIDIA RTX card. FSR works on compatible AMD, Intel and NVIDIA cards.', Pt='O DLSS usa uma placa NVIDIA RTX. O FSR funciona em placas AMD, Intel e NVIDIA compatíveis.'}">
+                        <ComboBox ItemsSource="{Binding Upscalers}" SelectedValuePath="Value" SelectedValue="{Binding Upscaler}"/>
                     </ui:SettingRow>
-                    <Border Style="{StaticResource InfoBox}">
+                    <ui:SettingRow Title="{core:T En='Upscaler mode', Pt='Modo da reconstrução'}" IsEnabled="{Binding Upscaling}"
+                                   Description="{core:T En='Quality keeps more detail. Native AA renders at full size and smooths edges.', Pt='Qualidade preserva mais detalhes. O antisserrilhado nativo suaviza as bordas em resolução cheia.'}">
+                        <ComboBox ItemsSource="{Binding UpscalerModes}" SelectedValuePath="Value" SelectedValue="{Binding UpscalerMode}"/>
+                    </ui:SettingRow>
+                    <Border Style="{StaticResource InfoBox}" IsEnabled="{Binding DlssChosen}">
                         <DockPanel>
                             <TextBlock Style="{StaticResource Icon}" Text="&#xE946;" Foreground="{Binding DlssStatusBrush}" Margin="0,0,12,0"
                                        DockPanel.Dock="Left"/>
@@ -81,20 +85,20 @@
                                    Description="{core:T En='How DLSS rebuilds the picture. Automatic: the one NVIDIA picks for each mode.', Pt='Como o DLSS refaz a imagem. Automático: o que a NVIDIA escolhe para cada modo.'}">
                         <ComboBox ItemsSource="{Binding DlssPresets}" SelectedValuePath="Value" SelectedValue="{Binding DlssPreset}"/>
                     </ui:SettingRow>
-                    <ui:SettingRow Title="{core:T En='Steady far lights', Pt='Luzes distantes estáveis'}" IsEnabled="{Binding DlssChosen}"
-                                   Description="{core:T En='With DLSS: small far lights keep their glow in every frame instead of blinking.', Pt='Com DLSS: luzes pequenas e distantes mantêm o brilho em todo quadro em vez de piscar.'}">
+                    <ui:SettingRow Title="{core:T En='Steady far lights', Pt='Luzes distantes estáveis'}" IsEnabled="{Binding Upscaling}"
+                                   Description="{core:T En='With an upscaler, small far lights keep their glow in every frame.', Pt='Com a reconstrução de imagem, luzes pequenas e distantes mantêm o brilho em todos os quadros.'}">
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding SteadyLights}"/>
                     </ui:SettingRow>
-                    <ui:SettingRow Title="{core:T En='Game anti-aliasing before DLSS', Pt='Antisserrilhado do jogo antes do DLSS'}" IsEnabled="{Binding DlssChosen}"
-                                   Description="{core:T En='With DLSS: the game softens the edges first (FXAA). Off gives DLSS a sharper picture.', Pt='Com DLSS: o jogo suaviza as bordas antes (FXAA). Desligado entrega ao DLSS uma imagem mais nítida.'}">
+                    <ui:SettingRow Title="{core:T En='Game anti-aliasing before upscaling', Pt='Antisserrilhado do jogo antes da reconstrução'}" IsEnabled="{Binding Upscaling}"
+                                   Description="{core:T En='Smooths edges with FXAA before reconstruction.', Pt='Suaviza as bordas com FXAA antes da reconstrução.'}">
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding DlssKeepFxaa}"/>
                     </ui:SettingRow>
-                    <ui:SettingRow Title="{core:T En='Scene size without DLSS', Pt='Tamanho da cena sem DLSS'}" IsEnabled="{Binding DlssNotChosen}"
-                                   Description="{core:T En='Draws the 3D scene smaller for more frames a second; menus and text stay sharp. With DLSS, its mode decides.', Pt='Desenha a cena 3D menor para ter mais quadros por segundo; menus e textos continuam nítidos. Com DLSS, o modo dele decide.'}">
+                    <ui:SettingRow Title="{core:T En='Scene size with upscaler off', Pt='Tamanho da cena sem reconstrução'}" IsEnabled="{Binding UpscalingOff}"
+                                   Description="{core:T En='Draws the 3D scene smaller for more frames a second. Menus and text stay sharp. An upscaler uses the size for its mode.', Pt='Desenha a cena 3D menor para ter mais quadros por segundo. Menus e textos continuam nítidos. Com reconstrução de imagem, o modo define o tamanho.'}">
                         <ComboBox ItemsSource="{Binding SceneHeights}" SelectedValuePath="Value" SelectedValue="{Binding SceneHeight}"/>
                     </ui:SettingRow>
                     <ui:SettingRow Title="{core:T En='Background blur as on the PS4', Pt='Desfoque do fundo como no PS4'}"
-                                   Description="{core:T En='With a smaller scene (DLSS or the size above): far things blur as much as on the PS4. Off: less blur.', Pt='Com a cena menor (DLSS ou o tamanho acima): o que está longe desfoca tanto quanto no PS4. Desligado: desfoca menos.'}">
+                                   Description="{core:T En='With a smaller scene, keeps the background blur as strong as on the PS4.', Pt='Com a cena menor, mantém o desfoque do fundo tão forte quanto no PS4.'}">
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding DofPs4Step}"/>
                     </ui:SettingRow>
                     <ui:SettingRow Title="{core:T En='Sharpness', Pt='Nitidez'}"

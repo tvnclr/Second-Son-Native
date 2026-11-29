@@ -379,16 +379,27 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_touch_thread) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_record_thread") {
         return ParseBool(value, &s.gpu_record_thread) ? SetResult::Ok : SetResult::BadValue;
-    } else if (key == L"dlss") {
+    } else if (key == L"upscaler" && value == L"off") {
+        s.dlss = s.fsr = 0; // the launcher's Off choice overrides either setting from ssn.cfg
+    } else if (key == L"dlss" || key == L"fsr") {
+        u32& mode = key == L"dlss" ? s.dlss : s.fsr;
+        if (key == L"fsr" && value == L"native") {
+            mode = 1;
+            return SetResult::Ok;
+        }
         static const wchar_t* const kModes[] = {L"off", L"dlaa", L"quality", L"balanced", L"performance",
                                                 L"ultra_performance"};
         for (u32 i = 0; i < 6; ++i) {
             if (value == kModes[i]) {
-                s.dlss = i;
+                mode = i;
                 return SetResult::Ok;
             }
         }
-        return ParseU32(value, &s.dlss) && s.dlss <= 5 ? SetResult::Ok : SetResult::BadValue;
+        u32 numeric_mode = 0;
+        if (!ParseU32(value, &numeric_mode) || numeric_mode > 5) {
+            return SetResult::BadValue;
+        }
+        mode = numeric_mode;
     } else if (key == L"dlss_preset") {
         // The kit's letters (nvsdk_ngx_defs.h, NVSDK_NGX_DLSS_Hint_Render_Preset): A to D are gone from it,
         // G, H, I, N and O mean its default; empty or "default" is the kit's own choice.
@@ -862,27 +873,44 @@ bool Load(int argc, wchar_t** argv, std::string* error) {
             return false;
         }
     }
-    // DLSS completes a smaller scene, when its files are there (the bridge next to the program,
-    // nvngx_dlss.dll in dlss_dir or next to the program): unless render_scene_height says
-    // otherwise, the scene's height follows the mode (NVIDIA's ratios for 1080 lines, rounded down
-    // to a multiple of 8 as the linker does: 720, 624, 536, 360).
-    if (g_settings.dlss >= 2 && g_settings.dlss <= 5) {
-        wchar_t program[MAX_PATH] = {};
-        GetModuleFileNameW(nullptr, program, MAX_PATH);
-        std::wstring folder(program);
+    // Only look beside the program (or dlss_dir for NVIDIA's library).
+    if (g_settings.dlss != 0 || g_settings.fsr != 0) {
+        wchar_t program[MAX_PATH]{};
+        const DWORD length = GetModuleFileNameW(nullptr, program, MAX_PATH);
+        if (length == 0 || length >= MAX_PATH) {
+            return true;
+        }
+        std::wstring folder(program, length);
         folder = folder.substr(0, folder.find_last_of(L"\\/"));
         const auto there = [](const std::wstring& path) {
-            return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+            const DWORD attributes = GetFileAttributesW(path.c_str());
+            return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
         };
-        g_settings.dlss_files = there(folder + L"\\ssn_dlss.dll") &&
+        g_settings.dlss_files = g_settings.dlss >= 2 && there(folder + L"\\ssn_dlss.dll") &&
                                 ((!g_settings.dlss_dir.empty() && there(g_settings.dlss_dir + L"\\nvngx_dlss.dll")) ||
                                  there(folder + L"\\nvngx_dlss.dll"));
-        if (g_settings.dlss_files && g_settings.render_scene_height == 0) {
-            static const u32 kHeights[] = {0, 0, 720, 624, 536, 360};
-            g_settings.render_scene_height = kHeights[g_settings.dlss];
-        }
+        g_settings.fsr_files = there(folder + L"\\ssn_fsr.dll") && there(folder + L"\\amd_fidelityfx_vk.dll");
     }
     return true;
+}
+
+u32 FsrSceneHeight(u32 mode) {
+    constexpr u32 kFsrHeights[] = {0, 1080, 720, 632, 536, 360};
+    return kFsrHeights[mode];
+}
+
+void ChooseUpscalerSize(u32 fsr_mode) {
+    if (g_settings.render_scene_height != 0) {
+        return;
+    }
+    // Full output height divided by the mode's ratio, aligned down to the game's eight-line step.
+    if (fsr_mode != 0) {
+        const u32 height = FsrSceneHeight(fsr_mode);
+        g_settings.render_scene_height = height == 1080 ? 0 : height;
+    } else if (g_settings.dlss_files) {
+        constexpr u32 kDlssHeights[] = {0, 0, 720, 624, 536, 360};
+        g_settings.render_scene_height = kDlssHeights[g_settings.dlss];
+    }
 }
 
 const Settings& Get() {

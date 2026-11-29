@@ -7,6 +7,8 @@
 #   DLSS SDK       (NVIDIA, its own license, only with -Dlss): the NGX headers and the import library
 #                  the optional DLSS bridge (dlss-bridge\) links against. Only those files are fetched;
 #                  nvngx_dlss.dll itself is not (the player puts it next to the program or in dlss_dir).
+#   FidelityFX SDK (AMD, MIT, only with -Fsr): the ffx-api headers and signed Vulkan runtime
+#                   used by the optional FSR bridge (fsr-bridge\).
 #
 # The Vulkan loader itself (vulkan-1.dll) comes with the graphics driver and is opened at run time.
 [CmdletBinding(PositionalBinding = $false)]
@@ -14,6 +16,7 @@ param(
     [string]$VulkanHeadersTag = 'vulkan-sdk-1.4.363.0',
     [string]$SpirvHeadersTag = 'vulkan-sdk-1.4.363.0',
     [switch]$Dlss,
+    [switch]$Fsr,
     [string]$DlssSdkCommit = '9981c6350dc58c0ce21f024fd65e31e851c31689' # "DLSS 310.9.16 SDK"
 )
 $ErrorActionPreference = 'Stop'
@@ -55,5 +58,29 @@ if ($Dlss) {
         git -C $ngx checkout --quiet $DlssSdkCommit
         if ($LASTEXITCODE -ne 0) { throw "checkout of the DLSS SDK failed" }
         Write-Host "DLSS SDK $DlssSdkCommit (headers, import library, license) fetched into $ngx"
+    }
+}
+
+if ($Fsr) {
+    $fidelityfx = Join-Path $dir 'FidelityFX'
+    $tag = 'v1.1.4'
+    $files = @('ffx-api\include\ffx_api\vk\ffx_api_vk.h', 'PrebuiltSignedDLL\amd_fidelityfx_vk.dll',
+               'PrebuiltSignedDLL\amd_fidelityfx_vk.lib')
+    $missing = @($files | Where-Object { -not (Test-Path (Join-Path $fidelityfx $_)) })
+    if ($missing.Count -eq 0) {
+        Write-Host "FidelityFX SDK already present: $fidelityfx"
+    } else {
+        if (-not (Test-Path (Join-Path $fidelityfx '.git'))) {
+            git clone --quiet --depth 1 --branch $tag --filter=blob:none --no-checkout https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git $fidelityfx
+            if ($LASTEXITCODE -ne 0) { throw "git clone of FidelityFX SDK $tag failed" }
+        }
+        git -C $fidelityfx sparse-checkout set --no-cone '/ffx-api/include/' '/PrebuiltSignedDLL/amd_fidelityfx_vk.dll' '/PrebuiltSignedDLL/amd_fidelityfx_vk.lib'
+        if ($LASTEXITCODE -ne 0) { throw "sparse checkout setup for FidelityFX SDK $tag failed" }
+        git -C $fidelityfx checkout --quiet $tag
+        if ($LASTEXITCODE -ne 0) { throw "checkout of FidelityFX SDK $tag failed" }
+        foreach ($file in $files) {
+            if (-not (Test-Path (Join-Path $fidelityfx $file))) { throw "FidelityFX SDK $tag is missing $file" }
+        }
+        Write-Host "FidelityFX SDK $tag (ffx-api headers and signed Vulkan runtime) fetched into $fidelityfx"
     }
 }

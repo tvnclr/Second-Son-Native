@@ -13,7 +13,7 @@ $vcvars = if ($env:SSN_VCVARS) { $env:SSN_VCVARS } else { "C:\Program Files\Micr
 $llvm = if ($env:SSN_LLVM_BIN) { $env:SSN_LLVM_BIN } else { "C:\Program Files\LLVM\bin" }
 if (-not $Files) { throw "No files given." }
 $quoted = ($Files | ForEach-Object { "`"$_`"" }) -join " "
-$flags = "/nologo /std:c++20 /EHsc /W3 /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS /I `"$root\src`" /I `"$root\dlss-bridge`" " +
+$flags = "/nologo /std:c++20 /EHsc /W3 /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS /I `"$root\src`" /I `"$root\dlss-bridge`" /I `"$root\fsr-bridge`" " +
          "/imsvc `"$root\third_party\Vulkan-Headers\include`" /imsvc `"$root\third_party\SPIRV-Headers\include`""
 if ($Exe) {
     $outDir = Split-Path $Exe -Parent

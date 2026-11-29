@@ -2,6 +2,15 @@
 
 One step per entry, with the date.
 
+## 29/11/2026: FSR 3.1 as a second upscaler, for players without DLSS (from Codex's task 46)
+
+- The owner (28/11): the upscaler should also work on AMD cards and for whoever has no DLSS; on 29/11, seeing the launcher: "cadê o fsr?". Codex built it (`local\handoff\answers\46-fsr-upscaler.md`); the main session brought its change into `dev` today (its diff was made on `d2a3183`; applied with line ends ignored and each file's own line ends restored, one include added by hand in `src/core/linker.cpp`).
+- `fsr-bridge\` (MIT, like `dlss-bridge\`): `ssn_fsr.dll`, the only code that includes AMD's FidelityFX SDK v1.1.4 (MIT; `third_party\FidelityFX`, `tools\fetch-deps.ps1 -Fsr`). It loads AMD's signed runtime `amd_fidelityfx_vk.dll` from next to the program. AGENTS.md rule 1 says so now.
+- New setting `fsr` with the values of `dlss` (off, native, quality, balanced, performance, ultra_performance; render sizes at 1080p: 1280x720, 1128x632, 952x536, 640x360). `src/host/upscaler.cpp` chooses: DLSS when it runs; when DLSS is asked and cannot start, FSR in the same mode, with a notice. Everything around the upscale is shared (smaller scene, jitter, motion pass, the FXAA patch and its retry, steady bloom and focus, the HUD at full size). FSR also gets the camera's near and far planes and field of view, read from the game's camera (`docs\fsr.md`).
+- The launcher: "Upscaler" (DLSS / FSR / Off) above the mode; the DLSS-only rows are greyed with FSR. `launcher\publish.ps1` copies `ssn_fsr.dll` and AMD's runtime into the play copy.
+- Checked by the main session on the RTX 4060: `--fsr=balanced` in the infirmary (`out\fsr1-45.png`: whole picture, 144 FPS there); `--dlss=balanced --dlss_test_start_fails=9`: DLSS fails, FSR takes over, the notice shows (`out\fsr2.log`); `tools\replay.ps1 -Name all -Check`: the four recordings the same (DLSS unchanged).
+- Known and open: with the Vulkan validation layer AMD's runtime gives messages about one of its own pictures (`rw_luma_history`: an RGBA16F view where its program says Rgba8); the file is AMD's and signed, so only a newer runtime can change it; it does not show in the picture. Not tried on an AMD or Intel card (none here). DLSS stays sharper on fine detail (Codex's pier comparison). The clothes above 60 FPS are the same question as with DLSS (`cloth_time_scale`).
+
 ## 29/11/2026: scale the cloth link correction to the elapsed time
 
 - With frame-ahead, the US infirmary replay sampled about 82 cloth updates a second. The 1.07 solver uses nine or ten constraint passes per update for the sampled records. Above 60 FPS the byte-checked linker patch scales the link correction exponent by the step relative to 1/60 s. The game's force step, collisions and pass count are unchanged. The original correction applies at longer steps, at launcher limits of 60 or lower and while the game's frame-rate limit is active. `cloth_time_scale=0` restores the original correction.

@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace SecondSonLauncher.Core;
 
@@ -16,8 +17,25 @@ public sealed class LauncherSettings
     /// 0: Windows' main screen; n: the n-th screen from the left.
     public int Display { get; set; }
     public bool Fullscreen { get; set; } = true;
-    /// off, quality, balanced or performance.
-    public string Dlss { get; set; } = "quality";
+    /// null in settings saved before the upscaler selector. The old Dlss field also stored Off.
+    public string? Upscaler { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Dlss { get; set; }
+    public string? UpscalerMode { get; set; }
+
+    [JsonIgnore]
+    public string SelectedUpscaler => Upscaler is "dlss" or "fsr" or "off"
+        ? Upscaler : Dlss == "off" ? "off" : "dlss";
+
+    [JsonIgnore]
+    public string SelectedMode => (UpscalerMode ?? Dlss) switch
+    {
+        "native" when SelectedUpscaler == "fsr" => "native",
+        "balanced" => "balanced",
+        "performance" => "performance",
+        "ultra_performance" => "ultra_performance",
+        _ => "quality",
+    };
     /// Frames a second at most; 0: no limit.
     public int FrameLimit { get; set; }
 
@@ -85,6 +103,9 @@ public sealed class LauncherSettings
                 var loaded = JsonSerializer.Deserialize<LauncherSettings>(File.ReadAllText(AppPaths.LauncherSettings), Options)
                              ?? new LauncherSettings();
                 loaded.Copies ??= new();
+                loaded.Upscaler = loaded.SelectedUpscaler;
+                loaded.UpscalerMode = loaded.SelectedMode;
+                loaded.Dlss = null;
                 return loaded;
             }
         }

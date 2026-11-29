@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/runtime.h"
+#include "host/upscaler.h"
 
 #include <cstring>
 #include <limits>
@@ -491,10 +492,12 @@ void PatchRenderSize(Modules::Module* module) {
     // does not take, the game keeps its FXAA (twelfth review, R5).
     const bool scene_smaller = (whole == 0 || whole == 1080) && scene != 0 && scene != 1080 && scene >= 360 &&
                                scene <= 2160;
-    if (Config::Get().dlss >= 2 && Config::Get().dlss_files) {
+    const bool fsr = Host::Upscaler::InitialFsrMode() != 0;
+    const bool native_fsr = fsr && Host::Upscaler::NativeFsr();
+    if (Config::Get().dlss_files || (fsr && (scene_smaller || native_fsr))) {
         PatchGameJitter(module);
         PatchMotionPass(module);
-        if (Config::Get().dlss_skip_fxaa && scene_smaller) {
+        if (Config::Get().dlss_skip_fxaa && (scene_smaller || native_fsr)) {
             PatchGameFxaa(module);
         }
     }
