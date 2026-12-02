@@ -1205,7 +1205,7 @@ s32 CondInit(Cond** handle) {
     return 0;
 }
 
-s32 CondDestroy(Cond** handle) {
+s32 CondDestroy(Cond** handle, void* caller) {
     if (handle == nullptr) {
         return kEINVAL;
     }
@@ -1228,8 +1228,8 @@ s32 CondDestroy(Cond** handle) {
         }
         cv->doomed = true;
     }
-    LOG_WARN(kLog, "scePthreadCondDestroy(%p): %u active waiter(s)",
-             static_cast<void*>(handle), waiters);
+    LOG_WARN(kLog, "scePthreadCondDestroy(%p): %u active waiter(s), guest caller %p",
+             static_cast<void*>(handle), waiters, caller);
     return 0;
 }
 
@@ -1660,7 +1660,7 @@ PS4_ABI s32 scePthreadCondInit(Cond** cond, const void* attr, const char* name) 
 // Invalidate the handle without waking waiters, as in FreeBSD 9. Keep the record until the
 // last waiter finishes using it. Waits without a timeout may remain blocked indefinitely.
 PS4_ABI s32 scePthreadCondDestroy(Cond** cond) {
-    return Sce(CondDestroy(cond));
+    return Sce(CondDestroy(cond, __builtin_return_address(0)));
 }
 
 PS4_ABI s32 scePthreadCondWait(Cond** cond, Mutex** mutex) {

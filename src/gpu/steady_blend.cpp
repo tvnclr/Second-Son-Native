@@ -99,20 +99,28 @@ std::vector<u32> Fragment() {
                                                           m.Op(spv::OpIsInf, m.Bool(), {speed})});
     const Id weight = m.Op(spv::OpSelect, t_float, {speed_bad, m.ConstF(1.0f), clamped});
     const Id weights = m.Op(spv::OpCompositeConstruct, t_vec4, {weight, weight, weight, weight});
-    // Half floats hold up to 65504: the square of anything over 250 would not fit.
-    const Id most = m.ConstComposite(t_vec4, {m.ConstF(250.0f), m.ConstF(250.0f), m.ConstF(250.0f), m.ConstF(250.0f)});
+    const Id t_bvec4 = m.Vector(m.Bool(), 4);
     const Id none = m.ConstComposite(t_vec4, {m.ConstF(0.0f), m.ConstF(0.0f), m.ConstF(0.0f), m.ConstF(0.0f)});
-    const Id held = m.Ext(GLSLstd450NClamp, t_vec4, {now, none, most}); // (a NaN now comes out as 0)
+    const Id now_bad = m.Op(spv::OpLogicalOr, t_bvec4, {m.Op(spv::OpIsNan, t_bvec4, {now}),
+                                                       m.Op(spv::OpIsInf, t_bvec4, {now})});
+    const Id current = m.Ext(GLSLstd450NMax, t_vec4, {m.Op(spv::OpSelect, t_vec4, {now_bad, none, now}), none});
+    // Keep the squared history within the half-float range, including when it is reset.
+    const Id most = m.ConstComposite(t_vec4, {m.ConstF(250.0f), m.ConstF(250.0f), m.ConstF(250.0f), m.ConstF(250.0f)});
+    const Id held = m.Ext(GLSLstd450NMin, t_vec4, {current, most});
     const Id squared = m.Op(spv::OpFMul, t_vec4, {held, held});
     // A history value that is not a number or infinite is not kept: it would stay in the mean for
     // good (mix with weight 1 still multiplies it by 0, which gives NaN). Fifth review, R3.
-    const Id t_bvec4 = m.Vector(m.Bool(), 4);
     const Id before_bad = m.Op(spv::OpLogicalOr, t_bvec4, {m.Op(spv::OpIsNan, t_bvec4, {before}),
                                                           m.Op(spv::OpIsInf, t_bvec4, {before})});
     const Id kept = m.Op(spv::OpSelect, t_vec4, {before_bad, squared, before});
     const Id mean = m.Ext(GLSLstd450FMix, t_vec4, {kept, squared, weights});
+    const Id full_weight = m.Op(spv::OpFOrdGreaterThanEqual, m.Bool(), {weight, m.ConstF(1.0f)});
+    const Id full_weights = m.Op(spv::OpCompositeConstruct, t_bvec4,
+                                 {full_weight, full_weight, full_weight, full_weight});
+    const Id use_current = m.Op(spv::OpLogicalOr, t_bvec4, {full_weights, before_bad});
+    const Id rms = m.Ext(GLSLstd450Sqrt, t_vec4, {m.Ext(GLSLstd450NMax, t_vec4, {mean, none})});
     m.Store(output, mean);
-    m.Store(root, m.Ext(GLSLstd450Sqrt, t_vec4, {m.Ext(GLSLstd450NMax, t_vec4, {mean, none})}));
+    m.Store(root, m.Op(spv::OpSelect, t_vec4, {use_current, current, rms}));
     m.Do(spv::OpReturn, {});
     m.EndFunction();
     m.EntryPoint(spv::ExecutionModelFragment, main, "main");

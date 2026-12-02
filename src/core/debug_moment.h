@@ -7,6 +7,9 @@
 
 namespace DebugMoment {
 
+// Records the skinned targets and positions handed to the garment's output stage.
+void CaptureClothMotion(u32 solves, float step, bool fixed, const void* targets, const void* positions) noexcept;
+
 bool IsSupportedImage(const u8* file, size_t bytes);
 void Install(bool supported);
 bool Request();

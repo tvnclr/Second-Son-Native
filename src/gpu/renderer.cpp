@@ -309,6 +309,8 @@ struct Target {
     bool order_warned = false; // a compute program wrote it through another order: said once
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory image_memory = VK_NULL_HANDLE;
+    VkDeviceSize image_bytes = 0;
     std::vector<VkImageView> layer_views; // for drawing into one layer
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     bool fresh = true;       // nothing drawn yet: zeroed on first use
@@ -913,8 +915,9 @@ struct State {
     // Two such chains: [0] for the bloom, [1] for the depth of field's half-size copy of the scene
     // (dlss_steady_focus), made later in the frame, after the lit scene got its see-through draws.
     SteadyBlend steady;
+    bool steady_pictures_off = false;
     struct SteadyChain {
-        std::unique_ptr<Target> mean[3];
+        std::array<std::unique_ptr<Target>, 3> mean;
         u32 index = 0;
         u64 frame = ~0ull;
         u64 source = 0; // the lit scene (its address) the mean of this frame was made from
@@ -1058,9 +1061,28 @@ VkImageAspectFlags AspectOf(const Target& target) {
                         : VK_IMAGE_ASPECT_COLOR_BIT;
 }
 
+// Only used before any of these handles have been handed to the command buffer or bindless table.
+void DestroyUnusedImage(VkDevice device, VkImage image, VkDeviceMemory memory,
+                        const std::vector<VkImageView>& views) {
+    for (VkImageView view : views) {
+        Vk::vkDestroyImageView(device, view, nullptr);
+    }
+    Vk::vkDestroyImage(device, image, nullptr);
+    Vk::vkFreeMemory(device, memory, nullptr);
+}
+
 // The image, and a view of each layer, of a picture whose shape is filled in.
-bool CreateTargetImage(State& s, Target* target) {
+bool CreateTargetImage(State& s, Target* target, bool required = true) {
     const Graphics& g = *s.g;
+    const auto check = [&](VkResult result, const char* what) {
+        if (required) {
+            return Check(s, result, what);
+        }
+        if (result != VK_SUCCESS) {
+            LOG_WARN(kLog, "steady bloom and focus disabled: %s failed (%s)", what, Vk::ResultName(result));
+        }
+        return result == VK_SUCCESS;
+    };
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.imageType = VK_IMAGE_TYPE_2D;
     info.format = target->format;
@@ -1077,35 +1099,48 @@ bool CreateTargetImage(State& s, Target* target) {
         info.usage |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT; // read by a draw that draws into it
     }
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (!Check(s, Vk::vkCreateImage(g.device, &info, nullptr, &target->image), "vkCreateImage")) {
+    std::vector<VkImageView> views;
+    views.reserve(target->layers);
+    VkImage image = VK_NULL_HANDLE;
+    if (!check(Vk::vkCreateImage(g.device, &info, nullptr, &image), "vkCreateImage")) {
         return false;
     }
     VkMemoryRequirements needs{};
-    Vk::vkGetImageMemoryRequirements(g.device, target->image, &needs);
+    Vk::vkGetImageMemoryRequirements(g.device, image, &needs);
     VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     allocate.allocationSize = needs.size;
     allocate.memoryTypeIndex = MemoryType(g, needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     VkDeviceMemory block = VK_NULL_HANDLE;
-    s.target_bytes += needs.size;
-    if (!Check(s, Vk::vkAllocateMemory(g.device, &allocate, nullptr, &block), "image memory") ||
-        !Check(s, Vk::vkBindImageMemory(g.device, target->image, block, 0), "vkBindImageMemory")) {
+    const VkResult allocated = allocate.memoryTypeIndex == ~0u
+        ? VK_ERROR_FEATURE_NOT_PRESENT : Vk::vkAllocateMemory(g.device, &allocate, nullptr, &block);
+    if (!check(allocated, "image memory")) {
+        DestroyUnusedImage(g.device, image, VK_NULL_HANDLE, views);
         return false;
     }
-    target->layer_views.assign(target->layers, VK_NULL_HANDLE);
-    // A picture that grows gets a new image: views of the old one (left alive, batches may still use
-    // them) must not be handed out again, or compute programs would write into the old image.
-    target->written_views.clear();
+    if (!check(Vk::vkBindImageMemory(g.device, image, block, 0), "vkBindImageMemory")) {
+        DestroyUnusedImage(g.device, image, block, views);
+        return false;
+    }
     for (u32 layer = 0; layer < target->layers; ++layer) {
         VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        view.image = target->image;
+        view.image = image;
         view.viewType = VK_IMAGE_VIEW_TYPE_2D;
         view.format = target->format;
         view.subresourceRange = VkImageSubresourceRange{AspectOf(*target), 0, 1, layer, 1};
-        if (!Check(s, Vk::vkCreateImageView(g.device, &view, nullptr, &target->layer_views[layer]),
-                   "vkCreateImageView")) {
+        VkImageView made = VK_NULL_HANDLE;
+        if (!check(Vk::vkCreateImageView(g.device, &view, nullptr, &made), "vkCreateImageView")) {
+            DestroyUnusedImage(g.device, image, block, views);
             return false;
         }
+        views.push_back(made);
     }
+    target->image = image;
+    target->image_memory = block;
+    target->image_bytes = needs.size;
+    s.target_bytes += needs.size;
+    target->layer_views = std::move(views);
+    // Batches may still use the old image's views. Future draws and dispatches get the new ones.
+    target->written_views.clear();
     target->layout = VK_IMAGE_LAYOUT_UNDEFINED;
     target->fresh = true;
     return true;
@@ -10054,11 +10089,39 @@ Target* OverlayDepth(State& s, const Target& like) {
     return s.upscaler_overlay_depth.get();
 }
 
+// Replace all three pictures together. Only pictures that have never been submitted can be freed here.
+bool AllocateSteadyPictures(State& s, State::SteadyChain& c, const Target& lit) {
+    decltype(c.mean) pending;
+    for (auto& picture : pending) {
+        auto made = std::make_unique<Target>();
+        made->width = lit.width;
+        made->height = lit.height;
+        made->format = lit.format;
+        made->swap = lit.swap;
+        if (!CreateTargetImage(s, made.get(), false)) {
+            for (const auto& unused : pending) {
+                if (unused != nullptr) {
+                    DestroyUnusedImage(s.g->device, unused->image, unused->image_memory, unused->layer_views);
+                    s.target_bytes -= unused->image_bytes;
+                }
+            }
+            s.steady_pictures_off = true;
+            return false;
+        }
+        picture = std::move(made);
+    }
+    c.mean = std::move(pending); // old images may still be in flight
+    return true;
+}
+
 // dlss_steady_bloom: brings the running mean of the lit scene up to date, once a frame, and gives
 // the picture the bloom reads (nullptr: it cannot be made). The mean of the frame before is looked
 // up where each pixel was then, by the motion picture DLSS gets; after a frame without it (a cut,
 // a menu) the mean starts again from the lit scene as it is.
 Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
+    if (s.steady_pictures_off) {
+        return nullptr;
+    }
     State::SteadyChain& c = s.steady_chain[which];
     if (c.frame == s.frame && c.mean[2] != nullptr) {
         // Once a frame, and only for the picture it was made from: a second draw that reads another
@@ -10072,20 +10135,9 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
     if (lit.layer_views.empty() || motion.layer_views.empty() || !s.steady.Ready(s.g->device)) {
         return nullptr;
     }
-    bool fresh = false;
-    for (std::unique_ptr<Target>& picture : c.mean) {
-        if (picture == nullptr || picture->width != lit.width || picture->height != lit.height) {
-            auto made = std::make_unique<Target>();
-            made->width = lit.width;
-            made->height = lit.height;
-            made->format = lit.format;
-            made->swap = lit.swap;
-            if (!CreateTargetImage(s, made.get())) {
-                return nullptr;
-            }
-            picture = std::move(made); // one it replaces stays behind (sizes change only at the start)
-            fresh = true;
-        }
+    const bool fresh = c.mean[0] == nullptr || c.mean[0]->width != lit.width || c.mean[0]->height != lit.height;
+    if (fresh && !AllocateSteadyPictures(s, c, lit)) {
+        return nullptr;
     }
     const bool follows = !fresh && c.frame + 1 == s.frame;
     Target& before = *c.mean[c.index];

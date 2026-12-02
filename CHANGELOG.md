@@ -2,6 +2,16 @@
 
 One step per entry, with the date.
 
+## 02/12/2026: the cloth is solved at 60 steps a second at any frame rate; V and the down arrow both press the D-pad's down; Codex's tasks 41 and 40
+
+- **The cloth (Codex's task 49, `cloth_fixed_step`, on by default).** The owner, 29/11, with `cloth_time_scale` active: "continua igual em 144 fps"; at a steady 30 and 60 the dress was right. Above 60 frames a second the cloth solver's call is now wrapped (byte-checked, `src\core\linker.cpp`): the scaled time is accumulated and the solver runs only in whole steps of 1/60 s (0, 1 or 2 a frame), with the animated targets interpolated to the step; the output stage gets the current targets plus the interpolated solved offsets every frame. Not above the launcher's limit of 60 or less. `cloth_fixed_step=0` gives the game's own step back (`cloth_time_scale` then applies as before). The solver's terms that depend on the update rate are listed in `local\handoff\answers\49-cloth-fixed-step.md`.
+  - Checked (main session, RTX 4060): Betty's cut-scene, the city (save 10) and the tunnel with combat (save 06) at about 100 frames a second with it on: no crash, pictures right, 0 validation messages in city and tunnel; `tools\replay.ps1 -Name all -Check` the same.
+  - NOT proven: that the dress now looks at 144 as it does at 60. Two tries to measure it failed (the input tape does not reach the same moment of the cut-scene twice, so the traces of the three runs could not be aligned; `out\cloth\`). The owner's eye is the test.
+- **Keys (owner, 29/11: "seta pra baixo tem que ter dois bindings ... 'seta pra baixo ou v'").** The D-pad's down, which is also the strongest power, has V as a default second key (`DefaultBindings`). A saved `controls.ini` of version 1 gets the second key once: V, or the down arrow when V already stands in the arrow's place (the owner's file); the file is written as version 2 from then on. Checked: the log line with his file.
+- **Task 41 (prompt pictures by controller):** keyboard labels on the D-pad pictures and rebound keys, Xbox A/X on the sideways and shake pictures (`src\gpu\textures.cpp`). Not checked on screen yet (needs the prompts in a live scene).
+- **Task 40 (fifth review's fixes):** the steady bloom's full-weight root, a timed wait fix and its test (`src\gpu\steady_blend.*`, `src\kernel\pthread.cpp`, `src\tests\timed_wait_test.cpp`). Checked: replays the same, city and tunnel with validation.
+- Not brought in: 38 (flip rate under load at the 30 cap: changes the submit path's locking), 34 (changes what `--input_record` means), 28 (undoes the window title decision). Digest of the fourteen answers: `local\handoff\work\answers-digest-2026-12-02.md`.
+- The legacy build and the EU copy moved to `D:\Games\PS4 games\inFAMOUS-Dev-legado` (the owner's reorganisation): `local\ssn.cfg` and the notes follow.
 ## 29/11/2026: FSR 3.1 as a second upscaler, for players without DLSS (from Codex's task 46)
 
 - The owner (28/11): the upscaler should also work on AMD cards and for whoever has no DLSS; on 29/11, seeing the launcher: "cadê o fsr?". Codex built it (`local\handoff\answers\46-fsr-upscaler.md`); the main session brought its change into `dev` today (its diff was made on `d2a3183`; applied with line ends ignored and each file's own line ends restored, one include added by hand in `src/core/linker.cpp`).

@@ -602,6 +602,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_copy_trace) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"cloth_time_scale") {
         return ParseBool(value, &s.cloth_time_scale) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"cloth_fixed_step") {
+        return ParseBool(value, &s.cloth_fixed_step) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"vblank_hz") {
         return ParseU32(value, &s.vblank_hz) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"video_gamma_override") {

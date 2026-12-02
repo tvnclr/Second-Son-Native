@@ -36,9 +36,8 @@ public:
     // commands that used it have run.
     // The three pictures read: the lit scene now, the mean before, the motion values; each with its layout.
     void SetSources(u32 slot, const VkImageView views[3], const VkImageLayout layouts[3]);
-    // Draws mean = mix(before at (uv - motion * scale), now squared at uv, w) into `mean` and its root
-    // into `root` (two float pictures in the colour-attachment layout); w goes from `weight` where
-    // the picture stands still to 1 where it moves two pixels a frame.
+    // Draws the mean of capped squares into `mean` and its square root into `root`. When there is
+    // no history or the weight reaches 1, `root` uses the current nonnegative pixel directly.
     void Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkExtent2D extent, float weight,
               float scale_x, float scale_y) const;
 

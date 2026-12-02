@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <string_view>
@@ -51,6 +52,7 @@ static_assert(!std::is_move_constructible_v<WaitSignal> && !std::is_move_assigna
 constexpr u32 kTimeoutUs = 250;
 constexpr s32 kTimedOut = Kernel::SceError(Kernel::kETIMEDOUT);
 std::atomic<u32> g_cond_destroy_warnings{0};
+void* g_cond_destroy_caller = nullptr;
 
 template <typename Call>
 bool CheckTimeout(const char* name, Call wait) {
@@ -88,6 +90,14 @@ void Log::Write(Level level, const char* channel, const char* format, ...) {
     if (level == Level::Warn && std::string_view(channel) == "kernel.thread" &&
         std::string_view(format).starts_with("scePthreadCondDestroy(")) {
         ++g_cond_destroy_warnings;
+        if (std::string_view(format).ends_with("guest caller %p")) {
+            va_list args;
+            va_start(args, format);
+            static_cast<void>(va_arg(args, void*));
+            static_cast<void>(va_arg(args, u32));
+            g_cond_destroy_caller = va_arg(args, void*);
+            va_end(args);
+        }
     }
 }
 
@@ -234,6 +244,7 @@ int main() {
     old_waiter.join();
     Require(destroy_cond(&cond) == 0, "destroy the reinitialized condition");
     Require(g_cond_destroy_warnings.load() == 1, "warn once when destroying with an active waiter");
+    Require(g_cond_destroy_caller != nullptr, "condition destroy warning includes the guest return address");
     std::puts("PASS: condition destroy leaves the old waiter to time out and permits handle reuse");
     return passed ? 0 : 1;
 }

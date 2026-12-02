@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <vector>
 
 #include <windows.h>
 
@@ -424,6 +425,38 @@ PS4_ABI void DetachTexture(u64 registry, u64 reference) {
 constexpr u64 kClothStep = 0x80012AF90;
 constexpr u64 kGuestClock = 0x800E16290;
 constexpr u64 kGuestUpdate = 0x801D20384;
+constexpr size_t kClothTraceParticles = 512;
+using ClothPoint = std::array<float, 4>;
+struct ClothMotionSample {
+    u64 time_us, state, data, job_asset;
+    u32 update, count;
+    float step;
+    u32 solve_count;
+    ClothPoint root;
+    std::array<u8, 48> first_particle;
+    float solver_step, raw_step;
+    u32 reset, fixed;
+    std::array<ClothPoint, kClothTraceParticles> target, result;
+};
+static_assert(sizeof(ClothMotionSample) == 128 + 32 * kClothTraceParticles);
+std::mutex g_cloth_motion_lock;
+std::vector<ClothMotionSample> g_cloth_motion;
+thread_local ClothMotionSample* g_cloth_sample = nullptr;
+thread_local bool g_cloth_sample_ready = false;
+
+void SaveClothMotion() {
+    const auto path = std::filesystem::path(Config::Get().user_dir) / L"cloth-motion.bin";
+    if (auto* file = _wfopen(path.c_str(), L"wb")) {
+        std::lock_guard lock(g_cloth_motion_lock);
+        constexpr char kHeader[] = "SSNCLOT2";
+        std::fwrite(kHeader, 1, sizeof(kHeader) - 1, file);
+        const auto written = std::fwrite(g_cloth_motion.data(), sizeof(ClothMotionSample), g_cloth_motion.size(), file);
+        const int close = std::fclose(file);
+        LOG_INFO("cloth.probe", "wrote %zu of %zu particle samples (close %d)", written, g_cloth_motion.size(), close);
+    } else {
+        LOG_WARN("cloth.probe", "could not open cloth-motion.bin");
+    }
+}
 
 // The animation job calls this step with the saved delta in xmm0, once per cloth record.
 PS4_ABI void TraceClothStep(u64 state, u64 data, u64 job, u64 inputs, u64 output, float dt) {
@@ -432,20 +465,50 @@ PS4_ABI void TraceClothStep(u64 state, u64 data, u64 job, u64 inputs, u64 output
     const u64 us = Log::Microseconds();
     const u64 begin = static_cast<u64>(Config::Get().cloth_step_log_at) * 1'000'000;
     if (us >= begin && us - begin < 5'000'000) {
+        const float raw = Read<float>(kGuestClock).value_or(-1.0f);
+        const auto update = Read<u32>(kGuestUpdate).value_or(0);
+        const s32 count = Read<s32>(data + 0x18).value_or(0);
+        const u8 reset = Read<u8>(state + 0x34).value_or(0);
         LOG_INFO("cloth.probe",
                  "us=%llu update=%u state=%#llx data=%#llx particles=%d "
                  "dt=%.9f previous=%.9f raw=%.9f sim=%.9f alternate=%.9f "
                  "input=%.9f "
                  "iterations=%d override=%d link_groups=%d reset=%d",
-                 us, Read<u32>(kGuestUpdate).value_or(0), state, data,
-                 Read<s32>(data + 0x18).value_or(-1), step, Read<float>(state + 0x30).value_or(-1.0f),
-                 Read<float>(kGuestClock).value_or(-1.0f), Read<float>(kGuestClock + 0x08).value_or(-1.0f),
+                 us, update, state, data, count, step, Read<float>(state + 0x30).value_or(-1.0f),
+                 raw, Read<float>(kGuestClock + 0x08).value_or(-1.0f),
                  Read<float>(kGuestClock + 0x28).value_or(-1.0f), dt, Read<s32>(data + 0x08).value_or(-1),
-                 Read<s32>(state + 0x3c).value_or(-1), Read<s32>(data + 0x28).value_or(-1),
-                 Read<u8>(state + 0x34).value_or(0));
+                 Read<s32>(state + 0x3c).value_or(-1), Read<s32>(data + 0x28).value_or(-1), reset);
+        thread_local ClothMotionSample sample{};
+        if (count > 0 && count <= static_cast<s32>(kClothTraceParticles)) {
+            sample.time_us = us;
+            sample.state = state;
+            sample.data = data;
+            std::memcpy(&sample.job_asset, reinterpret_cast<const void*>(job + 0x48), sizeof(u64));
+            sample.update = update;
+            sample.count = static_cast<u32>(count);
+            sample.step = step;
+            sample.solve_count = 0;
+            sample.raw_step = raw;
+            sample.reset = reset;
+            sample.fixed = 0;
+            std::memcpy(&sample.root, reinterpret_cast<const void*>(job + 0x30), sizeof(ClothPoint));
+            sample.first_particle.fill(0);
+            ReadBytes(Read<u64>(data + 0x10).value_or(0), sample.first_particle.data(), sample.first_particle.size());
+            g_cloth_sample = &sample;
+            g_cloth_sample_ready = false;
+        }
     }
     reinterpret_cast<void(PS4_ABI*)(u64, u64, u64, u64, u64, float)>(kClothStep)(
         state, data, job, inputs, output, step);
+    if (auto* sample = g_cloth_sample) {
+        g_cloth_sample = nullptr;
+        if (g_cloth_sample_ready) {
+            std::lock_guard lock(g_cloth_motion_lock);
+            if (g_cloth_motion.size() < g_cloth_motion.capacity()) {
+                g_cloth_motion.push_back(*sample);
+            }
+        }
+    }
 }
 
 struct Hook {
@@ -522,6 +585,18 @@ bool InstallHooks(const Hook (&hooks)[N]) {
 
 } // namespace
 
+void CaptureClothMotion(u32 solves, float step, bool fixed, const void* targets, const void* positions) noexcept {
+    if (auto* sample = g_cloth_sample) {
+        sample->solve_count += solves;
+        sample->solver_step = step;
+        sample->fixed |= fixed;
+        const size_t bytes = sample->count * sizeof(ClothPoint);
+        std::memcpy(sample->target.data(), targets, bytes);
+        std::memcpy(sample->result.data(), positions, bytes);
+        g_cloth_sample_ready = true;
+    }
+}
+
 bool IsSupportedImage(const u8* file, size_t bytes) {
     const auto& config = Config::Get();
     return (config.stream_log || config.texture_timeline || config.moment_report || config.cloth_step_log_at) &&
@@ -560,6 +635,8 @@ void Install(bool supported) {
             {0x800071BB4, kClothStep, reinterpret_cast<u64>(&TraceClothStep)},
         };
         if (InstallHooks(hooks)) {
+            g_cloth_motion.reserve(8192);
+            Runtime::AddShutdownReport(SaveClothMotion);
             LOG_INFO("cloth.probe", "logging enabled for five seconds from second %u", config.cloth_step_log_at);
         } else {
             LOG_WARN("cloth.probe", "could not install the cloth step hooks");

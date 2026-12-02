@@ -383,6 +383,9 @@ Bindings DefaultBindings() {
     add(Control::kOptions, Key(VK_ESCAPE));
     add(Control::kOptions, Key('M'));
     add(Control::kDpad, FourKeys(VK_UP, VK_LEFT, VK_DOWN, VK_RIGHT));
+    // The D-pad's down is also the game's strongest power; the arrow keys are far from the left
+    // hand's keys, so V presses it too (the owner's choice, 29/11/2026).
+    add(Control::kDown, Key('V'));
     add(Control::kLeftStick, FourKeys('W', 'A', 'S', 'D'));
     add(Control::kRightStick, Binding{Input::kMouseMove, {}});
     add(Control::kRightStick, FourKeys('I', 'J', 'K', 'L'));
@@ -492,6 +495,7 @@ Bindings LoadBindings() {
     const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
     Bindings bindings = DefaultBindings();
     bool versioned = false;
+    bool before_v = false; // a "version 1" file, written before V was bound to the D-pad's down
     u32 line_number = 0;
     for (size_t at = 0; at < text.size();) {
         const size_t end = std::min(text.find('\n', at), text.size());
@@ -517,7 +521,8 @@ Bindings LoadBindings() {
         }
         bool understood = false;
         if (!versioned) {
-            understood = versioned = words.size() == 2 && words[0] == "version" && words[1] == "1";
+            understood = versioned = words.size() == 2 && words[0] == "version" && (words[1] == "1" || words[1] == "2");
+            before_v = understood && words[1] == "1";
         } else {
             u32 control = kControls;
             for (u32 c = 0; c < kControls; ++c) {
@@ -541,6 +546,30 @@ Bindings LoadBindings() {
     if (!versioned) {
         LOG_WARN("host.gamepad", "%ls is empty: the default keyboard and mouse bindings", path.c_str());
         return DefaultBindings();
+    }
+    // A file of version 1 lists "down" with nothing, which would hide the new default: V is given
+    // to it once, unless the player already uses V or bound "down" to something. The next save
+    // writes version 2, and from then on the file is taken as it is.
+    if (before_v && bindings[static_cast<u32>(Control::kDown)][0].input == Input::kNone) {
+        const auto used = [&bindings](u8 key) {
+            bool found = false;
+            for (const auto& list : bindings) {
+                for (const Binding& binding : list) {
+                    found |= binding.input == Input::kKey && binding.code[0] == key;
+                    for (const u8 code : binding.code) {
+                        found |= binding.input == Input::kKeys && code == key;
+                    }
+                }
+            }
+            return found;
+        };
+        // The owner had put V in the place of the down arrow: then the arrow is the second key.
+        const u8 second = !used('V') ? u8{'V'} : !used(VK_DOWN) ? u8{VK_DOWN} : u8{0};
+        if (second != 0) {
+            bindings[static_cast<u32>(Control::kDown)][0] = Key(second);
+            LOG_INFO("host.gamepad", "keyboard: %s is added to the D-pad's down (a bindings file from before it had two keys)",
+                     second == 'V' ? "V" : "the down arrow");
+        }
     }
     LOG_INFO("host.gamepad", "keyboard and mouse: the bindings saved in %ls", path.c_str());
     return bindings;
@@ -1181,7 +1210,7 @@ bool SaveBindings(const Bindings& bindings) {
     }
     std::string text = "# Second Son Native: the keyboard and mouse bindings chosen in the controls window (F1).\n"
                        "# Written by the port; a broken file means the default bindings.\n"
-                       "version 1\n";
+                       "version 2\n";
     for (u32 c = 0; c < kControls; ++c) {
         text += kControlNames[c];
         for (const Binding& binding : bindings[c]) {

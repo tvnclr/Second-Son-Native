@@ -2,8 +2,12 @@
 #include "core/runtime.h"
 #include "host/upscaler.h"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -469,9 +473,11 @@ std::atomic<u64> g_fxaa_site{0};    // where PatchGameFxaa wrote, kept when put 
 
 void PatchGameFxaa(Modules::Module* module) {
     constexpr u64 kOffset = 0x1901ce;
-    const u8 was[] = {0x0F, 0x95, 0xC1, 0x20, 0xC1, 0x88, 0x8A}; // setne cl; and cl, al; mov [rdx + ...], cl
-    if (kOffset + 4 > module->size ||
-        std::memcmp(reinterpret_cast<const void*>(module->base + kOffset - 3), was, sizeof(was)) != 0) {
+    constexpr u64 kSignatureOffset = kOffset - 3;
+    // setne cl; and cl, al; mov [rdx + 0x1eb8d], cl (EU and US 1.07).
+    constexpr u8 kWas[] = {0x0F, 0x95, 0xC1, 0x20, 0xC1, 0x88, 0x8A, 0x8D, 0xEB, 0x01, 0x00};
+    if (kSignatureOffset + sizeof(kWas) > module->size ||
+        std::memcmp(reinterpret_cast<const void*>(module->base + kSignatureOffset), kWas, sizeof(kWas)) != 0) {
         LOG_WARN("linker", "dlss_skip_fxaa: eboot.bin+%#llx is not what update 1.07 has there: the FXAA stays", kOffset);
         return;
     }
@@ -553,6 +559,263 @@ void PatchRenderSize(Modules::Module* module) {
     LOG_INFO("linker", "render_height: the game draws at %ux%u (render, output and HUD sizes)", width, height);
 }
 
+using ClothPoint = std::array<float, 4>;
+constexpr u64 kClothSolver = AddrSpace::kImageBase + 0x12c650;
+constexpr double kClothTick = 1.0 / 60.0;
+constexpr size_t kMaxClothParticles = 512;
+using ClothPoints = std::array<ClothPoint, kMaxClothParticles>;
+
+template <typename T>
+T ReadClothField(u64 address) {
+    T value;
+    std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(value));
+    return value;
+}
+
+struct ClothCall {
+    using Solver = const ClothPoint*(PS4_ABI*)(u64, const ClothPoint*, u64, const ClothPoint*, u64, u64,
+                                               u64, u64, u64, u64, u64, u64, float);
+    u64 state;
+    const ClothPoint* pose;
+    u64 data;
+    const ClothPoint* targets;
+    u64 volumes, shape, scratch_a, scratch_b, scratch_c, scratch_d, scratch_e, scratch_f;
+
+    const ClothPoint* Solve(float step, const ClothPoint* input_pose, const ClothPoint* input_targets) const {
+        return reinterpret_cast<Solver>(kClothSolver)(state, input_pose, data, input_targets, volumes, shape,
+                                                     scratch_a, scratch_b, scratch_c, scratch_d, scratch_e, scratch_f,
+                                                     step);
+    }
+};
+
+struct ClothHistory {
+    u64 particles = 0;
+    u32 last_update = 0;
+    u32 cadence_samples = 0;
+    float average_step = 0;
+    double remainder = 0;
+    bool fixed = false;
+    bool has_pose = false;
+    unsigned newest = 0;
+    ClothPoint root{};
+    ClothPoints targets{};
+    std::array<ClothPoints, 2> offsets{};
+};
+
+struct ClothHistoryEntry {
+    std::shared_ptr<ClothHistory> history;
+    u32 last_seen;
+};
+
+std::mutex g_cloth_lock;
+std::unordered_map<u64, ClothHistoryEntry> g_cloth_history;
+u32 g_cloth_last_sweep = 0;
+bool g_cloth_fixed_enabled = false; // set by the linker before the guest runs
+
+std::shared_ptr<ClothHistory> FindClothHistory(u64 state, u32 update) noexcept {
+    try {
+        std::lock_guard lock(g_cloth_lock);
+        if (update - g_cloth_last_sweep >= 256) {
+            std::erase_if(g_cloth_history, [update](const auto& item) {
+                return update - item.second.last_seen >= 256 && item.second.history.use_count() == 1;
+            });
+            g_cloth_last_sweep = update;
+        }
+        auto existing = g_cloth_history.find(state);
+        if (existing == g_cloth_history.end()) {
+            existing = g_cloth_history.emplace(state, ClothHistoryEntry{std::make_shared<ClothHistory>(), update}).first;
+        }
+        existing->second.last_seen = update;
+        return existing->second.history;
+    } catch (...) {
+        // The game can keep its own cadence if the history allocation fails.
+        return {};
+    }
+}
+
+ClothPoint LerpClothPoint(const ClothPoint& a, const ClothPoint& b, float t) {
+    ClothPoint result;
+    for (size_t i = 0; i < result.size(); ++i) {
+        result[i] = a[i] + t * (b[i] - a[i]);
+    }
+    return result;
+}
+
+void StoreClothOffsets(ClothPoint* offsets, const ClothPoint* solved, const ClothPoint* targets, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        for (size_t axis = 0; axis < 3; ++axis) {
+            offsets[i][axis] = solved[i][axis] - targets[i][axis];
+        }
+        offsets[i][3] = 0;
+    }
+}
+
+void UpdateClothCadence(ClothHistory& history, u64 data, u32 update, float dt) {
+    const u64 particles = ReadClothField<u64>(data + 0x10);
+    if (history.particles != particles || history.last_update + 1 != update) {
+        history.particles = particles;
+        history.cadence_samples = 0;
+        history.has_pose = history.fixed = false;
+    }
+    history.last_update = update;
+    const float raw = ReadClothField<float>(AddrSpace::kImageBase + 0xe16290);
+    if (VideoOut::EffectiveFlipRate().load(std::memory_order_relaxed) != 0 ||
+        !(raw > 0.0f) || !std::isfinite(raw) || !(dt >= 0.0f) || !std::isfinite(dt)) {
+        history.cadence_samples = 0;
+        history.fixed = false;
+        return;
+    }
+    // Use the unscaled clock for cadence detection so a slow-motion scale cannot activate the fix.
+    // Average over several updates to keep 60 Hz scheduling jitter out of the fixed-step path.
+    history.average_step = history.cadence_samples == 0 ? raw : std::lerp(history.average_step, raw, 1.0f / 8);
+    history.cadence_samples = std::min(history.cadence_samples + 1, 8u);
+    history.fixed = history.cadence_samples == 8 &&
+                    history.average_step < (history.fixed ? 0.0165f : 0.0160f);
+}
+
+struct ClothResult {
+    const ClothPoint* positions;
+    u32 solves;
+    float step;
+    bool fixed;
+};
+
+ClothResult StepCloth(const ClothCall& call, float dt, unsigned iteration, unsigned warmup_count) {
+    const auto original = [&] { return ClothResult{call.Solve(dt, call.pose, call.targets), 1, dt, false}; };
+    if (!g_cloth_fixed_enabled) {
+        return original();
+    }
+    const auto count = static_cast<size_t>(ReadClothField<u32>(call.data + 0x18));
+    if (count == 0 || count > kMaxClothParticles) {
+        return original();
+    }
+    const u32 update = ReadClothField<u32>(AddrSpace::kImageBase + 0x1d20384);
+    auto entry = FindClothHistory(call.state, update);
+    if (!entry) {
+        return original();
+    }
+    auto& history = *entry;
+    if (iteration == 0) {
+        UpdateClothCadence(history, call.data, update, dt);
+    }
+
+    if (!history.fixed || !history.has_pose || warmup_count > 1) {
+        // The caller resets both guest position buffers and runs five warm-up solves in one update.
+        // Keep that sequence together and seed both interpolation endpoints from its last result.
+        const bool fixed_warmup = history.fixed && warmup_count > 1 && dt > 0.0f;
+        const float step = fixed_warmup ? static_cast<float>(kClothTick) : dt;
+        const auto* result = call.Solve(step, call.pose, call.targets);
+        if (iteration + 1 == warmup_count) {
+            history.remainder = 0;
+            history.root = call.pose[3];
+            std::copy_n(call.targets, count, history.targets.begin());
+            StoreClothOffsets(history.offsets[0].data(), result, call.targets, count);
+            std::copy_n(history.offsets[0].begin(), count, history.offsets[1].begin());
+            history.has_pose = true;
+        }
+        return {result, 1, step, fixed_warmup};
+    }
+
+    thread_local ClothPoints temporary;
+    history.remainder += dt;
+    u32 solves = 0;
+    // A hitch can leave debt for a later frame. A paused frame keeps its phase and poses.
+    while (dt > 0.0f && history.remainder >= kClothTick && solves < 2) {
+        history.remainder -= kClothTick;
+        const float t = static_cast<float>(std::clamp(1.0 - history.remainder / dt, 0.0, 1.0));
+        for (size_t i = 0; i < count; ++i) {
+            temporary[i] = LerpClothPoint(history.targets[i], call.targets[i], t);
+        }
+        // The inner solver reads only the root translation from this argument. Collision volumes
+        // and the other scratch data still come from the current animation job.
+        std::array<ClothPoint, 4> pose{};
+        pose[3] = LerpClothPoint(history.root, call.pose[3], t);
+        const auto* result = call.Solve(static_cast<float>(kClothTick), pose.data(), temporary.data());
+        history.newest ^= 1;
+        StoreClothOffsets(history.offsets[history.newest].data(), result, temporary.data(), count);
+        ++solves;
+    }
+    history.root = call.pose[3];
+    std::copy_n(call.targets, count, history.targets.begin());
+    // The outer function builds the cloth bones from this returned array. Blend only the
+    // simulated offset and add the current skin target each update so pinned points follow it.
+    const auto& last = history.offsets[history.newest];
+    const auto& older = history.offsets[history.newest ^ 1];
+    const float alpha = static_cast<float>(std::min(history.remainder / kClothTick, 1.0));
+    for (size_t i = 0; i < count; ++i) {
+        const auto offset = LerpClothPoint(older[i], last[i], alpha);
+        temporary[i] = {call.targets[i][0] + offset[0], call.targets[i][1] + offset[1],
+                        call.targets[i][2] + offset[2], call.targets[i][3]};
+    }
+    return {temporary.data(), solves, static_cast<float>(kClothTick), true};
+}
+
+PS4_ABI const ClothPoint* ClothSolve(u64 state, const ClothPoint* pose, u64 data, const ClothPoint* targets,
+                                    u64 volumes, u64 shape, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f,
+                                    float dt, float iteration, float warmup_count) {
+    const ClothCall call{state, pose, data, targets, volumes, shape, a, b, c, d, e, f};
+    const auto result = StepCloth(call, dt, static_cast<unsigned>(iteration), static_cast<unsigned>(warmup_count));
+    DebugMoment::CaptureClothMotion(result.solves, result.step, result.fixed, targets, result.positions);
+    return result.positions;
+}
+
+bool PatchClothFixedStep(Modules::Module* module) {
+    const auto& config = Config::Get();
+    const bool enable = config.cloth_fixed_step && config.vblank_hz > 60;
+    if (module->name != "eboot.bin" || (!enable && !config.cloth_step_log_at)) {
+        return false;
+    }
+    constexpr u64 kOffset = 0x12ba8d;
+    constexpr u8 kCallAndCounter[] = {0xE8, 0xBE, 0x0B, 0, 0, 0x41, 0xFF, 0xC6, 0x44, 0x3B, 0xB5,
+                                      0xE4, 0xFE, 0xFF, 0xFF};
+    constexpr u8 kResetCount[] = {0x0F, 0xB6, 0x85, 0xC7, 0xFE, 0xFF, 0xFF, 0x8D, 0x04, 0x85,
+                                  1, 0, 0, 0, 0x89, 0x85, 0xE4, 0xFE, 0xFF, 0xFF};
+    const u64 site = module->base + kOffset;
+    if (module->base != AddrSpace::kImageBase || module->size < kOffset + sizeof(kCallAndCounter) ||
+        std::memcmp(reinterpret_cast<const void*>(site), kCallAndCounter, sizeof(kCallAndCounter)) != 0 ||
+        std::memcmp(reinterpret_cast<const void*>(module->base + 0x12b9e8), kResetCount, sizeof(kResetCount)) != 0) {
+        LOG_WARN("linker", "cloth_fixed_step: the solver call or reset loop differs from update 1.07");
+        return false;
+    }
+    // Pass the caller's loop index and trip count in the next two SSE argument registers.
+    // The jump retains the original call's stack arguments and return address.
+    u8 code[] = {
+        0x0F, 0x57, 0xC9,                               // xorps xmm1, xmm1
+        0xF3, 0x41, 0x0F, 0x2A, 0xCE,                  // cvtsi2ss xmm1, r14d
+        0x0F, 0x57, 0xD2,                               // xorps xmm2, xmm2
+        0xF3, 0x0F, 0x2A, 0x95, 0xE4, 0xFE, 0xFF, 0xFF, // cvtsi2ss xmm2, [rbp - 0x11c]
+        0xFF, 0x25, 0, 0, 0, 0,                        // jmp qword ptr [rip]
+        0, 0, 0, 0, 0, 0, 0, 0,
+    };
+    const auto entry = reinterpret_cast<u64>(&ClothSolve);
+    std::memcpy(code + sizeof(code) - sizeof(entry), &entry, sizeof(entry));
+    const u64 stub = AddrSpace::Reserve(module->base + module->size + 64_MB, AddrSpace::kPageSize,
+                                       AddrSpace::kPageSize, false);
+    const s64 span = static_cast<s64>(stub) - static_cast<s64>(site + 5);
+    if (!stub || span < std::numeric_limits<s32>::min() || span > std::numeric_limits<s32>::max() ||
+        !AddrSpace::Commit(stub, AddrSpace::kPageSize, AddrSpace::kRead | AddrSpace::kWrite)) {
+        if (stub) {
+            AddrSpace::Release(stub, AddrSpace::kPageSize);
+        }
+        LOG_WARN("linker", "cloth_fixed_step: could not allocate the cloth solver stub");
+        return false;
+    }
+    std::memcpy(reinterpret_cast<void*>(stub), code, sizeof(code));
+    if (!AddrSpace::Protect(stub, AddrSpace::kPageSize, AddrSpace::kRead | AddrSpace::kExec)) {
+        AddrSpace::Release(stub, AddrSpace::kPageSize);
+        LOG_WARN("linker", "cloth_fixed_step: could not seal the cloth solver stub");
+        return false;
+    }
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(stub), sizeof(code));
+    const auto displacement = static_cast<s32>(span);
+    std::memcpy(reinterpret_cast<void*>(site + 1), &displacement, sizeof(displacement));
+    g_cloth_fixed_enabled = enable;
+    if (enable) {
+        LOG_INFO("linker", "cloth_fixed_step: experimental 60 Hz cloth solver with interpolated output");
+    }
+    return enable;
+}
+
 // The 1.07 cloth solver retains (1 - stiffness)^(1 / passes) after each isolated link
 // correction. Scale that exponent by min(delta * 60, 1) so short updates apply the
 // 60 Hz correction over the same elapsed time. The force delta and pass count still
@@ -628,7 +891,9 @@ bool Seal(Modules::Module* module, Counters& counters, std::string* error) {
         }
     }
     PatchRenderSize(module);
-    PatchClothTimeScale(module);
+    if (!PatchClothFixedStep(module)) {
+        PatchClothTimeScale(module);
+    }
     for (const Loader::Segment& segment : module->image.segments) {
         const u64 begin = AlignDown(module->base + segment.vaddr, AddrSpace::kPageSize);
         const u64 end = AlignUp(module->base + segment.vaddr + segment.memsz, AddrSpace::kPageSize);

@@ -340,6 +340,7 @@ struct Settings {
     float video_gamma_override = 0.0f; // 0 uses the game's VideoOut gamma
     u32 video_flip_rate_override = ~0u; // ~0u uses the game's VideoOut flip rate
     bool cloth_time_scale = true; // use a time-scaled cloth link correction above 60 FPS
+    bool cloth_fixed_step = true; // above 60 FPS the cloth is solved in steps of 1/60 s, as the game does at 60, and its output is interpolated (0: the game's own step)
     u32 vblank_hz = 240;            // vertical blanks a second (60 is the PS4's 59.94); 240 lets the game
                                     // show more frames a second (libs/videoout.cpp), as the legacy build
                                     // runs it. At 60 the game's motion blur came out far stronger than

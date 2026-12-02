@@ -950,10 +950,7 @@ constexpr GlyphCell kGlyphCells[] = {
 };
 
 // An icon's picture: rows from the top, red, green, blue, alpha (not premultiplied).
-struct IconPicture {
-    u32 width = 0, height = 0; // 0: it could not be read
-    std::vector<u8> rgba;
-};
+using IconPicture = Prompts::Image;
 
 // The icons' folder: assets\button-icons in the project folder, else next to the program (a
 // release); empty when neither has it.
@@ -980,6 +977,9 @@ const std::wstring& IconFolder() {
 // An icon by name (key_Space, mouse_left, move_WASD, xbox_a...): keys\, mouse\ or xbox\ in IconFolder, its @4x
 // picture (the plain one when that is missing). Read once, on first use; null when it cannot be.
 const IconPicture* IconOf(const std::string& name) {
+    if (name.empty()) {
+        return nullptr;
+    }
     static std::mutex mutex;
     static std::map<std::string, IconPicture> icons;
     std::lock_guard guard(mutex);
@@ -1264,10 +1264,12 @@ enum class PromptPaint : u8 {
     // in the symbol's own colour; the sprayed shape and its colour stay the game's.
     kStencilText,  // a white stencil "R2" / "L2" on a red, orange or grey block
     kCircleSymbol, // a blue triangle or a red square on a dark brush circle
+    kDpadRadial,   // four keyboard labels inside the game's coloured directions
+    kDpadUp,       // one keyboard label on the highlighted direction
     // The spray can's motion prompts (owner, 28/11/2026: "faz a plaquinha"; the pictures found by
     // Secundario, local\handoff\work\secundario\hcan.md): the game's drawing stays, and on the
     // keyboard and mouse the held key's sprayed block (spray\white\key_Z.png, key_X.png: the port's
-    // fixed keys) goes in a corner. On a controller the game's picture stays.
+    // bindings) goes in a corner. Xbox uses A and X in controller sensor mode.
     kBadgeSideways, // a hand holding the controller sideways on orange: Z held
     kBadgeShake,    // a strip of three pictures of Delsin shaking the can, on orange: X held
 };
@@ -1301,8 +1303,15 @@ constexpr PromptPicture kPromptPictures[] = {
     {0x36571df893abb648ull, 512, 256, 37, 10, PromptPaint::kBlank, 0x860, // arrow, core_seaport 1070
      {0x01, 0x06, 0xb6, 0x6d, 0xdb, 0x96, 0x6d, 0xd8, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
     // The game's coloured prompts (stage 6): keys computed from the 1.07 packs with LevelsOf's rules
-    // (checked exact on the four above), probes unique among their shapes in every pack. The d-pad
-    // pictures (core_common 2906, 2907, 2910, 2919) are not listed: a d-pad stays a d-pad.
+    // (checked exact on the four above), probes unique among their shapes in every pack.
+    {0x111ec840f04acb94ull, 256, 256, 37, 9, PromptPaint::kDpadRadial, 0x80, // down lit, core_common 2906
+     {0x01, 0x15, 0xb6, 0x6d, 0xdb, 0xb6, 0x0d, 0x25, 0xfe, 0xf5, 0xdb, 0xdf, 0xff, 0xff, 0xff, 0xff}},
+    {0xe4a0b2bf7b02270bull, 256, 256, 37, 9, PromptPaint::kDpadRadial, 0x80, // sides lit, core_common 2907
+     {0x01, 0x13, 0xb6, 0x6d, 0xdb, 0xb6, 0x0d, 0x25, 0xfe, 0xf5, 0xdb, 0xdf, 0xff, 0xff, 0xff, 0xff}},
+    {0x8f6266465f8cc649ull, 64, 64, 37, 7, PromptPaint::kDpadUp, 0x0, // blue, core_common 2910
+     {0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3c, 0x65, 0x9c, 0x44, 0xfe, 0x55, 0x57, 0x57}},
+    {0xa52bab97bc09bdd5ull, 64, 64, 37, 7, PromptPaint::kDpadUp, 0x0, // red, core_common 2919
+     {0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe8, 0xd1, 0x82, 0xc8, 0xfe, 0x55, 0x57, 0x57}},
     {0x50063efcac76e23aull, 128, 128, 37, 8, PromptPaint::kCircleSymbol, 0x10, // blue triangle, core_common 2206
      {0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xdb, 0xc7, 0xfc, 0x02, 0xff, 0xff, 0xff, 0xff},
      Host::Gamepad::Control::kTriangle},
@@ -1413,6 +1422,14 @@ const Prompts::Image& SpraySymbol(const wchar_t* name) {
     return image;
 }
 
+const Prompts::Image* ScannerKeyIcon(bool xbox) {
+    if (xbox) {
+        return &SpraySymbol(L"white\\xbox_view.png");
+    }
+    const std::string key = Host::Gamepad::IconName(Host::Gamepad::Control::kFinger);
+    return key == "key_T" ? &SpraySymbol(L"white\\key_T.png") : IconOf(key);
+}
+
 // How much brighter than white the painted symbols are sent. The game draws the scanner's plate
 // dimmed (its pixel program multiplies the picture by a constant and the vertex colour): its own
 // white dots reach about 60% on the screen, and a white block of ours came out grey, 138 of 255
@@ -1474,10 +1491,9 @@ void ToHalfLevels(std::vector<LevelPixels>& levels, std::vector<u8> mask) {
 // The levels of a listed prompt picture as 8-bit colour, for `family`, from the game's levels
 // (`game`, blocks in row order). The keyboard and mouse or an Xbox-style controller: level 0 the
 // game's decoded picture painted (or blank), the others made by halving it (each pixel the mean of
-// four, colours weighed by alpha), and `painted` true. A Sony controller, a symbol missing, or the
-// finger key bound to another key (only "T" has a sprayed block so far): each of the game's levels
-// decoded as it is, `painted` false. The swipe on an Xbox-style controller is View held and the
-// right stick pushed (host/gamepad.cpp).
+// four, colours weighed by alpha), and sets the painted flag. For Sony or when a replacement is
+// missing, each of the game's levels is decoded as it is. The swipe on an Xbox-style controller
+// is View held and the right stick pushed (host/gamepad.cpp).
 std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const Description& d,
                                        const std::vector<LevelPixels>& game, bool* painted, std::vector<u8>* mask);
 
@@ -1495,27 +1511,58 @@ std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const 
                                        const std::vector<LevelPixels>& game, bool* painted, std::vector<u8>* mask) {
     const bool bc3 = d.data_format == 37;
     std::vector<u8> rgba = Bc::DecodeLevel(game[0].bytes.data(), d.width, d.height, bc3);
+    using Control = Host::Gamepad::Control;
+    const bool xbox = family == kXboxFamily;
     bool paint = family != kSonyFamily;
     if (paint && p.paint == PromptPaint::kBlank) {
-        std::fill(rgba.begin(), rgba.end(), u8{0});
+        const Prompts::Image* block = ScannerKeyIcon(xbox);
+        const Prompts::Image& bare = SpraySymbol(xbox ? L"bare\\stick.png" : L"bare\\mouse.png");
+        paint = block != nullptr && block->width != 0 && bare.width != 0;
+        if (paint) {
+            std::fill(rgba.begin(), rgba.end(), u8{0});
+        }
+    } else if (paint && (p.paint == PromptPaint::kDpadRadial || p.paint == PromptPaint::kDpadUp)) {
+        paint = false;
+        if (family == kKeyboardFamily) {
+            struct Direction {
+                Control control;
+                u32 x, y;
+            };
+            constexpr Direction kRadial[] = {
+                {Control::kUp, 127, 97}, {Control::kLeft, 95, 128},
+                {Control::kDown, 127, 157}, {Control::kRight, 159, 128},
+            };
+            constexpr Direction kUp[] = {{Control::kUp, 27, 22}};
+            const bool radial = p.paint == PromptPaint::kDpadRadial;
+            const std::span<const Direction> directions =
+                radial ? std::span<const Direction>(kRadial) : std::span<const Direction>(kUp);
+            const u32 size = radial ? 42 : 23;
+            for (const Direction& direction : directions) {
+                const IconPicture* icon = IconOf(Host::Gamepad::IconName(direction.control));
+                if (icon != nullptr) {
+                    Prompts::PaintBadge(rgba, d.width, d.height, *icon, direction.x - size / 2,
+                                        direction.y - size / 2, size);
+                    paint = true;
+                }
+            }
+        }
     } else if (paint && (p.paint == PromptPaint::kBadgeSideways || p.paint == PromptPaint::kBadgeShake)) {
         // The key's block over the orange, a third of each picture's side: lower right of the
         // sideways hand, lower left of each of the strip's three square pictures (Delsin stands
         // at the right of them; the strip's fourth place is empty). The drawing stays. The look:
         // local\handoff\work\secundario\badge-preview.png.
         const bool sideways = p.paint == PromptPaint::kBadgeSideways;
-        // The key bound to the pose (F1 can change it; Z and X by default): its sprayed block, or
-        // the game's picture when there is none for that key (Secundario's review of b99baf6).
-        const std::string key = Host::Gamepad::IconName(sideways ? Host::Gamepad::Control::kSideways
-                                                                 : Host::Gamepad::Control::kShake);
-        const std::wstring file = L"white\\" + std::wstring(key.begin(), key.end()) + L".png";
-        const Prompts::Image& badge = SpraySymbol(file.c_str());
-        paint = family == kKeyboardFamily && badge.width != 0;
+        const std::string key = xbox ? Host::Gamepad::XboxIconName(sideways ? Control::kCross : Control::kSquare)
+                                     : Host::Gamepad::IconName(sideways ? Control::kSideways : Control::kShake);
+        const Prompts::Image* badge = key == "key_Z" ? &SpraySymbol(L"white\\key_Z.png")
+                                    : key == "key_X" ? &SpraySymbol(L"white\\key_X.png")
+                                                     : IconOf(key);
+        paint = badge != nullptr && badge->width != 0;
         if (paint) {
             const u32 side = d.height; // each picture is as high as the texture, and square
             const u32 pictures = sideways ? 1 : 3;
             for (u32 k = 0; k < pictures && (k + 1) * side <= d.width; ++k) {
-                Prompts::PaintBadge(rgba, d.width, d.height, badge, k * side + side * (sideways ? 60 : 6) / 100,
+                Prompts::PaintBadge(rgba, d.width, d.height, *badge, k * side + side * (sideways ? 60 : 6) / 100,
                                     side * 58 / 100, side * 36 / 100);
             }
         }
@@ -1529,13 +1576,11 @@ std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const 
                                                                             : Prompts::SymbolKind::kSaturated,
                                        glyph);
     } else if (paint) {
-        const bool xbox = family == kXboxFamily;
-        const bool finger_key_t = Host::Gamepad::IconName(Host::Gamepad::Control::kFinger) == "key_T";
-        const Prompts::Image& block = SpraySymbol(xbox ? L"white\\xbox_view.png" : L"white\\key_T.png");
+        const Prompts::Image* block = ScannerKeyIcon(xbox);
         const Prompts::Image& bare = SpraySymbol(xbox ? L"bare\\stick.png" : L"bare\\mouse.png");
-        paint = (xbox || finger_key_t) && block.width != 0 && bare.width != 0 && d.width == d.height;
+        paint = block != nullptr && block->width != 0 && bare.width != 0 && d.width == d.height;
         if (paint) {
-            Prompts::ComposeScannerPlate(rgba, d.width, block, bare, mask);
+            Prompts::ComposeScannerPlate(rgba, d.width, *block, bare, mask);
         }
     }
     *painted = paint;
