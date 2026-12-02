@@ -316,7 +316,7 @@ public sealed class MainViewModel : ObservableObject
 
     static List<Option> BuildDisplays()
     {
-        var list = new List<Option> { new("0", Lang.Pick("Main screen (the one Windows calls main)", "Tela principal (a que o Windows chama de principal)")) };
+        var list = new List<Option> { new("0", Lang.Pick("Windows' main screen", "Tela principal do Windows")) };
         var count = Math.Clamp(GetSystemMetrics(80), 1, 8); // SM_CMONITORS
         for (var n = 1; n <= count && count > 1; ++n)
             list.Add(new(n.ToString(), Lang.Pick($"Screen {n}, counting from the left", $"Tela {n}, contando da esquerda")));
