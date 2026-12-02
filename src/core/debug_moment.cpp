@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
+#include <cwchar>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -16,6 +18,7 @@
 #include <tuple>
 #include <vector>
 
+#include <immintrin.h>
 #include <windows.h>
 
 #include "base/log.h"
@@ -24,12 +27,21 @@
 #include "core/modules.h"
 #include "core/runtime.h"
 #include "gpu/textures.h"
+#include "host/presenter.h"
 
 namespace DebugMoment {
 namespace {
 
 constexpr u64 kManager = 0x800E13C40;
 constexpr u64 kSelect = 0x8000FD890;
+constexpr u64 kHero = 0x807F292B8;
+constexpr u64 kRenderCamera = 0x807F2D2B8;
+constexpr u64 kCameraStack = 0x801D1C3F0;
+constexpr u64 kPauseCount = 0x801D1F7FC;
+constexpr u64 kForegroundMenu = 0x801D1F800;
+constexpr u64 kMovieByte = 0x801D1FB0A;
+constexpr u64 kTimeOfDay = 0x807F8E800;
+constexpr u64 kActiveMission = 0x807F10DA0;
 constexpr u64 kFindPack = 0x800305520;
 constexpr u64 kQueueOpen = 0x8001C17B0;
 constexpr u64 kRegister = 0x80044F5B0;
@@ -114,6 +126,112 @@ std::string Pointer(const std::optional<u64>& value) {
     char text[24];
     std::snprintf(text, sizeof(text), "%#llx", *value);
     return text;
+}
+
+using Point = std::array<float, 4>;
+using Transform = std::array<Point, 4>;
+using ActorMatrix = Transform*(PS4_ABI*)(Transform*, u64);
+using SetActorVector = void(PS4_ABI*)(u64, __m128);
+using SetActorMatrix = void(PS4_ABI*)(u64, const Transform*);
+
+constexpr u64 kActorMatrix = 0x8005AB1F0;
+constexpr u64 kSetActorPosition = 0x8005AC180;
+constexpr u64 kSetActorOrientation = 0x8005AB530;
+constexpr u64 kSetViewTarget = 0x8005AC6A0;
+constexpr u64 kSetCameraTransform = 0x800581A80;
+constexpr u64 kResetCameraHistory = 0x800584370;
+
+bool Finite(const Point& point) {
+    return std::all_of(point.begin(), point.end(), [](float value) { return std::isfinite(value); });
+}
+
+std::optional<Point> ReadPoint(u64 address) {
+    const auto point = Read<Point>(address);
+    return point && Finite(*point) ? point : std::nullopt;
+}
+
+// Same world-space conversion as the actor's getter, with guarded reads for a mark taken
+// during a scene change. A null parent means +0x120 is already world space.
+std::optional<Point> ReadActorPosition(u64 actor) {
+    const auto position = ReadPoint(actor + 0x120);
+    const auto parent = Read<u64>(actor + 0x38);
+    const auto uses_parent = Read<u8>(actor + 0xf0);
+    if (!position || !parent || !uses_parent) {
+        return std::nullopt;
+    }
+    if (!*parent || !*uses_parent) {
+        return position;
+    }
+    const auto index = Read<s32>(actor + 0xec);
+    const auto matrices = Read<u64>(*parent + 0x288);
+    if (!index || *index < -1 || !matrices || !*matrices) {
+        return std::nullopt;
+    }
+    const auto transform = Read<Transform>(*matrices + 0x40 + 0x40ll * *index);
+    if (!transform) {
+        return std::nullopt;
+    }
+    Point world{};
+    for (size_t i = 0; i < world.size(); ++i) {
+        world[i] = (*position)[0] * (*transform)[0][i] + (*position)[1] * (*transform)[1][i] +
+                   (*position)[2] * (*transform)[2][i] + (*transform)[3][i];
+    }
+    return Finite(world) ? std::optional{world} : std::nullopt;
+}
+
+void PrintPoint(FILE* out, const char* key, const std::optional<Point>& point) {
+    if (point) {
+        std::fprintf(out, "%s=%.9g %.9g %.9g\n", key, (*point)[0], (*point)[1], (*point)[2]);
+    } else {
+        std::fprintf(out, "%s=unknown\n", key);
+    }
+}
+
+void WritePose(FILE* out, u64 hero, u64 camera) {
+    PrintPoint(out, "hero_position", ReadActorPosition(hero));
+    std::fprintf(out, "hero_parent=%s\nhero_uses_parent=%s\n",
+                 Pointer(Read<u64>(hero + 0x38)).c_str(), Value(Read<u8>(hero + 0xf0)).c_str());
+    const auto facing = ReadPoint(hero + 0x160);
+    if (facing && std::hypot((*facing)[0], (*facing)[1]) > 0.01f) {
+        std::fprintf(out, "hero_yaw_degrees=%.9g\n",
+                     std::atan2((*facing)[1], (*facing)[0]) * (180.0f / 3.14159265358979323846f));
+    } else {
+        std::fprintf(out, "hero_yaw_degrees=unknown\n");
+    }
+    PrintPoint(out, "camera_position", ReadPoint(camera + 0x130));
+    PrintPoint(out, "camera_forward", ReadPoint(camera + 0x100));
+    PrintPoint(out, "camera_up", ReadPoint(camera + 0x120));
+    std::fprintf(out, "camera_near=%s\ncamera_far=%s\ncamera_vertical_fov=%s\n",
+                 Value(Read<float>(camera + 0x584)).c_str(), Value(Read<float>(camera + 0x588)).c_str(),
+                 Value(Read<float>(camera + 0x598)).c_str());
+}
+
+void WriteWorldState(FILE* out, bool supported) {
+    // The game exposes the authored clock through 0x8000E3210. CLOCK_TIME converts
+    // the same day fraction to hours and minutes. The selected preset has its own key.
+    const auto time = supported ? Read<float>(kTimeOfDay + 0x28) : std::nullopt;
+    if (time && *time >= 0.0f && *time <= 1.0f) {
+        const int minutes = static_cast<int>(std::lround(*time * 1440.f)) % 1440;
+        std::fprintf(out, "time_of_day=%02d:%02d\n", minutes / 60, minutes % 60);
+    } else {
+        std::fprintf(out, "time_of_day=unknown\n");
+    }
+    const u64 preset = supported ? Read<u64>(kTimeOfDay).value_or(0) : 0;
+    const u64 preset_data = Read<u64>(preset + 0x28).value_or(0);
+    std::fprintf(out, "time_of_day_preset=%s\n", ReadName(Read<u64>(preset_data + 0x58).value_or(0)).c_str());
+
+    // 0x8004FD010 records the current mission. The mission update reads the state
+    // and substate at +0x11c and +0x120, and CURRENT_CHECKPOINT caches a key at +0x140.
+    const u64 mission = supported ? Read<u64>(kActiveMission).value_or(0) : 0;
+    const u64 mission_data = Read<u64>(mission + 0x28).value_or(0);
+    auto checkpoint = Read<u64>(mission + 0x140);
+    if (checkpoint == ~0ull) {
+        checkpoint.reset();
+    }
+    std::fprintf(out, "mission=%s\nmission_key=%s\nmission_state=%s\nmission_step=%s\nmission_checkpoint=%s\n",
+                 ReadName(Read<u64>(mission_data + 0x58).value_or(0)).c_str(),
+                 Pointer(Read<u64>(mission_data + 0x18)).c_str(), Value(Read<s32>(mission + 0x11c)).c_str(),
+                 Value(Read<s32>(mission + 0x120)).c_str(), Pointer(checkpoint).c_str());
 }
 
 struct Slot {
@@ -246,27 +364,23 @@ void WriteReport(u64 us, bool supported) {
         LOG_WARN("moment", "cannot write %ls", path.c_str());
         return;
     }
-    const auto menu = supported ? Read<u64>(0x801D1F800) : std::nullopt;
+    const auto menu = supported ? Read<u64>(kForegroundMenu) : std::nullopt;
     const auto menu_data = Read<u64>(menu.value_or(0) + 0x28);
     const auto menu_id = Read<u64>(menu_data.value_or(0) + 0x18);
-    const auto hero = supported ? Read<u64>(0x807F292B8) : std::nullopt;
+    const auto hero = supported ? Read<u64>(kHero) : std::nullopt;
     auto graffiti = supported ? Read<u64>(0x807F292F8) : std::nullopt;
     const u64 update = g_update.load(std::memory_order_relaxed);
     std::fprintf(out, "frame=%llu game_update=%llu us=%llu\npipelines_pending=%zu textures_pending=%zu\n"
                       "pause_count=%s foreground_menu=%s resource_id=%s movie_byte=%s\n"
                       "hero=%s water_word=%s\ngraffiti_head=%s\n",
                  renderer.frame, update, us, renderer.pipelines, renderer.textures,
-                 Value(supported ? Read<s32>(0x801D1F7FC) : std::nullopt).c_str(), Pointer(menu).c_str(),
-                 Value(menu_id).c_str(), Value(supported ? Read<u8>(0x801D1FB0A) : std::nullopt).c_str(),
+                 Value(supported ? Read<s32>(kPauseCount) : std::nullopt).c_str(), Pointer(menu).c_str(),
+                 Value(menu_id).c_str(), Value(supported ? Read<u8>(kMovieByte) : std::nullopt).c_str(),
                  Pointer(hero).c_str(),
                  Value(Read<s32>(hero.value_or(0) + 0x1ac4)).c_str(), Pointer(graffiti).c_str());
-    // Where the hero stands (the actor's position at +0x120, in game units, 100 to a metre; in the
-    // parent's space when +0xf0 says a parent transform is in use), so that a test can be put at
-    // the place of a mark (hero_put).
-    std::fprintf(out, "hero_position=%s %s %s hero_parent=%s hero_uses_parent=%s\n",
-                 Value(Read<float>(hero.value_or(0) + 0x120)).c_str(), Value(Read<float>(hero.value_or(0) + 0x124)).c_str(),
-                 Value(Read<float>(hero.value_or(0) + 0x128)).c_str(), Pointer(Read<u64>(hero.value_or(0) + 0x38)).c_str(),
-                 Value(Read<u8>(hero.value_or(0) + 0xf0)).c_str());
+    WritePose(out, hero.value_or(0), supported ? Read<u64>(kRenderCamera).value_or(0) : 0);
+    WriteWorldState(out, supported);
+    std::fprintf(out, "game_fps=%u\n", Host::Presenter::GameFps());
     for (u32 i = 0; i < 64 && graffiti.value_or(0) != 0; ++i) {
         const u64 entry = *graffiti;
         std::fprintf(out, "graffiti[%u]=%s e4=%s e5=%s\n", i, Pointer(graffiti).c_str(),
@@ -298,44 +412,248 @@ void WriteReport(u64 us, bool supported) {
     }
 }
 
-// hero_put (test runs): from second hero_put_at, for 30 updates, the hero's position is written
-// with the three numbers given (as hero_position of a mark has them). An experiment of 02/12/2026:
-// whether the game keeps a position written this way is what the first run with it shows.
-void PutHero() {
-    static int left = -1; // -1: not started, 0: done
-    const Config::Settings& config = Config::Get();
-    if (left == 0 || config.hero_put.empty() || Log::Microseconds() < 1000000ull * config.hero_put_at) {
+struct HeroPlacement {
+    Point destination{};
+    Point source{};
+    std::optional<float> yaw;
+    std::array<s32, 10> blocks{};
+    s32 block_count = 0;
+    u64 context = 0;
+    u64 world = 0;
+    u64 hero = 0;
+    u64 next_ground_check = 0;
+    bool reported_ground = false;
+    bool done = false;
+};
+
+HeroPlacement g_placement;
+
+bool ParsePlacement(HeroPlacement& placement) {
+    const auto& config = Config::Get();
+    auto& to = placement.destination;
+    wchar_t extra;
+    if (std::swscanf(config.hero_put.c_str(), L" %f , %f , %f %lc", &to[0], &to[1], &to[2], &extra) != 3 &&
+        std::swscanf(config.hero_put.c_str(), L" %f %f %f %lc", &to[0], &to[1], &to[2], &extra) != 3) {
+        return false;
+    }
+    to[3] = 1.0f;
+    // The tile selector packs each rounded grid coordinate into a signed 16-bit cell.
+    if (!Finite(to) || std::abs(to[0]) >= 327'000'000.0f || std::abs(to[1]) >= 327'000'000.0f) {
+        return false;
+    }
+    if (!config.hero_face.empty()) {
+        float yaw;
+        if (std::swscanf(config.hero_face.c_str(), L" %f %lc", &yaw, &extra) != 1 || !std::isfinite(yaw)) {
+            return false;
+        }
+        placement.yaw = std::remainder(yaw, 360.0f) * (3.14159265358979323846f / 180.0f);
+    }
+    return true;
+}
+
+u64 TopTileContext(u64 manager) {
+    const u64 list = Read<u64>(manager + 0x40).value_or(0);
+    return Read<s32>(manager + 0x48).value_or(0) > 0 ? Read<u64>(list).value_or(0) : 0;
+}
+
+bool BeginPreload(u64 manager, HeroPlacement& placement, const Point& origin) {
+    // Use the same ranked candidate lookup and context factory as the game's warp. Reserve
+    // slots for the source while Delsin is still standing on it.
+    const auto nearby = reinterpret_cast<s32(PS4_ABI*)(u64, s32, s32, s32*, __m128)>(0x800100DC0);
+    std::array<s32, 2> source{};
+    std::array<s32, 3> destination{};
+    const s32 sources = nearby(manager, 1, static_cast<s32>(source.size()), source.data(), _mm_loadu_ps(origin.data()));
+    const s32 destinations = nearby(manager, 1, static_cast<s32>(destination.size()), destination.data(),
+                                    _mm_loadu_ps(placement.destination.data()));
+    if (sources <= 0 || sources > static_cast<s32>(source.size()) ||
+        destinations <= 0 || destinations > static_cast<s32>(destination.size())) {
+        return false;
+    }
+    const World world = ReadWorld();
+    const auto add = [&](s32 block) {
+        auto end = placement.blocks.begin() + placement.block_count;
+        if (block >= 0 && static_cast<u32>(block) < std::min(world.count, 256u) &&
+            std::find(placement.blocks.begin(), end, block) == end) {
+            *end = block;
+            ++placement.block_count;
+        }
+    };
+    const auto add_with_partner = [&](s32 block) {
+        add(block);
+        if (block >= 0 && static_cast<u32>(block) < std::min(world.count, 256u)) {
+            add(Read<s32>(manager + 0x98 + 0x14ull * block).value_or(-1));
+        }
+    };
+    std::for_each(source.begin(), source.begin() + sources, add_with_partner);
+    std::for_each(destination.begin(), destination.begin() + destinations, add_with_partner);
+    if (placement.block_count == 0) {
+        return false;
+    }
+    using Begin = u64*(PS4_ABI*)(u64*, u64, s32, const s32*, s32, const s32*, const void*, __m128);
+    reinterpret_cast<Begin>(0x800100B00)(&placement.context, manager, placement.block_count, placement.blocks.data(),
+                                      0, nullptr, nullptr, _mm_loadu_ps(placement.destination.data()));
+    placement.source = origin;
+    LOG_INFO("moment", "hero_put: preloading %d base tiles for %g %g %g", placement.block_count,
+             placement.destination[0], placement.destination[1], placement.destination[2]);
+    return placement.context != 0;
+}
+
+void EndPreload(u64 manager, HeroPlacement& placement, bool cancelled) {
+    if (placement.context != 0) {
+        if (TopTileContext(manager) == placement.context) {
+            reinterpret_cast<void(PS4_ABI*)(u64, bool, bool)>(0x800100340)(manager, false, cancelled);
+        }
+        // The factory returns one reference and the manager owns another while queued.
+        const u32 refs = Read<u32>(placement.context + 8).value_or(0);
+        if (refs > 0 && --*reinterpret_cast<u32*>(placement.context + 8) == 0) {
+            reinterpret_cast<void(PS4_ABI*)(u64)>(0x8000AA250)(placement.context);
+        }
+        placement.context = 0;
+    }
+    placement.done = true;
+}
+
+std::optional<float> GroundHeight(const Point& destination, float range) {
+    // The optional ground snap in the native warp uses these filters. Limit the probe
+    // to the height of the recorded floor so a hit far below a roof cannot release it.
+    struct alignas(16) GroundFilter {
+        Point range;
+        u64 accept = 0x8003ACA40, classify = 0x8003ACBF0, data = 0;
+    };
+    GroundFilter filter{{-range, range, 0.f, 0.f}};
+    Point hit{};
+    using Probe = bool(PS4_ABI*)(u64, const GroundFilter*, Point*, void*, void*, void*, bool, __m128);
+    const bool found = reinterpret_cast<Probe>(0x8003ACCC0)(
+        0x807F111E0 + 0x25AD8, &filter, &hit, nullptr, nullptr, nullptr, true, _mm_loadu_ps(destination.data()));
+    return found && Finite(hit) ? std::optional{hit[2]} : std::nullopt;
+}
+
+void MoveHero(u64 hero, u64 camera, u64 view_target, const HeroPlacement& placement, const Point& origin) {
+    alignas(16) Transform hero_transform{};
+    alignas(16) Transform view_transform{};
+    auto camera_transform = *Read<Transform>(camera + 0x100);
+    const auto actor_matrix = reinterpret_cast<ActorMatrix>(kActorMatrix);
+    actor_matrix(&hero_transform, hero);
+    actor_matrix(&view_transform, view_target);
+    for (size_t axis = 0; axis < 3; ++axis) {
+        const float delta = placement.destination[axis] - origin[axis];
+        camera_transform[3][axis] += delta;
+        view_transform[3][axis] += delta;
+    }
+    hero_transform[3] = placement.destination;
+    if (placement.yaw) {
+        const float cosine = std::cos(*placement.yaw);
+        const float sine = std::sin(*placement.yaw);
+        hero_transform[0] = {cosine, sine, 0.0f, 0.0f};
+        hero_transform[1] = {-sine, cosine, 0.0f, 0.0f};
+        hero_transform[2] = {0.0f, 0.0f, 1.0f, 0.0f};
+    }
+    const u64 vtable = *Read<u64>(hero);
+    const auto vcall = [vtable](u64 offset) { return *Read<u64>(vtable + offset); };
+    // The movement and camera part of the warp at 0x80050E6A9–0x80050E7D6.
+    reinterpret_cast<void(PS4_ABI*)(u64)>(0x8001F6140)(hero + 0x760);
+    reinterpret_cast<void(PS4_ABI*)(u64)>(0x8001F6170)(hero + 0x760);
+    reinterpret_cast<SetActorVector>(kSetActorPosition)(hero, _mm_loadu_ps(placement.destination.data()));
+    reinterpret_cast<SetActorMatrix>(kSetActorOrientation)(hero, &hero_transform);
+    reinterpret_cast<SetActorVector>(vcall(0x130))(hero, _mm_setzero_ps());
+    reinterpret_cast<SetActorVector>(vcall(0x138))(hero, _mm_setzero_ps());
+    if (reinterpret_cast<bool(PS4_ABI*)(u64)>(0x8002776C0)(hero)) {
+        reinterpret_cast<void(PS4_ABI*)(u64)>(vcall(0x120))(hero);
+    }
+    reinterpret_cast<SetActorMatrix>(kSetViewTarget)(view_target, &view_transform);
+    reinterpret_cast<SetActorMatrix>(kSetCameraTransform)(camera, &camera_transform);
+    reinterpret_cast<void(PS4_ABI*)(u64, s32, float, float)>(kResetCameraHistory)(camera, 1, 0.f, 0.f);
+}
+
+void PutHero(u64 manager, u64 us) {
+    const auto& config = Config::Get();
+    auto& placement = g_placement;
+    const u64 start = 1'000'000ull * config.hero_put_at;
+    if (placement.done || config.hero_put.empty() || us < start) {
         return;
     }
-    float to[3];
-    if (std::swscanf(config.hero_put.c_str(), L"%f,%f,%f", &to[0], &to[1], &to[2]) != 3) {
-        LOG_WARN("moment", "hero_put: want three numbers x,y,z");
-        left = 0;
+    const u64 world = Read<u64>(manager + 0x30).value_or(0);
+    const u64 hero = Read<u64>(kHero).value_or(0);
+    if (us - start >= 25'000'000 || (placement.context &&
+        (world != placement.world || hero != placement.hero || TopTileContext(manager) != placement.context))) {
+        LOG_WARN("moment", "hero_put: placement expired or the world changed before a safe landing");
+        EndPreload(manager, placement, true);
         return;
     }
-    const auto hero = Read<u64>(0x807F292B8);
-    const auto was = Read<float>(hero.value_or(0) + 0x120);
-    if (!hero || *hero == 0 || !was) {
-        return; // no hero yet: tried again in the next update
+    const u64 camera = Read<u64>(kCameraStack + 0x7e0).value_or(0);
+    const u64 view_target = Read<u64>(camera + 0x658).value_or(0);
+    if (!world || !hero || !view_target || Read<s32>(kPauseCount) != 0 || Read<u8>(kMovieByte) != 0 ||
+        Read<u64>(kForegroundMenu) != 0 || (!placement.context && TopTileContext(manager) != 0)) {
+        return;
     }
-    if (left < 0) {
-        left = 30;
-        LOG_INFO("moment", "hero_put: the hero at %#llx is put at %g %g %g (was at %g %g %g)", *hero, to[0], to[1], to[2],
-                 *was, Read<float>(*hero + 0x124).value_or(0), Read<float>(*hero + 0x128).value_or(0));
+    if (us < placement.next_ground_check) {
+        return;
     }
-    std::memcpy(reinterpret_cast<void*>(*hero + 0x120), to, sizeof(to));
-    if (--left == 0) {
-        LOG_INFO("moment", "hero_put: done; the hero is at %g %g %g now", Read<float>(*hero + 0x120).value_or(0),
-                 Read<float>(*hero + 0x124).value_or(0), Read<float>(*hero + 0x128).value_or(0));
+    placement.next_ground_check = us + 125'000;
+
+    const u64 player = reinterpret_cast<u64(PS4_ABI*)(s32)>(0x8003C73C0)(0);
+    const auto origin = ReadActorPosition(hero);
+    const u64 vtable = Read<u64>(hero).value_or(0);
+    const u64 class_getter = Read<u64>(vtable + 0x28).value_or(0);
+    if (player != hero || !origin || !class_getter || reinterpret_cast<s32(PS4_ABI*)(u64)>(class_getter)(hero) != 8 ||
+        !Read<Transform>(camera + 0x100)) {
+        return;
     }
+    if (!placement.context) {
+        placement.world = world;
+        placement.hero = hero;
+        if (!ParsePlacement(placement) || !BeginPreload(manager, placement, *origin)) {
+            LOG_WARN("moment", "hero_put: expected finite x,y,z and optional yaw, with tiles at both ends");
+            EndPreload(manager, placement, true);
+        }
+        return;
+    }
+    if (std::hypot((*origin)[0] - placement.source[0], (*origin)[1] - placement.source[1]) > 2000.0f) {
+        LOG_WARN("moment", "hero_put: the player moved away while the landing tiles loaded");
+        EndPreload(manager, placement, true);
+        return;
+    }
+    for (s32 i = 0; i < placement.block_count; ++i) {
+        const s32 block = placement.blocks[i];
+        const s8 index = Read<s8>(manager + 0x19b8 + block).value_or(-1);
+        const u64 slot = manager + 0x14a0 + 0x28ull * index;
+        const u64 pack = Read<u64>(slot + 0x10).value_or(0);
+        if (index < 0 || index >= 17 || Read<s32>(slot + 0x20) != block ||
+            Read<s32>(slot + 0x18) != 3 || Read<s32>(pack + 0x88) != 4) {
+            return;
+        }
+    }
+    const float z = placement.destination[2];
+    const auto floor_z = GroundHeight(placement.destination, 200.f);
+    if (!floor_z || *floor_z < z - 200.f || *floor_z > z + 25.f) {
+        if (!placement.reported_ground) {
+            placement.reported_ground = true;
+            const auto nearby_floor = floor_z ? floor_z : GroundHeight(placement.destination, 2000.f);
+            if (nearby_floor) {
+                LOG_INFO("moment", "hero_put: base tiles ready; ground z=%g is outside the landing range of z=%g",
+                         *nearby_floor, z);
+            } else {
+                LOG_INFO("moment", "hero_put: base tiles ready; no landing surface near z=%g", z);
+            }
+        }
+        return;
+    }
+    MoveHero(hero, camera, view_target, placement, *origin);
+    EndPreload(manager, placement, false);
+    const auto at = ReadActorPosition(hero).value_or(Point{});
+    LOG_INFO("moment", "hero_put: moved from %g %g %g to %g %g %g", (*origin)[0], (*origin)[1], (*origin)[2],
+             at[0], at[1], at[2]);
 }
 
 PS4_ABI void SelectAndSample(u64 manager) {
     g_update.fetch_add(1, std::memory_order_relaxed);
-    PutHero();
     reinterpret_cast<void(PS4_ABI*)(u64)>(kSelect)(manager);
     try {
         const u64 us = Log::Microseconds();
+        PutHero(manager, us);
+        if (!Config::Get().stream_log && !Config::Get().moment_report) {
+            return;
+        }
         const World world = ReadWorld();
         for (u32 i = 0; i < g_slots.size(); ++i) {
             Slot slot = ReadSlot(world, i >= 17, i >= 17 ? i - 17 : i);
@@ -639,13 +957,15 @@ void CaptureClothMotion(u32 solves, float step, bool fixed, const void* targets,
 
 bool IsSupportedImage(const u8* file, size_t bytes) {
     const auto& config = Config::Get();
-    return (config.stream_log || config.texture_timeline || config.moment_report || config.cloth_step_log_at) &&
+    return (config.stream_log || config.texture_timeline || config.moment_report || config.cloth_step_log_at ||
+            !config.hero_put.empty()) &&
            Sha1::ToHex(Sha1::Compute(file, bytes)) == "d0fce0094e27a31e866cce6e400b373144035770";
 }
 
 void Install(bool supported) {
     const auto& config = Config::Get();
-    if (!config.stream_log && !config.texture_timeline && !config.moment_report && !config.cloth_step_log_at) {
+    if (!config.stream_log && !config.texture_timeline && !config.moment_report && !config.cloth_step_log_at &&
+        config.hero_put.empty()) {
         return;
     }
     if (!supported || !Modules::Main() || Modules::Main()->base != AddrSpace::kImageBase) {
@@ -654,6 +974,9 @@ void Install(bool supported) {
         }
         if (config.stream_log || config.texture_timeline || config.moment_report) {
             LOG_WARN(kStreamLog, "fixed guest state and pack provenance are unknown for this executable");
+        }
+        if (!config.hero_put.empty()) {
+            LOG_WARN("moment", "hero_put requires the supported 1.07 executable");
         }
         return;
     }
@@ -667,6 +990,11 @@ void Install(bool supported) {
         g_installed = InstallHooks(hooks);
         if (!g_installed) {
             LOG_WARN(kStreamLog, "could not install the streaming snapshot hooks");
+        }
+    } else if (!config.hero_put.empty()) {
+        const Hook hooks[] = {{0x80029CA50, kSelect, reinterpret_cast<u64>(&SelectAndSample)}};
+        if (!InstallHooks(hooks)) {
+            LOG_WARN("moment", "hero_put: the update hook could not be installed");
         }
     }
     if (config.cloth_step_log_at) {
@@ -720,7 +1048,7 @@ void RendererFrame(u64 frame, size_t pipelines_pending, size_t textures_pending)
 }
 
 u64 ForegroundMenuId() {
-    const auto menu = Read<u64>(0x801D1F800);
+    const auto menu = Read<u64>(kForegroundMenu);
     if (!menu || *menu == 0) {
         return 0;
     }

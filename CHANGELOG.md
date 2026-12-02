@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 02/12/2026 (night, 4): hero_put works (Codex's task 50); a mark records the camera, the time of day and the mission
+
+- `hero_put=x,y,z` (`hero_put_at`, `hero_face=<degrees>`) now moves the hero the way the game's own warp does: it asks for the tiles around the place, waits until they are loaded and a floor is found, calls the game's position and orientation setters on the update thread and brings the camera along (`src\core\debug_moment.cpp`; the game's functions are in `local\handoff\answers\50-put-the-hero-somewhere.md`). An F8 mark also writes the hero's yaw, the camera's position, forward, up, near, far and field of view, the time of day and the mission's key and state.
+- Checked by the main session: the owner's save `graffiti-ferry-us-2026-11-29` (US copy): at second 40 the hero moved 232 m to the ferry terminal (the place of his graffiti report, found by Codex from the pack's `Graffiti_B7_Ferrie` records), stood there, two marks with recordings were taken (`local\captures\replay-moments\moment-20261202-184223-f5065` and `...184235-f5806`; pictures `out\g-put-*.png`). Replays the same.
+- Seen in those marks, in every draw list of the city: the texture at `0x11034b0000` (1280x720, type 13, formats 1/0) gives no pixels to some forty draws of the lit pass ("its format or arrangement cannot be read here"), and `0x10fcff0000` (2048x2048, type 13, formats 4/7) to one. A lead for the white mirror-like ground and the missing decals; not yet looked into.
+
 ## 02/12/2026 (night, 3): an F8 mark records the following frames whole, playable without the game
 
 - The owner: "Eu quero, justamente, que eu tope com um bug e vc ja saiba exatamente como resolver pq vc ja se precaveu antes". With `moment_report` (the launcher always passes it) and the new `moment_replay` (on by default), F8 also asks the recorder (`Replay::Request`, `src\core\replay.cpp`) for the next 8 frames: the card-visible memory, the renderer's state and every call, in `local\captures\replay-moments\moment-<date>-<time>-f<frame>` (about 1.7 GB each, a pause of about a second; the eight newest are kept). `.\tools\replay.ps1 -Name <that name> -Picture` plays it without the game, with every tool (trace, probe, skip a pass, another build). A run can take many recordings, one after the other.

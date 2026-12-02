@@ -115,7 +115,7 @@ bool LoadWithRecording(int argc, wchar_t** argv, std::string* error) {
                                                     L"moment_at", L"moment_report", L"log_file", L"pad_walk",
                                                     // a recording of the player's own session (an F8 mark)
                                                     L"moment_again", L"moment_replay", L"input_record", L"input_replay",
-                                                    L"fullscreen", L"hero_put", L"hero_put_at", L"sound"};
+                                                    L"fullscreen", L"hero_put", L"hero_put_at", L"hero_face", L"sound"};
     static std::vector<std::wstring> kept;
     kept.clear();
     kept.push_back(argv[0]);

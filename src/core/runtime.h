@@ -22,8 +22,9 @@ struct Settings {
     bool fs_timeline = false;    // log opens and read totals for /app0 files
     bool stream_log = false;     // trace changes to the 1.07 tile slots
     bool texture_timeline = false; // trace texture conversion, submission and draws
-    std::wstring hero_put;       // test runs: "x,y,z" (a mark's hero_position): the hero is put there
-    u32 hero_put_at = 30;        // with hero_put: from this second of the run
+    std::wstring hero_put;       // test runs: world "x,y,z" from a mark's hero_position
+    std::wstring hero_face;      // with hero_put: yaw in degrees around world +Z
+    u32 hero_put_at = 30;        // with hero_put: start trying at this second of the run
     bool moment_replay = true;   // with moment_report: F8 also records the next 8 frames whole (about 2 GB, a
                                  // pause of a second or two), playable without the game (tools\replay.ps1)
     bool moment_report = false;  // F8 saves the current guest state, what the frame drew and its pictures
