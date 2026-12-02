@@ -1581,9 +1581,16 @@ std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const 
         // source, start the scanner, a vent, back to the beach), with the fingerprint on it. The
         // key that presses the touch pad alone, no arrow (owner, 29/11/2026: the "T + arrow" showed
         // one direction "em todos os simbolos ... incluindo quando é só encostar no touchpad").
-        const std::string key = xbox ? Host::Gamepad::XboxIconName(Control::kTouchPad)
-                                     : Host::Gamepad::IconName(Control::kTouchPad);
+        // On the keyboard the key of the pad's left half, R by default: it is beside the moving
+        // hand and the one the owner presses ("e o R, que era o botão que eu tava usando?",
+        // 02/12/2026); Tab (the whole pad) when that half has no key.
+        std::string key = xbox ? Host::Gamepad::XboxIconName(Control::kTouchPad)
+                               : Host::Gamepad::IconName(Control::kTouchPadLeft);
+        if (!xbox && key.empty()) {
+            key = Host::Gamepad::IconName(Control::kTouchPad);
+        }
         const Prompts::Image* block = key == "xbox_view" ? &SpraySymbol(L"white\\xbox_view.png")
+                                    : key == "key_R"     ? &SpraySymbol(L"white\\key_R.png")
                                     : key == "key_Tab"   ? &SpraySymbol(L"white\\key_Tab.png")
                                                          : IconOf(key);
         paint = block != nullptr && block->width != 0 && d.width == d.height;

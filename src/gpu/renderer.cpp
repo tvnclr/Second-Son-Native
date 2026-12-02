@@ -9444,10 +9444,16 @@ void DrawOne(State& s, u64 index_address, u32 index_count);
 void ProbePass(State& s, u32 draw) {
     const u64 first = Chosen(s, Config::Get().gpu_trace);
     const u64 frames = std::max(1u, Config::Get().gpu_probe_frames); // gpu_probe_frames: that many in a row
-    if (first == 0 || s.frame < first || s.frame >= first + frames || Config::Get().gpu_probe_x == ~0u || s.broken ||
-        s.probes.size() + kMaxTargets + 1 > kMostProbes) {
+    // F8 (moment_report): the reported frame is probed too, at the middle of the screen unless
+    // gpu_probe_x says where, at the end of each pass: the player aims the middle of the screen
+    // at what looks wrong, and the log says which pass made that pixel what it is.
+    const bool moment = draw == 0 && s.moment_frame != 0 && s.frame == s.moment_frame;
+    const bool traced = first != 0 && s.frame >= first && s.frame < first + frames && Config::Get().gpu_probe_x != ~0u;
+    if ((!moment && !traced) || s.broken || s.probes.size() + kMaxTargets + 1 > kMostProbes) {
         return;
     }
+    const u32 probe_x = Config::Get().gpu_probe_x != ~0u ? Config::Get().gpu_probe_x : kWidth / 2;
+    const u32 probe_y = Config::Get().gpu_probe_x != ~0u ? Config::Get().gpu_probe_y : kHeight / 2;
     if (s.probe_buffer == VK_NULL_HANDLE) {
         void* data = nullptr;
         if (CreateHostBuffer(s, 16 * kMostProbes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.probe_buffer, &data, true)) {
@@ -9480,8 +9486,8 @@ void ProbePass(State& s, u32 draw) {
         EndScope(s);
         ClearFresh(Direct(s), *picture);
         MoveTo(Direct(s), *picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        const u32 x = static_cast<u32>(static_cast<u64>(Config::Get().gpu_probe_x) * picture->width / kWidth);
-        const u32 y = static_cast<u32>(static_cast<u64>(Config::Get().gpu_probe_y) * picture->height / kHeight);
+        const u32 x = static_cast<u32>(static_cast<u64>(probe_x) * picture->width / kWidth);
+        const u32 y = static_cast<u32>(static_cast<u64>(probe_y) * picture->height / kHeight);
         VkBufferImageCopy region{};
         region.bufferOffset = 16 * s.probes.size();
         region.imageSubresource = VkImageSubresourceLayers{

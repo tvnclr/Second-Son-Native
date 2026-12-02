@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 02/12/2026 (night): the touch pad plate shows R; an F8 mark probes the middle of the screen
+
+- The owner: "e o R, que era o botão que eu tava usando?" The HUD's touch pad plate now shows the key of the pad's left half (R by default, sprayed: `spray\white\key_R.png`), Tab only when that half has no key (`src\gpu\textures.cpp`).
+- F8 (`moment_report`): the reported frame also logs what each pass left at the middle of the screen (`probe` lines in the log; `ProbePass` in `src\gpu\renderer.cpp`; `gpu_probe_x`/`y` move the point). For the owner to aim at a defect and mark it. Checked: build, replays the same. Not run live yet.
+- The 30 frames a second seen in two test runs of the afternoon were the owner's driver limit for background programs (he removed it).
+
 ## 02/12/2026 (evening): launcher features (the owner: another port's launcher as inspiration for features, not design)
 
 - The owner showed the God of War III recomp's launcher: "usa as features apresentadas pra inspiração do que colocar no seu. NÃO O DESIGN, só as features". Study: `local\handoff\work\launcher-features-2026-12-02.md`.
