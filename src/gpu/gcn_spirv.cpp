@@ -1229,15 +1229,19 @@ private:
                 {FBin(spv::OpFDiv, signed_float,
                       m.Op(spv::OpConvertUToF, t_float_, {Shr(maximum, Cu(1))})),
                  Cf(-1.0f)});
+            // Format 6, signed normalised without a zero: (2x + 1) / (2^bits - 1).
+            const Id snorm_no_zero =
+                FBin(spv::OpFDiv, FBin(spv::OpFAdd, FBin(spv::OpFMul, signed_float, Cf(2.0f)), Cf(1.0f)),
+                     m.Op(spv::OpConvertUToF, t_float_, {maximum}));
             const Id half = m.Op(spv::OpCompositeExtract, t_float_,
                                  {m.Ext(GLSLstd450UnpackHalf2x16, t_vec2, {raw}), 0});
             const Id as_float = Sel(is32, raw, Sel(is16, AsU(half), Cu(0)));
             const Id value =
                 Sel(format_is(0), AsU(unorm),
-                Sel(m.Op(spv::OpLogicalOr, t_bool_, {format_is(1), format_is(6)}), AsU(snorm),
+                Sel(format_is(1), AsU(snorm), Sel(format_is(6), AsU(snorm_no_zero),
                 Sel(format_is(2), AsU(raw_float),
                 Sel(format_is(3), AsU(signed_float),
-                Sel(format_is(4), raw, Sel(format_is(5), as_signed, as_float))))));
+                Sel(format_is(4), raw, Sel(format_is(5), as_signed, as_float)))))));
             out[i] = Sel(Cmp(spv::OpULessThan, Cu(i), components), value, i == 3 ? one : Cu(0));
         }
         m.Do(spv::OpReturnValue,
@@ -3285,16 +3289,22 @@ private:
                                   {nearest(FBin(spv::OpFMul, clamp(f, Cf(0.0f), Cf(1.0f)), maximum_f))});
             const Id snorm = AsU(m.Op(spv::OpConvertFToS, t_int_,
                                       {nearest(FBin(spv::OpFMul, clamp(f, Cf(-1.0f), Cf(1.0f)), half_f))}));
+            // Format 6 (no zero): the inverse of (2x + 1) / maximum.
+            const Id snorm_no_zero = AsU(m.Op(
+                spv::OpConvertFToS, t_int_,
+                {nearest(FBin(spv::OpFMul,
+                              FBin(spv::OpFSub, FBin(spv::OpFMul, clamp(f, Cf(-1.0f), Cf(1.0f)), maximum_f), Cf(1.0f)),
+                              Cf(0.5f)))}));
             const Id uscaled = m.Op(spv::OpConvertFToU, t_uint_, {clamp(f, Cf(0.0f), maximum_f)});
             const Id sscaled = AsU(m.Op(spv::OpConvertFToS, t_int_, {clamp(f, lowest_f, half_f)}));
             const Id half_float = m.Ext(GLSLstd450PackHalf2x16, t_uint_,
                                         {m.Op(spv::OpCompositeConstruct, t_vec2, {f, Cf(0.0f)})});
             const Id converted =
                 Sel(format_is(0), unorm,
-                Sel(BoolOr(format_is(1), format_is(6)), snorm,
+                Sel(format_is(1), snorm, Sel(format_is(6), snorm_no_zero,
                 Sel(format_is(2), uscaled,
                 Sel(format_is(3), sscaled,
-                Sel(BoolAnd(format_is(7), is16), half_float, values[i])))));
+                Sel(BoolAnd(format_is(7), is16), half_float, values[i]))))));
             // 8-bit components all go to the first word; 16-bit ones two to a word.
             const Id shift = Sel(is8, Cu(8 * i), Cu(16 * (i & 1)));
             const Id mask = Sel(Cmp(spv::OpULessThan, Cu(i), written), Shl(maximum, shift), Cu(0));

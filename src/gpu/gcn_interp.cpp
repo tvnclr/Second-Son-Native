@@ -155,12 +155,13 @@ bool ReadElement(const u8* p, u32 data_format, u32 number_format, u32 out[4]) {
             const s32 as_signed = static_cast<s32>(raw[i] << (32 - bits)) >> (32 - bits);
             switch (number_format) {
             case 0: out[i] = U(static_cast<float>(raw[i]) / static_cast<float>(max)); break;
-            case 1:
-            case 6: {
+            case 1: {
                 const float v = static_cast<float>(as_signed) / static_cast<float>(max >> 1);
                 out[i] = U(v < -1.0f ? -1.0f : v);
                 break;
             }
+            // Signed normalised without a zero: (2x + 1) / (2^bits - 1), so -1 and +1 are both exact.
+            case 6: out[i] = U(static_cast<float>(2 * as_signed + 1) / static_cast<float>(max)); break;
             case 2: out[i] = U(static_cast<float>(raw[i])); break;
             case 3: out[i] = U(static_cast<float>(as_signed)); break;
             case 4: out[i] = raw[i]; break;
@@ -183,12 +184,13 @@ bool ReadElement(const u8* p, u32 data_format, u32 number_format, u32 out[4]) {
                                   : static_cast<s32>(raw << (32 - layout.bits)) >> (32 - layout.bits);
         switch (number_format) {
         case 0: out[i] = U(static_cast<float>(static_cast<double>(raw) / max)); break;
-        case 1:
-        case 6: {
+        case 1: {
             const float v = static_cast<float>(static_cast<double>(as_signed) / (max >> 1));
             out[i] = U(v < -1.0f ? -1.0f : v);
             break;
         }
+        // Signed normalised without a zero: (2x + 1) / (2^bits - 1).
+        case 6: out[i] = U(static_cast<float>((2.0 * as_signed + 1.0) / max)); break;
         case 2: out[i] = U(static_cast<float>(raw)); break;
         case 3: out[i] = U(static_cast<float>(as_signed)); break;
         case 4: out[i] = raw; break;
@@ -1490,8 +1492,10 @@ bool RunFormattedStore(Machine& m, u32 w0, u32 w1, u32 given, u32 offset) {
         u32 converted = value;
         switch (number_format) {
         case 0: converted = static_cast<u32>(nearest(clamp(f, 0.0f, 1.0f) * maximum_f)); break;
-        case 1:
-        case 6: converted = static_cast<u32>(static_cast<s32>(nearest(clamp(f, -1.0f, 1.0f) * half_f))); break;
+        case 1: converted = static_cast<u32>(static_cast<s32>(nearest(clamp(f, -1.0f, 1.0f) * half_f))); break;
+        case 6: // no zero: the inverse of (2x + 1) / maximum
+            converted = static_cast<u32>(static_cast<s32>(nearest((clamp(f, -1.0f, 1.0f) * maximum_f - 1.0f) * 0.5f)));
+            break;
         case 2: converted = static_cast<u32>(clamp(f, 0.0f, maximum_f)); break;
         case 3: converted = static_cast<u32>(static_cast<s32>(clamp(f, lowest_f, half_f))); break;
         case 7: converted = is16 ? FloatToHalf(f) : value; break;

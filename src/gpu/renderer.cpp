@@ -8429,6 +8429,17 @@ void MomentBefore(State& s) {
                     }
                     std::fclose(out);
                     ++copied;
+                    // The copy keeps the file's own date: the game loads the NEWEST slot, so a copy
+                    // whose slots all carry the mark's date loads another slot than the player's.
+                    FILETIME written{};
+                    if (GetFileTime(from, nullptr, nullptr, &written)) {
+                        const HANDLE copy = CreateFileW(to.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, nullptr,
+                                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                        if (copy != INVALID_HANDLE_VALUE) {
+                            SetFileTime(copy, nullptr, nullptr, &written);
+                            CloseHandle(copy);
+                        }
+                    }
                 }
                 if (from != INVALID_HANDLE_VALUE) {
                     CloseHandle(from);

@@ -35,6 +35,8 @@ namespace {
 constexpr u64 kManager = 0x800E13C40;
 constexpr u64 kSelect = 0x8000FD890;
 constexpr u64 kHero = 0x807F292B8;
+constexpr u64 kGraffitiMinigames = 0x807F292F8;
+constexpr u64 kGraffitiProxySites = 0x807F29A08;
 constexpr u64 kRenderCamera = 0x807F2D2B8;
 constexpr u64 kCameraStack = 0x801D1C3F0;
 constexpr u64 kPauseCount = 0x801D1F7FC;
@@ -126,6 +128,10 @@ std::string Pointer(const std::optional<u64>& value) {
     char text[24];
     std::snprintf(text, sizeof(text), "%#llx", *value);
     return text;
+}
+
+std::string RegistryHead(const std::optional<u64>& head) {
+    return head == 0 ? "none" : Pointer(head);
 }
 
 using Point = std::array<float, 4>;
@@ -368,7 +374,8 @@ void WriteReport(u64 us, bool supported) {
     const auto menu_data = Read<u64>(menu.value_or(0) + 0x28);
     const auto menu_id = Read<u64>(menu_data.value_or(0) + 0x18);
     const auto hero = supported ? Read<u64>(kHero) : std::nullopt;
-    auto graffiti = supported ? Read<u64>(0x807F292F8) : std::nullopt;
+    auto graffiti = supported ? Read<u64>(kGraffitiMinigames) : std::nullopt;
+    auto proxy = supported ? Read<u64>(kGraffitiProxySites) : std::nullopt;
     const u64 update = g_update.load(std::memory_order_relaxed);
     std::fprintf(out, "frame=%llu game_update=%llu us=%llu\npipelines_pending=%zu textures_pending=%zu\n"
                       "pause_count=%s foreground_menu=%s resource_id=%s movie_byte=%s\n"
@@ -377,7 +384,7 @@ void WriteReport(u64 us, bool supported) {
                  Value(supported ? Read<s32>(kPauseCount) : std::nullopt).c_str(), Pointer(menu).c_str(),
                  Value(menu_id).c_str(), Value(supported ? Read<u8>(kMovieByte) : std::nullopt).c_str(),
                  Pointer(hero).c_str(),
-                 Value(Read<s32>(hero.value_or(0) + 0x1ac4)).c_str(), Pointer(graffiti).c_str());
+                 Value(Read<s32>(hero.value_or(0) + 0x1ac4)).c_str(), RegistryHead(graffiti).c_str());
     WritePose(out, hero.value_or(0), supported ? Read<u64>(kRenderCamera).value_or(0) : 0);
     WriteWorldState(out, supported);
     std::fprintf(out, "game_fps=%u\n", Host::Presenter::GameFps());
@@ -389,6 +396,28 @@ void WriteReport(u64 us, bool supported) {
     }
     if (!graffiti || *graffiti != 0) {
         std::fprintf(out, "graffiti_remainder=unknown\n");
+    }
+    std::fprintf(out, "graffiti_proxy_head=%s\n", RegistryHead(proxy).c_str());
+    for (u32 i = 0; i < 64 && proxy.value_or(0) != 0; ++i) {
+        const u64 entry = *proxy;
+        const u64 data = Read<u64>(entry + 0x28).value_or(0);
+        const u64 name = Read<u64>(data + 0xd0).value_or(0);
+        std::fprintf(out, "graffiti_proxy[%u]=%s key=%s pack=\"%s\" kind=%s e4=%s e5=%s\n", i,
+                     Pointer(proxy).c_str(), Pointer(Read<u64>(data + 0x18)).c_str(), ReadName(name + 2).c_str(),
+                     Value(Read<u32>(data + 0xc0)).c_str(), Value(Read<u8>(entry + 0xe4)).c_str(),
+                     Value(Read<u8>(entry + 0xe5)).c_str());
+        // The object's own words, to compare a site whose art shows with one whose art does not.
+        for (u32 row = 0x90; row < 0x190; row += 0x40) {
+            std::fprintf(out, "graffiti_proxy[%u]+%#x=", i, row);
+            for (u32 at = row; at < row + 0x40; at += 8) {
+                std::fprintf(out, " %016llx", static_cast<unsigned long long>(Read<u64>(entry + at).value_or(~0ull)));
+            }
+            std::fprintf(out, "\n");
+        }
+        proxy = Read<u64>(entry + 0x88);
+    }
+    if (!proxy || *proxy != 0) {
+        std::fprintf(out, "graffiti_proxy_remainder=unknown\n");
     }
     for (u32 i = 0; i < g_slots.size(); ++i) {
         char line[1024];
@@ -705,9 +734,13 @@ PS4_ABI void QueuePackOpen(u64 manager, u64 output, u64 flags, u64 path, u64 att
                           kind == 0xdu ? "hires" : "base", pack,
                           PackName(pack).c_str(), ReadName(path).c_str());
             StreamLine(line);
+        } else if (kind && Config::Get().stream_log) {
+            LOG_INFO(kStreamLog, "open_queued us=%llu frame=%llu kind=%#x pack=%#llx file=\"%s\" path=\"%s\"",
+                     Log::Microseconds(), g_update.load(std::memory_order_relaxed), *kind, pack,
+                     PackName(pack).c_str(), ReadName(path).c_str());
         }
     } catch (...) {
-        LOG_WARN(kStreamLog, "could not capture a queued tile open");
+        LOG_WARN(kStreamLog, "could not capture a queued pack open");
     }
     reinterpret_cast<void(PS4_ABI*)(u64, u64, u64, u64, u64)>(kQueueOpen)(manager, output, flags, path, attributes);
 }
