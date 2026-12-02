@@ -64,7 +64,45 @@ public static class GameRunner
             args.Add("--game_voice_language=" + voice);
         if (!string.IsNullOrWhiteSpace(game.DlcFolder) && Directory.Exists(game.DlcFolder))
             args.Add("--dlc_dir=" + game.DlcFolder);
+        // The player's own extra settings come last: the port keeps the last value of a setting, so
+        // these win over the launcher's.
+        args.AddRange(SplitArguments(s.ExtraArguments));
         return args;
+    }
+
+    /// "--a=1 --b="two words"" -> ["--a=1", "--b=two words"]: split at spaces, except inside double
+    /// quotes, which are taken away. Each piece is handed to the port as one argument.
+    public static List<string> SplitArguments(string? text)
+    {
+        var pieces = new List<string>();
+        if (string.IsNullOrWhiteSpace(text))
+            return pieces;
+        var piece = new System.Text.StringBuilder();
+        var quoted = false;
+        var any = false;
+        foreach (var ch in text)
+        {
+            if (ch == '"')
+            {
+                quoted = !quoted;
+                any = true;
+            }
+            else if (char.IsWhiteSpace(ch) && !quoted)
+            {
+                if (any)
+                    pieces.Add(piece.ToString());
+                piece.Clear();
+                any = false;
+            }
+            else
+            {
+                piece.Append(ch);
+                any = true;
+            }
+        }
+        if (any)
+            pieces.Add(piece.ToString());
+        return pieces;
     }
 
     /// The other picture, speed, control and sound choices: each only when it differs from the port's
@@ -101,6 +139,10 @@ public static class GameRunner
             yield return "--mouse_camera_flip_x=1";
         if (s.ControllerSpeakerVolume != 35 && s.ControllerSpeakerVolume is >= 0 and <= 200)
             yield return "--pad_speaker_volume=" + s.ControllerSpeakerVolume;
+        // The card's name may hold spaces: it stays one argument (Start hands each one apart, and
+        // Windows puts quotes around it), like the game folders.
+        if (!string.IsNullOrWhiteSpace(s.GpuName))
+            yield return "--gpu_name=" + s.GpuName.Trim();
     }
 
     /// Starts the port with these arguments and no console window. Its own window is the game.

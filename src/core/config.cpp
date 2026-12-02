@@ -278,6 +278,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
             return SetResult::BadValue;
         }
         s.window_theme = value;
+    } else if (key == L"gpu_name") {
+        s.gpu_name = value;
     } else if (key == L"window") {
         return ParseBool(value, &s.window) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"display") {

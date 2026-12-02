@@ -2,6 +2,15 @@
 
 One step per entry, with the date.
 
+## 02/12/2026 (evening): launcher features (the owner: another port's launcher as inspiration for features, not design)
+
+- The owner showed the God of War III recomp's launcher: "usa as features apresentadas pra inspiração do que colocar no seu. NÃO O DESIGN, só as features". Study: `local\handoff\work\launcher-features-2026-12-02.md`.
+- **Home:** a summary line under Play (copy and version, upscaler and mode, frame limit, window mode, screen), dots for saves of this copy, the copy checked, and the graphics card of the last session; the key hint names F1, F8 and Alt+F4.
+- **Graphics card choice:** new port setting `gpu_name` (`src\core\runtime.h`, `config.cpp`, `PickDevice` in `src\host\presenter.cpp`: a card whose name holds the text comes first; none found = a warning and the choice as before). The launcher lists the cards (DXGI), "Automatic (recommended)" first, and passes `--gpu_name=` only when one is chosen.
+- **Last session's log** on the Sessions page (`session.txt`, the last 200 lines of `ssn.log`, errors and warnings coloured, Copy). **Advanced:** extra arguments, with a warning. A globe button on every page leads to the language choice.
+- **First-start setup** in three skippable steps (folders, graphics card, video basics): only when there is no `launcher.json` and no game folder.
+- Left out, with the reason: trophies (the port has no sceNpTrophy), mods (no loader), update check (private repository), aspect ratio (no path in the port), a controls page (the F1 window does it).
+- Checked: both builds clean; pictures of every changed page in English and pt-BR (`out\launcher\`); replays the same. NOT checked: a real start with a card chosen by name; whether the DLSS and FSR bridges follow that card.
 ## 02/12/2026 (later): the HUD's touch pad plate shows the key that presses the touch pad; left-out draws say why
 
 - The owner, 29/11: "simbolo do t+seta indicando apenas uma direçao em todos os simbolos que ela deveria aparecer, incluindo quando é só encostar no touchpad"; "O simbolo de sugar do xbox também está completamente errado". Cause (his marks, `local\handoff\work\marks-2026-11-29.md`): the HUD's touch pad plate (`52dc738ea742fd7a`) was painted like the scanner's swipe hint, the finger key T beside a mouse with an up arrow (View beside the right stick on an Xbox-style controller), but the game shows that plate wherever the touch pad is PRESSED (drain, start the scanner, a vent, back to the beach). It is now `PromptPaint::kTouchPlate`: the block of the key bound to the touch pad's press alone (Tab by default, sprayed: `assets\button-icons\spray\white\key_Tab.png`, `tools\draw_spray_badges.ps1 -Only touch-press`; View on Xbox), centred on the plate (`ComposeScannerPlate` with no bare symbol). The scene's swipe hint (`67c9f21d339deb12`) keeps the pair.

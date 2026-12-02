@@ -73,11 +73,21 @@ public sealed class LauncherSettings
     public bool InvertMouseX { get; set; }
     /// Percent: the sounds of the controller's own speaker, in the PC's speakers (--pad_speaker_volume).
     public int ControllerSpeakerVolume { get; set; } = 35;
+    /// The graphics card the game uses (--gpu_name: a card whose name holds this text); empty: the port's
+    /// own choice (a separate card before one built into the processor).
+    public string GpuName { get; set; } = "";
+    /// More of the port's settings for tests, "--name=value" separated by spaces (quotes keep spaces
+    /// inside one), handed to the port after all the others, so they win.
+    public string ExtraArguments { get; set; } = "";
 
     public bool BackupBeforePlay { get; set; } = true;
     public bool AskAfterPlay { get; set; } = true;
     /// auto (Windows' display language), en or pt.
     public string Language { get; set; } = "auto";
+    /// The first-start setup was finished or skipped. True for a launcher.json written before the
+    /// setup existed (a player who already has the launcher does not see it); false only for a new
+    /// file (Load).
+    public bool SetupDone { get; set; } = true;
 
     /// The choices that belong to one copy of the game, by its title id (CUSA00004 EU, CUSA00223 US):
     /// each copy carries its own languages and add-ons, and a player may switch between them.
@@ -111,8 +121,10 @@ public sealed class LauncherSettings
         }
         catch (JsonException)
         {
+            return new LauncherSettings();
         }
-        return new LauncherSettings();
+        // No file yet: the launcher was never opened here, so the first-start setup is offered.
+        return new LauncherSettings { SetupDone = false };
     }
 
     public void Save() => AtomicFile.WriteAllText(AppPaths.LauncherSettings, JsonSerializer.Serialize(this, Options));

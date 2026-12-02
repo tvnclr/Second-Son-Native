@@ -3,7 +3,13 @@
 #   .\launcher\shot.ps1 [-Screen 2] [-Out out\launcher]
 #   .\launcher\shot.ps1 -Play [-Seconds 45]   # also presses Play, lets the game run, closes it and
 #                                               # pictures the question the launcher asks afterwards
-param([int]$Screen = 2, [string]$Out = "out\launcher", [switch]$Play, [int]$Seconds = 45)
+#   .\launcher\shot.ps1 -Exe launcher\SecondSonLauncher\bin\Release\net8.0-windows\SecondSon.exe -DevRoot <folder> -AllPages
+#       # a build not yet published, on a development root (SECONDSON_LAUNCHER_ROOT: its own
+#       # local\launcher.json, so the player's choices are not touched), every settings section too;
+#       # a root with no local\launcher.json (or one with "SetupDone": false and no GameFolder) opens on
+#       # the first-start setup, pictured step by step.
+param([int]$Screen = 2, [string]$Out = "out\launcher", [switch]$Play, [int]$Seconds = 45,
+      [string]$Exe = "local\play\SecondSon.exe", [string]$DevRoot = "", [switch]$AllPages)
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
@@ -38,8 +44,13 @@ $target = $screens[[Math]::Min($Screen, $screens.Count) - 1].Bounds
 $env:SECONDSON_LAUNCHER_AT = "$($target.Left + 60),$($target.Top + 60)"
 if (-not [IO.Path]::IsPathRooted($Out)) { $Out = Join-Path $root $Out } # .NET saves relative to its own folder
 New-Item -ItemType Directory -Force $Out | Out-Null
-$launcher = Start-Process -FilePath "local\play\SecondSon.exe" -PassThru
+if ($DevRoot -ne "") { $env:SECONDSON_LAUNCHER_ROOT = (Resolve-Path $DevRoot).Path }
+$settings = if ($DevRoot -ne "") { Join-Path $DevRoot "local\launcher.json" } else { "" }
+# The setup shows on a root with no launcher.json, or one saying "SetupDone": false (to choose its language).
+$setup = $settings -ne "" -and (-not (Test-Path $settings) -or (Get-Content -Raw $settings) -match '"SetupDone"\s*:\s*false')
+$launcher = Start-Process -FilePath $Exe -PassThru
 $env:SECONDSON_LAUNCHER_AT = $null
+$env:SECONDSON_LAUNCHER_ROOT = $null
 for ($i = 0; $i -lt 50 -and $launcher.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 200; $launcher.Refresh() }
 Start-Sleep -Seconds 2
 
@@ -69,9 +80,57 @@ function Invoke-Named([string]$name) {
     return $true
 }
 
-Save-Shot "1-home"
-if (Invoke-Named "Settings") {
-    Save-Shot "2-settings-picture"
+# The first name of a list that is on the window (the launcher may be in English or Portuguese).
+function Invoke-Any([string[]]$names) {
+    foreach ($name in $names) {
+        $window = [Windows.Automation.AutomationElement]::FromHandle($launcher.MainWindowHandle)
+        $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $name
+        if ($null -ne $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)) { return (Invoke-Named $name) }
+    }
+    "none of $($names -join ', ') is on the window"
+    return $false
+}
+
+# A page taller than the window: the widest part that scrolls up and down is moved to its end,
+# pictured, and moved back.
+function Save-Bottom([string]$name) {
+    $window = [Windows.Automation.AutomationElement]::FromHandle($launcher.MainWindowHandle)
+    $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::IsScrollPatternAvailableProperty), $true
+    $widest = $null
+    foreach ($element in $window.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)) {
+        $pattern = $element.GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+        if (-not $pattern.Current.VerticallyScrollable) { continue }
+        if ($null -eq $widest -or $element.Current.BoundingRectangle.Width -gt $widest.Current.BoundingRectangle.Width) { $widest = $element }
+    }
+    if ($null -eq $widest) { return }
+    $pattern = $widest.GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+    $pattern.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, 100)
+    Start-Sleep -Milliseconds 500
+    Save-Shot $name
+    $pattern.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, 0)
+    Start-Sleep -Milliseconds 300
+}
+
+if ($setup) {
+    Save-Shot "0-setup-1"
+    if (Invoke-Any @("Next", "Pr$([char]0xF3)ximo")) { Save-Shot "0-setup-2" }
+    if (Invoke-Any @("Next", "Pr$([char]0xF3)ximo")) { Save-Shot "0-setup-3" }
+} else {
+    Save-Shot "1-home"
+    if (Invoke-Named "Settings") {
+        Save-Shot "2-settings-picture"
+        if ($AllPages) { Save-Bottom "2-settings-picture-end" }
+    }
+    if ($AllPages) {
+        $sections = @(@("Game and saves", "Jogo e saves"), @("Sessions and reports", "Sess$([char]0xF5)es e relatos"),
+                      @("Advanced", "Avan$([char]0xE7)ado"), @("Launcher"))
+        $n = 3
+        foreach ($names in $sections) {
+            $page = "2-settings-$n-$($names[0].Split(' ')[0].ToLower())"
+            if (Invoke-Any $names) { Save-Shot $page; Save-Bottom "$page-end" }
+            $n++
+        }
+    }
 }
 if ($Play) {
     [void](Invoke-Named "Home")

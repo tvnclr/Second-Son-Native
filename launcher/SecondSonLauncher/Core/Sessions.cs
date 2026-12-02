@@ -43,7 +43,7 @@ public static class Sessions
             foreach (var line in File.ReadLines(AppPaths.PlayLog))
             {
                 var level = line.IndexOf("] ", line.IndexOf("] ", StringComparison.Ordinal) + 1, StringComparison.Ordinal);
-                if (level > 0 && level + 3 < line.Length && line[level + 2] == 'E' && line[level + 3] == ' ')
+                if (LevelOf(line) == 'E')
                 {
                     ++errors;
                     lastError = line;
@@ -150,6 +150,96 @@ public static class Sessions
         foreach (var old in Directory.GetDirectories(AppPaths.SessionsDir).OrderByDescending(d => d, StringComparer.Ordinal).Skip(Keep))
             Directory.Delete(old, true);
         return new SessionSummary(folder, length, exitCode, marks, errors, lastError);
+    }
+
+    /// The level letter of a log line "[  seconds] [thread] L channel text" (E error, W warning, I
+    /// information...), or a space when the line has none.
+    public static char LevelOf(string line)
+    {
+        var level = line.IndexOf("] ", line.IndexOf("] ", StringComparison.Ordinal) + 1, StringComparison.Ordinal);
+        return level > 0 && level + 3 < line.Length && line[level + 3] == ' ' ? line[level + 2] : ' ';
+    }
+
+    /// The graphics card the port used in the last kept session, from its log's "graphics card: <name>
+    /// (Vulkan x.y.z)" line (the last such line: older ports wrote one for each better card found);
+    /// null when there is no session or no such line.
+    public static string? LastGraphicsCard()
+    {
+        var latest = Latest();
+        if (latest == null)
+            return null;
+        string? card = null;
+        try
+        {
+            var log = Path.Combine(latest, "ssn.log");
+            if (!File.Exists(log))
+                return null;
+            const string key = "graphics card: ";
+            var read = 0;
+            // The line comes while the window opens, near the start: the first lines are enough.
+            foreach (var line in ReadShared(log))
+            {
+                if (++read > 5000)
+                    break;
+                var at = line.IndexOf(key, StringComparison.Ordinal);
+                if (at < 0)
+                    continue;
+                var name = line[(at + key.Length)..];
+                var vulkan = name.LastIndexOf(" (Vulkan", StringComparison.Ordinal);
+                card = (vulkan > 0 ? name[..vulkan] : name).Trim();
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+        return string.IsNullOrEmpty(card) ? null : card;
+    }
+
+    /// The last session's session.txt, or "" when there is none.
+    public static string LastSummary()
+    {
+        var latest = Latest();
+        var file = latest == null ? null : Path.Combine(latest, "session.txt");
+        try
+        {
+            return file != null && File.Exists(file) ? string.Join(Environment.NewLine, ReadShared(file)).TrimEnd() : "";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return "";
+        }
+    }
+
+    /// The last lines of the last session's log (at most count), oldest first; empty when there is none.
+    public static IReadOnlyList<string> LastLogTail(int count)
+    {
+        var latest = Latest();
+        var file = latest == null ? null : Path.Combine(latest, "ssn.log");
+        var tail = new Queue<string>(count);
+        try
+        {
+            if (file == null || !File.Exists(file))
+                return tail.ToList();
+            foreach (var line in ReadShared(file))
+            {
+                if (tail.Count == count)
+                    tail.Dequeue();
+                tail.Enqueue(line);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+        return tail.ToList();
+    }
+
+    /// The lines of a file another program may still be writing (the port holds its log open).
+    static IEnumerable<string> ReadShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line)
+            yield return line;
     }
 
     public static void SaveNote(SessionSummary session, string note)

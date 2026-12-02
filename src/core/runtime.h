@@ -48,6 +48,9 @@ struct Settings {
     bool fullscreen = false;     // the window without a border, covering its whole screen
     std::wstring window_theme = L"system"; // the window's title bar: "system" follows Windows' app theme,
                                            // "dark" or "light" (owner, 28/11/2026)
+    std::wstring gpu_name;       // the graphics card to use: the first one whose name holds this text, upper or
+                                 // lower case alike ("4060" picks "NVIDIA GeForce RTX 4060"); empty, or no card
+                                 // with that name: a separate card before one built into the processor
     bool show_fps = false;       // the game's frames a second, drawn in the top right corner of the window's
                                  // picture (the same number as in the window's title)
     u32 display = 0;             // which screen the window opens on: 0 = primary, n = n-th from the left

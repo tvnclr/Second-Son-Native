@@ -60,6 +60,24 @@
                         <TextBlock Text="{Binding PlayLabel}" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
+                <!-- The choices the game starts with, in one line, and small facts with a coloured dot. -->
+                <TextBlock Text="{Binding HomeSummary}" FontSize="13" Foreground="{StaticResource SubTextBrush}" Margin="0,12,0,0"
+                           TextTrimming="CharacterEllipsis" ToolTip="{Binding HomeSummary}"/>
+                <ItemsControl ItemsSource="{Binding Chips}" Margin="0,8,0,0" Focusable="False">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,20,4">
+                                <Ellipse Width="8" Height="8" Fill="{Binding Dot}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                <TextBlock Text="{Binding Text}" Foreground="{StaticResource SubTextBrush}" FontSize="13"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
                 <TextBlock Text="{Binding StatusMessage}" Foreground="{StaticResource SubTextBrush}" FontSize="13" Margin="0,10,0,0"
                            TextWrapping="Wrap" Visibility="{Binding StatusMessage, Converter={StaticResource TruthyToVis}}"/>
 
@@ -102,7 +120,7 @@
 
             <Border Grid.Row="3" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
                 <TextBlock Foreground="{StaticResource FaintTextBrush}" FontSize="12" TextWrapping="Wrap"
-                           Text="{core:T En='In the game: F8 marks a moment for the report  ·  Alt+F4 closes the game', Pt='No jogo: F8 marca um momento para o relato  ·  Alt+F4 fecha o jogo'}"/>
+                           Text="{core:T En='In the game: F1 controls and speeds  ·  F8 marks a moment for the report  ·  Alt+F4 closes the game', Pt='No jogo: F1 controles e velocidades  ·  F8 marca um momento para o relato  ·  Alt+F4 fecha o jogo'}"/>
             </Border>
         </Grid>
     </Grid>

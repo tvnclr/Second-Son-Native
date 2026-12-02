@@ -1,0 +1,130 @@
+<UserControl x:Class="SecondSonLauncher.Views.SetupView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="clr-namespace:SecondSonLauncher.Controls"
+             xmlns:core="clr-namespace:SecondSonLauncher.Core"
+             Background="{StaticResource BgBrush}">
+    <!-- Three steps, each skippable; every control here is the same one the settings pages use. -->
+    <!-- One column as wide as the settings pages at most, on the left as they are. -->
+    <Grid Margin="52,34,52,22">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" MaxWidth="860"/>
+        </Grid.ColumnDefinitions>
+        <DockPanel>
+            <Border DockPanel.Dock="Top" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="0,0,0,14">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding SetupStepLine}" Foreground="{StaticResource SubTextBrush}" FontSize="13"
+                               VerticalAlignment="Center"/>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="SECOND SON NATIVE" Style="{StaticResource Kicker}" Foreground="{StaticResource TextBrush}" FontWeight="SemiBold"/>
+                        <TextBlock Text="{core:T En='  /  FIRST START', Pt='  /  PRIMEIRA VEZ'}" Style="{StaticResource Kicker}"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,14,0,0">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button Content="{core:T En='Skip setup', Pt='Pular tudo'}" Command="{Binding SetupSkipCommand}" Margin="0,0,8,0"/>
+                        <Button Content="{core:T En='Back', Pt='Voltar'}" Command="{Binding SetupBackCommand}" Margin="0,0,8,0" Width="110"/>
+                        <Button Style="{StaticResource AccentButton}" Content="{Binding SetupNextLabel}" Command="{Binding SetupNextCommand}" Width="140"
+                                AutomationProperties.Name="{Binding SetupNextLabel}"/>
+                    </StackPanel>
+                    <TextBlock Text="{core:T En='You can change all of this later in Settings.', Pt='Você pode mudar tudo isso depois, em Ajustes.'}"
+                               Foreground="{StaticResource FaintTextBrush}" FontSize="12.5" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                </DockPanel>
+            </Border>
+
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Margin="0,30,0,20">
+                    <!-- Step 1: the game's folders -->
+                    <StackPanel Visibility="{Binding SetupStep, Converter={StaticResource EqualsToVis}, ConverterParameter=1}">
+                        <TextBlock Text="{core:T En='Where is the game?', Pt='Onde está o jogo?'}" Style="{StaticResource PageTitle}"/>
+                        <TextBlock Foreground="{StaticResource SubTextBrush}" FontSize="14" Margin="0,4,0,0" TextWrapping="Wrap"
+                                   Text="{core:T En='The folder of your copy of the game and, when it is apart, the folder of its update 1.07.', Pt='A pasta da sua cópia do jogo e, quando ela fica separada, a pasta da atualização 1.07.'}"/>
+                        <TextBlock Text="{core:T En='GAME FILES', Pt='ARQUIVOS DO JOGO'}" Style="{StaticResource GroupHeader}"/>
+                        <TextBlock Text="{core:T En='The game folder (it holds eboot.bin)', Pt='A pasta do jogo (a que tem o eboot.bin)'}"
+                                   Foreground="{StaticResource SubTextBrush}" FontSize="13" Margin="0,0,0,6"/>
+                        <DockPanel Margin="0,0,0,12">
+                            <Button DockPanel.Dock="Right" Content="{core:T En='Open folder', Pt='Abrir pasta'}" Command="{Binding OpenGameFolderCommand}"
+                                    Margin="10,0,0,0" Width="110"/>
+                            <Button DockPanel.Dock="Right" Content="{core:T En='Choose', Pt='Escolher'}" Command="{Binding BrowseGameCommand}"
+                                    Margin="10,0,0,0" Width="110"/>
+                            <TextBox Text="{Binding GameFolder, Mode=OneWay}" IsReadOnly="True"/>
+                        </DockPanel>
+                        <TextBlock Text="{core:T En='The folder of update 1.07 (optional when it is next to the game)', Pt='A pasta da atualização 1.07 (opcional quando ela está ao lado do jogo)'}"
+                                   Foreground="{StaticResource SubTextBrush}" FontSize="13" Margin="0,0,0,6"/>
+                        <DockPanel Margin="0,0,0,12">
+                            <Button DockPanel.Dock="Right" Content="{core:T En='Open folder', Pt='Abrir pasta'}" Command="{Binding OpenPatchFolderCommand}"
+                                    Margin="10,0,0,0" Width="110"/>
+                            <Button DockPanel.Dock="Right" Content="{core:T En='Choose', Pt='Escolher'}" Command="{Binding BrowsePatchCommand}"
+                                    Margin="10,0,0,0" Width="110"/>
+                            <TextBox Text="{Binding PatchFolder, Mode=OneWay}" IsReadOnly="True"/>
+                        </DockPanel>
+                        <Border Style="{StaticResource InfoBox}">
+                            <StackPanel>
+                                <TextBlock Text="{Binding CopyTitle}" FontFamily="{StaticResource DisplayFont}" FontSize="16" TextWrapping="Wrap"
+                                           Margin="0,0,0,6" Visibility="{Binding CopyTitle, Converter={StaticResource TruthyToVis}}"/>
+                                <ItemsControl ItemsSource="{Binding Issues}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding Text}" FontSize="13" TextWrapping="Wrap" Margin="0,2"/>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+                        <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                            <Button Content="{core:T En='Check again', Pt='Conferir de novo'}" Command="{Binding CheckGameCommand}"/>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- Step 2: the graphics card -->
+                    <StackPanel Visibility="{Binding SetupStep, Converter={StaticResource EqualsToVis}, ConverterParameter=2}">
+                        <TextBlock Text="{core:T En='Which graphics card?', Pt='Qual placa de vídeo?'}" Style="{StaticResource PageTitle}"/>
+                        <TextBlock Foreground="{StaticResource SubTextBrush}" FontSize="14" Margin="0,4,0,0" TextWrapping="Wrap"
+                                   Text="{core:T En='Most computers have one card: leave it on Automatic.', Pt='A maioria dos computadores tem uma placa só: deixe em Automático.'}"/>
+                        <TextBlock Text="{core:T En='GRAPHICS', Pt='GRÁFICOS'}" Style="{StaticResource GroupHeader}"/>
+                        <ui:SettingRow Title="{core:T En='Graphics card', Pt='Placa de vídeo'}"
+                                       Description="{core:T En='The card the game draws with. Automatic picks a separate card before one built into the processor.', Pt='A placa que desenha o jogo. Automático escolhe uma placa separada antes da que vem no processador.'}">
+                            <ComboBox ItemsSource="{Binding GraphicsCards}" SelectedValuePath="Value" SelectedValue="{Binding GpuName}"/>
+                        </ui:SettingRow>
+                    </StackPanel>
+
+                    <!-- Step 3: the picture basics -->
+                    <StackPanel Visibility="{Binding SetupStep, Converter={StaticResource EqualsToVis}, ConverterParameter=3}">
+                        <TextBlock Text="{core:T En='Screen and picture', Pt='Tela e imagem'}" Style="{StaticResource PageTitle}"/>
+                        <TextBlock Foreground="{StaticResource SubTextBrush}" FontSize="14" Margin="0,4,0,0" TextWrapping="Wrap"
+                                   Text="{core:T En='The basics. More choices are in Settings.', Pt='O básico. Há mais opções em Ajustes.'}"/>
+                        <TextBlock Text="{core:T En='DISPLAY', Pt='TELA'}" Style="{StaticResource GroupHeader}"/>
+                        <ui:SettingRow Title="{core:T En='Full screen', Pt='Tela cheia'}"
+                                       Description="{core:T En='Covers the whole screen with no border. Off: a window.', Pt='Cobre a tela inteira sem borda. Desligado: uma janela.'}">
+                            <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding Fullscreen}"/>
+                        </ui:SettingRow>
+                        <ui:SettingRow Title="{core:T En='Monitor', Pt='Monitor'}"
+                                       Description="{core:T En='The screen the game opens on.', Pt='Em qual tela o jogo abre.'}">
+                            <ComboBox ItemsSource="{Binding Displays}" SelectedValuePath="Value" SelectedValue="{Binding Display}"/>
+                        </ui:SettingRow>
+                        <TextBlock Text="{core:T En='IMAGE QUALITY', Pt='QUALIDADE DA IMAGEM'}" Style="{StaticResource GroupHeader}"/>
+                        <ui:SettingRow Title="{core:T En='Upscaler', Pt='Reconstrução de imagem'}"
+                                       Description="{core:T En='DLSS uses an NVIDIA RTX card. FSR works on compatible AMD, Intel and NVIDIA cards.', Pt='O DLSS usa uma placa NVIDIA RTX. O FSR funciona em placas AMD, Intel e NVIDIA compatíveis.'}">
+                            <ComboBox ItemsSource="{Binding Upscalers}" SelectedValuePath="Value" SelectedValue="{Binding Upscaler}"/>
+                        </ui:SettingRow>
+                        <ui:SettingRow Title="{core:T En='Upscaler mode', Pt='Modo da reconstrução'}" IsEnabled="{Binding Upscaling}"
+                                       Description="{core:T En='Quality keeps more detail. Native AA renders at full size and smooths edges.', Pt='Qualidade preserva mais detalhes. O antisserrilhado nativo suaviza as bordas em resolução cheia.'}">
+                            <ComboBox ItemsSource="{Binding UpscalerModes}" SelectedValuePath="Value" SelectedValue="{Binding UpscalerMode}"/>
+                        </ui:SettingRow>
+                        <TextBlock Text="{core:T En='PERFORMANCE', Pt='DESEMPENHO'}" Style="{StaticResource GroupHeader}"/>
+                        <ui:SettingRow Title="{core:T En='Frame limit', Pt='Limite de quadros'}"
+                                       Description="{core:T En='At most this many frames a second.', Pt='No máximo esta quantidade de quadros por segundo.'}">
+                            <ComboBox ItemsSource="{Binding FrameLimits}" SelectedValuePath="Value" SelectedValue="{Binding FrameLimit}"/>
+                        </ui:SettingRow>
+                    </StackPanel>
+
+                    <TextBlock Text="{Binding StatusMessage}" Foreground="{StaticResource SubTextBrush}" FontSize="13" Margin="0,18,0,0"
+                               TextWrapping="Wrap" Visibility="{Binding StatusMessage, Converter={StaticResource TruthyToVis}}"/>
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </Grid>
+</UserControl>

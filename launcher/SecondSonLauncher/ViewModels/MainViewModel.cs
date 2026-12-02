@@ -30,12 +30,21 @@ public sealed class MainViewModel : ObservableObject
     string _sectionKey = "Picture";
     string _statusMessage = "";
     bool _confirmingCopy;
+    string? _lastCard;
+    string _lastSessionText = "";
+    IReadOnlyList<LogLine> _logLines = Array.Empty<LogLine>();
+    bool _showSetup;
+    int _setupStep = 1;
 
     public MainViewModel()
     {
         _report = GameInspector.Inspect(GameFolder, PatchFolder);
         _addOns = CountAddOns();
         _dlss = DlssCheck.Check();
+        _lastCard = Sessions.LastGraphicsCard();
+        GraphicsCards = BuildGraphicsCards();
+        // Only on a launcher that never ran here and has no game folder yet (Settings.SetupDone).
+        _showSetup = !_settings.SetupDone && _settings.GameFolder == null;
 
         PlayCommand = new RelayCommand(() => Play(), () => _game == null);
         GoSettingsCommand = new RelayCommand(key =>
@@ -89,6 +98,28 @@ public sealed class MainViewModel : ObservableObject
         });
         ShortcutCommand = new RelayCommand(() =>
             StatusMessage = Lang.Pick("Shortcut created: ", "Atalho criado: ") + GameRunner.CreateDesktopShortcut());
+        OpenGameFolderCommand = new RelayCommand(() => OpenExisting(GameFolder));
+        OpenPatchFolderCommand = new RelayCommand(() => OpenExisting(PatchFolder));
+        CopyLogCommand = new RelayCommand(CopyLog, () => HasLastSession);
+        RefreshLogCommand = new RelayCommand(ReadLastSession);
+        SetupNextCommand = new RelayCommand(() =>
+        {
+            if (SetupStep < 3)
+                SetupStep++;
+            else
+                FinishSetup();
+        });
+        SetupBackCommand = new RelayCommand(() => SetupStep--, () => SetupStep > 1);
+        SetupSkipCommand = new RelayCommand(FinishSetup);
+    }
+
+    /// Opens a folder the player chose, only when it is there (Open folder must not make the game's folder).
+    void OpenExisting(string path)
+    {
+        if (path.Length > 0 && Directory.Exists(path))
+            GameRunner.OpenFolder(path);
+        else
+            StatusMessage = Lang.Pick("This folder is not there: choose it first.", "Esta pasta não existe: escolha ela antes.");
     }
 
     // ---------------------------------------------------------------- navigation
@@ -106,7 +137,9 @@ public sealed class MainViewModel : ObservableObject
         new Section("Game", Lang.Pick("Game and saves", "Jogo e saves"),
             Lang.Pick("Game folders, languages, DLC, saves", "Pastas do jogo, idiomas, DLC, saves"),""),
         new Section("Sessions", Lang.Pick("Sessions and reports", "Sessões e relatos"),
-            Lang.Pick("What is kept each time you play", "O que fica guardado de cada partida"), ""),
+            Lang.Pick("What is kept each time you play, the last log", "O que fica guardado de cada partida, o último registro"), ""),
+        new Section("Advanced", Lang.Pick("Advanced", "Avançado"),
+            Lang.Pick("More of the port's settings, for tests", "Mais ajustes do port, para testes"), ""),
         new Section("Launcher", "Launcher", Lang.Pick("Language, shortcut", "Idioma, atalho"), ""),
     };
 
@@ -117,6 +150,9 @@ public sealed class MainViewModel : ObservableObject
         {
             if (Set(ref _sectionKey, value))
                 Raise(nameof(CurrentSection));
+            // The last session's log is read each time its page is shown.
+            if (value == "Sessions")
+                ReadLastSession();
         }
     }
 
@@ -194,9 +230,62 @@ public sealed class MainViewModel : ObservableObject
     }
 
     public string PictureCard =>
-        (Fullscreen ? Lang.Pick("Full screen", "Tela cheia") : Lang.Pick("Window", "Janela")) + "  ·  " +
-        (Upscaling ? Upscaler.ToUpperInvariant() + " " + UpscalerModes.First(m => m.Value == UpscalerMode).Label
-                   : Lang.Pick("Upscaler off", "Reconstrução desligada"));
+        (Fullscreen ? Lang.Pick("Full screen", "Tela cheia") : Lang.Pick("Window", "Janela")) + "  ·  " + UpscalerShort;
+
+    /// "DLSS Quality", "FSR Native AA" or "Upscaler off", without the "(recommended)" of the list.
+    string UpscalerShort =>
+        !Upscaling ? Lang.Pick("Upscaler off", "Reconstrução desligada")
+        : Upscaler.ToUpperInvariant() + " " + UpscalerMode switch
+        {
+            "native" => Lang.Pick("Native AA", "AA nativo"),
+            "balanced" => Lang.Pick("Balanced", "Balanceado"),
+            "performance" => Lang.Pick("Performance", "Desempenho"),
+            "ultra_performance" => Lang.Pick("Ultra performance", "Ultra desempenho"),
+            _ => Lang.Pick("Quality", "Qualidade"),
+        };
+
+    /// The line under Play: "EU copy 1.07  ·  DLSS Quality  ·  No frame limit  ·  Full screen  ·  Main screen".
+    public string HomeSummary
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (_report.Found)
+            {
+                var copy = GameInspector.CopyLabel(TitleId);
+                copy = char.ToUpper(copy[0], CultureInfo.CurrentCulture) + copy[1..];
+                parts.Add(_report.UpdateVersion == null ? copy : copy + " " + GameInspector.ShortVersion(_report.UpdateVersion));
+            }
+            parts.Add(UpscalerShort);
+            parts.Add(_settings.FrameLimit > 0
+                ? Lang.Pick($"Limit {_settings.FrameLimit} fps", $"Limite de {_settings.FrameLimit} quadros/s")
+                : Lang.Pick("No frame limit", "Sem limite de quadros"));
+            parts.Add(Fullscreen ? Lang.Pick("Full screen", "Tela cheia") : Lang.Pick("Window", "Janela"));
+            parts.Add(_settings.Display == 0 ? Lang.Pick("Main screen", "Tela principal")
+                                             : Lang.Pick($"Screen {_settings.Display}", $"Tela {_settings.Display}"));
+            return string.Join("  ·  ", parts);
+        }
+    }
+
+    /// The small facts beside Play: the saves, the copy's check, the graphics card of the last session.
+    public IReadOnlyList<Chip> Chips
+    {
+        get
+        {
+            var chips = new List<Chip>
+            {
+                SaveBackups.HasSaves(TitleId)
+                    ? new Chip(Lang.Pick("Saves found", "Saves encontrados"), Good)
+                    : new Chip(Lang.Pick("No saves for this copy", "Nenhum save desta cópia"), SubText),
+                !_report.Ready ? new Chip(Lang.Pick("Game copy not checked", "Cópia do jogo não conferida"), Bad)
+                : _report.HasWarnings ? new Chip(Lang.Pick("Game copy checked, with a warning", "Cópia do jogo conferida, com um aviso"), Warn)
+                : new Chip(Lang.Pick("Game copy checked", "Cópia do jogo conferida"), Good),
+            };
+            if (_lastCard != null)
+                chips.Add(new Chip(_lastCard, SubText));
+            return chips;
+        }
+    }
 
     public string GameCard
     {
@@ -524,6 +613,46 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
+    // ---- graphics card
+
+    /// "Automatic" first, then each card Windows knows; a chosen card that is not there any more stays
+    /// in the list, marked, so the choice shows and can be changed.
+    public IReadOnlyList<Option> GraphicsCards { get; }
+
+    IReadOnlyList<Option> BuildGraphicsCards()
+    {
+        var list = new List<Option> { new("", Lang.Pick("Automatic (recommended)", "Automático (recomendado)")) };
+        var names = GpuList.Names();
+        list.AddRange(names.Select(n => new Option(n, n)));
+        var chosen = _settings.GpuName.Trim();
+        if (chosen.Length > 0 && !names.Contains(chosen))
+            list.Add(new Option(chosen, chosen + Lang.Pick(" (not found now)", " (não encontrada agora)")));
+        return list;
+    }
+
+    public string GpuName
+    {
+        get => _settings.GpuName;
+        set => Change(_settings.GpuName, value ?? "", v => _settings.GpuName = v);
+    }
+
+    // ---- advanced
+
+    /// Free text: more of the port's settings, handed last (GameRunner.Arguments). Saved as it is
+    /// typed, without raising the other properties (the text box keeps its caret).
+    public string ExtraArguments
+    {
+        get => _settings.ExtraArguments;
+        set
+        {
+            if (value != null && value != _settings.ExtraArguments)
+            {
+                _settings.ExtraArguments = value;
+                _settings.Save();
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- settings: game and saves
 
     /// The player's choice, or the folder the port's own settings file names.
@@ -782,7 +911,8 @@ public sealed class MainViewModel : ObservableObject
                  nameof(TitleId), nameof(HasTextLanguages), nameof(HasVoiceLanguages), nameof(TextLanguage), nameof(VoiceLanguage),
                  nameof(DlcFolder), nameof(HasDlcFolder), nameof(DlcStatus), nameof(DlcStatusBrush),
                  nameof(ShowSaveCopy), nameof(SaveCopyText), nameof(GameCard),
-                 nameof(StatusText), nameof(StatusBrush), nameof(BackgroundImage), nameof(DlssStatus), nameof(DlssStatusBrush));
+                 nameof(StatusText), nameof(StatusBrush), nameof(BackgroundImage), nameof(DlssStatus), nameof(DlssStatusBrush),
+                 nameof(HomeSummary), nameof(Chips));
         CommandManager.InvalidateRequerySuggested();
     }
 
@@ -827,6 +957,88 @@ public sealed class MainViewModel : ObservableObject
     public ICommand OpenLastSessionCommand { get; }
     public ICommand ShortcutCommand { get; }
 
+    // ---- the last session: its session.txt and the end of its log
+
+    public const int LogTailLines = 200;
+
+    public string LastSessionText => _lastSessionText;
+    public IReadOnlyList<LogLine> LogLines => _logLines;
+    public bool HasLastSession => _lastSessionText.Length > 0 || _logLines.Count > 0;
+
+    public ICommand CopyLogCommand { get; }
+    public ICommand RefreshLogCommand { get; }
+
+    void ReadLastSession()
+    {
+        _lastSessionText = Sessions.LastSummary();
+        _logLines = Sessions.LastLogTail(LogTailLines)
+            .Select(line => Sessions.LevelOf(line) switch
+            {
+                'E' => new LogLine(line, Bad),
+                'W' => new LogLine(line, Warn),
+                _ => new LogLine(line, SubText),
+            })
+            .ToList();
+        RaiseAll(nameof(LastSessionText), nameof(LogLines), nameof(HasLastSession));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    void CopyLog()
+    {
+        var text = _lastSessionText + Environment.NewLine + Environment.NewLine +
+                   string.Join(Environment.NewLine, _logLines.Select(l => l.Text));
+        try
+        {
+            Clipboard.SetText(text);
+            StatusMessage = Lang.Pick("The last session and its log were copied.", "A última sessão e o registro dela foram copiados.");
+        }
+        catch (COMException)
+        {
+            StatusMessage = Lang.Pick("The text could not be copied: try again.", "O texto não pôde ser copiado: tente de novo.");
+        }
+    }
+
+    // ---------------------------------------------------------------- first-start setup
+
+    /// The three steps over the whole window, on a launcher that never ran here (constructor).
+    public bool ShowSetup
+    {
+        get => _showSetup;
+        set => Set(ref _showSetup, value);
+    }
+
+    /// 1: the game's folders, 2: the graphics card, 3: the picture basics.
+    public int SetupStep
+    {
+        get => _setupStep;
+        set
+        {
+            if (Set(ref _setupStep, Math.Clamp(value, 1, 3)))
+            {
+                RaiseAll(nameof(SetupStepLine), nameof(SetupNextLabel));
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    public string SetupStepLine => Lang.Pick($"Step {SetupStep} of 3", $"Passo {SetupStep} de 3");
+    public string SetupNextLabel => SetupStep < 3 ? Lang.Pick("Next", "Próximo") : Lang.Pick("Finish", "Concluir");
+
+    public ICommand SetupNextCommand { get; }
+    public ICommand SetupBackCommand { get; }
+    public ICommand SetupSkipCommand { get; }
+    public ICommand OpenGameFolderCommand { get; }
+    public ICommand OpenPatchFolderCommand { get; }
+
+    void FinishSetup()
+    {
+        _settings.SetupDone = true;
+        Saved();
+        ShowSetup = false;
+        Page = "Home";
+        Recheck();
+    }
+
     void Saved()
     {
         _settings.Save();
@@ -837,7 +1049,8 @@ public sealed class MainViewModel : ObservableObject
                  nameof(ButtonPictures), nameof(WindowTheme), nameof(InvertMouseY), nameof(InvertMouseX), nameof(ControllerSpeakerVolume),
                  nameof(BackupBeforePlay), nameof(TextLanguage), nameof(VoiceLanguage),
                  nameof(DlcFolder), nameof(HasDlcFolder), nameof(DlcStatus), nameof(DlcStatusBrush),
-                 nameof(AskAfterPlay), nameof(Language), nameof(PictureCard));
+                 nameof(AskAfterPlay), nameof(Language), nameof(PictureCard),
+                 nameof(GpuName), nameof(ExtraArguments), nameof(HomeSummary), nameof(Chips));
     }
 
     /// The copy and its choices, as checked: what Play hands to the port.
@@ -887,8 +1100,8 @@ public sealed class MainViewModel : ObservableObject
             StatusMessage = Lang.Pick("The game did not start: ", "O jogo não abriu: ") + e.Message;
             return false;
         }
-        StatusMessage = Lang.Pick("In the game: F8 marks a moment for the report. Alt+F4 closes the game.",
-                                  "No jogo: F8 marca um momento para o relato. Alt+F4 fecha o jogo.");
+        StatusMessage = Lang.Pick("In the game: F1 shows the controls and speeds. F8 marks a moment for the report. Alt+F4 closes the game.",
+                                  "No jogo: F1 mostra os controles e as velocidades. F8 marca um momento para o relato. Alt+F4 fecha o jogo.");
         PlayingChanged();
         return true;
     }
@@ -926,6 +1139,8 @@ public sealed class MainViewModel : ObservableObject
             : Lang.Pick($"closed with a problem (code {code})", $"fechou com problema (código {code})");
         StatusMessage = Lang.Pick($"Last session: {minutes} min, {how}, {session.Marks} mark(s) with F8.",
                                   $"Última sessão: {minutes} min, {how}, {session.Marks} marca(s) com F8.");
+        _lastCard = Sessions.LastGraphicsCard() ?? _lastCard;
+        ReadLastSession();
         PlayingChanged();
         if (_settings.AskAfterPlay && Application.Current.MainWindow is { } owner)
         {
@@ -938,7 +1153,7 @@ public sealed class MainViewModel : ObservableObject
     void PlayingChanged()
     {
         RaiseAll(nameof(IsPlaying), nameof(Summary), nameof(PlayLabel), nameof(StatusText), nameof(StatusBrush),
-                 nameof(SessionsCard), nameof(GameCard), nameof(SaveCopyText));
+                 nameof(SessionsCard), nameof(GameCard), nameof(SaveCopyText), nameof(Chips));
         ConfirmingCopy = false;
         CommandManager.InvalidateRequerySuggested();
     }
@@ -946,3 +1161,9 @@ public sealed class MainViewModel : ObservableObject
     [DllImport("user32.dll")]
     static extern int GetSystemMetrics(int index);
 }
+
+/// One small fact beside Play: a coloured dot and its words.
+public sealed record Chip(string Text, Brush Dot);
+
+/// One line of the log, in the colour of its level (error, warning, the rest).
+public sealed record LogLine(string Text, Brush Colour);

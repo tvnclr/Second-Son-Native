@@ -217,14 +217,55 @@ bool CreateSurface(Context& c, std::string* error) {
     return result == VK_SUCCESS ? true : Fail(error, "vkCreateWin32SurfaceKHR", result);
 }
 
-// The graphics card to use: a discrete one when there is a choice, with a queue that can both
-// draw and show pictures in our window.
+// The setting's text in UTF-8 (as Vulkan gives the card's name), with A-Z made a-z when asked.
+std::string Utf8(const std::wstring& text, bool lower) {
+    std::string out;
+    for (size_t i = 0; i < text.size(); ++i) {
+        u32 code = static_cast<u32>(text[i]);
+        // Characters outside the first 65536 come as two halves on Windows.
+        if (code >= 0xD800 && code < 0xDC00 && i + 1 < text.size()) {
+            code = 0x10000 + ((code - 0xD800) << 10) + (static_cast<u32>(text[++i]) - 0xDC00);
+        }
+        if (code < 0x80) {
+            out += static_cast<char>(lower && code >= 'A' && code <= 'Z' ? code + ('a' - 'A') : code);
+        } else if (code < 0x800) {
+            out += static_cast<char>(0xC0 | (code >> 6));
+            out += static_cast<char>(0x80 | (code & 0x3F));
+        } else if (code < 0x10000) {
+            out += static_cast<char>(0xE0 | (code >> 12));
+            out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (code & 0x3F));
+        } else {
+            out += static_cast<char>(0xF0 | (code >> 18));
+            out += static_cast<char>(0x80 | ((code >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (code & 0x3F));
+        }
+    }
+    return out;
+}
+
+std::string LowerAscii(const char* text) {
+    std::string out(text);
+    for (char& ch : out) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch + ('a' - 'A'));
+        }
+    }
+    return out;
+}
+
+// The graphics card to use: the one the player named (gpu_name) when it can do the job, else a
+// discrete one when there is a choice, with a queue that can both draw and show pictures in our
+// window.
 bool PickDevice(Context& c, std::string* error) {
     u32 count = 0;
     Vk::vkEnumeratePhysicalDevices(c.instance, &count, nullptr);
     std::vector<VkPhysicalDevice> devices(count);
     Vk::vkEnumeratePhysicalDevices(c.instance, &count, devices.data());
+    const std::string wanted = Utf8(Config::Get().gpu_name, true);
     int best_score = -1;
+    VkPhysicalDeviceProperties chosen{};
     for (const VkPhysicalDevice device : devices) {
         VkPhysicalDeviceProperties properties;
         Vk::vkGetPhysicalDeviceProperties(device, &properties);
@@ -244,17 +285,19 @@ bool PickDevice(Context& c, std::string* error) {
             if (!usable) {
                 continue;
             }
-            const int score = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2
-                              : properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 1
-                                                                                                : 0;
+            // The card the player named comes before any other; among the rest, a separate card
+            // before one built into the processor; the first of equals wins.
+            const bool named = !wanted.empty() &&
+                               LowerAscii(properties.deviceName).find(wanted) != std::string::npos;
+            const int score = (named ? 10 : 0) +
+                              (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2
+                               : properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 1
+                                                                                                 : 0);
             if (score > best_score) {
                 best_score = score;
                 c.physical = device;
                 c.queue_family = family;
-                LOG_INFO(kLog, "graphics card: %s (Vulkan %u.%u.%u)", properties.deviceName,
-                         VK_API_VERSION_MAJOR(properties.apiVersion),
-                         VK_API_VERSION_MINOR(properties.apiVersion),
-                         VK_API_VERSION_PATCH(properties.apiVersion));
+                chosen = properties;
             }
             break;
         }
@@ -265,6 +308,14 @@ bool PickDevice(Context& c, std::string* error) {
         }
         return false;
     }
+    if (!wanted.empty() && best_score < 10) {
+        LOG_WARN(kLog, "gpu_name \"%s\": no graphics card that can run the game has that in its name; "
+                       "the usual choice is used",
+                 Utf8(Config::Get().gpu_name, false).c_str());
+    }
+    LOG_INFO(kLog, "graphics card: %s (Vulkan %u.%u.%u)", chosen.deviceName,
+             VK_API_VERSION_MAJOR(chosen.apiVersion), VK_API_VERSION_MINOR(chosen.apiVersion),
+             VK_API_VERSION_PATCH(chosen.apiVersion));
     return true;
 }
 

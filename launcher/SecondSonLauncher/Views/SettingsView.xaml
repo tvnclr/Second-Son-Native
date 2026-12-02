@@ -51,6 +51,10 @@
                                    Description="{core:T En='The screen the game opens on.', Pt='Em qual tela o jogo abre.'}">
                         <ComboBox ItemsSource="{Binding Displays}" SelectedValuePath="Value" SelectedValue="{Binding Display}"/>
                     </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='Graphics card', Pt='Placa de vídeo'}"
+                                   Description="{core:T En='The card the game draws with. Automatic picks a separate card before one built into the processor.', Pt='A placa que desenha o jogo. Automático escolhe uma placa separada antes da que vem no processador.'}">
+                        <ComboBox ItemsSource="{Binding GraphicsCards}" SelectedValuePath="Value" SelectedValue="{Binding GpuName}"/>
+                    </ui:SettingRow>
                     <ui:SettingRow Title="{core:T En='Full screen', Pt='Tela cheia'}"
                                    Description="{core:T En='Covers the whole screen with no border. Off: a window.', Pt='Cobre a tela inteira sem borda. Desligado: uma janela.'}">
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding Fullscreen}"/>
@@ -157,6 +161,8 @@
                     <TextBlock Text="{core:T En='The game folder (it holds eboot.bin)', Pt='A pasta do jogo (a que tem o eboot.bin)'}"
                                Foreground="{StaticResource SubTextBrush}" FontSize="13" Margin="0,0,0,6"/>
                     <DockPanel Margin="0,0,0,12">
+                        <Button DockPanel.Dock="Right" Content="{core:T En='Open folder', Pt='Abrir pasta'}" Command="{Binding OpenGameFolderCommand}"
+                                Margin="10,0,0,0" Width="110"/>
                         <Button DockPanel.Dock="Right" Content="{core:T En='Choose', Pt='Escolher'}" Command="{Binding BrowseGameCommand}"
                                 Margin="10,0,0,0" Width="110"/>
                         <TextBox Text="{Binding GameFolder, Mode=OneWay}" IsReadOnly="True"/>
@@ -164,6 +170,8 @@
                     <TextBlock Text="{core:T En='The folder of update 1.07', Pt='A pasta da atualização 1.07'}"
                                Foreground="{StaticResource SubTextBrush}" FontSize="13" Margin="0,0,0,6"/>
                     <DockPanel Margin="0,0,0,12">
+                        <Button DockPanel.Dock="Right" Content="{core:T En='Open folder', Pt='Abrir pasta'}" Command="{Binding OpenPatchFolderCommand}"
+                                Margin="10,0,0,0" Width="110"/>
                         <Button DockPanel.Dock="Right" Content="{core:T En='Choose', Pt='Escolher'}" Command="{Binding BrowsePatchCommand}"
                                 Margin="10,0,0,0" Width="110"/>
                         <TextBox Text="{Binding PatchFolder, Mode=OneWay}" IsReadOnly="True"/>
@@ -256,6 +264,63 @@
                         <Button Content="{core:T En='Open last session', Pt='Abrir última sessão'}" Command="{Binding OpenLastSessionCommand}" Margin="0,0,8,0"/>
                         <Button Content="{core:T En='Open all sessions', Pt='Abrir todas as sessões'}" Command="{Binding OpenSessionsCommand}"/>
                     </StackPanel>
+
+                    <!-- The last session: its session.txt and the end of its log, errors and warnings in their colours. -->
+                    <TextBlock Text="{core:T En='LAST SESSION', Pt='ÚLTIMA SESSÃO'}" Style="{StaticResource GroupHeader}"/>
+                    <TextBlock FontSize="13" Foreground="{StaticResource SubTextBrush}" TextWrapping="Wrap"
+                               Visibility="{Binding HasLastSession, Converter={StaticResource TruthyToVis}, ConverterParameter=invert}"
+                               Text="{core:T En='No session kept yet: it shows here after you play.', Pt='Nenhuma sessão guardada ainda: ela aparece aqui depois que você jogar.'}"/>
+                    <StackPanel Visibility="{Binding HasLastSession, Converter={StaticResource TruthyToVis}}">
+                        <Border Style="{StaticResource InfoBox}">
+                            <TextBlock Text="{Binding LastSessionText}" FontSize="13" TextWrapping="Wrap"/>
+                        </Border>
+                        <DockPanel Margin="0,14,0,0">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,14,0" VerticalAlignment="Center">
+                                    <Ellipse Width="8" Height="8" Fill="#FF8E86" Margin="0,0,6,0"/>
+                                    <TextBlock Text="{core:T En='error', Pt='erro'}" FontSize="12.5" Foreground="{StaticResource SubTextBrush}"/>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse Width="8" Height="8" Fill="#F2C25A" Margin="0,0,6,0"/>
+                                    <TextBlock Text="{core:T En='warning', Pt='aviso'}" FontSize="12.5" Foreground="{StaticResource SubTextBrush}"/>
+                                </StackPanel>
+                            </StackPanel>
+                            <TextBlock Text="{core:T En='The last 200 lines of its log', Pt='As 200 últimas linhas do registro dela'}"
+                                       Foreground="{StaticResource SubTextBrush}" FontSize="13" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <Border Style="{StaticResource InfoBox}" Padding="0">
+                            <ScrollViewer Height="360" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                          Padding="16,10">
+                                <ItemsControl ItemsSource="{Binding LogLines}" Focusable="False">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding Text}" Foreground="{Binding Colour}" FontSize="12" TextWrapping="Wrap" Margin="0,1"/>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </Border>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                        <Button Content="{core:T En='Copy', Pt='Copiar'}" Command="{Binding CopyLogCommand}" Margin="0,0,8,0"/>
+                        <Button Content="{core:T En='Read again', Pt='Ler de novo'}" Command="{Binding RefreshLogCommand}" Margin="0,0,8,0"/>
+                        <Button Content="{core:T En='Open folder', Pt='Abrir pasta'}" Command="{Binding OpenLastSessionCommand}"/>
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- ============================== Advanced -->
+                <StackPanel Visibility="{Binding SectionKey, Converter={StaticResource EqualsToVis}, ConverterParameter=Advanced}">
+                    <TextBlock Text="{core:T En='EXTRA ARGUMENTS', Pt='ARGUMENTOS EXTRAS'}" Style="{StaticResource GroupHeader}"/>
+                    <TextBlock Foreground="{StaticResource SubTextBrush}" FontSize="13" Margin="0,0,0,6" TextWrapping="Wrap"
+                               Text="{core:T En='More settings of the port, each as --name=value, separated by spaces. They go after the ones the launcher sets, so they win.', Pt='Mais ajustes do port, cada um como --nome=valor, separados por espaço. Eles vão depois dos do launcher, então valem mais.'}"/>
+                    <TextBox Text="{Binding ExtraArguments, UpdateSourceTrigger=PropertyChanged, Delay=400}"/>
+                    <Border Style="{StaticResource InfoBox}">
+                        <DockPanel>
+                            <TextBlock Style="{StaticResource Icon}" Text="&#xE7BA;" Foreground="#F2C25A" Margin="0,0,12,0" DockPanel.Dock="Left"/>
+                            <TextBlock FontSize="13" TextWrapping="Wrap" Foreground="#F2C25A" VerticalAlignment="Center"
+                                       Text="{core:T En='A setting the port does not know, or a bad value, stops the game from starting. Leave this empty to play normally.', Pt='Um ajuste que o port não conhece, ou um valor errado, impede o jogo de abrir. Deixe vazio para jogar normalmente.'}"/>
+                        </DockPanel>
+                    </Border>
                 </StackPanel>
 
                 <!-- ============================== Launcher -->
