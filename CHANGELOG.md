@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 02/12/2026 (night, 5): the finished graffiti: the game never asks for its art in the port; every pack request is logged
+
+- Reproduced without the owner: his save from after finishing the ferry terminal stencil (`local\test-saves\graffiti-after-us-2026-11-29`) with `hero_put` at the wall: blank wall, no prompt (recording `local\captures\replay-kept\moment-20261202-195009-f7473`). A helper's study of the recording (`local\handoff\work\graffiti-ferry-2026-12-02.md`): the renderer draws everything the game asks for at that wall; the art's own pack (`graffiti_b7_ferrie_good.xpps`) is not in the game's memory.
+- `src\kernel\fs.cpp` now logs every `.xpps` the game opens (`pack asked for:`), always. Two live runs at the wall (`out\p-after.log`, `out\p-before.log`): the game asks for no `graffiti_*.xpps` at all, in either state; nothing is NOT FOUND. The legacy build's log shows the game opening it when the player is near. So this is the game's logic getting a different answer from the port somewhere, not drawing: Codex's task 51 (the life of a stencil graffiti in the game's code) has these facts.
+- The texture `0x11034b0000` is unrelated (the same in every city frame; a light-shadow mask nobody draws into: Codex's answer 42).
+
 ## 02/12/2026 (night, 4): hero_put works (Codex's task 50); a mark records the camera, the time of day and the mission
 
 - `hero_put=x,y,z` (`hero_put_at`, `hero_face=<degrees>`) now moves the hero the way the game's own warp does: it asks for the tiles around the place, waits until they are loaded and a floor is found, calls the game's position and orientation setters on the update thread and brings the camera along (`src\core\debug_moment.cpp`; the game's functions are in `local\handoff\answers\50-put-the-hero-somewhere.md`). An F8 mark also writes the hero's yaw, the camera's position, forward, up, near, far and field of view, the time of day and the mission's key and state.

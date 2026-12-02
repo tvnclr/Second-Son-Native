@@ -609,6 +609,12 @@ s32 Open(const char* path, s32 flags, u32 mode) {
     if (found != 0 && found != kENOENT) {
         return -found;
     }
+    // Every pack of the game's art the game asks for is in the log, always (a few hundred lines a
+    // session): which art the game loaded, or never asked for, is the first question when
+    // something of the world is missing (the finished graffiti of 29/11/2026).
+    if (const size_t length = std::strlen(path); length > 5 && _stricmp(path + length - 5, ".xpps") == 0) {
+        LOG_INFO(kLog, "pack asked for: %s%s", path, found == kENOENT ? " (NOT FOUND)" : "");
+    }
 
     auto file = std::make_shared<OpenFile>();
     file->guest = node.guest;
