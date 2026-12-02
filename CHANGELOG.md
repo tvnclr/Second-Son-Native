@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 02/12/2026 (night, 2): an F8 mark records where the hero stands; hero_put for tests
+
+- The owner, when asked to walk to each defect again: "Toda a porra do ponto de vc colocar um watcher em background gravando todos os meus comandos, apertar o f8 pra saber exatamente o ponto onde tava, não serve pra nada?" He is right: a mark kept the saves (which load at the last checkpoint), the input and the pictures, but not the place, and a replayed tape leaves the recorded path after about 20 s (task 34's measurement). Now `moment-<n>.txt` has `hero_position` (the actor's position at +0x120, read as Codex's task 34 found it), and test runs have `hero_put=x,y,z` with `hero_put_at=<second>` (`src\core\debug_moment.cpp`): the position is written for 30 updates. Built; NOT run yet: whether the game keeps a position written this way is the first thing to try.
+
 ## 02/12/2026 (night): the touch pad plate shows R; an F8 mark probes the middle of the screen
 
 - The owner: "e o R, que era o botão que eu tava usando?" The HUD's touch pad plate now shows the key of the pad's left half (R by default, sprayed: `spray\white\key_R.png`), Tab only when that half has no key (`src\gpu\textures.cpp`).

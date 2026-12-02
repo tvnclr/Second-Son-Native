@@ -260,6 +260,13 @@ void WriteReport(u64 us, bool supported) {
                  Value(menu_id).c_str(), Value(supported ? Read<u8>(0x801D1FB0A) : std::nullopt).c_str(),
                  Pointer(hero).c_str(),
                  Value(Read<s32>(hero.value_or(0) + 0x1ac4)).c_str(), Pointer(graffiti).c_str());
+    // Where the hero stands (the actor's position at +0x120, in game units, 100 to a metre; in the
+    // parent's space when +0xf0 says a parent transform is in use), so that a test can be put at
+    // the place of a mark (hero_put).
+    std::fprintf(out, "hero_position=%s %s %s hero_parent=%s hero_uses_parent=%s\n",
+                 Value(Read<float>(hero.value_or(0) + 0x120)).c_str(), Value(Read<float>(hero.value_or(0) + 0x124)).c_str(),
+                 Value(Read<float>(hero.value_or(0) + 0x128)).c_str(), Pointer(Read<u64>(hero.value_or(0) + 0x38)).c_str(),
+                 Value(Read<u8>(hero.value_or(0) + 0xf0)).c_str());
     for (u32 i = 0; i < 64 && graffiti.value_or(0) != 0; ++i) {
         const u64 entry = *graffiti;
         std::fprintf(out, "graffiti[%u]=%s e4=%s e5=%s\n", i, Pointer(graffiti).c_str(),
@@ -291,8 +298,41 @@ void WriteReport(u64 us, bool supported) {
     }
 }
 
+// hero_put (test runs): from second hero_put_at, for 30 updates, the hero's position is written
+// with the three numbers given (as hero_position of a mark has them). An experiment of 02/12/2026:
+// whether the game keeps a position written this way is what the first run with it shows.
+void PutHero() {
+    static int left = -1; // -1: not started, 0: done
+    const Config::Settings& config = Config::Get();
+    if (left == 0 || config.hero_put.empty() || Log::Microseconds() < 1000000ull * config.hero_put_at) {
+        return;
+    }
+    float to[3];
+    if (std::swscanf(config.hero_put.c_str(), L"%f,%f,%f", &to[0], &to[1], &to[2]) != 3) {
+        LOG_WARN("moment", "hero_put: want three numbers x,y,z");
+        left = 0;
+        return;
+    }
+    const auto hero = Read<u64>(0x807F292B8);
+    const auto was = Read<float>(hero.value_or(0) + 0x120);
+    if (!hero || *hero == 0 || !was) {
+        return; // no hero yet: tried again in the next update
+    }
+    if (left < 0) {
+        left = 30;
+        LOG_INFO("moment", "hero_put: the hero at %#llx is put at %g %g %g (was at %g %g %g)", *hero, to[0], to[1], to[2],
+                 *was, Read<float>(*hero + 0x124).value_or(0), Read<float>(*hero + 0x128).value_or(0));
+    }
+    std::memcpy(reinterpret_cast<void*>(*hero + 0x120), to, sizeof(to));
+    if (--left == 0) {
+        LOG_INFO("moment", "hero_put: done; the hero is at %g %g %g now", Read<float>(*hero + 0x120).value_or(0),
+                 Read<float>(*hero + 0x124).value_or(0), Read<float>(*hero + 0x128).value_or(0));
+    }
+}
+
 PS4_ABI void SelectAndSample(u64 manager) {
     g_update.fetch_add(1, std::memory_order_relaxed);
+    PutHero();
     reinterpret_cast<void(PS4_ABI*)(u64)>(kSelect)(manager);
     try {
         const u64 us = Log::Microseconds();

@@ -22,6 +22,8 @@ struct Settings {
     bool fs_timeline = false;    // log opens and read totals for /app0 files
     bool stream_log = false;     // trace changes to the 1.07 tile slots
     bool texture_timeline = false; // trace texture conversion, submission and draws
+    std::wstring hero_put;       // test runs: "x,y,z" (a mark's hero_position): the hero is put there
+    u32 hero_put_at = 30;        // with hero_put: from this second of the run
     bool moment_report = false;  // F8 saves the current guest state, what the frame drew and its pictures
     u32 sharpness = 0;           // percent: the final picture's pixels are pushed away from the mean of their
                                  // neighbours by this much, kept within the neighbours' range (0: off)
