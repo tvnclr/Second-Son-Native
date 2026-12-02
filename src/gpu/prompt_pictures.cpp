@@ -142,7 +142,8 @@ void Lay(std::vector<u8>& layer, u32 side, const Image& symbol, int left, int to
 
 u32 ComposeScannerPlate(std::vector<u8>& plate, u32 size, const Image& key, const Image& mouse,
                         std::vector<u8>* mask) {
-    if (key.width == 0 || mouse.width == 0 || plate.size() != 4ull * size * size) {
+    const bool pair = mouse.width != 0; // no bare symbol: the key block alone, centred (a press of the touch pad)
+    if (key.width == 0 || plate.size() != 4ull * size * size) {
         return 0;
     }
     // Upright rows to work in.
@@ -152,18 +153,22 @@ u32 ComposeScannerPlate(std::vector<u8>& plate, u32 size, const Image& key, cons
     }
     // The symbols on a layer of the plate's size, at the approved layout.
     const double kq = kKeyScale * size, body_w = kBodyWidth * kq, body_h = kBodyHeight * kq;
-    double mbox[4];
-    Painted(mouse, mbox);
+    double mbox[4] = {0, 0, 0, 1};
+    if (pair) {
+        Painted(mouse, mbox);
+    }
     const double mq = kMouseHeight * body_h / std::max(mbox[3] - mbox[1], 0.01);
-    const double mouse_w = (mbox[2] - mbox[0]) * mq, gap = kGap * size;
+    const double mouse_w = pair ? (mbox[2] - mbox[0]) * mq : 0.0, gap = pair ? kGap * size : 0.0;
     const double left = kCentreX * size - (body_w + gap + mouse_w) / 2;
     std::vector<u8> layer(px.size(), 0);
     const Image key_scaled = Scale(key, static_cast<u32>(std::lround(kq)));
-    const Image mouse_scaled = Scale(mouse, static_cast<u32>(std::lround(mq)));
     Lay(layer, size, key_scaled, static_cast<int>(std::lround(left - kBodyLeft * kq)),
         static_cast<int>(std::lround(kCentreY * size - kBodyMiddle * kq)));
-    Lay(layer, size, mouse_scaled, static_cast<int>(std::lround(left + body_w + gap - mbox[0] * mq)),
-        static_cast<int>(std::lround(kCentreY * size - (mbox[1] + mbox[3]) / 2 * mq)));
+    if (pair) {
+        const Image mouse_scaled = Scale(mouse, static_cast<u32>(std::lround(mq)));
+        Lay(layer, size, mouse_scaled, static_cast<int>(std::lround(left + body_w + gap - mbox[0] * mq)),
+            static_cast<int>(std::lround(kCentreY * size - (mbox[1] + mbox[3]) / 2 * mq)));
+    }
     // The symbols' footprint grown by kNear pixels: a dot reaching into it is painted over.
     const int n = static_cast<int>(size);
     std::vector<u8> near(static_cast<size_t>(n) * n, 0);

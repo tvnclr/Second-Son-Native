@@ -95,7 +95,7 @@ function Symbol([string]$what, [float]$x0, [float]$y0, [float]$x1, [float]$y1) {
     } elseif ($what.StartsWith('text:')) {
         # A button's letters (A, LB, ...): one letter large, two a little smaller.
         $label = $what.Substring(5)
-        $size = if ($label.Length -eq 1) { $h * 0.86 } else { $h * 0.62 }
+        $size = if ($label.Length -eq 1) { $h * 0.86 } elseif ($label.Length -eq 2) { $h * 0.62 } else { $h * 0.60 }
         $font = New-Object Drawing.Font 'Bahnschrift', $size, ([Drawing.FontStyle]::Bold), ([Drawing.GraphicsUnit]::Pixel)
         $fmt = New-Object Drawing.StringFormat; $fmt.Alignment = 'Center'; $fmt.LineAlignment = 'Center'
         $g.DrawString($label, $font, [Drawing.Brushes]::White, (New-Object Drawing.RectangleF $x0, ($y0 + $h * 0.04), $w, $h), $fmt)
@@ -260,6 +260,10 @@ $sets = if ($Only) { $Only } else { @('keyboard', 'xbox-scanner', 'xbox-icons') 
 if ($sets -contains 'keyboard') {
     Save (Badge 'key' 'white' (New-Object Random ($Seed + 21))) (Join-Path $dir "white\key_$Key.png"); "drew white\key_$Key.png"
     Save (Bare 'mouse' (New-Object Random ($Seed + 35))) (Join-Path $dir 'bare\mouse.png'); 'drew bare\mouse.png'
+}
+# The touch pad's press on the keyboard (the HUD's touch pad plate): Tab, the default key.
+if ($sets -contains 'touch-press') {
+    Save (Badge 'text:Tab' 'white' (New-Object Random ($Seed + 27))) (Join-Path $dir 'white\key_Tab.png'); 'drew white\key_Tab.png'
 }
 if ($sets -contains 'xbox-scanner') {
     Save (Badge 'view' 'white' (New-Object Random ($Seed + 41))) (Join-Path $dir 'white\xbox_view.png'); 'drew white\xbox_view.png'

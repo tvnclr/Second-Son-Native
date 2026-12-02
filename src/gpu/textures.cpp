@@ -1259,6 +1259,7 @@ enum class PromptPaint : u8 {
     kBlank,        // drawn as nothing (the scanner's fingerprint, the scene's arrow: the plate says it all)
     kScannerPlate, // a touch pad plate with the family's pair (prompt_pictures.cpp): the finger key's block
                    // and the mouse, or the View button's block and the right stick
+    kTouchPlate,   // the HUD's touch pad plate: the block of the key that presses the touch pad, alone
     // The game's coloured prompts (stage 6, owner 26/11/2026: "tem que ficar na cor do original"):
     // its symbol painted out and the family's glyph (assets\button-icons\stencil) laid in its place
     // in the symbol's own colour; the sprayed shape and its colour stay the game's.
@@ -1292,7 +1293,7 @@ constexpr PromptPicture kPromptPictures[] = {
     // on the keyboard and mouse, the finger key held and the mouse moved).
     {0xb07dfb8be256189cull, 256, 256, 37, 9, PromptPaint::kBlank, 0xfe0, // fingerprint, core_common 1605
      {0x60, 0xf1, 0xb6, 0x6d, 0x23, 0xf6, 0x6e, 0xec, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
-    {0x52dc738ea742fd7aull, 512, 512, 37, 10, PromptPaint::kScannerPlate, 0xf20, // HUD plate, core_common 1606
+    {0x52dc738ea742fd7aull, 512, 512, 37, 10, PromptPaint::kTouchPlate, 0xf20, // HUD plate, core_common 1606
      {0x01, 0x06, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0x1b, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
     // The scan's swipe hint in the scene, beside the scanner's screen during the close-up: the same
     // touch pad plate (no fingerprint) and a sprayed arrow across it. The plate gets the family's
@@ -1575,6 +1576,20 @@ std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const 
                                        p.paint == PromptPaint::kStencilText ? Prompts::SymbolKind::kLight
                                                                             : Prompts::SymbolKind::kSaturated,
                                        glyph);
+    } else if (paint && p.paint == PromptPaint::kTouchPlate) {
+        // The HUD's touch pad plate: the game shows it wherever the touch pad is PRESSED (drain a
+        // source, start the scanner, a vent, back to the beach), with the fingerprint on it. The
+        // key that presses the touch pad alone, no arrow (owner, 29/11/2026: the "T + arrow" showed
+        // one direction "em todos os simbolos ... incluindo quando é só encostar no touchpad").
+        const std::string key = xbox ? Host::Gamepad::XboxIconName(Control::kTouchPad)
+                                     : Host::Gamepad::IconName(Control::kTouchPad);
+        const Prompts::Image* block = key == "xbox_view" ? &SpraySymbol(L"white\\xbox_view.png")
+                                    : key == "key_Tab"   ? &SpraySymbol(L"white\\key_Tab.png")
+                                                         : IconOf(key);
+        paint = block != nullptr && block->width != 0 && d.width == d.height;
+        if (paint) {
+            Prompts::ComposeScannerPlate(rgba, d.width, *block, Prompts::Image{}, mask);
+        }
     } else if (paint) {
         const Prompts::Image* block = ScannerKeyIcon(xbox);
         const Prompts::Image& bare = SpraySymbol(xbox ? L"bare\\stick.png" : L"bare\\mouse.png");

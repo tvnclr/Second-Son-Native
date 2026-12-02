@@ -41,10 +41,13 @@ int main(int argc, char** argv) {
     std::string error;
     const std::wstring wfolder(folder.begin(), folder.end());
     const bool xbox = argc > 4 && std::strcmp(argv[4], "xbox") == 0;
-    if (!Png::Read(wfolder + (xbox ? L"\\white\\xbox_view.png" : L"\\white\\key_T.png"), &key.rgba, &key.width,
-                   &key.height, &error) ||
-        !Png::Read(wfolder + (xbox ? L"\\bare\\stick.png" : L"\\bare\\mouse.png"), &mouse.rgba, &mouse.width,
-                   &mouse.height, &error)) {
+    // "press": the HUD plate's press of the touch pad, the Tab key's block alone.
+    const bool press = argc > 4 && std::strcmp(argv[4], "press") == 0;
+    if (!Png::Read(wfolder + (press ? L"\\white\\key_Tab.png" : xbox ? L"\\white\\xbox_view.png" : L"\\white\\key_T.png"),
+                   &key.rgba, &key.width, &key.height, &error) ||
+        (!press &&
+         !Png::Read(wfolder + (xbox ? L"\\bare\\stick.png" : L"\\bare\\mouse.png"), &mouse.rgba, &mouse.width,
+                    &mouse.height, &error))) {
         std::printf("FAIL: the symbols could not be read (%s)\n", error.c_str());
         return 1;
     }
@@ -55,7 +58,8 @@ int main(int argc, char** argv) {
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     // The key block's middle (upright 0.33, 0.435 of the plate; the game's rows upside down) is
     // the block's light grey now, where the plate was dark.
-    const size_t at = 4ull * ((511 - static_cast<u32>(0.435 * 512)) * 512 + static_cast<u32>(0.33 * 512));
+    // (the block alone sits in the middle of the plate's box)
+    const size_t at = 4ull * ((511 - static_cast<u32>(0.435 * 512)) * 512 + static_cast<u32>((press ? 0.5 : 0.33) * 512));
     const bool light = plate[at] > 150 && plate[at + 3] > 200 && before[at] < 100;
     size_t changed = 0;
     for (size_t i = 0; i < plate.size(); i += 4) {

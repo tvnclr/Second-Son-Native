@@ -8711,6 +8711,12 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     std::vector<Gcn::SamplerWords>& samplers = s.pixel_samplers;
     if (!Gcn::ReadResources(program.info.resources, user_data, &textures, &samplers, nullptr,
                             tracing ? &s.pixel_descriptors : nullptr)) {
+        static std::set<u64> said; // once a program: the draw is left out, and the report must say why
+        if (said.size() < 64 && said.insert(address).second) {
+            LOG_WARN(kLog, "pixel program %#llx: its textures and samplers could not be read through the draw's "
+                           "user data (a pointer outside the game's memory): its draws are left out",
+                     address);
+        }
         return nullptr;
     }
     part(0);
@@ -8877,8 +8883,11 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         }
         key = Mix(key, setup.texture_kind[i]);
         if (setup.texture_kind[i] == Gcn::kTextureNone && !zeroed) {
-            static std::set<u64> noted; // which program reads a texture that reads as zero, once
-            if (noted.insert(f.shape.address).second) {
+            // Which program reads a texture that reads as zero, once an address; a program handed
+            // words that are no texture brings thousands of addresses (24,945 lines in a session
+            // of the owner's on 29/11/2026), so the list ends at 256.
+            static std::set<u64> noted;
+            if (noted.size() < 256 && noted.insert(f.shape.address).second) {
                 LOG_WARN(kLog, "pixel program %#llx reads the texture at %#llx (%ux%u, type %u) as zero: it is "
                                "neither a picture drawn on the card nor one the texture cache can read",
                          address, f.shape.address, f.shape.width, f.shape.height, f.shape.type);
@@ -8886,6 +8895,12 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         }
     }
     if ((vertex.parameters & needed) != needed) {
+        static std::set<u64> said; // once a pair of programs
+        if (said.size() < 64 && said.insert(Mix(address, vertex.parameters)).second) {
+            LOG_WARN(kLog, "pixel program %#llx reads parameters %#llx that the vertex program before it does not "
+                           "write (it writes %#llx): its draws with that vertex program are left out",
+                     address, static_cast<unsigned long long>(needed), static_cast<unsigned long long>(vertex.parameters));
+        }
         return nullptr; // the vertex program does not provide what this one reads
     }
     part(1);
