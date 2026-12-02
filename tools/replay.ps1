@@ -40,6 +40,11 @@ if ($open) {
     exit 3
 }
 $folder = Join-Path $root "local\captures\replay\$Name"
+# A recording an F8 mark took (moment_replay) is in replay-moments, by the same kind of name.
+$from = $Name
+if (-not (Test-Path $folder) -and (Test-Path (Join-Path $root "local\captures\replay-moments\$Name"))) {
+    $folder = Join-Path $root "local\captures\replay-moments\$Name"; $from = $folder
+}
 $header = Join-Path $folder 'header.txt'
 if (-not (Test-Path $header)) { "NOT RUN: no recording $folder"; exit 3 }
 $text = Get-Content $header -Raw
@@ -61,7 +66,7 @@ for ($r = 1; $r -le $Runs; $r++) {
         }
         $exe = if ($Exes.Count -gt 0) { $Exes[[int]$v.Substring(1)] } else { 'build\RelWithDebInfo\ssn.exe' }
         $tag = if ($Option) { "$Option=$v" } elseif ($Exes.Count -gt 0) { $exe } else { 'run' }
-        $runArgs = @("--replay=$Name", '--window=1', '--display=2', '--sound=0', '--timeout_seconds=120',
+        $runArgs = @("--replay=$from", '--window=1', '--display=2', '--sound=0', '--timeout_seconds=120',
                      "--log_file=out\replay-$Name-$r-$($v -replace '[^\w]', '').log") + $More
         if ($Option) { $runArgs += "--$Option=$v" }
         if ($Picture) { $runArgs += '--replay_picture=1'; Remove-Item $shot -ErrorAction SilentlyContinue }

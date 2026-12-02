@@ -24,6 +24,8 @@ struct Settings {
     bool texture_timeline = false; // trace texture conversion, submission and draws
     std::wstring hero_put;       // test runs: "x,y,z" (a mark's hero_position): the hero is put there
     u32 hero_put_at = 30;        // with hero_put: from this second of the run
+    bool moment_replay = true;   // with moment_report: F8 also records the next 8 frames whole (about 2 GB, a
+                                 // pause of a second or two), playable without the game (tools\replay.ps1)
     bool moment_report = false;  // F8 saves the current guest state, what the frame drew and its pictures
     u32 sharpness = 0;           // percent: the final picture's pixels are pushed away from the mean of their
                                  // neighbours by this much, kept within the neighbours' range (0: off)
@@ -38,6 +40,7 @@ struct Settings {
     u32 pad_spray_aim = 0;       // tests: from this second, while the spray can's painting is on the screen,
                                  // the mouse is moved in a slow circle (as counts the real mouse would give)
     u32 notice_at = 0;           // test runs: the port's notice is shown at this second (to see where it sits)
+    u32 moment_again = 0;        // test runs, with moment_at: a second mark that many seconds after the first
     u32 moment_at = 0;           // test runs, with moment_report: as if F8 were pressed at this second
     u32 cloth_step_log_at = 0;   // tests: start five seconds of cloth step logging at this second
     u32 cloth_step_probe_dt_us = 0; // tests, with cloth_step_log_at: use a steady delta for the comparison

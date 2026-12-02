@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <string>
+
 #include "base/types.h"
 
 // Replay: a few frames of the live game recorded, then played back without the game
@@ -29,6 +31,10 @@ bool Playing();
 // Whether the recording is to start at this call (the run is past replay_at and a flip came since
 // the last call); then the reader brings everything to a quiet point and calls Start.
 bool StartDue();
+// A recording asked for while the game runs (an F8 mark, moment_replay): `frames` frames from the
+// next quiet point into `folder` (a full path). One at a time: asked again while one is being
+// taken, the later one is dropped. A run can take many, one after the other.
+void Request(const std::wstring& folder, u32 frames);
 void Start();
 void OnCallStart(bool compute);
 void OnGraphics(const u32* draw_words, u32 draw_count, const u32* constant_words, u32 constant_count);

@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 02/12/2026 (night, 3): an F8 mark records the following frames whole, playable without the game
+
+- The owner: "Eu quero, justamente, que eu tope com um bug e vc ja saiba exatamente como resolver pq vc ja se precaveu antes". With `moment_report` (the launcher always passes it) and the new `moment_replay` (on by default), F8 also asks the recorder (`Replay::Request`, `src\core\replay.cpp`) for the next 8 frames: the card-visible memory, the renderer's state and every call, in `local\captures\replay-moments\moment-<date>-<time>-f<frame>` (about 1.7 GB each, a pause of about a second; the eight newest are kept). `.\tools\replay.ps1 -Name <that name> -Picture` plays it without the game, with every tool (trace, probe, skip a pass, another build). A run can take many recordings, one after the other.
+- Checked: city save 10, marks at 30 s and 50 s of one run: both recordings complete (0.9 s each); the second played without the game gives the live picture (1 tile of 3.12 against a tolerance of 3.0); `hero_position` in both marks; the probe lines of the screen's middle in the log; `replay.ps1 -Name all -Check` the same.
+- `hero_put` does NOT hold: the position at hero+0x120 reads back as written for the 30 updates and the hero is at the old place 12 s later. The game moves the hero some other way: task 50 for Codex (`local\handoff\tasks\50-put-the-hero-somewhere.md`).
+- What a mark still does not give: a way back into the LIVE game at that place (task 50), the camera's direction, the mission's step; a defect he does not mark; a crash (`src\core\crash.cpp` writes its own log).
+
 ## 02/12/2026 (night, 2): an F8 mark records where the hero stands; hero_put for tests
 
 - The owner, when asked to walk to each defect again: "Toda a porra do ponto de vc colocar um watcher em background gravando todos os meus comandos, apertar o f8 pra saber exatamente o ponto onde tava, não serve pra nada?" He is right: a mark kept the saves (which load at the last checkpoint), the input and the pictures, but not the place, and a replayed tape leaves the recorded path after about 20 s (task 34's measurement). Now `moment-<n>.txt` has `hero_position` (the actor's position at +0x120, read as Codex's task 34 found it), and test runs have `hero_put=x,y,z` with `hero_put_at=<second>` (`src\core\debug_moment.cpp`): the position is written for 30 updates. Built; NOT run yet: whether the game keeps a position written this way is the first thing to try.

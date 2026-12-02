@@ -15912,9 +15912,12 @@ void OnFlip() {
     }
     s.frame += 1;
     if (Config::Get().moment_report) { // F8 since the last frame: the next frame is the one reported
-        static bool asked = false; // moment_at (test runs): F8 by itself at that second
-        if (!asked && Config::Get().moment_at != 0 && Log::Milliseconds() / 1000 >= Config::Get().moment_at) {
-            asked = true;
+        // moment_at (test runs): F8 by itself at that second, and once more moment_again seconds later.
+        static u32 asked = 0;
+        const u32 again = Config::Get().moment_again;
+        if (Config::Get().moment_at != 0 && asked < (again != 0 ? 2u : 1u) &&
+            Log::Milliseconds() / 1000 >= Config::Get().moment_at + asked * again) {
+            ++asked;
             DebugMoment::Request();
         }
         const u32 marks = DebugMoment::Marks();
@@ -15922,6 +15925,33 @@ void OnFlip() {
             s.moment_marks = marks;
             if (!MomentPicture(s) && !s.moment_due) { // not while the pictures of an earlier one are being kept
                 s.moment_frame = s.moment_first = s.frame;
+                if (Config::Get().moment_replay) {
+                    // The frames right after the mark are also recorded whole (Replay), so that the
+                    // mark can be played back without the game, with every tool, as often as needed:
+                    // local\captures\replay-moments\moment-<date>-<time>-f<frame>. The eight newest stay.
+                    SYSTEMTIME now;
+                    GetLocalTime(&now);
+                    wchar_t name[96];
+                    std::swprintf(name, 96, L"moment-%04u%02u%02u-%02u%02u%02u-f%llu", now.wYear, now.wMonth, now.wDay,
+                                  now.wHour, now.wMinute, now.wSecond, s.frame);
+                    const std::filesystem::path home =
+                        std::filesystem::path(Config::Get().root_dir) / L"local" / L"captures" / L"replay-moments";
+                    std::thread([home] { // old ones go on another thread: deleting gigabytes takes a moment
+                        std::error_code error;
+                        std::vector<std::filesystem::path> kept;
+                        for (const auto& entry : std::filesystem::directory_iterator(home, error)) {
+                            if (entry.is_directory(error)) {
+                                kept.push_back(entry.path());
+                            }
+                        }
+                        std::sort(kept.begin(), kept.end()); // the names sort by date and time
+                        for (size_t i = 0; i + 7 < kept.size(); ++i) {
+                            std::filesystem::remove_all(kept[i], error);
+                        }
+                    }).detach();
+                    Replay::Request((home / name).wstring(), 8);
+                    LOG_INFO("moment", "the frames after this mark are recorded for replay in %ls\\%ls", home.c_str(), name);
+                }
                 s.moment_notes.clear();
                 s.moment_draws.clear();
                 s.moment_draws.reserve(4u << 20);

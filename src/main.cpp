@@ -112,7 +112,10 @@ bool LoadWithRecording(int argc, wchar_t** argv, std::string* error) {
     LPWSTR* recorded = CommandLineToArgvW(wide.c_str(), &count);
     static const std::set<std::wstring> kLeftOut = {L"replay_record", L"replay_at", L"replay_frames", L"replay_live_picture",
                                                     L"timeout_seconds", L"gpu_save", L"gpu_frame_at", L"display",
-                                                    L"moment_at", L"moment_report", L"log_file", L"pad_walk"};
+                                                    L"moment_at", L"moment_report", L"log_file", L"pad_walk",
+                                                    // a recording of the player's own session (an F8 mark)
+                                                    L"moment_again", L"moment_replay", L"input_record", L"input_replay",
+                                                    L"fullscreen", L"hero_put", L"hero_put_at", L"sound"};
     static std::vector<std::wstring> kept;
     kept.clear();
     kept.push_back(argv[0]);

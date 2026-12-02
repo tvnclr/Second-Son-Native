@@ -50,6 +50,11 @@ struct EventHead {
 std::atomic<int> g_mode{0}; // 0 nothing, 1 recording, 2 playing
 std::atomic<bool> g_flip_seen{false};
 std::atomic<bool> g_started{false};
+// Request: a recording asked for by the running game (an F8 mark).
+std::atomic<bool> g_requested{false};
+std::mutex g_request_lock;
+std::wstring g_request_folder;
+u32 g_request_frames = 0;
 
 std::wstring Folder(const std::wstring& name) {
     std::filesystem::path path = name;
@@ -486,20 +491,58 @@ std::string Field(const std::string& text, const char* key) {
 bool Recording() { return g_mode.load(std::memory_order_relaxed) == 1; }
 bool Playing() { return g_mode.load(std::memory_order_relaxed) == 2; }
 
+void Request(const std::wstring& folder, u32 frames) {
+    if (Recording() || Playing() || g_requested.load(std::memory_order_relaxed)) {
+        return;
+    }
+    std::lock_guard guard(g_request_lock);
+    g_request_folder = folder;
+    g_request_frames = std::max(1u, frames);
+    g_requested.store(true, std::memory_order_release);
+}
+
 bool StartDue() {
     const Config::Settings& c = Config::Get();
-    if (c.replay_record.empty() || g_started.load(std::memory_order_relaxed)) {
+    if (Recording() || Playing()) {
+        return false;
+    }
+    const bool requested = g_requested.load(std::memory_order_acquire);
+    if (!requested && (c.replay_record.empty() || g_started.load(std::memory_order_relaxed))) {
         return false;
     }
     const bool flip = g_flip_seen.exchange(false, std::memory_order_relaxed);
-    return flip && Log::Milliseconds() >= 1000ull * c.replay_at && Gpu::Renderer::CurrentFrame() > 2;
+    return flip && (requested || Log::Milliseconds() >= 1000ull * c.replay_at) && Gpu::Renderer::CurrentFrame() > 2;
 }
 
 void Start() {
-    g_started.store(true);
     Recorder& r = Rec();
     const Config::Settings& c = Config::Get();
-    r.folder = Folder(c.replay_record);
+    // The one asked for while running comes first; the one of the settings is taken once.
+    const bool requested = g_requested.exchange(false, std::memory_order_acq_rel);
+    u32 frames = std::max(1u, c.replay_frames);
+    if (requested) {
+        std::lock_guard guard(g_request_lock);
+        r.folder = g_request_folder;
+        frames = g_request_frames;
+    } else {
+        g_started.store(true);
+        r.folder = Folder(c.replay_record);
+    }
+    // A recording taken before this one in the same run leaves nothing behind.
+    r.events.file = nullptr;
+    r.events.bytes = 0;
+    r.events.failed = false;
+    {
+        std::lock_guard guard(r.taken_lock);
+        r.taken.clear();
+    }
+    r.forced.clear();
+    r.found.clear();
+    r.slot_of.clear();
+    r.copies.clear();
+    r.last_end = 0;
+    r.flips = 0;
+    r.event_count = r.page_count = r.waits = 0;
     std::error_code error;
     std::filesystem::create_directories(r.folder, error);
     for (const wchar_t* name : {L"header.txt", L"events.bin", L"snapshot.bin", L"renderer.bin", L"mappings.bin",
@@ -557,7 +600,7 @@ void Start() {
     WriteFile(r.folder + L"\\renderer.bin", state.data(), state.size());
 
     r.start_frame = Gpu::Renderer::CurrentFrame();
-    r.frames = std::max(1u, c.replay_frames);
+    r.frames = frames;
     if (c.replay_live_picture) { // the picture of the last frame, for the proof (replay shows the same)
         Config::Apply(L"gpu_frame_at", L"0");
         Config::Apply(L"gpu_save", std::to_wstring(r.start_frame + r.frames - 1));
