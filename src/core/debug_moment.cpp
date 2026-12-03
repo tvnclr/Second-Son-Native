@@ -266,6 +266,9 @@ void WriteWorldState(FILE* out, bool supported) {
 }
 
 void WriteMapIcons(FILE* out) {
+    wchar_t obelisk_option[2]{};
+    const bool obelisk_report =
+        GetEnvironmentVariableW(L"SSN_TEST_OBELISK", obelisk_option, 2) == 1 && obelisk_option[0] == L'1';
     auto set = Read<u64>(kMapIcons + 0x20);
     std::fprintf(out, "map_icon_head=%s user_waypoint_id=%s\n", RegistryHead(set).c_str(),
                  Value(Read<s32>(kMapIcons + 0xc8)).c_str());
@@ -293,6 +296,17 @@ void WriteMapIcons(FILE* out) {
                              row, Value(Read<s32>(row + 0x38)).c_str(), Value(kind).c_str(), Pointer(key).c_str(),
                              Value(Read<u8>(row + 0x58)).c_str(), RegistryHead(Read<u64>(row + 0x18)).c_str());
                 PrintPoint(out, "stored_position", ReadPoint(row));
+                if (obelisk_report && kind && (*kind == 73 || *kind == 74)) {
+                    const u64 attachment = Read<u64>(row + 0x18).value_or(0);
+                    if (attachment != 0) {
+                        // Keep the raw pointers so the attachment can be matched to the 1.07 class table.
+                        const u64 vtable = Read<u64>(attachment).value_or(0);
+                        const u64 object_data = Read<u64>(attachment + 0x28).value_or(0);
+                        std::fprintf(out, "  attachment_vtable=%s class_getter=%s attachment_data=%s data_key=%s\n",
+                                     Pointer(vtable).c_str(), Pointer(Read<u64>(vtable + 0x28)).c_str(),
+                                     Pointer(object_data).c_str(), Pointer(Read<u64>(object_data + 0x18)).c_str());
+                    }
+                }
             }
             if (shown < *count) {
                 std::fprintf(out, "map_icon_set[%u]_truncated=1\n", i);

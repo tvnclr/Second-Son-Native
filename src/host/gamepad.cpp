@@ -1588,6 +1588,10 @@ void Read(State* out) {
                     continue;
                 }
                 out->buttons |= press.button;
+                if (press.button == kTouchPad && out->touch == kNoTouch && out->fingers == 0) {
+                    // Supply the contact reported by the normal left touchpad action.
+                    out->touch = kTouchLeft;
+                }
                 out->l2 = press.l2 ? 0xFF : out->l2;
                 out->r2 = press.r2 ? 0xFF : out->r2;
             }

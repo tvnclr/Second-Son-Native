@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 03/12/2026 (morning): the obelisk cut-scene: what is known (Codex, task 57); a scripted touch pad press now carries a finger
+
+- **A scene that uses the one pixel program the translator refuses.** The owner's mark 290585 (the descent inside the Space Needle) runs a cinematic depth-of-field chain (passes 85 to 95 of that frame) that his normal marks do not have. Its pass 91 is the bokeh highlight program `A55DAC75`, the fifth refused program of the 19/11 census: it appends to a list (`ds_append`), writes records into a buffer and stores into a picture from a pixel program, none of which the translator does in pixel programs; the draw is listed as "draws nothing". So the round highlights of that depth of field are missing in the port. Whether this is what he called "bugs de efeitos" there is not proven; it is the one confirmed missing effect of the frame.
+- **Not the colour table.** The final pass's 4x4 picture is a 4x4x4 volume colour table, bound twice (base and requested); in the retained frames both are the identity and the sampler is linear on all three axes in the port. The saved picture has 252/256/255 distinct levels per channel: it is not posterised to a few steps, whatever the eye says at first.
+- **`pad_script`'s `touchpad` press now also reports one finger on the left half**, as a real press does (the game tells a click from a contact; the owner's own presses there had one). F8 marks print the class of a map icon's attached object under `SSN_TEST_OBELISK=1`.
+- **Still not reached by a test:** the drain of the core relay on top of the Needle (taps and holds with the finger, at the icon and on both sides of its authored axis, after the scripted melee that destroys the anchor: no prompt). The cut-scene's passes cannot be looked at until then or until the owner marks it again (a mark now keeps eight whole frames).
+
 ## 03/12/2026 (night, 5): a block-compressed texture is never read as a picture once drawn at its address (a guard for the white ground of long sessions; not proven to be its cause)
 
 **The reading of his marks changed.** Looked at whole, the "white ground" of his mark 74271 is one long flat quad showing a blurred bright PICTURE (pink and orange blotches), not a mirror; the plaza of 75538 shows a picture of the terminal's sign; the alley floor a pale streaked picture. A ground texture showing some other picture the port holds.
