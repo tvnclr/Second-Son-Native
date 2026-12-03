@@ -7174,9 +7174,40 @@ Target* FindTarget(State& s, Textures::Shape& shape, u32* aspect, bool* ambiguou
     Target* best = nullptr;
     bool best_matches = false;
     u32 candidates = 0;
+    // The pictures drawn into are kept for the whole run, and the game gives their memory to
+    // something else once it is done with them (the stencil mini-game's pictures, a cut-scene's):
+    // an ordinary texture loaded there later, of the same size, is not that old picture. Told
+    // apart by what a drawn picture can never be: block compressed (BC1..BC7). (A texture with
+    // several levels where nothing was drawn for 600 frames was tried as a second sign and is not
+    // one: the game draws a 64x64 picture with 6 levels once and reads it for minutes.) Owner,
+    // 29/11/2026: ground quads showing a blurred bright picture in long sessions;
+    // picture_reuse_check=0: as before 03/12/2026.
+    static const bool reuse_check = Config::Get().picture_reuse_check;
+    const bool block_compressed = shape.data_format >= 35 && shape.data_format <= 41;
     for (Target* t : PicturesAt(s, shape.address)) {
         if (t->width != shape.width || t->height != shape.height) {
             continue;
+        }
+        if (reuse_check && block_compressed) {
+            static u32 told = 0;
+            if (told < 16) {
+                ++told;
+                LOG_INFO(kLog, "frame %llu: the texture at %#llx (%ux%u, data format %u, %u levels) sits where a "
+                               "picture was drawn (last in frame %llu): read as the texture",
+                         s.frame, shape.address, shape.width, shape.height, shape.data_format, shape.levels,
+                         t->written_in_frame);
+            }
+            continue;
+        }
+        if (reuse_check && shape.levels > 1 && shape.width >= 128 && s.frame > t->written_in_frame + 600) {
+            static u32 noted = 0; // not acted on (see above): a line for the log of a long session
+            if (noted < 16) {
+                ++noted;
+                LOG_INFO(kLog, "frame %llu: the texture at %#llx (%ux%u, data format %u, %u levels) reads the picture "
+                               "drawn there last in frame %llu",
+                         s.frame, shape.address, shape.width, shape.height, shape.data_format, shape.levels,
+                         t->written_in_frame);
+            }
         }
         ++candidates;
         const bool matches = !t->depth &&
@@ -11227,6 +11258,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
             Vk::vkCmdClearAttachments(Direct(s), 1, &clear, 1, &area);
         }
         scope.depth->written = ++s.draw_counter;
+        scope.depth->written_in_frame = s.frame;
         s.pass_depth = scope.depth;
         ++s.recorded_draws;
         ++s.frame_clears;
@@ -11756,6 +11788,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
     }
     if (scope.depth != nullptr && !scope.depth_read_only) {
         scope.depth->written = s.draw_counter + 1;
+        scope.depth->written_in_frame = s.frame;
     }
     ++s.draw_counter;
 

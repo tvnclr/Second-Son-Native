@@ -2,6 +2,18 @@
 
 One step per entry, with the date.
 
+## 03/12/2026 (night, 5): a block-compressed texture is never read as a picture once drawn at its address (a guard for the white ground of long sessions; not proven to be its cause)
+
+**The reading of his marks changed.** Looked at whole, the "white ground" of his mark 74271 is one long flat quad showing a blurred bright PICTURE (pink and orange blotches), not a mirror; the plaza of 75538 shows a picture of the terminal's sign; the alley floor a pale streaked picture. A ground texture showing some other picture the port holds.
+
+**A way the port can do that.** A texture descriptor whose address and size equal those of a picture the game once drew is read from that picture (`FindTarget`, `src/gpu/renderer.cpp`), whatever its format, and drawn pictures are kept for the whole run (430-444 in his sessions). When the game frees a picture's memory (the stencil mini-game's, a cut-scene's) and later loads an ordinary texture of the same size there, the port goes on showing the old picture. That needs a long session, and his white marks come after a stencil painting or far into a session.
+
+**Change.** A block-compressed texture (BC1..BC7: every ground texture) is never taken for a drawn picture; a log line says when that happened (`... sits where a picture was drawn ...: read as the texture`, first 16). `--picture_reuse_check=0` gives the old reading. A second sign was tried and dropped: "several levels and nothing drawn for 600 frames" fires in normal play (the game draws a 64x64 picture with 6 levels once and reads it for minutes); for textures of 128 pixels and more it now only writes a line (`... reads the picture drawn there last in frame N`), for the next long session's log.
+
+**Checked:** the four replays the same; live at the ferry terminal with a walk (validation 0 messages), the rainy city, the night market and the tunnel: the guard never fires, so it changes nothing there. **Not proven:** that this is what he saw (no short test makes the game reuse a picture's memory). His next long session's log answers it: with the line present and the ground right, it was this.
+
+**Also tonight for the same report, all without the white ground:** the weather forced to rain at the terminal (`SSN_TEST_WEATHER=8136092ea1a1ce51`, blustery), a two minute walk around it, and the usual speed runs (city 9.4 to 9.6 ms, tunnel 9.0, market 11.4, roof 10.5 at DLSS Balanced: as on 27/11).
+
 ## 03/12/2026 (night, 4): test tools: several hero placements in one run, a direct move for near places; where the open reports stand
 
 - `--hero_put_more="second:x,y,z[:yaw];..."`: more placements after `hero_put`, taken in order.
