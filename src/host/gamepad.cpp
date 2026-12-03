@@ -1515,13 +1515,12 @@ void Read(State* out) {
     // mouse is moved in a slow circle, as counts of the real mouse (one turn in 4 s, 6 counts a read).
     if (const u32 aim_test = Config::Get().pad_spray_aim;
         aim_test != 0 && spray_aim && Log::Milliseconds() >= 1000ull * aim_test) {
-        // The speed swells and shrinks over 17 s, so the circle's size does too and the aim sweeps a
-        // disc instead of one ring (a stencil is finished by covering it).
-        const float angle = static_cast<float>(Log::Milliseconds() % 4000) * (2.0f * 3.14159265f / 4000.0f);
-        const float reach = 2.0f + 8.0f * std::fabs(std::sin(static_cast<float>(Log::Milliseconds() % 17000) *
-                                                             (3.14159265f / 17000.0f)));
-        taken_dx += static_cast<s32>(std::lround(reach * std::cos(angle)));
-        taken_dy += static_cast<s32>(std::lround(reach * std::sin(angle)));
+        // Rows: across and back every 2.5 s (the aim stops at the sheet's edges), a little lower each
+        // row for 12 rows, then 12 rows going up: every part of a stencil gets paint (a circle
+        // or a spiral left the same patch out every time: 03/12/2026).
+        const u64 row = Log::Milliseconds() / 2500;
+        taken_dx += (row % 2 == 0) ? 10 : -10;
+        taken_dy += (row % 24 < 12) ? 1 : -1;
     }
     bool script_sideways = false, script_shake = false; // pad_script: "sideways" and "shake"
     if (!Config::Get().pad_script.empty()) {
