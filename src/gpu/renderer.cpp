@@ -192,6 +192,7 @@ struct PixelVariant {
     std::atomic<u8> state{kTranslating};
     std::vector<u32> spirv;
     u32 targets = 0;
+    u8 texture_kinds[Gcn::kMaxProgramTextures] = {}; // for moment_texture_slots
     std::string error, flow_fallback; // set by whoever translated it
     bool reads_textures = false;
     bool dual_source = false; // translated for two-colour blending: its pipelines use the second colour
@@ -511,6 +512,7 @@ struct State {
     // recording); 6: dispatches; 7: draws in all.
     u64 part_ticks[8] = {};
     std::vector<Gcn::TextureWords> pixel_textures; // PixelFor's scratch
+    u32 pixel_target_mask = 0; // which sampled slots PixelFor resolved through render targets
     std::vector<u64> pixel_descriptors, vertex_descriptors, compute_descriptors;
     u64 traced_draw = 0;
     std::vector<Gcn::SamplerWords> pixel_samplers;
@@ -929,6 +931,10 @@ struct State {
     Target* upscaler_scene = nullptr;
     std::unique_ptr<Target> upscaler_overlay_depth;
     u64 upscaler_overlay_depth_frame = ~0ull;
+    VkImage upscaler_overlay_depth_source = VK_NULL_HANDLE;
+    u64 upscaler_overlay_depth_write = 0;
+    u32 upscaler_overlay_depth_layer = 0;
+    bool upscaler_overlay_depth_can_blit = false;
     u64 upscaler_resolve_frame = ~0ull;
     u64 upscaler_flat_frame = ~0ull;
     bool upscaler_flat = false;
@@ -6617,6 +6623,38 @@ bool NoteVertexPart(State& s, PipelineList::VertexPart& part, u64 program, s32 c
 
 Target* FindTarget(State& s, Textures::Shape& shape, u32* aspect, bool* ambiguous = nullptr);
 
+void NoteMalformedTexture(State& s, const char* stage, u32 stage_id, u64 program, u32 binding,
+                          const Gcn::ProgramResources& resources, u64 descriptor, const Gcn::TextureWords& words) {
+    const u32 type = words.w[3] >> 28;
+    if (type >= 8 || (words.w[0] | words.w[1] | words.w[2] | words.w[3]) == 0) {
+        return; // unsupported image layouts and empty bindings are reported elsewhere
+    }
+    static std::set<std::tuple<u32, u64, u32>> noted;
+    if (noted.size() >= 64 || !noted.emplace(stage_id, program, binding).second) {
+        return;
+    }
+    const auto& ref = resources.textures[binding];
+    LOG_WARN("gpu.texture", "malformed binding: frame %llu submission %llu pass %u %s %#llx "
+                            "binding %u descriptor %#llx load %d word %u type %u "
+                            "words %08x %08x %08x %08x %08x %08x %08x %08x",
+             s.frame, s.submission, s.pass_number, stage, program, binding, descriptor, ref.load, ref.word, type,
+             words.w[0], words.w[1], words.w[2], words.w[3], words.w[4], words.w[5], words.w[6], words.w[7]);
+}
+
+void AppendSlotBinding(State& s, const char* stage, u64 program, u32 draw, u32 i, u32 encoded, u8 kind,
+                       bool target, u64 descriptor, const Gcn::TextureWords& words) {
+    char line[400];
+    std::snprintf(line, sizeof(line),
+                  "  binding: pass=%u draw=%u submission=%llu command=%llu %s=%#llx ordinal=%u "
+                  "route=%s descriptor=%#llx words=%08x/%08x/%08x/%08x/%08x/%08x/%08x/%08x ",
+                  s.pass_number, draw, s.submission, s.draw_counter, stage, program, i,
+                  target ? "target" : "texture", descriptor,
+                  words.w[0], words.w[1], words.w[2], words.w[3], words.w[4], words.w[5], words.w[6], words.w[7]);
+    s.moment_draws += line;
+    s.moment_draws += s.textures.DescribeBinding(words, encoded, kind);
+    s.moment_draws += '\n';
+}
+
 const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scope, bool z_minus_w_to_w) {
     VertexProgram& program = s.vertex_programs[draw.program];
     if (program.failed) {
@@ -6658,9 +6696,10 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
     std::array<u8, Gcn::kMaxProgramTextures> kinds{};
     u64 kinds_key = 0;
     s.vertex_texture_count = 0;
+    static const bool slot_report = Config::Get().moment_texture_slots;
     if (layout != nullptr && !layout->textures.empty() &&
         Gcn::ReadResources(*layout, draw.user_data, &s.vertex_textures, &s.vertex_samplers, nullptr,
-                           Config::Get().texture_timeline ? &s.vertex_descriptors : nullptr)) {
+                           (Config::Get().texture_timeline || slot_report) ? &s.vertex_descriptors : nullptr)) {
         const u32 count = static_cast<u32>(std::min<size_t>(s.vertex_textures.size(), Gcn::kMaxVertexTextures));
         bool reads = false;
         for (u32 i = 0; i < count; ++i) {
@@ -6681,6 +6720,9 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
             }
             if (Config::Get().gpu_zero_texture != 0 && f.shape.address == Config::Get().gpu_zero_texture) {
                 f.kind = Gcn::kTextureNone;
+            }
+            if (slot_report && f.kind == Gcn::kTextureNone && f.target == nullptr) {
+                NoteMalformedTexture(s, "vs", 0, draw.program, i, *layout, s.vertex_descriptors[i], s.vertex_textures[i]);
             }
             kinds[i] = f.kind;
             kinds_key = Mix(kinds_key, f.kind + 1u);
@@ -8507,6 +8549,7 @@ struct WideAnswer {
     const PixelVariant* variant = nullptr;
     const Gcn::ProgramResources* resources = nullptr;
     u32 use_count = 0, entry_count = 0;
+    u32 target_mask = 0;
     u16 texture_slot[Gcn::kMaxProgramTextures];
     u8 sampler_slot[Gcn::kMaxProgramSamplers];
     u32 entry_slots[kWideTextures];
@@ -8630,6 +8673,7 @@ struct PixelMemo {
     bool valid = false;
     u64 address = 0, frame = 0, submission = 0, pass = 0;
     u64 changes = 0; // State::target_changes: no picture added, moved or grown since (FindTarget's answers hold)
+    u64 structure = 0; // Cache::Structure: no texture slot in the answer was released
     s32 bias = 0;    // State::sampler_bias the samplers were found with
     u32 parameters = 0;
     u32 user_data[16] = {};
@@ -8638,6 +8682,8 @@ struct PixelMemo {
     std::array<Target*, kMaxTargets> colours{};
     const PixelVariant* variant = nullptr;
     const Gcn::ProgramResources* resources = nullptr;
+    u32 target_mask = 0;
+    std::vector<u64> descriptors; // captured when moment_texture_slots is enabled
     u16 texture_slot[Gcn::kMaxProgramTextures] = {};
     u8 sampler_slot[Gcn::kMaxProgramSamplers] = {};
     std::vector<TextureUse> uses;
@@ -8659,6 +8705,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     }
     static PixelMemo memo;
     static const bool tracing = Config::Get().texture_timeline;
+    static const bool slot_report = Config::Get().moment_texture_slots;
     static const bool memo_on = Config::Get().gpu_pixel_memo;
     ++s.pace_pixel_asks;
     const bool reported = s.frame == s.moment_frame; // the moment report lists what every draw reads
@@ -8667,7 +8714,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         const u32* data = &s.sh[Pm4::kShPgmLoPs + 4];
         bool same = memo.valid && memo.address == address && memo.frame == s.frame &&
                     memo.submission == s.submission && memo.pass == s.pass && memo.changes == s.target_changes &&
-                    memo.bias == s.sampler_bias && memo.parameters == vertex.parameters && memo.colours == scope.colours &&
+                    memo.structure == s.textures.Structure() && memo.bias == s.sampler_bias && memo.parameters == vertex.parameters && memo.colours == scope.colours &&
                     std::memcmp(memo.user_data, data, sizeof(memo.user_data)) == 0 &&
                     std::memcmp(memo.inputs, &s.ctx[0x191], sizeof(memo.inputs)) == 0;
         for (size_t i = 0; same && i < std::size(PixelMemo::kRegisters); ++i) {
@@ -8687,6 +8734,10 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             }
             if (reported) {
                 s.pixel_textures = memo.textures; // for the draw list
+                if (slot_report) {
+                    s.pixel_target_mask = memo.target_mask;
+                    s.pixel_descriptors = memo.descriptors;
+                }
             }
             ++s.pace_pixel_reused;
             return memo.variant;
@@ -8721,7 +8772,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     std::vector<Gcn::TextureWords>& textures = s.pixel_textures; // kept from draw to draw: no allocation
     std::vector<Gcn::SamplerWords>& samplers = s.pixel_samplers;
     if (!Gcn::ReadResources(program.info.resources, user_data, &textures, &samplers, nullptr,
-                            tracing ? &s.pixel_descriptors : nullptr)) {
+                            (tracing || slot_report) ? &s.pixel_descriptors : nullptr)) {
         static std::set<u64> said; // once a program: the draw is left out, and the report must say why
         if (said.size() < 64 && said.insert(address).second) {
             LOG_WARN(kLog, "pixel program %#llx: its textures and samplers could not be read through the draw's "
@@ -8738,7 +8789,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     if (memo_on && memo_textures && memo.valid && memo.address == address && memo.frame == s.frame &&
         memo.submission == s.submission && memo.pass == s.pass && memo.changes == s.target_changes &&
         memo.parameters == vertex.parameters && memo.colours == scope.colours &&
-        memo.bias == s.sampler_bias && memo.textures.size() == textures.size() &&
+        memo.structure == s.textures.Structure() && memo.bias == s.sampler_bias && memo.textures.size() == textures.size() &&
         memo.samplers.size() == samplers.size() &&
         std::memcmp(memo.inputs, &s.ctx[0x191], sizeof(memo.inputs)) == 0 &&
         (textures.empty() ||
@@ -8766,12 +8817,16 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
                 NoteStandIn(s, memo.notes[i].first, memo.notes[i].second, "pixel", address);
             }
             ++s.pace_pixel_reused;
+            if (slot_report) {
+                s.pixel_target_mask = memo.target_mask;
+                memo.descriptors = s.pixel_descriptors;
+            }
             ++s.pace_pixel_same_textures;
             return memo.variant;
         }
     }
     // gpu_wide_memo: an answer kept from any earlier draw with the same question.
-    const u32 wide_mode = reported ? 0 : WideMode();
+    const u32 wide_mode = reported && !slot_report ? 0 : WideMode();
     WideKeyBuf wide_key;
     const u64 wide_hash = wide_mode != 0 && textures.size() <= kWideTextures && samplers.size() <= kWideSamplers
                               ? WideKeyOf(s, address, s.sampler_bias, vertex.parameters, program.info.attributes, scope,
@@ -8780,6 +8835,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     const WideAnswer* wide_hit = wide_hash != 0 ? WideFind(s, wide_hash, wide_key, scope) : nullptr;
     if (wide_hit != nullptr && wide_mode == 1) {
         s.pixel_resources = wide_hit->resources;
+        s.pixel_target_mask = wide_hit->target_mask;
         std::memcpy(constants->pixel_user_data, user_data, sizeof(constants->pixel_user_data));
         std::memcpy(constants->texture_slot, wide_hit->texture_slot, sizeof(wide_hit->texture_slot));
         std::memcpy(constants->sampler_slot, wide_hit->sampler_slot, sizeof(wide_hit->sampler_slot));
@@ -8791,6 +8847,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             memo.submission = s.submission;
             memo.pass = s.pass;
             memo.changes = s.target_changes;
+            memo.structure = s.textures.Structure();
             memo.bias = s.sampler_bias;
             memo.parameters = vertex.parameters;
             memo.colours = scope.colours;
@@ -8805,6 +8862,10 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             std::memcpy(memo.sampler_slot, wide_hit->sampler_slot, sizeof(memo.sampler_slot));
             memo.uses.assign(wide_hit->uses, wide_hit->uses + wide_hit->use_count);
             memo.textures = textures;
+            if (slot_report) {
+                memo.target_mask = s.pixel_target_mask;
+                memo.descriptors = s.pixel_descriptors;
+            }
             memo.samplers = samplers;
             memo.notes.clear();
         }
@@ -8878,11 +8939,15 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         Textures::Shape shape;
     };
     Found found_targets[Gcn::kMaxProgramTextures] = {};
+    s.pixel_target_mask = 0;
     for (size_t i = 0; i < textures.size(); ++i) {
         Found& f = found_targets[i];
         f.shape = Textures::ShapeOf(textures[i]);
         bool ambiguous = false;
         f.target = FindTarget(s, f.shape, &f.aspect, &ambiguous);
+        if (slot_report && f.target != nullptr) {
+            s.pixel_target_mask |= 1u << i;
+        }
         wide_ambiguous = wide_ambiguous || ambiguous;
         setup.texture_kind[i] = f.target == nullptr            ? Textures::Kind(textures[i])
                                 : f.aspect == kAspectStencil ? Gcn::kTextureUint
@@ -8894,6 +8959,10 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         }
         key = Mix(key, setup.texture_kind[i]);
         if (setup.texture_kind[i] == Gcn::kTextureNone && !zeroed) {
+            if (slot_report) {
+                NoteMalformedTexture(s, "ps", 1, address, static_cast<u32>(i), program.info.resources,
+                                     s.pixel_descriptors[i], textures[i]);
+            }
             // Which program reads a texture that reads as zero, once an address; a program handed
             // words that are no texture brings thousands of addresses (24,945 lines in a session
             // of the owner's on 29/11/2026), so the list ends at 256.
@@ -8930,6 +8999,9 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
                 shared->second = variant;
                 variant->part = std::move(inputs);
                 variant->recorded = true;
+            }
+            if (slot_report) {
+                std::memcpy(variant->texture_kinds, setup.texture_kind, sizeof(variant->texture_kinds));
             }
             variant->dual_source = setup.dual_source != 0;
             variant->debug = debug;
@@ -9008,6 +9080,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     if (signature && textures.empty()) {
         s.frame_signature.emplace_back(address, 0);
     }
+    bool retry_binding = false;
     for (size_t i = 0; i < textures.size(); ++i) {
         const Found& f = found_targets[i];
         if (signature) {
@@ -9057,6 +9130,8 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             }
         }
         constants->texture_slot[i] = static_cast<u16>(slot);
+        // A missing target view or a supported texture can become available before the next draw.
+        retry_binding = retry_binding || (slot == 0 && setup.texture_kind[i] != Gcn::kTextureNone);
         if (slot == 0 && (!waits || reported)) {
             const Textures::Shape shape = f.target != nullptr ? f.shape : Textures::ShapeOf(textures[i]);
             const char* why = waits                                         ? kWhyWaiting
@@ -9080,13 +9155,14 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         constants->sampler_slot[i] = static_cast<u8>(slot);
     }
     part(4);
-    if (memo_on && !*textures_waiting) { // the answer, for a draw after this one that asks the same
+    if (memo_on && !*textures_waiting && !retry_binding) { // the next draw can reuse this answer
         memo.valid = true;
         memo.address = address;
         memo.frame = s.frame;
         memo.submission = s.submission;
         memo.pass = s.pass;
         memo.changes = s.target_changes;
+        memo.structure = s.textures.Structure();
         memo.bias = s.sampler_bias;
         memo.parameters = vertex.parameters;
         memo.colours = scope.colours;
@@ -9105,6 +9181,10 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             memo.trace.assign(bindings.begin(), bindings.end());
         }
         memo.textures = textures;
+        if (slot_report) {
+            memo.target_mask = s.pixel_target_mask;
+            memo.descriptors = s.pixel_descriptors;
+        }
         memo.samplers = samplers;
         memo.notes = notes;
     }
@@ -9146,6 +9226,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         a.entry_count = 0;
         a.changes = s.target_changes;
         a.structure = s.textures.Structure();
+        a.target_mask = s.pixel_target_mask;
         a.variant = found->second;
         a.resources = &program.info.resources;
         std::memcpy(a.texture_slot, constants->texture_slot, sizeof(a.texture_slot));
@@ -9446,7 +9527,7 @@ void CopyForReading(State& s, Target& from, Target& to) {
     MoveTo(Direct(s), to, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
-void DrawOne(State& s, u64 index_address, u32 index_count);
+void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw = 0);
 
 
 // gpu_probe: copies one pixel of every picture the pass draws into to the probe buffer, to be
@@ -10095,30 +10176,77 @@ bool RunUpscaler(State& s, Target& colour, u32 out_width, u32 out_height) {
     return true;
 }
 
-// The depth picture of the draws over the scene at full size: like the game's (`like`), cleared once
-// a frame (the game clears its own scene depth just before those draws).
-Target* OverlayDepth(State& s, const Target& like) {
-    if (s.upscaler_overlay_depth == nullptr || s.upscaler_overlay_depth->format != like.format) {
+// Late world icons test scene depth before the game clears it for the HUD. Keep the full-size
+// attachment's contents between overlay draws, and refresh them when the guest depth changes.
+Target* OverlayDepth(State& s, Target& source, u32 layer) {
+    if (s.upscaler_overlay_depth == nullptr || s.upscaler_overlay_depth->format != source.format) {
         auto depth = std::make_unique<Target>();
         depth->depth = true;
         depth->width = kWidth;
         depth->height = kHeight;
-        depth->format = like.format;
+        depth->format = source.format;
         if (!CreateTargetImage(s, depth.get())) {
             return nullptr;
         }
         s.upscaler_overlay_depth = std::move(depth);
-    }
-    if (s.upscaler_overlay_depth_frame != s.frame) {
-        s.upscaler_overlay_depth_frame = s.frame;
-        if (!s.recording) {
-            BeginRecording(s);
+        s.upscaler_overlay_depth_frame = ~0ull;
+        VkFormatProperties properties{};
+        Vk::vkGetPhysicalDeviceFormatProperties(s.g->physical, source.format, &properties);
+        constexpr VkFormatFeatureFlags kBlitFeatures = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+        s.upscaler_overlay_depth_can_blit = (properties.optimalTilingFeatures & kBlitFeatures) == kBlitFeatures;
+        if (!s.upscaler_overlay_depth_can_blit) {
+            LOG_WARN(kLog, "overlay depth: format %d cannot be blitted; using a cleared attachment",
+                     static_cast<int>(source.format));
         }
-        EndScope(s);
-        s.upscaler_overlay_depth->fresh = true;
-        ClearFresh(Direct(s), *s.upscaler_overlay_depth);
     }
-    return s.upscaler_overlay_depth.get();
+    Target& depth = *s.upscaler_overlay_depth;
+    // overlay_scene_depth=0 (tests): a cleared attachment, as before 03/12/2026.
+    const bool can_blit = s.upscaler_overlay_depth_can_blit && Config::Get().overlay_scene_depth;
+    const bool same_source = s.upscaler_overlay_depth_source == source.image &&
+                             s.upscaler_overlay_depth_layer == layer &&
+                             s.upscaler_overlay_depth_write == source.written;
+    if (s.upscaler_overlay_depth_frame == s.frame && (same_source || !can_blit)) {
+        return &depth;
+    }
+    s.upscaler_overlay_depth_frame = s.frame;
+    s.upscaler_overlay_depth_source = source.image;
+    s.upscaler_overlay_depth_layer = layer;
+    s.upscaler_overlay_depth_write = source.written;
+    if (!s.recording) {
+        BeginRecording(s);
+    }
+    EndScope(s);
+    const VkCommandBuffer commands = Direct(s);
+    if (!can_blit) {
+        depth.fresh = true;
+        ClearFresh(commands, depth);
+        return &depth;
+    }
+
+    ClearFresh(commands, source);
+    MoveTo(commands, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    if (depth.layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
+        ImageBarrier(commands, depth.image, AspectOf(depth), depth.layout, depth.layout);
+    } else {
+        MoveTo(commands, depth, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    }
+    depth.fresh = false;
+    VkImageBlit regions[2]{};
+    const VkImageAspectFlags aspects[] = {VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT};
+    for (u32 i = 0; i < 2; ++i) {
+        regions[i].srcSubresource = VkImageSubresourceLayers{aspects[i], 0, layer, 1};
+        regions[i].dstSubresource = VkImageSubresourceLayers{aspects[i], 0, 0, 1};
+        regions[i].srcOffsets[1] = {static_cast<s32>(source.width), static_cast<s32>(source.height), 1};
+        regions[i].dstOffsets[1] = {static_cast<s32>(depth.width), static_cast<s32>(depth.height), 1};
+    }
+    Vk::vkCmdBlitImage(commands, source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, depth.image,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 2, regions, VK_FILTER_NEAREST);
+    if (s.frame == Chosen(s, Config::Get().gpu_trace)) {
+        LOG_INFO(kLog, "overlay depth: frame %llu pass %u source %#llx layer %u write %llu (%ux%u to %ux%u)",
+                 s.frame, s.pass_number, source.address, layer, source.written, source.width, source.height, depth.width,
+                 depth.height);
+    }
+    return &depth;
 }
 
 // Replace all three pictures together. Only pictures that have never been submitted can be freed here.
@@ -10681,7 +10809,7 @@ void Draw(State& s, u64 index_address, u32 index_count) {
     if (s.frame == s.moment_frame) {
         s.pixel_textures.clear(); // the draw list prints them: a draw that never reaches PixelFor has none
     }
-    DrawOne(s, index_address, index_count);
+    DrawOne(s, index_address, index_count, number);
     const u32 after[7] = {s.frame_draws, s.frame_clears, s.frame_nothing, s.frame_waiting,
                           s.frame_no_vertex, s.frame_no_pixel, s.frame_other};
     PassWork(s, s.pass_number, false) += after[0] - before[0];
@@ -10972,7 +11100,7 @@ void Ps4DofStep(State& s) {
     }
 }
 
-void DrawOne(State& s, u64 index_address, u32 index_count) {
+void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
     if (s.broken) {
         return;
     }
@@ -11047,7 +11175,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
     if (s.upscaler_scene != nullptr && scope.colours[0] == s.upscaler_scene && scope.colours[1] == nullptr &&
         (render_control & 3) == 0 && Host::Upscaler::Ready(s.upscaler) && !s.upscaler_off &&
         UpscalerOverlay(s, index_count, index_address)) {
-        Target* depth = scope.depth != nullptr ? OverlayDepth(s, *scope.depth) : nullptr;
+        Target* depth = scope.depth != nullptr ? OverlayDepth(s, *scope.depth, scope.depth_layer) : nullptr;
         if (scope.depth == nullptr || depth != nullptr) {
             overlay = true;
             scope.colours[0] = s.upscaler_output.get();
@@ -11658,6 +11786,21 @@ void DrawOne(State& s, u64 index_address, u32 index_count) {
         s.set_scissor = scissor;
     }
     s.view_is_set = true;
+    if (s.frame == s.moment_frame && Config::Get().moment_texture_slots) {
+        for (u32 i = 0; i < s.vertex_texture_count; ++i) {
+            const State::VertexTexture& f = s.vertex_found[i];
+            AppendSlotBinding(s, "vs", draw.program, moment_draw, i, constants.vertex_texture_slot[i], f.kind,
+                              f.target != nullptr, s.vertex_descriptors[i], s.vertex_textures[i]);
+        }
+        if (pixel != nullptr) {
+            const u64 ps = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+                           (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
+            for (u32 i = 0; i < s.pixel_textures.size(); ++i) {
+                AppendSlotBinding(s, "ps", ps, moment_draw, i, constants.texture_slot[i], pixel->texture_kinds[i],
+                                  (s.pixel_target_mask & (1u << i)) != 0, s.pixel_descriptors[i], s.pixel_textures[i]);
+            }
+        }
+    }
     NotePush(s.commands, s.layout, &constants, sizeof(constants));
     ++s.pace_recorded;
     if (pipeline != s.set_pipeline) {
@@ -13295,9 +13438,10 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     std::vector<Gcn::TextureWords> textures;
     std::vector<Gcn::SamplerWords> samplers;
     std::vector<std::array<u32, 4>> written_buffers;
+    static const bool slot_report = Config::Get().moment_texture_slots;
     static const bool trace_textures = Config::Get().texture_timeline;
     if (!Gcn::ReadResources(program.info.resources, user_data, &textures, &samplers, &written_buffers,
-                            trace_textures ? &s.compute_descriptors : nullptr)) {
+                            (trace_textures || slot_report) ? &s.compute_descriptors : nullptr)) {
         leave("a descriptor pointer leads nowhere");
         return;
     }
@@ -13386,6 +13530,10 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                                                               : Gcn::kTexture2D;
         if (Config::Get().gpu_zero_texture != 0 && f.shape.address == Config::Get().gpu_zero_texture) {
             setup.texture_kind[i] = Gcn::kTextureNone; // test runs: what this texture brings to the picture
+        }
+        if (slot_report && f.target == nullptr && setup.texture_kind[i] == Gcn::kTextureNone) {
+            NoteMalformedTexture(s, "cs", 2, address, static_cast<u32>(i), program.info.resources,
+                                 s.compute_descriptors[i], textures[i]);
         }
         key = Mix(key, setup.texture_kind[i]);
         if (s.frame == Chosen(s, Config::Get().gpu_trace) && Config::Get().gpu_trace_dispatch == address) {
@@ -13688,6 +13836,12 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         MarkTime(s, true, true, address);
         s.program_names[address] = program.info.hash;
     }
+    if (s.frame == s.moment_frame && slot_report) {
+        for (u32 i = 0; i < textures.size(); ++i) {
+            AppendSlotBinding(s, "cs", address, 0, i, constants.texture_slot[i], setup.texture_kind[i],
+                              found_targets[i].target != nullptr, s.compute_descriptors[i], textures[i]);
+        }
+    }
     const VkDescriptorSet sets[3] = {s.memory_set, s.texture_set, written_set};
     Vk::vkCmdBindDescriptorSets(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 3, sets, 0, nullptr);
     Vk::vkCmdPushConstants(Direct(s), s.layout, kAllStages, 0, sizeof(constants), &constants);
@@ -13847,7 +14001,13 @@ void WriteMoment(State& s) {
                  s.frame_waiting_cause[3], s.frame_no_vertex, s.frame_no_pixel, s.frame_other, s.frame_dispatches_left);
     std::fprintf(out, "texture_slots_in_use=%u of %u; so far: %u views of pictures left without a slot, %u views in a "
                       "slot a texture gave back, %u textures without a slot or not readable, %u slots given back\n",
-                 use.flat, Gcn::kTextureSlots - 1, use.views_refused, use.views_reused, use.refused, use.given_back);
+                 use.flat, s.textures.FlatCapacity(), use.views_refused, use.views_reused, use.refused, use.given_back);
+    if (Config::Get().moment_texture_slots) {
+        std::fprintf(out, "texture_slot_details: flat_views=%u flat_given_back=%u volume_given_back=%u "
+                          "pending=%zu resident_guest_bytes=%llu\n",
+                     use.view_slots, s.textures.FlatGivenBack(), use.given_back - s.textures.FlatGivenBack(),
+                     s.textures.Pending(), s.textures.ResidentBytes());
+    }
     std::fprintf(out, "pictures_drawn_into=%zu pipelines_made=%u compute_programs=%zu\n", s.targets.size(), s.made.load(),
                  s.compute_programs.size());
     const char* upscaler = UsesFsr(s) ? "fsr" : "dlss";

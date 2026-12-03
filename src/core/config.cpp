@@ -261,6 +261,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.cloth_step_log_at) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"cloth_step_probe_dt_us") {
         return ParseU32(value, &s.cloth_step_probe_dt_us) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"moment_texture_slots") {
+        return ParseBool(value, &s.moment_texture_slots) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"moment_report") {
         return ParseBool(value, &s.moment_report) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"timeout_seconds") {
@@ -614,6 +616,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_copy_trace) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"cloth_time_scale") {
         return ParseBool(value, &s.cloth_time_scale) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"overlay_scene_depth") {
+        return ParseBool(value, &s.overlay_scene_depth) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"snorm_no_zero") {
+        return ParseBool(value, &s.snorm_no_zero) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"cloth_fixed_step") {
         return ParseBool(value, &s.cloth_fixed_step) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"vblank_hz") {

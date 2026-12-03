@@ -151,8 +151,8 @@ public:
     // (`slot` untouched) for every other case, which goes the long way. Never with texture_timeline
     // or button_icons_find_all (they note things on the long way).
     bool SteadySlot(const Gcn::TextureWords& texture, u32* slot);
-    // gpu_wide_memo: changes whenever an entry is made, dropped, sent, finished or evicted (not when a
-    // frame begins or a texture is looked at). While it holds, a handle from EntryOf stays valid.
+    // Invalidates saved handles and texture slots after entries can have been erased. While this
+    // value holds, a handle from EntryOf remains valid.
     u64 Structure() const { return structure_; }
     const void* EntryOf(const Gcn::TextureWords& texture) { return Find(KeyOf(texture)); }
     // gpu_wide_memo: whether the texture of `entry` still gives `slot` with nothing to send before it,
@@ -181,6 +181,10 @@ public:
     bool ViewSlotFree(bool integer) const;
     // Puts another view into a slot AddView gave out.
     void ReplaceView(u32 slot, VkImageView view, VkImageLayout layout, bool integer);
+    std::string DescribeBinding(const Gcn::TextureWords& texture, u32 encoded_slot, u8 kind) const;
+    u32 FlatCapacity() const;
+    u32 FlatGivenBack() const { return flat_given_back_; }
+    u64 ResidentBytes() const { return resident_bytes_; }
     void LogReport() const;
     // For the periodic log: the slots given out so far (flat ones, textures and views together;
     // three-dimensional ones), the textures that could not get one, and the bytes sent.
@@ -208,6 +212,15 @@ public:
 
 private:
     using Key = std::array<u32, 6>;
+    struct SlotWrite {
+        VkImageView view;
+        VkImageLayout layout;
+        u64 serial;
+        Key key;
+        const char* owner;
+    };
+    void WriteSlot(u32 binding, u32 slot, VkImageView view, VkImageLayout layout, const char* owner,
+                   const Gcn::TextureWords* texture = nullptr);
     struct Straightened; // a new texture's pixels being put in row order by another thread
     struct Entry {
         u32 slot = 0;                   // 0: the stand-in
@@ -216,6 +229,8 @@ private:
         MemoryPiece memory;             // under its image
         bool volume = false;            // its slot is one of the three-dimensional ones
         bool no_room = false;           // no slot was left for it: tried again after Evict
+        bool upload_failed = false;     // no image yet: retry after the upload interval
+        u64 refresh_failed_us = 0;      // still showing the previous image while a refresh waits to retry
         u64 address = 0, bytes = 0;     // its pixels in the game's memory
         u64 marks[kMarkPhases] = {};    // what those bytes looked like when they were sent
         u64 checked = 0;                // the frame they were last compared in (or asked for)
@@ -271,6 +286,7 @@ private:
     u32 icons_bindings_ = 0;      // and the bindings' version (Host::Gamepad::BindingsVersion)
     bool four_times_seen_ = false; // a glyph atlas was sent at four times its size (Slot looks then)
     bool Changed(Entry& entry);
+    bool RetryDue(const Entry& entry) const;
     void MarkChecked(Entry& entry) const {
         entry.checked = frame_;
         entry.checked_us = frame_us_;
@@ -305,6 +321,9 @@ private:
 
     Setup setup_;
     bool tracing_ = false;
+    bool tracing_slots_ = false;
+    u64 slot_write_serial_ = 0;
+    std::map<std::pair<u32, u32>, SlotWrite> slot_writes_;
     u64 next_trace_ = 0;
     std::vector<DrawTexture> draw_textures_;
     VkCommandBuffer commands_ = VK_NULL_HANDLE; // the start's stand-ins
@@ -335,7 +354,8 @@ private:
     u32 next_volume_slot_ = 1;
     std::vector<u32> free_slots_, free_volume_slots_; // given back by Evict
     VkImageView stand_in_view_ = VK_NULL_HANDLE, stand_in_volume_view_ = VK_NULL_HANDLE;
-    u32 given_back_ = 0;
+    VkImageView stand_in_integer_view_ = VK_NULL_HANDLE;
+    u32 given_back_ = 0, flat_given_back_ = 0;
     u32 views_reused_ = 0;  // AddView: views that took a slot a texture had given back
     u32 view_slots_ = 0;    // AddView: flat slots handed to views so far
     u32 views_refused_ = 0; // AddView: views of pictures that found no slot (tried again by the renderer)

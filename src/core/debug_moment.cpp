@@ -44,6 +44,7 @@ constexpr u64 kForegroundMenu = 0x801D1F800;
 constexpr u64 kMovieByte = 0x801D1FB0A;
 constexpr u64 kTimeOfDay = 0x807F8E800;
 constexpr u64 kActiveMission = 0x807F10DA0;
+constexpr u64 kMapIcons = 0x807F8E900;
 constexpr u64 kFindPack = 0x800305520;
 constexpr u64 kQueueOpen = 0x8001C17B0;
 constexpr u64 kRegister = 0x80044F5B0;
@@ -240,6 +241,47 @@ void WriteWorldState(FILE* out, bool supported) {
                  Value(Read<s32>(mission + 0x120)).c_str(), Pointer(checkpoint).c_str());
 }
 
+void WriteMapIcons(FILE* out) {
+    auto set = Read<u64>(kMapIcons + 0x20);
+    std::fprintf(out, "map_icon_head=%s user_waypoint_id=%s\n", RegistryHead(set).c_str(),
+                 Value(Read<s32>(kMapIcons + 0xc8)).c_str());
+    constexpr s32 kMaxRows = 2048;
+    s32 remaining = kMaxRows;
+    for (u32 i = 0; i < 16 && set.value_or(0) != 0 && remaining > 0; ++i) {
+        const u64 data = Read<u64>(*set + 0x28).value_or(0);
+        const u64 rows = Read<u64>(*set + 0x130).value_or(0);
+        const auto count = Read<s32>(*set + 0x138);
+        const u64 kinds = Read<u64>(data + 0x178).value_or(0);
+        const s32 kind_count = Read<s32>(data + 0x180).value_or(0);
+        std::fprintf(out, "map_icon_set[%u]=%s key=%s count=%s\n", i, Pointer(set).c_str(),
+                     Pointer(Read<u64>(data + 0x18)).c_str(), Value(count).c_str());
+        if (!count || *count < 0 || (*count > 0 && rows == 0)) {
+            std::fprintf(out, "map_icon_set[%u]_unreadable=1\n", i);
+        } else {
+            const s32 shown = std::min(*count, remaining);
+            for (s32 j = 0; j < shown; ++j) {
+                const u64 row = rows + 0x60ull * j;
+                const auto kind = Read<u8>(row + 0x59);
+                const auto key = kinds != 0 && kind && *kind < kind_count
+                                     ? Read<u64>(kinds + 0x70ull * *kind + 0x38)
+                                     : std::nullopt;
+                std::fprintf(out, "map_icon[%u,%d] row=%#llx id=%s kind=%s kind_key=%s flags=%s attached=%s ", i, j,
+                             row, Value(Read<s32>(row + 0x38)).c_str(), Value(kind).c_str(), Pointer(key).c_str(),
+                             Value(Read<u8>(row + 0x58)).c_str(), RegistryHead(Read<u64>(row + 0x18)).c_str());
+                PrintPoint(out, "stored_position", ReadPoint(row));
+            }
+            if (shown < *count) {
+                std::fprintf(out, "map_icon_set[%u]_truncated=1\n", i);
+            }
+            remaining -= shown;
+        }
+        set = Read<u64>(*set + 0x198);
+    }
+    if (!set || *set != 0) {
+        std::fprintf(out, "map_icon_sets_incomplete=1\n");
+    }
+}
+
 struct Slot {
     std::optional<s32> block, mode, wanted, phase, level, result, target;
     std::optional<u64> pack, request;
@@ -387,6 +429,9 @@ void WriteReport(u64 us, bool supported) {
                  Value(Read<s32>(hero.value_or(0) + 0x1ac4)).c_str(), RegistryHead(graffiti).c_str());
     WritePose(out, hero.value_or(0), supported ? Read<u64>(kRenderCamera).value_or(0) : 0);
     WriteWorldState(out, supported);
+    if (supported) {
+        WriteMapIcons(out);
+    }
     std::fprintf(out, "game_fps=%u\n", Host::Presenter::GameFps());
     for (u32 i = 0; i < 64 && graffiti.value_or(0) != 0; ++i) {
         const u64 entry = *graffiti;

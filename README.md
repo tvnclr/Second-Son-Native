@@ -10,6 +10,8 @@ The game's original code runs directly on the PC's processor. This project provi
 
 ## Current state (28/11/2026)
 
+**03/12.** With DLSS or FSR, the icons the game draws in the world (mission plates, stencil markers) are tested against the scene's depth again: they no longer show through walls (`--overlay_scene_depth=0` for the old way). An F8 mark lists every map icon with its position. The white ground of long sessions is still open.
+
 **Since 21/11 (details in the CHANGELOG):** the owner plays the game in the port (sessions of 9 to 28 minutes on 26/11, up to the market at night, about 59% of the story). DLSS is in (Quality, Balanced by default, Performance; DLAA is not done: `dlss=dlaa` logs a warning and runs without DLSS; NVIDIA's transformer model, the owner's choice), with steady pictures for the glow and the background blur and the game's anti-aliasing restored if DLSS fails; the frame no longer waits for the monitor; the depth of field keeps the PS4's size on the screen with DLSS. Fixed reports of the owner: the white minimap, the fighting leaves in the X-ray view, far lights blinking with DLSS, the small lamp of the Poem Tree, the sound of the fingerprint reader (a limiter). New: the launcher, F8 captures, sensitivity sliders in F1, button pictures in the game's graffiti style (keyboard and Xbox, coloured as on the PS4), `tools\pictures.ps1` (six scenes against kept pictures) and `tools\lights_test.ps1`.
 
 **Speed on 27/11 (DLSS Balanced, sound on, no frame limit; the speed tool's own measuring included):** the city about 9.25 ms (about 108 frames per second; the card holds it, about 7.0 ms of which about 1.2 ms is DLSS), the tunnel with combat about 8.45 ms (about 118), the market at night 11.73 ms (about 85; the processor holds it: the walker about 8.9 ms and the game about 2.5 ms, one after the other). On the evening of 27/11 the walker got cheaper again (the clock read per draw only while measuring, and the compiler free to inline the small helpers: about 0.8 ms less of the walker in the market, measured while another program shared the card). Several cores for the walker were tried in four forms and all lost (closed on 27/11). Later that night, measured on replays: the register fast path and batches cut every 512 draws instead of 256 (up to 0.45 ms on the rooftop with DLSS); the market is expected near 10.5 ms (about 95 frames per second), not measured live yet.
@@ -275,6 +277,8 @@ To collect saves from any point of the game (cutscenes, sprays, powers), playing
 The program is `tools\save-capture\save_capture.cpp`, built together with the port (`build\RelWithDebInfo\save-capture.exe`); the shortcut uses a copy in `local\tools\`, so that a rebuild does not bump into it while the game is open.
 
 ## Next step
+
+The white ground the owner saw in long sessions (alley, ferry terminal): reproduce it with a long unattended run and `--moment_texture_slots=1`, then read the floor draw's `binding:` lines. The doubled mission marker: look at it with his save of that mission now that icons are depth tested.
 
 The cloth link correction now uses 60 Hz as its reference. Confirm Betty's sleeve on the same cut-scene pose with frame-ahead at the owner's 90–140 FPS. The motion readback with frame-ahead off slowed the reproduction to about 60 FPS.
 

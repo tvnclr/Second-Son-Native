@@ -27,6 +27,7 @@ struct Settings {
     u32 hero_put_at = 30;        // with hero_put: start trying at this second of the run
     bool moment_replay = true;   // with moment_report: F8 also records the next 8 frames whole (about 2 GB, a
                                  // pause of a second or two), playable without the game (tools\replay.ps1)
+    bool moment_texture_slots = false; // sampled descriptor bindings in a mark, malformed descriptors in the log
     bool moment_report = false;  // F8 saves the current guest state, what the frame drew and its pictures
     u32 sharpness = 0;           // percent: the final picture's pixels are pushed away from the mean of their
                                  // neighbours by this much, kept within the neighbours' range (0: off)
@@ -349,6 +350,8 @@ struct Settings {
     float video_gamma_override = 0.0f; // 0 uses the game's VideoOut gamma
     u32 video_flip_rate_override = ~0u; // ~0u uses the game's VideoOut flip rate
     bool cloth_time_scale = true; // use a time-scaled cloth link correction above 60 FPS
+    bool overlay_scene_depth = true; // with DLSS or FSR: draws the game makes over the finished scene (world icons) test the scene's depth, copied to full size (0, tests: a cleared depth, as before 03/12/2026: the icons show through walls)
+    bool snorm_no_zero = true; // buffer number format 6 read as (2x + 1) / (2^bits - 1), as the PS4 does (0, tests: as plain signed normalised, the reading before 02/12/2026)
     bool cloth_fixed_step = true; // above 60 FPS the cloth is solved in steps of 1/60 s, as the game does at 60, and its output is interpolated (0: the game's own step)
     u32 vblank_hz = 240;            // vertical blanks a second (60 is the PS4's 59.94); 240 lets the game
                                     // show more frames a second (libs/videoout.cpp), as the legacy build

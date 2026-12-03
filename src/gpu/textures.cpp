@@ -1935,6 +1935,7 @@ bool Cache::Submit() {
 bool Cache::Start(const Setup& setup) {
     frame_us_ = last_pending_sweep_us_ = Log::Microseconds();
     tracing_ = Config::Get().texture_timeline;
+    tracing_slots_ = Config::Get().moment_texture_slots;
     if (tracing_ && setup.graphics->timestamp_period > 0.0f) {
         LOG_INFO("tex.timeline", "card_clock period_ns=%.6f", setup.graphics->timestamp_period);
     }
@@ -2057,6 +2058,7 @@ bool Cache::Start(const Setup& setup) {
     for (VkDescriptorImageInfo& entry : samplers) {
         entry.sampler = sampler;
     }
+    stand_in_integer_view_ = integer_view;
     std::vector<VkDescriptorImageInfo> integers(Gcn::kIntegerTextureSlots);
     for (VkDescriptorImageInfo& image : integers) {
         image.imageView = integer_view;
@@ -2091,18 +2093,68 @@ u32 FlatSlots() {
     return test >= 64 && test < Gcn::kTextureSlots ? test : Gcn::kTextureSlots;
 }
 
-void Cache::ReplaceView(u32 slot, VkImageView view, VkImageLayout layout, bool integer) {
+u32 Cache::FlatCapacity() const {
+    return FlatSlots() - 1;
+}
+
+void Cache::WriteSlot(u32 binding, u32 slot, VkImageView view, VkImageLayout layout, const char* owner,
+                      const Gcn::TextureWords* texture) {
     VkDescriptorImageInfo image{};
     image.imageView = view;
     image.imageLayout = layout;
     VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     write.dstSet = setup_.descriptor_set;
-    write.dstBinding = integer ? 2 : 0;
+    write.dstBinding = binding;
     write.dstArrayElement = slot;
     write.descriptorCount = 1;
     write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     write.pImageInfo = &image;
     Vk::vkUpdateDescriptorSets(setup_.graphics->device, 1, &write, 0, nullptr);
+    if (tracing_slots_) {
+        slot_writes_[{binding, slot}] = SlotWrite{view, layout, ++slot_write_serial_,
+                                                 texture != nullptr ? KeyOf(*texture) : Key{}, owner};
+    }
+}
+
+void Cache::ReplaceView(u32 slot, VkImageView view, VkImageLayout layout, bool integer) {
+    WriteSlot(integer ? 2 : 0, slot, view, layout, "target");
+}
+
+std::string Cache::DescribeBinding(const Gcn::TextureWords& texture, u32 encoded_slot, u8 kind) const {
+    const Key key = KeyOf(texture);
+    const auto found = slots_.find(key);
+    const Entry* entry = found != slots_.end() ? &found->second : nullptr;
+    const char* state = entry == nullptr                 ? "absent"
+                        : entry->no_room                ? "no_room"
+                        : entry->pending                ? "pending"
+                        : entry->upload_failed          ? "upload_failed"
+                        : entry->refresh_failed_us != 0 ? "refresh_failed"
+                        : entry->image != VK_NULL_HANDLE ? "resident"
+                        : entry->slot != 0              ? "image_missing"
+                                                        : "no_image";
+    const u32 binding = kind == Gcn::kTextureUint ? 2 : kind == Gcn::kTexture3D ? 3 : 0;
+    const u32 slot = encoded_slot & (Gcn::kSlotFourTimes - 1);
+    const auto written = slot_writes_.find({binding, slot});
+    const VkImageView stand_in = binding == 2 ? stand_in_integer_view_ : binding == 3 ? stand_in_volume_view_
+                                                                                  : stand_in_view_;
+    const SlotWrite fill{stand_in, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, {}, "stand_in"};
+    const SlotWrite& current = written != slot_writes_.end() ? written->second : fill;
+    const bool texture_owner = current.key != Key{};
+    const auto& owner_key = current.key;
+    char line[640];
+    std::snprintf(line, sizeof(line),
+                  "kind=%u encoded=%#x binding=%u slot=%u key=%08x/%08x/%08x/%08x/%08x/%08x "
+                  "entry=%s entry_slot=%u checked_frame=%llu age_us=%llu "
+                  "owner=%s owner_key=%08x/%08x/%08x/%08x/%08x/%08x key_match=%s "
+                  "view=%p layout=%u write_serial=%llu",
+                  kind, encoded_slot, binding, slot, key[0], key[1], key[2], key[3], key[4], key[5],
+                  state, entry != nullptr ? entry->slot : 0, entry != nullptr ? entry->checked : 0,
+                  entry != nullptr && entry->checked_us != 0 ? frame_us_ - entry->checked_us : 0,
+                  kind == Gcn::kTextureNone ? "shader_zero" : current.owner,
+                  owner_key[0], owner_key[1], owner_key[2], owner_key[3], owner_key[4], owner_key[5],
+                  texture_owner ? (key == owner_key ? "yes" : "NO") : "n/a",
+                  reinterpret_cast<void*>(current.view), static_cast<u32>(current.layout), current.serial);
+    return line;
 }
 
 // A flat slot for a view comes from the same ones the textures use: one a texture gave back, a
@@ -2156,6 +2208,15 @@ bool Cache::ViewSlotFree(bool integer) const {
 // the look at the memory at that frame's end: its texture is sent again one frame later.
 bool Cache::Changed(Entry& entry) {
     if (entry.image == VK_NULL_HANDLE) {
+        return false;
+    }
+    if (entry.refresh_failed_us != 0) {
+        // Keep the previous image alive and in use. The next attempt must happen even if no page
+        // has been written since the failed attempt.
+        if (Timing::TextureRetryDue(frame_us_, entry.refresh_failed_us)) {
+            return true;
+        }
+        MarkChecked(entry);
         return false;
     }
     // Button icons: the glyph atlas was sent for other hands (with the icons, or with the game's own
@@ -2250,11 +2311,14 @@ bool Cache::Where(const Gcn::TextureWords& texture, u64* address, u64* bytes) {
     return true;
 }
 
+bool Cache::RetryDue(const Entry& entry) const {
+    return (entry.no_room || entry.upload_failed) && Timing::TextureRetryDue(frame_us_, entry.checked_us);
+}
+
 bool Cache::Known(const Gcn::TextureWords& texture) {
     Entry* entry = Find(KeyOf(texture));
     // A pending one still has to be sent: that uses the queue and the descriptor set.
-    return entry != nullptr && entry->pending == nullptr && !Changed(*entry) &&
-           !(entry->no_room && Timing::TextureRetryDue(frame_us_, entry->checked_us));
+    return entry != nullptr && entry->pending == nullptr && !Changed(*entry) && !RetryDue(*entry);
 }
 
 bool Cache::Replaces(const Gcn::TextureWords& texture) {
@@ -2304,17 +2368,8 @@ void Cache::Evict(bool volume) {
         const auto found = slots_.find(idle[i].second);
         Entry& entry = found->second;
         // The slot shows the stand-in until a new texture takes it.
-        VkDescriptorImageInfo image{};
-        image.imageView = volume ? stand_in_volume_view_ : stand_in_view_;
-        image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        write.dstSet = setup_.descriptor_set;
-        write.dstBinding = volume ? 3 : 0;
-        write.dstArrayElement = entry.slot;
-        write.descriptorCount = 1;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        write.pImageInfo = &image;
-        Vk::vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
+        WriteSlot(volume ? 3 : 0, entry.slot, volume ? stand_in_volume_view_ : stand_in_view_,
+                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, "stand_in");
         Vk::vkDestroyImageView(g.device, entry.view, nullptr);
         Vk::vkDestroyImage(g.device, entry.image, nullptr);
         GiveBackMemory(g, entry.memory); // the image is gone first: its piece may go to the next one
@@ -2330,6 +2385,7 @@ void Cache::Evict(bool volume) {
     }
     remembered_.fill({}); // it points into entries that may be gone
     given_back_ += static_cast<u32>(count);
+    flat_given_back_ += volume ? 0 : static_cast<u32>(count);
     LOG_INFO(kLog, "%zu %s texture slots given back: no draw asked for their textures in the last %.0f s",
              count, volume ? "three-dimensional" : "flat", Timing::kTextureIdleUs / 1'000'000.0);
 }
@@ -2337,8 +2393,8 @@ void Cache::Evict(bool volume) {
 bool Cache::SteadyNow(const void* handle, u32 slot) {
     Entry& entry = *const_cast<Entry*>(static_cast<const Entry*>(handle));
     // As SteadySlot for a known entry (tracing and the icon search are never memoised).
-    if (entry.pending != nullptr || entry.no_room || entry.options_page || entry.four_times || entry.prompt_picture ||
-        entry.slot != slot) {
+    if (entry.pending != nullptr || entry.no_room || entry.upload_failed || entry.options_page || entry.four_times ||
+        entry.prompt_picture || entry.slot != slot) {
         return false;
     }
     return !Changed(entry);
@@ -2353,8 +2409,8 @@ bool Cache::SteadySlot(const Gcn::TextureWords& texture, u32* slot) {
     // As PlainSlot's way for a known entry, with the cases that do more than give its slot left out:
     // pending (Finish), no room (tried again), changed (sent again), the OPTIONS page's and the spray
     // can's notes.
-    if (entry == nullptr || entry->pending != nullptr || entry->no_room || entry->options_page ||
-        entry->prompt_spray != 0 || Changed(*entry)) {
+    if (entry == nullptr || entry->pending != nullptr || entry->no_room || entry->upload_failed ||
+        entry->options_page || entry->prompt_spray != 0 || Changed(*entry)) {
         return false;
     }
     *slot = entry->slot != 0 && four_times_seen_ && entry->four_times ? entry->slot | Gcn::kSlotFourTimes : entry->slot;
@@ -2385,7 +2441,7 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
     const Key key = KeyOf(texture);
     Entry* known = Find(key);
     LARGE_INTEGER frequency, start, end;
-    const bool retry = known != nullptr && known->no_room && Timing::TextureRetryDue(frame_us_, known->checked_us);
+    const bool retry = known != nullptr && RetryDue(*known);
     if (retry) {
         ++structure_; // gpu_wide_memo: an entry may go (Structure)
         slots_.erase(key); // asked again: a slot may have been given back since
@@ -2416,9 +2472,7 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
         if (changed) {
             QueryPerformanceFrequency(&frequency);
             QueryPerformanceCounter(&start);
-            if (!Upload(texture, entry.slot, &entry, trace_upload)) {
-                entry.image = VK_NULL_HANDLE; // it keeps its last pixels and is not looked at again
-            }
+            entry.refresh_failed_us = Upload(texture, entry.slot, &entry, trace_upload) ? 0 : frame_us_;
             MarkChecked(entry);
             ++refreshed_;
             if (Config::Get().gpu_watch_textures) {
@@ -2524,7 +2578,7 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
         // (20/11/2026, walking through the city: 78 of the 85 textures left to the helpers).
         const bool tiny = Config::Get().gpu_tiny_textures_here &&
                           static_cast<u64>(d.width) * d.height * std::max<u32>(1, d.stored_layers) <= kTinyTexels;
-        if (may_wait && setup_.later && new_this_frame_++ >= kSentHerePerFrame && !tiny) {
+        if (may_wait && setup_.later && new_this_frame_++ >= kSentHerePerFrame && !tiny && !retry) {
             // Another thread puts its pixels in order; the slot is its own from now on (Finish).
             if (free.empty()) {
                 ++next;
@@ -2567,10 +2621,11 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
             resident_bytes_ += entry.bytes;
             ++uploaded_;
         } else {
-            auto trace = std::move(entry.trace);
-            entry = Entry{};
-            entry.trace = std::move(trace);
-            ++refused_;
+            entry.address = d.address;
+            entry.volume = volume;
+            entry.upload_failed = true;
+            MarkChecked(entry);
+            refused_ += retry ? 0 : 1;
         }
         QueryPerformanceCounter(&end);
         const double ms = static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 /
@@ -2605,6 +2660,7 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
 }
 
 u32 Cache::Finish(Entry& entry, bool finish) {
+    MarkChecked(entry); // pending textures are active as long as draws still ask for them
     Straightened& work = *entry.pending;
     u8 state = work.state.load(std::memory_order_acquire);
     if (state != 2) {
@@ -2625,13 +2681,14 @@ u32 Cache::Finish(Entry& entry, bool finish) {
     QueryPerformanceFrequency(&frequency);
     QueryPerformanceCounter(&start);
     const std::shared_ptr<Straightened> done = std::move(entry.pending);
-    MarkChecked(entry); // asked for now: Evict must not take it from the draw that asked
     if (Send(*done, entry.slot, &entry)) {
         resident_bytes_ += entry.bytes;
         ++uploaded_;
     } else {
         (entry.volume ? free_volume_slots_ : free_slots_).push_back(entry.slot); // the stand-in is read
         entry.slot = 0;
+        entry.upload_failed = true;
+        entry.address = Describe(done->texture).address;
         ++refused_;
     }
     QueryPerformanceCounter(&end);
@@ -2837,17 +2894,7 @@ bool Cache::CardUpload(const Gcn::TextureWords& texture, u32 slot, Entry* entry,
     entry->options_page = IsOptionsPagePicture(d, job.total);
     entry->bytes = job.total;
     entry->view = view;
-    VkDescriptorImageInfo image{};
-    image.imageView = view;
-    image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    write.dstSet = setup_.descriptor_set;
-    write.dstBinding = 0;
-    write.dstArrayElement = slot;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-    write.pImageInfo = &image;
-    Vk::vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
+    WriteSlot(0, slot, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, "texture", &texture);
     bytes_ += job.out_bytes;
     LOG_DEBUG(kLog, "texture %u: %#llx, %ux%u, format %u/%u, arrangement %u, %u level(s), %llu bytes, put in row "
                     "order by the card",
@@ -2939,6 +2986,9 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     Flight& flight = flights_[next_flight_];
     next_flight_ = (next_flight_ + 1) % kFlights;
     Land(flight, true);
+    if (flight.busy) {
+        return false; // a failed fence wait did not retire the old upload
+    }
     // Its pixels wait for the card in a piece of the staging ring, or in a buffer of their own.
     const u64 staging_bytes = StagingBytes(pixels);
     const u64 piece = Reserve(staging_bytes);
@@ -2955,66 +3005,68 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     const VkComponentMapping mapping{Component(d.select[0]), Component(d.select[1]),
                                      Component(d.select[2]), Component(d.select[3])};
     VkImageView view = VK_NULL_HANDLE;
-    if (entry->image != VK_NULL_HANDLE && (entry->four_times != four_times || entry->prompt_rgba != prompt_rgba)) {
-        // Its image has the other size (the atlas's bytes came after it was first sent, or went):
-        // made anew. Rare: the queue is waited for, as in Evict, and the slot shows the stand-in
-        // until the new image is in it.
-        if (setup_.before_queue) {
-            setup_.before_queue();
-        }
-        Vk::vkQueueWaitIdle(g.queue);
-        VkDescriptorImageInfo stand_in{};
-        stand_in.imageView = stand_in_view_;
-        stand_in.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        write.dstSet = setup_.descriptor_set;
-        write.dstBinding = 0;
-        write.dstArrayElement = slot;
-        write.descriptorCount = 1;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        write.pImageInfo = &stand_in;
-        Vk::vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
-        Vk::vkDestroyImageView(g.device, entry->view, nullptr);
-        Vk::vkDestroyImage(g.device, entry->image, nullptr);
-        GiveBackMemory(g, entry->memory);
-        entry->image = VK_NULL_HANDLE;
-        entry->view = VK_NULL_HANDLE;
-    }
-    const bool again = entry->image != VK_NULL_HANDLE;
+    VkImage image = VK_NULL_HANDLE;
+    MemoryPiece memory;
+    const bool replaces = entry->image != VK_NULL_HANDLE &&
+                          (entry->four_times != four_times || entry->prompt_rgba != prompt_rgba);
+    const bool again = entry->image != VK_NULL_HANDLE && !replaces;
     const bool created =
         again ? SendPixels(g, flight.commands, entry->image, pixels, volume ? 1 : d.stored_layers,
                            volume ? d.depth : 0, true, place)
               : CreateImage(g, flight.commands, format, pixels, volume ? 1 : d.stored_layers, d.first_level,
                             volume ? 0 : d.first_layer, volume ? 1 : d.layers, mapping, &view, place,
-                            volume ? d.depth : 0, &entry->image, &entry->memory);
+                            volume ? d.depth : 0, &image, &memory);
     QueryPerformanceCounter(&to);
     prepare_ms_ += static_cast<double>(to.QuadPart - from.QuadPart) * 1000.0 / ticks.QuadPart;
-    Vk::vkEndCommandBuffer(flight.commands);
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &flight.commands;
-    Vk::vkResetFences(g.device, 1, &flight.fence);
-    if (setup_.before_queue) {
-        setup_.before_queue();
+    const bool ended = Vk::vkEndCommandBuffer(flight.commands) == VK_SUCCESS;
+    u64 submitted_at = 0;
+    if (created && ended) {
+        if (setup_.before_queue) {
+            setup_.before_queue();
+        }
+        // The earlier draws used the old view. Wait before transferring its descriptor to the new
+        // image, but leave it in place if making or submitting the new image fails.
+        if (!replaces || Vk::vkQueueWaitIdle(g.queue) == VK_SUCCESS) {
+            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            submit.commandBufferCount = 1;
+            submit.pCommandBuffers = &flight.commands;
+            if (Vk::vkResetFences(g.device, 1, &flight.fence) == VK_SUCCESS) {
+                submitted_at = work.trace ? Log::Microseconds() : 0;
+                flight.busy = Vk::vkQueueSubmit(g.queue, 1, &submit, flight.fence) == VK_SUCCESS;
+            }
+        }
     }
-    const u64 submitted_at = work.trace && created ? Log::Microseconds() : 0;
-    flight.busy = Vk::vkQueueSubmit(g.queue, 1, &submit, flight.fence) == VK_SUCCESS;
-    if (flight.staging != VK_NULL_HANDLE) { // its own staging buffer counts against kMostFlyingBytes
+    if (flight.staging != VK_NULL_HANDLE) {
         flight.bytes = staging_bytes;
         flying_bytes_ += flight.bytes;
     }
-    const bool sent = flight.busy && created;
-    if (sent && work.trace) {
-        flight.trace = work.trace;
-        TraceEvent(*work.trace, "upload_submit", submitted_at, frame_, work.trace->descriptor);
-    }
     if (!flight.busy) {
-        Land(flight, false); // never sent: its staging memory goes back now
-    }
-    if (!sent) {
+        Land(flight, false);
+        if (created && view != VK_NULL_HANDLE) {
+            Vk::vkDestroyImageView(g.device, view, nullptr);
+        }
+        if (image != VK_NULL_HANDLE) {
+            Vk::vkDestroyImage(g.device, image, nullptr);
+            GiveBackMemory(g, memory);
+        }
         LOG_WARN(kLog, "texture at %#llx (%ux%u, format %u): the card did not take it", d.address,
                  d.width, d.height, d.data_format);
         return false;
+    }
+    if (work.trace) {
+        flight.trace = work.trace;
+        TraceEvent(*work.trace, "upload_submit", submitted_at, frame_, work.trace->descriptor);
+    }
+    if (!again) {
+        WriteSlot(volume ? 3 : 0, slot, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, "texture", &work.texture);
+        if (replaces) {
+            Vk::vkDestroyImageView(g.device, entry->view, nullptr);
+            Vk::vkDestroyImage(g.device, entry->image, nullptr);
+            GiveBackMemory(g, entry->memory);
+        }
+        entry->image = image;
+        entry->view = view;
+        entry->memory = memory;
     }
     entry->address = d.address;
     entry->options_page = IsOptionsPagePicture(d, total);
@@ -3068,18 +3120,6 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
                   d.height);
         return true;
     }
-    entry->view = view;
-    VkDescriptorImageInfo image{};
-    image.imageView = view;
-    image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    write.dstSet = setup_.descriptor_set;
-    write.dstBinding = volume ? 3 : 0;
-    write.dstArrayElement = slot;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-    write.pImageInfo = &image;
-    Vk::vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
     // button_icons_find_all: every one-level picture (any format, compressed too) read back from
     // the card as local\captures\tex-*.png, to find the prompt pictures outside the glyph atlas.
     // Up to 4096 a side (2048 with several levels) and every layer of a stack (up to 8): the prompt

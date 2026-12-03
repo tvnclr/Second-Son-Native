@@ -2,6 +2,24 @@
 
 One step per entry, with the date.
 
+## 03/12/2026 (night): world icons no longer show through walls with DLSS or FSR; the cache fixes of Codex's task 53; two test switches
+
+**The owner's report (29/11):** "Simbolos de missão aparecendo à kilometros de distancia atrás da parede".
+
+**Cause (Codex, task 52; confirmed live).** With DLSS or FSR the draws the game makes over the finished scene are sent to the full-size picture. Their depth attachment there was a cleared one, so the world icons (mission plates, their chevrons, the stencil markers), which the game draws with a depth test before it clears the scene's depth for the HUD, passed everywhere: through walls, through the hero, through anything.
+
+**Fix.** `OverlayDepth` (`src/gpu/renderer.cpp`) copies the depth and stencil the game has bound (nearest, to full size) into the overlay's attachment, once per frame and again when the game writes that depth (its clear before the HUD included). Off switch for tests: `--overlay_scene_depth=0`.
+
+**Proof.** Fixture `graffiti-done-legacy-2026-12-02`, hero put at `-54945,-70640,620` facing 180 (behind the ferry terminal, a skip between the camera and the stencil marker of the other wall): with `--overlay_scene_depth=0` the yellow plate and its chevron are drawn over the skip (`out/k3-wall-old-118.png`); with the fix they are hidden (`out/k3-wall-new-118.png`), the same picture as without DLSS (`out/k3-wall-native-118.png`). In front of the wall the stencil prompt and the HUD are unchanged (`out/k4-compare.jpg`). Validation: 0 messages. Replays: three the same; `roof-balanced` changed in one tile, where an icon plate used to show through a roof structure and is now hidden (looked at, accepted).
+
+**Not settled:** the doubled mission marker of the same day ("um dentro do chão e outro no local correto"). Task 52 shows the game itself submits two plates with their chevrons in those frames; whether the second one should be hidden by the ground (which this fix would now do) or is a second icon needs his save at that mission. F8 marks now list every map icon (`map_icon[set,row]`: id, kind, flags, attached object, position), which gives the place of any marker.
+
+**Also in (Codex, task 53, from reading; no picture depends on them yet):** the pixel memo is dropped when the texture cache's structure changes and does not keep a stand-in answer for a usable texture; a texture still being prepared counts as asked for (it could lose its place after ten seconds while a draw waited for it); a texture whose first upload failed is tried again after ten seconds; a failed re-send keeps the old image instead of forgetting it. Diagnostics: `--moment_texture_slots=1` adds to a mark, for every draw, each texture's slot, cache entry and what the slot holds (`binding:` lines) and a `texture_slot_details` line.
+
+**White ground (owner, 29/11: alley, ferry terminal): NOT fixed, cause unknown.** Ruled out tonight at the ferry terminal with his save: the number format 6 fix (`--snorm_no_zero=0`, the old reading: ground normal), texture slots running out (`--texture_slots=3000`: 1,070 slots given back, 240 textures without a slot, ground normal), a short session (normal). His three white marks all come after the slots ran out once in a long session; the old marks do not say what the floor's draw read.
+
+**Lessons of the night:** `robocopy /MOVE` follows junctions: moving Codex's copy to `E:\ssn-codex` took the main checkout's `local\captures\replay` with it (the copy had a junction to it); moved back whole, junction made again. `sed -i` in Git Bash rewrites a CRLF file's line ends.
+
 ## 02/12/2026 (night, 6): the finished graffiti shows (number format 6 decoded as the PS4 does); the graffiti test save was wrong; a mark's copy of the saves keeps their dates; stencil sites in a mark
 
 - **Correction of the entry below.** The fixture `graffiti-after-us-2026-11-29` was not an "after" state: a mark's copy of the saves gave every slot the mark's date, so the game loaded `User4` (a manual save of 13:13, before the spray is unlocked; the owner saw it: the "Salve Seattle da ocupação" screen was still to come) instead of his newest autosave. "The game never asks for a graffiti pack" described a save where no graffiti was available yet. It proves nothing about the defect.

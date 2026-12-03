@@ -8,6 +8,7 @@
 #include <map>
 #include <set>
 
+#include "core/runtime.h"
 #include "gpu/gcn_opcodes.h"
 #include "gpu/spirv.h"
 #include "kernel/memory.h"
@@ -1238,7 +1239,7 @@ private:
             const Id as_float = Sel(is32, raw, Sel(is16, AsU(half), Cu(0)));
             const Id value =
                 Sel(format_is(0), AsU(unorm),
-                Sel(format_is(1), AsU(snorm), Sel(format_is(6), AsU(snorm_no_zero),
+                Sel(format_is(1), AsU(snorm), Sel(format_is(6), AsU(Config::Get().snorm_no_zero ? snorm_no_zero : snorm),
                 Sel(format_is(2), AsU(raw_float),
                 Sel(format_is(3), AsU(signed_float),
                 Sel(format_is(4), raw, Sel(format_is(5), as_signed, as_float)))))));
