@@ -224,6 +224,7 @@ struct Machine {
     // A compute run (RunComputeThread): its memory, and which thread it is.
     ComputeMemory* memory = nullptr;
     bool compute = false;
+    const PixelRun* pixel = nullptr;
     u32 writer = 0;
     u32 step_limit = kStepLimit;
     // How each register's value depends on float rounding (followed in compute runs), and that of
@@ -385,7 +386,7 @@ RunStatus MemoryWord(ComputeMemory& memory, u64 address, u32 reader, u32* value)
 }
 
 bool ReadWord(Machine& m, u64 address, u32* value) {
-    const RunStatus status = MemoryWord(*m.memory, address, m.compute ? m.writer + 1 : 0, value);
+    const RunStatus status = MemoryWord(*m.memory, address, m.compute || m.pixel != nullptr ? m.writer + 1 : 0, value);
     if (status != RunStatus::Ok) {
         m.fault = status;
         return false;
@@ -1302,14 +1303,14 @@ u32 StoreWords(u32 op) {
     }
 }
 
-// Whole-word buffer stores (buffer_store_dword to dwordx4), in a compute run only: they go to its
+// Whole-word buffer stores (buffer_store_dword to dwordx4), in a compute or pixel run: they go to the
 // overlay (ComputeMemory::written), never to the game. The rules are the translator's
 // (gcn_spirv.cpp, EmitBufferStore): the address of a load, its two low bits ignored; a lane that
 // is off or outside the descriptor's range writes nothing. `offset` is the store's place in the
 // program, in bytes.
 bool RunBufferStore(Machine& m, u32 w0, u32 w1, u32 words, u32 offset) {
     if (m.memory == nullptr) {
-        return false; // only a compute run has memory of its own to write
+        return false; // vertex runs do not have a write overlay
     }
     const BufferAccess access = Access(m, w0, w1);
     if (!m.Active()) {
@@ -1780,6 +1781,70 @@ bool RunGlobalCounter(Machine& m, u32 w0, u32 w1) {
     return true;
 }
 
+bool RunPixelImage(Machine& m, u32 w0, u32 w1) {
+    const u32 op = (w0 >> 18) & 0x7F;
+    const u32 mask = (w0 >> 8) & 0xF, address = w1 & 0xFF, data = (w1 >> 8) & 0xFF;
+    const u32 image = ((w1 >> 16) & 0x1F) * 4, sampler = ((w1 >> 21) & 0x1F) * 4;
+    PixelImageOp operation;
+    switch (op) {
+    case Mimg::kImageLoad: operation = PixelImageOp::Load; break;
+    case Mimg::kImageLoadMip: operation = PixelImageOp::LoadMip; break;
+    case Mimg::kImageGather4Lz:
+        if (std::popcount(mask) != 1) {
+            return false;
+        }
+        operation = PixelImageOp::GatherLz;
+        break;
+    case Mimg::kImageStore:
+        if (mask != 0xF) {
+            return false;
+        }
+        operation = PixelImageOp::Store;
+        break;
+    default: return false;
+    }
+    if (image + 8 > 128 || m.pixel->image_access == nullptr) {
+        return false;
+    }
+    if (!m.Active()) {
+        return true;
+    }
+    const bool gather = operation == PixelImageOp::GatherLz;
+    const PixelImageAccess access{
+        operation, m.s + image, gather ? m.s + sampler : nullptr,
+        {m.v[address], m.v[(address + 1) & 255], operation == PixelImageOp::LoadMip ? m.v[(address + 2) & 255] : 0},
+        mask};
+    u32 values[4] = {};
+    if (operation == PixelImageOp::Store) {
+        for (u32 i = 0; i < 4; ++i) {
+            values[i] = m.v[(data + i) & 255];
+        }
+    }
+    if (!m.pixel->image_access(m.pixel->image_context, access, values)) {
+        m.fault = RunStatus::BadMemory;
+        return true;
+    }
+    if (operation != PixelImageOp::Store) {
+        for (u32 i = 0, next = 0; i < 4; ++i) {
+            if (gather || ((mask >> i) & 1) != 0) {
+                m.SetV(data + next++, values[i]);
+            }
+        }
+    }
+    return true;
+}
+
+bool RunPixelInterp(Machine& m, u32 word) {
+    const u32 op = (word >> 16) & 3, attribute = (word >> 10) & 0x3F, channel = (word >> 8) & 3;
+    if (attribute >= 32 || op > Vintrp::kVInterpP2F32) {
+        return false;
+    }
+    if (op == Vintrp::kVInterpP2F32) { // the caller supplies the final interpolated value
+        m.SetF((word >> 18) & 0xFF, m.pixel->attributes[attribute][channel]);
+    }
+    return true;
+}
+
 // v_readlane_b32 and v_writelane_b32 (VOP2), as the translator models them (gcn_spirv.cpp,
 // EmitLane): programs park scalar registers in the lanes of a vector register; with one lane
 // modelled, each (register, lane) pair is a variable of its own, 0 until written. Only lanes given
@@ -1811,12 +1876,13 @@ u32 OffsetOf(const Machine& m, const u32* at) {
 
 RunReport Run(Machine& m) {
     RunReport report;
+    const bool checked = m.compute || m.pixel != nullptr;
     while (report.steps < m.step_limit) {
         ++report.steps;
         const u32* at = m.pc;
         const u32 w = *m.pc++;
         m.literal_read = false;
-        m.result = m.compute ? std::max(SourceRounding(m, w), m.control) : Rounding::Exact;
+        m.result = checked ? std::max(SourceRounding(m, w), m.control) : Rounding::Exact;
         bool known = true;
         const u32 top6 = w >> 26;
 
@@ -1828,12 +1894,12 @@ RunReport Run(Machine& m) {
             case Sopp::kSNop:
             case Sopp::kSWaitcnt: break;
             case Sopp::kSBarrier:
-                known = !m.compute; // threads run one after another: a barrier cannot be kept
+                known = !checked; // threads run one after another: a barrier cannot be kept
                 break;
             case 13: case 14: case 15: case 16: case 17: case 19: case 20: case 21: case 22:
                 break; // talk to the GPU's scheduler and debugger only (see gcn_spirv.cpp)
             case Sopp::kSEndpgm:
-                report.status = m.compute || m.have_position ? RunStatus::Ok : RunStatus::NoPosition;
+                report.status = checked || m.have_position ? RunStatus::Ok : RunStatus::NoPosition;
                 return report;
             case Sopp::kSBranch: taken = true; break;
             case Sopp::kSCbranchScc0: taken = !m.scc; break;
@@ -1848,7 +1914,7 @@ RunReport Run(Machine& m) {
             // EXEC (execz, execnz) only skips a block where the lane is off, and EXEC's rounding
             // already reaches everything the block computes and stores: it decides nothing more,
             // and taking it as control would class every later difference as rounding for good.
-            if (m.compute && op >= Sopp::kSCbranchScc0 && op <= Sopp::kSCbranchVccnz) {
+            if (checked && op >= Sopp::kSCbranchScc0 && op <= Sopp::kSCbranchVccnz) {
                 const Rounding condition = op <= Sopp::kSCbranchScc1 ? m.scc_rounding : m.s_rounding[kVcc];
                 m.control = std::max(m.control, condition);
             }
@@ -1881,6 +1947,17 @@ RunReport Run(Machine& m) {
                                                        : RunBufferLoad(m, w, w1, top6 == 0b111010);
         } else if (m.compute && (top6 == 0b111110 || top6 == 0b111100)) {
             known = false; // exports and textures: not in what a compute check covers yet
+        } else if (m.pixel != nullptr && top6 == 0b111110) {
+            ++m.pc;
+            known = ((w >> 4) & 0x3F) == 9; // the null export of an attachmentless draw
+        } else if (m.pixel != nullptr && top6 == 0b111100) {
+            const u32 w1 = *m.pc++;
+            known = RunPixelImage(m, w, w1);
+        } else if (m.pixel != nullptr && top6 == 0b110010) {
+            known = RunPixelInterp(m, w);
+        } else if (m.pixel != nullptr && top6 == 0b110110) {
+            const u32 w1 = *m.pc++;
+            known = ((w >> 17) & 1) != 0 && ((w >> 18) & 0xFF) == Ds::kDsAppend && RunGlobalCounter(m, w, w1);
         } else if (top6 == 0b111110) { // EXP
             const u32 w1 = *m.pc++;
             const u32 target = (w >> 4) & 0x3F;
@@ -2030,6 +2107,22 @@ RunReport RunComputeThread(const ComputeRun& run, const u32 group[3], const u32 
     m.v[1] = thread[1];
     m.v[2] = thread[2];
     m.lane = (thread[0] + run.threads[0] * (thread[1] + run.threads[1] * thread[2])) & 63;
+    m.pc = m.start = reinterpret_cast<const u32*>(run.program);
+    return Run(m);
+}
+
+RunReport RunPixelFragment(const PixelRun& run, u32 writer, ComputeMemory& memory) {
+    if (!Readable(run.program, 8)) {
+        return {RunStatus::BadMemory};
+    }
+    Machine m;
+    m.memory = &memory;
+    m.pixel = &run;
+    m.writer = writer;
+    m.step_limit = run.step_limit;
+    std::memcpy(m.s, run.user_data, sizeof(run.user_data));
+    std::memcpy(m.v, run.initial_vgprs, sizeof(run.initial_vgprs));
+    m.s[kExec] = 1;
     m.pc = m.start = reinterpret_cast<const u32*>(run.program);
     return Run(m);
 }

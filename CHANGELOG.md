@@ -2,6 +2,18 @@
 
 One step per entry, with the date.
 
+## 03/12/2026 (noon): the bokeh highlights of the cinematic depth of field (Codex, task 60): the last pixel program the translator refused
+
+**The owner's report (29/11):** "Bugs de efeitos na cutscene de liberação do obelisco". Task 57 had found the one confirmed missing effect of his marked frame: pixel program `A55DAC75`, which takes the bright points out of the small blurred picture, appends one record per point to a list (`ds_append`), stores the records in a buffer and the rest back into the picture, in a draw with no colour or depth target; a later indirect draw paints each record as a round highlight. The port skipped the first draw ("draws nothing"), so the highlights were missing and the bright points stayed in the blur.
+
+**Now done (`--pixel_stores`, on by default; 0 = as before):** the translator makes a fragment program with the list counter as an atomic add, the buffer and picture stores as storage writes, and no early tests; the renderer runs it in a pass with no attachments, snapshots the picture it both reads and writes, copies the records and the count back to where the game's own copy and the indirect draw read them; the interpreter runs the same instructions (unit tests with the real program's bytes from `all_shaders.xpps`; the generated module passes `spirv-val`).
+
+**Two faults of the delivery fixed by the main session before it ran:** the format query used the device handle before it was set (the loader ended the program), and the buffer descriptor was read with null lists (access violation).
+
+**Checked on the card:** the same effect runs in the stencil mini-game's close-up of the spray can, which a test script now reaches (pad_script `sideways` and `shake`): recording `moment-20261203-111229-f17409` played with the setting 0 and 1: 17 tiles differ, all on the blurred lit sign behind the can, where the letters gain soft round highlights (`out/bokeh2-zoom.png`); three more recordings of the mini-game run it with 0 validation messages. With the setting on: the four reference replays the same; tunnel with combat, 100 s, all checks: 702 of 702 vertex programs agree, 38 compute programs differ only by rounding, 0 validation messages; the mini-game live with validation: 0 messages. **Not checked:** the obelisk cut-scene itself (not reachable by a test; his next F8 there records it) and the look against a PS4 picture.
+
+**Test tools of the morning:** `pad_script` names `sideways` and `shake` (the spray can's motions, as Z and X held); the spray aim test (`pad_spray_aim`, needs `--prompt_pictures=1 --icon_family=keyboard`) moves in rows. A script gets into the stencil mini-game and paints, but no sweep tried covers the cut-out fully: the stencil is not finished by script yet.
+
 ## 03/12/2026 (morning, 3): the "reused picture" reading of the white ground checked against the marks (Codex, task 59): not supported; an opt-in diagnostic
 
 - **What the game's code allows:** render targets the game owns and streamed pack pages share the large graphics arena, and a freed target block can go to a later pack request (allocator at `0x80005A360`, whole-block release at `0x80005A790`, drained once per update at `0x80029CD71`). So an ordinary texture can land where a picture was.

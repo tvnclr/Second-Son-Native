@@ -5,6 +5,8 @@
 // stores it keeps apart from the game, how its values depend on float rounding, and the threads
 // that talk to each other through memory.
 // Build: .\tools\check.ps1 -Exe out\t\gcn_interp_test.exe src\tests\gcn_interp_test.cpp src\gpu\gcn_interp.cpp
+#include <bit>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -141,9 +143,123 @@ bool WordIs(const Gcn::ComputeMemory& memory, u64 address, u32 value, Gcn::Round
     return word != nullptr && word->value == value && word->rounding == rounding;
 }
 
+struct BokehImages {
+    u32 x = 0;
+    u32 loads = 0, gathers = 0, stores = 0;
+    u32 colour[4] = {};
+};
+
+bool AccessBokehImage(void* context, const Gcn::PixelImageAccess& access, u32 (&rgba)[4]) {
+    auto& images = *static_cast<BokehImages*>(context);
+    const auto bits = [](float value) { return std::bit_cast<u32>(value); };
+    const u32 (&xy)[3] = access.coordinates;
+    switch (access.op) {
+    case Gcn::PixelImageOp::LoadMip:
+        ++images.loads;
+        if (access.image[0] != 1 || access.mask != 15 || xy[0] != images.x || xy[1] != 7 || xy[2] != 0) {
+            return false;
+        }
+        rgba[0] = rgba[1] = rgba[2] = bits(images.x == 3 ? 2.0f : 1.0f);
+        rgba[3] = bits(images.x == 4 ? 0.0f : 0.25f);
+        return true;
+    case Gcn::PixelImageOp::GatherLz:
+        ++images.gathers;
+        if (access.image[0] != 2 || access.sampler[0] != 4 || access.mask != 1 || xy[0] != bits(0.25f) ||
+            xy[1] != bits(0.75f)) {
+            return false;
+        }
+        for (u32& word : rgba) {
+            word = bits(images.x == 5 ? 2.0f : 0.0f);
+        }
+        return true;
+    case Gcn::PixelImageOp::Store:
+        if (access.image[0] != 3 || access.mask != 15 || xy[0] != images.x || xy[1] != 7) {
+            return false;
+        }
+        ++images.stores;
+        std::memcpy(images.colour, rgba, sizeof(rgba));
+        return true;
+    default: return false;
+    }
+}
+
+void CheckBokeh(const char* path) {
+    // The fixture is extracted from an installed pack by the offline test runner.
+    FILE* file = std::fopen(path, "rb");
+    const size_t size = file != nullptr ? std::fread(g_block, 1, 4096, file) : 0;
+    if (file != nullptr) {
+        std::fclose(file);
+    }
+    if (size == 0 || size == 4096 || (size & 3) != 0) {
+        Expect(false, "read the packed bokeh record");
+        return;
+    }
+    const u64 block = reinterpret_cast<u64>(g_block);
+    const u64 list = block + 0x4000;
+    auto* eud = reinterpret_cast<u32*>(g_block + 0x1000);
+    std::memset(eud, 0, 24 * sizeof(u32));
+    const u64 cb = block + 0x2000;
+    const float cb_values[] = {2.0f, 0.0f, 1.0f, 0.5f, 0.125f};
+    std::memcpy(reinterpret_cast<void*>(cb), cb_values, sizeof(cb_values));
+    eud[0] = 2;
+    eud[8] = 3;
+    eud[16] = static_cast<u32>(list);
+    eud[17] = static_cast<u32>(list >> 32) | (24u << 16);
+    eud[18] = 8;
+    eud[20] = static_cast<u32>(cb);
+    eud[21] = static_cast<u32>(cb >> 32);
+
+    Gcn::PixelRun run;
+    run.program = block;
+    run.user_data[0] = 1;
+    run.user_data[8] = 4;
+    run.user_data[12] = static_cast<u32>(reinterpret_cast<u64>(eud));
+    run.user_data[13] = static_cast<u32>(reinterpret_cast<u64>(eud) >> 32);
+    run.user_data[14] = 8u << 16;
+    run.initial_vgprs[3] = std::bit_cast<u32>(7.5f);
+    run.attributes[0][0] = 0.25f;
+    run.attributes[0][1] = 0.75f;
+    run.attributes[0][3] = 20.0f;
+    run.image_access = AccessBokehImage;
+
+    Gcn::ComputeMemory memory = MemoryOfBlock();
+    memory.global_store = {17, 99, 2, 42};
+    const auto close = [](u32 actual, float expected) {
+        return std::abs(std::bit_cast<float>(actual) - expected) < 0.00002f;
+    };
+    for (u32 x : {2, 3, 4, 5}) {
+        run.initial_vgprs[2] = std::bit_cast<u32>(static_cast<float>(x) + 0.5f);
+        run.attributes[0][2] = static_cast<float>(x) + 10.0f;
+        BokehImages images{x};
+        run.image_context = &images;
+        const Gcn::RunReport report = Gcn::RunPixelFragment(run, x, memory);
+        if (report.status != Gcn::RunStatus::Ok) {
+            std::printf("pixel %u: %s at +%#x\n", x, Gcn::StatusName(report.status), report.offset);
+        }
+        Expect(report.status == Gcn::RunStatus::Ok && images.loads == 1 && images.gathers == (x != 4) &&
+                   images.stores == (x <= 3), "bokeh gates the gather and picture store");
+        if (x <= 3) {
+            const float residual = x == 2 ? 0.5f : 0.0f;
+            Expect(close(images.colour[0], residual) && close(images.colour[1], residual) &&
+                       close(images.colour[2], residual) && close(images.colour[3], 0.25f),
+                   "bokeh picture store preserves alpha and removes highlight RGB");
+            const float intensity = x == 2 ? 0.5f : 2.0f;
+            const float expected[] = {run.attributes[0][2], 20.0f, 0.25f, intensity, intensity, intensity};
+            bool matches = true;
+            for (u32 i = 0; i < 6; ++i) {
+                const auto* word = Written(memory, list + 24 * x + 4 * i);
+                matches = matches && word != nullptr && word->writer == x && close(word->value, expected[i]);
+            }
+            Expect(matches, "bokeh writes both triples in the slot returned by append");
+        }
+    }
+    Expect(memory.global_store == std::vector<u32>{17, 99, 4, 42} && memory.written.size() == 12 &&
+               memory.cross_thread == 0, "bokeh appends only accepted pixels to the selected counter");
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     // Low in the address space: a buffer descriptor holds 44 bits of address.
     g_block = static_cast<u8*>(VirtualAlloc(reinterpret_cast<void*>(0x200000000ull), kBlockBytes,
                                             MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
@@ -867,6 +983,9 @@ int main() {
         Gcn::ComputeMemory memory = MemoryOfBlock();
         Expect(RunThreads(run, memory, 2) == RunStatus::Ok && memory.cross_thread == 1,
                "a thread reading another's word of the shared memory is counted");
+    }
+    if (argc > 1) {
+        CheckBokeh(argv[1]);
     }
     std::printf("%d failure(s)\n", g_failures);
     return g_failures == 0 ? 0 : 1;

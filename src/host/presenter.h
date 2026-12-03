@@ -44,6 +44,7 @@ struct Graphics {
                                      // (VK_EXT_attachment_feedback_loop_layout and its dynamic state)
     bool depth_bounds = false;       // pixels can be tested against a depth range
     bool timeline = false;           // timeline semaphores (a counter the card raises)
+    bool fragment_stores = false;    // storage buffers and formatless image writes in fragments
     bool byte_stores = false;        // 8-bit integers, and in storage buffers
     bool occlusion_precise = false;  // occlusion queries count samples, not only "any"
     bool multi_draw_indirect = false; // several indirect draws in one call

@@ -134,6 +134,9 @@ constexpr u32 kSetDepthTest = 0, kSetDepthWrite = 3, kSetDepthCompare = 6, kSetS
               kDrawStateValues = 63;
 constexpr VkShaderStageFlags kAllStages =
     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+constexpr u32 kBokehPixel = 0xA55DAC75;
+constexpr u32 kBokehDrawPixel = 0x08076CE9;
+constexpr u32 kBokehGdsByte = 0x400;
 constexpr u32 kCheckVertices = 255; // vertices compared per program by translator_check
 constexpr u64 kVertexCheckRetryFrames = 30;
 constexpr u8 kVertexCheckTries = 3;     // further tries of a variant whose inputs on the card differed
@@ -196,6 +199,7 @@ struct PixelVariant {
     std::atomic<u8> state{kTranslating};
     std::vector<u32> spirv;
     u32 targets = 0;
+    std::vector<u8> stored; // storage images, in set 2 binding order
     u8 texture_kinds[Gcn::kMaxProgramTextures] = {}; // for moment_texture_slots
     std::string error, flow_fallback; // set by whoever translated it
     bool reads_textures = false;
@@ -4020,6 +4024,21 @@ bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64
         if (to_game_too) {
             Vk::vkCmdCopyBuffer(Direct(s), from_buffer, s.host_memory, 1, &region);
         }
+        if (from_store && !to_store && from == kBokehGdsByte && bytes == sizeof(u32) &&
+            Config::Get().pixel_stores) {
+            // The bokeh instance count is also a guest memory word. EndCopyRun publishes it to
+            // GPU readers, and this dependency makes it visible to the CPU after the batch fence.
+            VkBufferMemoryBarrier host{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            host.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            host.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            host.buffer = s.host_memory;
+            host.offset = destination;
+            host.size = bytes;
+            Vk::vkCmdPipelineBarrier(Direct(s), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+                                     0, nullptr, 1, &host, 0, nullptr);
+        }
     }
     if (!to_store) {
         s.batch_writes = true; // the game may read it once it is told the batch has run
@@ -4461,11 +4480,11 @@ void BeginRecording(State& s) {
 }
 
 // Starts drawing into the pictures of `scope`, keeping what they hold.
-void BeginScope(State& s, const Scope& scope) {
+void BeginScope(State& s, const Scope& scope, VkExtent2D extent = {kLargestSide, kLargestSide}) {
     EndScope(s);
     s.scope_feedback = false;
     VkRenderingAttachmentInfo colours[kMaxTargets] = {};
-    u32 count = 0, width = kLargestSide, height = kLargestSide;
+    u32 count = 0, width = extent.width, height = extent.height;
     const auto fit = [&](const Target& target) {
         width = target.width < width ? target.width : width;
         height = target.height < height ? target.height : height;
@@ -5738,6 +5757,11 @@ void CheckPackProgramsNow() {
                         setup.targets = 0xFF;
                         setup.linear_attributes = 1;
                         setup.whole_attributes = 1;
+                        if (config.pixel_stores && info.hash == kBokehPixel) {
+                            setup.targets = 0;
+                            setup.input_layout = 0x301;
+                            setup.pixel_stores = true;
+                        }
                         for (size_t i = 0; i < info.resources.textures.size(); ++i) {
                             setup.texture_kind[i] = Gcn::kTexture2D;
                         }
@@ -8753,14 +8777,7 @@ struct PixelMemo {
     std::vector<std::pair<Textures::Shape, const char*>> notes;
 };
 
-const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope& scope,
-                             Gcn::ShaderConstants* constants, std::vector<TextureUse>* uses,
-                             bool* textures_waiting) {
-    const u64 address = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
-                        (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
-    if (address == 0) {
-        return nullptr;
-    }
+PixelProgram& AnalyzedPixel(State& s, u64 address) {
     PixelProgram& program = s.pixel_programs[address];
     if (program.revision == 0 || !program.code.MatchesGuest()) {
         program = {};
@@ -8773,13 +8790,26 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             ++s.pixel_failed;
         }
     }
+    return program;
+}
+
+const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope& scope,
+                             Gcn::ShaderConstants* constants, std::vector<TextureUse>* uses,
+                             bool* textures_waiting, bool pixel_stores) {
+    const u64 address = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+                        (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
+    if (address == 0) {
+        return nullptr;
+    }
+    PixelProgram& program = AnalyzedPixel(s, address);
     if (!program.info.ok) {
         return nullptr;
     }
     static PixelMemo memo;
     static const bool tracing = Config::Get().texture_timeline;
     static const bool slot_report = Config::Get().moment_texture_slots;
-    static const bool memo_on = Config::Get().gpu_pixel_memo;
+    static const bool keep_memo = Config::Get().gpu_pixel_memo;
+    const bool memo_on = keep_memo && !pixel_stores;
     ++s.pace_pixel_asks;
     const bool reported = s.frame == s.moment_frame; // the moment report lists what every draw reads
     static std::vector<std::pair<Textures::Shape, const char*>> notes; // of the draw being worked out
@@ -8885,7 +8915,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         }
     }
     // gpu_wide_memo: an answer kept from any earlier draw with the same question.
-    const u32 wide_mode = reported && !slot_report ? 0 : WideMode();
+    const u32 wide_mode = pixel_stores || (reported && !slot_report) ? 0 : WideMode();
     WideKeyBuf wide_key;
     const u64 wide_hash = wide_mode != 0 && textures.size() <= kWideTextures && samplers.size() <= kWideSamplers
                               ? WideKeyOf(s, program.revision, s.sampler_bias, vertex.parameters, program.info.attributes, scope,
@@ -8935,6 +8965,10 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     notes.clear();
     Gcn::PixelSetup setup{};
     u64 key = 0xCBF29CE484222325ull;
+    if (pixel_stores) {
+        setup.pixel_stores = true;
+        key = Mix(key, 1);
+    }
     u32 needed = 0; // vertex parameters the program reads
     for (u32 n = 0; n < 32; ++n) {
         if ((program.info.attributes & (1u << n)) != 0) {
@@ -9048,7 +9082,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         const bool debug = setup.debug_attribute != 0 || setup.debug_register != 0;
         PipelineList::PixelPart inputs;
         std::vector<u8> named_code;
-        const bool identified = !debug && !Config::Get().shader_dump &&
+        const bool identified = !pixel_stores && !debug && !Config::Get().shader_dump &&
                                 NotePixelPart(s, inputs, address, setup, named_code);
         const u64 identity = identified ? PixelTranslationKeyOf(inputs) : 0;
         const auto [shared, added] = identity != 0 ? s.pixel_content.try_emplace(identity, nullptr)
@@ -9083,6 +9117,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
                 Gcn::SetCodeImage(nullptr);
                 fresh.spirv = std::move(translation.spirv);
                 fresh.targets = translation.targets;
+                fresh.stored = std::move(translation.stored);
                 fresh.error = std::move(translation.error);
                 fresh.flow_fallback = std::move(translation.flow_fallback);
                 fresh.reads_textures = translation.reads_textures;
@@ -9099,7 +9134,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             ++s.record_loads;
             if (loaded) {
                 ++s.pixel_from_records;
-            } else if (TranslateAhead()) {
+            } else if (!pixel_stores && TranslateAhead()) {
                 Gcn::CodeSnapshot code = fresh.recorded ? Gcn::CodeSnapshot{} : program.code;
                 QueueTranslation(s, [translate, address, setup, named = std::move(named_code), code = std::move(code)] {
                     translate(address, setup, named, &code);
@@ -9150,6 +9185,12 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     }
     bool retry_binding = false;
     for (size_t i = 0; i < textures.size(); ++i) {
+        if (pixel_stores && std::find(variant.stored.begin(), variant.stored.end(), i) != variant.stored.end() &&
+            std::none_of(program.info.uses.begin(), program.info.uses.end(), [i](const Gcn::ImageUse& use) {
+                return use.texture == static_cast<s16>(i) && (use.how & Gcn::kUseStore) == 0;
+            })) {
+            continue; // a write-only image is bound in set 2
+        }
         const Found& f = found_targets[i];
         if (signature) {
             u64 at = 0, bytes = 0;
@@ -9596,6 +9637,16 @@ void CopyForReading(State& s, Target& from, Target& to) {
 }
 
 void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw = 0);
+
+struct PixelStoreDraw {
+    Target* picture = nullptr;
+    bool reads_own_picture = false;
+    VkDescriptorSet written_set = VK_NULL_HANDLE;
+    std::vector<std::pair<u64, u64>> ranges;
+};
+
+bool PreparePixelStores(State& s, const PixelVariant& pixel, Gcn::ShaderConstants& constants,
+                        PixelStoreDraw& store);
 
 
 // gpu_probe: copies one pixel of every picture the pass draws into to the probe buffer, to be
@@ -10971,6 +11022,24 @@ void DrawIndirect(State& s, bool indexed, u64 args, u32 count, u32 stride) {
     if (count == 0) {
         return;
     }
+    if (!indexed && Config::Get().pixel_stores &&
+        (s.frame == s.moment_frame || s.frame == Chosen(s, Config::Get().gpu_trace))) {
+        const u64 ps = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+                       (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
+        if (ps != 0 && AnalyzedPixel(s, ps).info.hash == kBokehDrawPixel) {
+            LOG_INFO(kLog, "pixel_stores: frame %llu bokeh indirect arguments %#llx, instance count at %#llx",
+                     s.frame, args, args + 4);
+            if (Config::Get().gpu_trace_buffers && s.frame == Chosen(s, Config::Get().gpu_trace)) {
+                Flush(s); // the ordered DMA copy has delivered the counter to this argument word
+                u32 arguments[4];
+                if (!s.broken && Kernel::Memory::Readable(args, sizeof(arguments))) {
+                    std::memcpy(arguments, reinterpret_cast<const void*>(args), sizeof(arguments));
+                    LOG_INFO(kLog, "pixel_stores: bokeh arguments after DMA: %u vertices, %u instances, first %u/%u",
+                             arguments[0], arguments[1], arguments[2], arguments[3]);
+                }
+            }
+        }
+    }
     s.indirect_args = args;
     s.indirect_indexed = indexed;
     s.indirect_count = count;
@@ -11288,10 +11357,27 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
     // for reading on the PS4's GPU; unless an occlusion query is open: then it is the game's test
     // of how much of a shape the depth picture hides (OcclusionDump), and the card counts it.
     const bool occlusion_test = s.occlusion_block != 0 && scope.depth != nullptr;
+    bool pixel_stores = false;
     if (!any_colour && !occlusion_test &&
         (scope.depth == nullptr || ((depth_control & 1) == 0 && (depth_control & 6) != 6))) {
-        ++s.frame_nothing;
-        return;
+        if (scope.depth == nullptr && Config::Get().pixel_stores) {
+            const u64 address = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+                                (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
+            pixel_stores = address != 0 && AnalyzedPixel(s, address).info.hash == kBokehPixel;
+        }
+        if (!pixel_stores) {
+            ++s.frame_nothing;
+            return;
+        }
+        if (!s.g->fragment_stores) {
+            static bool noted = false;
+            if (!noted) {
+                noted = true;
+                LOG_WARN(kLog, "pixel_stores: the card lacks fragment stores and atomics or formatless image writes");
+            }
+            ++s.frame_other;
+            return;
+        }
     }
     bool quads = false;
     bool expanded_quads = false; // an indirect draw of quads made into triangles (ExpandIndirectQuads)
@@ -11428,7 +11514,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
     static thread_local std::vector<TextureUse> uses_room; // kept from draw to draw: no allocation
     std::vector<TextureUse>& uses = uses_room;
     uses.clear();
-    const bool stand_in = Config::Get().gpu_stand_in && IsScenePass(s);
+    const bool stand_in = !pixel_stores && Config::Get().gpu_stand_in && IsScenePass(s);
     bool textures_waiting = false;
     static const bool tracing = Config::Get().texture_timeline;
     if (tracing) {
@@ -11478,7 +11564,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
     }
     s.sampler_bias = jittered ? s.upscaler_texture_bias : 0;
     const PixelVariant* pixel =
-        stand_in ? nullptr : PixelFor(s, *vertex, scope, &constants, &uses, &textures_waiting);
+        stand_in ? nullptr : PixelFor(s, *vertex, scope, &constants, &uses, &textures_waiting, pixel_stores);
     s.sampler_bias = 0;
     part(3);
     if (s.broken) {
@@ -11662,8 +11748,8 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
                      scope.colours[0]->address, kWidth, kHeight, UpscalerName(s));
         }
     }
-    if (pixel == nullptr && any_colour && !stand_in) {
-        ++s.frame_no_pixel; // without its pixel program a draw has no colours to write
+    if (pixel == nullptr && (any_colour || pixel_stores) && !stand_in) {
+        ++s.frame_no_pixel; // the draw needs the pixel program for its outputs
         return;
     }
     Ps4DofStep(s, pixel != nullptr);
@@ -11711,7 +11797,9 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
             if (ready) {
                 s.shared_ready.fetch_add(1, std::memory_order_relaxed);
             }
-            if (added) {
+            if (added && pixel_stores) {
+                PublishPipeline(s, *shared, MakePipeline(s, key));
+            } else if (added) {
                 QueuePipeline(s, Job{shared, key, content});
             }
             const u64 pixel_address = pixel != nullptr ? (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
@@ -11743,6 +11831,19 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
     const VkPipeline pipeline = found->pipeline.load(std::memory_order_relaxed);
     part(4);
 
+    PixelStoreDraw store;
+    VkRect2D store_area{};
+    if (pixel_stores) {
+        if (!PreparePixelStores(s, *pixel, constants, store)) {
+            ++s.frame_other;
+            return;
+        }
+        store_area = ScissorOf(s, std::min(width, store.picture->width), std::min(height, store.picture->height));
+        if (store_area.extent.width == 0 || store_area.extent.height == 0) {
+            ++s.frame_nothing;
+            return;
+        }
+    }
     if (!s.recording) {
         BeginRecording(s);
     }
@@ -11789,7 +11890,20 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
             ClearFresh(Direct(s), *target);
         }
     }
-    if (!s.in_scope || !(scope == s.scope)) {
+    if (pixel_stores) {
+        EndScope(s);
+        if (store.reads_own_picture) {
+            CopyForReading(s, *store.picture, *store.picture->copy);
+            store.picture->copied_in_pass = 0; // later attachment feedback may need a new copy
+        }
+        ClearFresh(Direct(s), *store.picture);
+        MoveTo(Direct(s), *store.picture, VK_IMAGE_LAYOUT_GENERAL);
+        MoveTo(Direct(s), s.written_stand_in, VK_IMAGE_LAYOUT_GENERAL, false);
+        BeginScope(s, scope, {static_cast<u32>(store_area.offset.x) + store_area.extent.width,
+                              static_cast<u32>(store_area.offset.y) + store_area.extent.height});
+        Vk::vkCmdBindDescriptorSets(Direct(s), VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 2, 1,
+                                    &store.written_set, 0, nullptr);
+    } else if (!s.in_scope || !(scope == s.scope)) {
         BeginScope(s, scope);
     }
     s.pass_colours = scope.colours;
@@ -11839,7 +11953,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
         NoteCommand(s.commands, kRecViewport, viewport);
         s.set_viewport = viewport;
     }
-    VkRect2D scissor = ScissorOf(s, width, height);
+    VkRect2D scissor = pixel_stores ? store_area : ScissorOf(s, width, height);
     if (overlay) {
         const s32 x0 = static_cast<s32>(std::floor(static_cast<float>(scissor.offset.x) * overlay_x));
         const s32 y0 = static_cast<s32>(std::floor(static_cast<float>(scissor.offset.y) * overlay_y));
@@ -11954,6 +12068,23 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
         NoteCommand(s.commands, kRecEndQuery, RecQuery{s.occlusion_pool, occlusion_slot, 0});
     }
     CloseRecordSlot(); // the draw's notes are complete: replayed now, or by the helper
+    if (pixel_stores) {
+        EndScope(s);
+        VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                                VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT |
+                                VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
+        Vk::vkCmdPipelineBarrier(Direct(s), VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0,
+                                 1, &barrier, 0, nullptr, 0, nullptr);
+        s.batch_writes = true;
+        if (s.memory != s.host_memory) {
+            s.copy_back.insert(s.copy_back.end(), store.ranges.begin(), store.ranges.end());
+        }
+        store.picture->written = s.draw_counter;
+        store.picture->written_in_frame = s.frame;
+    }
     if (tracing) {
         s.textures.DrawResult(s.traced_draw, false);
     }
@@ -12711,6 +12842,101 @@ std::vector<std::pair<u64, u64>> WrittenRanges(const State& s, const std::vector
         ranges.push_back({start, end});
     }
     return ranges;
+}
+
+bool PreparePixelStores(State& s, const PixelVariant& pixel, Gcn::ShaderConstants& constants,
+                        PixelStoreDraw& store) {
+    const auto refuse = [](const char* reason) {
+        static std::set<std::string_view> noted;
+        if (noted.insert(reason).second) {
+            LOG_WARN(kLog, "pixel_stores: bokeh extraction skipped: %s", reason);
+        }
+        return false;
+    };
+    if (pixel.targets != 0 || pixel.reads_textures || pixel.stored.size() != 1 ||
+        s.pixel_resources == nullptr || s.pixel_resources->written_unknown) {
+        return refuse("the shader's outputs are unsupported");
+    }
+    std::vector<std::array<u32, 4>> buffers;
+    std::vector<Gcn::TextureWords> unused_textures; // ReadResources clears both lists: they must exist
+    std::vector<Gcn::SamplerWords> unused_samplers;
+    if (!Gcn::ReadResources(*s.pixel_resources, constants.pixel_user_data, &unused_textures, &unused_samplers, &buffers) ||
+        buffers.size() != 1) {
+        return refuse("the record buffer descriptor is unavailable");
+    }
+    const auto& buffer = buffers[0];
+    const u64 base = buffer[0] | (static_cast<u64>(buffer[1] & 0xFF) << 32);
+    const u64 bytes = 24ull * buffer[2];
+    store.ranges = WrittenRanges(s, buffers);
+    if (((buffer[1] >> 16) & 0x3FFF) != 24 || (base & 3) != 0 || (buffer[1] >> 31) != 0 ||
+        (buffer[3] & (1u << 23)) != 0 || store.ranges.empty() || !Kernel::Memory::Readable(base, bytes) ||
+        store.ranges[0].second - store.ranges[0].first != bytes) {
+        return refuse("the record buffer is not a mapped range of 24-byte elements");
+    }
+    const u32 output = pixel.stored[0];
+    if (output >= s.pixel_textures.size()) {
+        return refuse("the image descriptor is unavailable");
+    }
+    Textures::Shape shape = Textures::ShapeOf(s.pixel_textures[output]);
+    u32 aspect;
+    Target* picture = FindTarget(s, shape, &aspect);
+    if (picture == nullptr || aspect != kAspectColour || picture->layers != 1 || picture->levels != 1 ||
+        shape.type != 9 || shape.base_layer != 0 || shape.first_level != 0 ||
+        shape.format != VK_FORMAT_R16G16B16A16_SFLOAT || picture->format != shape.format ||
+        OrderWrittenThrough(shape) != picture->swap) {
+        return refuse("the output needs an existing single-level RGBA16F target with matching components");
+    }
+    store.picture = picture;
+    for (u32 i = 0; i < s.pixel_textures.size(); ++i) {
+        if (i == output && constants.texture_slot[i] == 0) {
+            continue; // write-only descriptor
+        }
+        if (constants.texture_slot[i] == 0) {
+            return refuse("a sampled input is unavailable");
+        }
+        Textures::Shape input = Textures::ShapeOf(s.pixel_textures[i]);
+        u32 input_aspect;
+        if (FindTarget(s, input, &input_aspect) != picture) {
+            continue;
+        }
+        if (input.type != 9 || input.first_level != 0) {
+            return refuse("an aliased sampled input needs another layer or mip");
+        }
+        if (picture->copy == nullptr) {
+            auto copy = std::make_unique<Target>();
+            copy->address = picture->address;
+            copy->width = picture->width;
+            copy->height = picture->height;
+            copy->format = picture->format;
+            copy->swap = picture->swap;
+            if (!CreateTargetImage(s, copy.get())) {
+                return false;
+            }
+            picture->copy = std::move(copy);
+        }
+        const u32 slot = TargetSlot(s, *picture->copy, input, input_aspect);
+        if (slot == 0) {
+            return refuse("the input snapshot has no texture slot");
+        }
+        constants.texture_slot[i] = static_cast<u16>(slot);
+        store.reads_own_picture = true;
+    }
+    std::array<VkImageView, Gcn::kStorageSlots> written;
+    written.fill(WrittenView(s, s.written_stand_in, 0));
+    written[0] = WrittenView(s, *picture, 0);
+    if (s.broken) {
+        return false;
+    }
+    store.written_set = WrittenSet(s, written);
+    if (store.written_set == VK_NULL_HANDLE) {
+        return refuse("no storage image descriptor set is available");
+    }
+    if (s.frame == s.moment_frame || s.frame == Chosen(s, Config::Get().gpu_trace)) {
+        LOG_INFO(kLog, "pixel_stores: frame %llu pass %u, GDS byte %#x, records %#llx (%u slots), picture %#llx%s",
+                 s.frame, s.pass_number, constants.pixel_user_data[14] >> 16, base, buffer[2], picture->address,
+                 store.reads_own_picture ? " (sampled from a snapshot)" : "");
+    }
+    return true;
 }
 
 // One comparison of a dispatch with the interpreter, from PrepareComputeCheck on.

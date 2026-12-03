@@ -135,6 +135,32 @@ struct ComputeRun {
 RunReport RunComputeThread(const ComputeRun& run, const u32 group[3], const u32 thread[3], u32 writer,
                            ComputeMemory& memory);
 
+enum class PixelImageOp : u8 { Load, LoadMip, GatherLz, Store };
+
+struct PixelImageAccess {
+    PixelImageOp op;
+    const u32* image;   // eight GCN descriptor words
+    const u32* sampler; // four GCN descriptor words for gathers, null otherwise
+    u32 coordinates[3]; // x, y, and mip for loads and stores, float UV bits for gathers
+    u32 mask;
+};
+
+// A single covered fragment. The caller supplies rasterized attributes and the bound image
+// operations from its fixture or capture. Image loads use RGBA order, gathers use the four
+// hardware gather positions, and image stores receive four RGBA words. Return false for a missing
+// image access. The buffer records and GDS counters use the compute check's memory overlay.
+struct PixelRun {
+    u64 program = 0;
+    u32 user_data[16] = {};
+    u32 initial_vgprs[16] = {};
+    float attributes[32][4] = {};
+    bool (*image_access)(void* context, const PixelImageAccess& access, u32 (&rgba)[4]) = nullptr;
+    void* image_context = nullptr;
+    u32 step_limit = 200000;
+};
+
+RunReport RunPixelFragment(const PixelRun& run, u32 writer, ComputeMemory& memory);
+
 // A read of fixed-function inputs (indirect dispatch counts or vertex indices) through `memory`.
 // The words count as read, like any input, but by no shader thread.
 RunStatus ReadComputeMemory(ComputeMemory& memory, u64 address, void* out, u32 bytes);

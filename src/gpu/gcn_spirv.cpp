@@ -1012,7 +1012,7 @@ public:
             m.ExecutionMode(main, spv::ExecutionModeOriginUpperLeft);
             if (depth_ != 0) {
                 m.ExecutionMode(main, spv::ExecutionModeDepthReplacing);
-            } else if (setup_ != nullptr && setup_->early_tests != 0) {
+            } else if (setup_ != nullptr && setup_->early_tests != 0 && !setup_->pixel_stores) {
                 // A lane that is off at the export still drops its colours (WritePixelOutputs);
                 // depth and stencil are settled before the program, as on the PS4 for such a draw.
                 m.ExecutionMode(main, spv::ExecutionModeEarlyFragmentTests);
@@ -1154,7 +1154,23 @@ private:
         }
         const Id clamped = m.Ext(GLSLstd450UMin, t_uint_, {index, Constant(2)});
         const Id piece = Shr(clamped, Cu(std::countr_zero(kWrittenPieceWords)));
-        m.Store(m.Op(spv::OpAccessChain, memory_word_pointer_, {written_flags_, Cu(0), piece}), Cu(1));
+        const Id flag = m.Op(spv::OpAccessChain, memory_word_pointer_, {written_flags_, Cu(0), piece});
+        if (stage_ == Stage::Pixel) {
+            Atomic(spv::OpAtomicOr, flag, Cu(1));
+            if (g_line_flags) {
+                // Four 8-bit line flags occupy one word. Atomically set the selected byte.
+                if (written_lines_ == 0) {
+                    written_lines_ = m.Global(memory_type_, spv::StorageClassStorageBuffer);
+                    m.Decorate(written_lines_, spv::DecorationDescriptorSet, {0});
+                    m.Decorate(written_lines_, spv::DecorationBinding, {4});
+                }
+                const Id line = Shr(clamped, Cu(std::countr_zero(kWrittenLineWords)));
+                const Id word = m.Op(spv::OpAccessChain, memory_word_pointer_, {written_lines_, Cu(0), Shr(line, Cu(2))});
+                Atomic(spv::OpAtomicOr, word, Shl(Cu(1), Shl(And(line, Cu(3)), Cu(3))));
+            }
+            return;
+        }
+        m.Store(flag, Cu(1));
         if (!g_line_flags) {
             return;
         }
@@ -2872,15 +2888,22 @@ private:
     // Runs `body` for a lane that is on. The registers `body` uses have to be read before the
     // call, and what it computes cannot be used after it (it sits in a branch of its own).
     template <typename Body>
-    void WhenActive(Body body) {
-        if (!exec_dynamic_ && also_needed_ == 0) {
+    void WhenActive(Body body, bool store = false) {
+        Id needed = also_needed_;
+        if (store && stage_ == Stage::Pixel) {
+            if (helper_invocation_ == 0) {
+                helper_invocation_ = m.Global(t_bool_, spv::StorageClassInput);
+                m.Decorate(helper_invocation_, spv::DecorationBuiltIn, {spv::BuiltInHelperInvocation});
+            }
+            const Id covered = m.Op(spv::OpLogicalNot, t_bool_, {m.Load(t_bool_, helper_invocation_)});
+            needed = needed != 0 ? BoolAnd(needed, covered) : covered;
+        }
+        if (!exec_dynamic_ && needed == 0) {
             body();
             return;
         }
         const Id then = m.NewId(), after = m.NewId();
-        const Id active = !exec_dynamic_      ? also_needed_
-                          : also_needed_ != 0 ? BoolAnd(Active(), also_needed_)
-                                              : Active();
+        const Id active = !exec_dynamic_ ? needed : needed != 0 ? BoolAnd(Active(), needed) : Active();
         const std::map<Id, Id> views = float_view_;
         m.Do(spv::OpSelectionMerge, {after, 0});
         m.Do(spv::OpBranchConditional, {active, then, after});
@@ -2896,7 +2919,11 @@ private:
     bool EmitImageStore(const Inst& in, s32 texture) {
         const u32 mask = (in.w0 >> 8) & 0xF, vaddr = in.w1 & 0xFF, vdata = (in.w1 >> 8) & 0xFF;
         const u8 kind = kinds_ != nullptr && texture >= 0 ? kinds_[texture] : kTextureNone;
-        if (stage_ != Stage::Compute || kind == kTextureNone || kind == kTextureUint) {
+        const bool fragment_store = stage_ == Stage::Pixel && setup_->pixel_stores;
+        if (fragment_store && (kind != kTexture2D || mask != 0xF || ((in.w0 >> 18) & 0x7F) != Mimg::kImageStore)) {
+            return false; // fragment writes currently cover whole texels of a base-level 2D view
+        }
+        if ((!fragment_store && stage_ != Stage::Compute) || kind == kTextureNone || kind == kTextureUint) {
             reads_textures_ = true;
             return true;
         }
@@ -2946,7 +2973,7 @@ private:
                                          m.Pointer(spv::StorageClassUniformConstant, written_type_),
                                          {written_, Cu(slot)}));
             m.Do(spv::OpImageWrite, {image, where, colour});
-        });
+        }, true);
         return true;
     }
 
@@ -3067,16 +3094,18 @@ private:
     // words; the others have one 16-bit offset in bytes.
     bool EmitShared(const Inst& in) {
         using namespace Ds;
-        if (stage_ != Stage::Compute && ((in.w0 >> 17) & 1) != 0) {
-            return false; // the global store outside compute programs: not seen yet
-        }
         const u32 op = (in.w0 >> 18) & 0xFF, offset0 = in.w0 & 0xFF, offset1 = (in.w0 >> 8) & 0xFF;
+        const bool gds = ((in.w0 >> 17) & 1) != 0;
+        if (gds && stage_ != Stage::Compute &&
+            !(stage_ == Stage::Pixel && setup_->pixel_stores && op == kDsAppend)) {
+            return false;
+        }
         const u32 addr = in.w1 & 0xFF, data0 = (in.w1 >> 8) & 0xFF, data1 = (in.w1 >> 16) & 0xFF;
         const u32 dst = in.w1 >> 24;
         if (op == kDsSwizzleB32) {
             return EmitSwizzle(in); // no memory at all: lanes hand registers to one another
         }
-        if (((in.w0 >> 17) & 1) != 0) {
+        if (gds) {
             // The global store. Append and consume count the lanes that are active (here: one) in
             // or out of a counter and hand back what it held before; the upper half of M0 says
             // where the counters start and the instruction which one it is.
@@ -3088,7 +3117,7 @@ private:
             WhenActive([&] {
                 m.Store(before, Atomic(op == kDsAppend ? spv::OpAtomicIAdd : spv::OpAtomicISub,
                                        GlobalStorePointer(where), Cu(1)));
-            });
+            }, true);
             SetV(dst, m.Load(t_uint_, before));
             return true;
         }
@@ -3378,7 +3407,9 @@ private:
     // is the descriptor's fourth word, for the writes through the buffer's format.
     bool EmitBufferStore(const Inst& in, u32 op, Id offset, Id format_word) {
         using namespace Mubuf;
-        if (stage_ != Stage::Compute) {
+        if (stage_ != Stage::Compute &&
+            !(stage_ == Stage::Pixel && setup_->pixel_stores &&
+              op >= kBufferStoreDword && op <= kBufferStoreDwordx3)) {
             return false;
         }
         const u32 vdata = (in.w1 >> 8) & 0xFF;
@@ -3412,7 +3443,7 @@ private:
                         FlagWritten(Add(index, Cu(words - 1))); // the words may straddle two pieces
                     }
                 }
-            });
+            }, true);
             LockstepBarrier();
             return true;
         }
@@ -4318,6 +4349,7 @@ private:
     Id memory_type_ = 0, host_memory_ = 0, written_flags_ = 0, written_lines_ = 0, t_byte_ = 0, byte_pointer_ = 0;
     const std::vector<BufferWords>* known_buffers_ = nullptr;
     Id global_store_ = 0;
+    Id helper_invocation_ = 0;
     Id frag_coord_ = 0; // FragCoordInput
     Id debug_values_[3] = {}; // gpu_debug_cs (DebugValue)
     std::map<u32, Id> lane_slots_; // (vector register << 8 | lane) -> the variable standing for it

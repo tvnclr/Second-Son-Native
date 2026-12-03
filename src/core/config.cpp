@@ -442,6 +442,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_texture_steady) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_wide_memo") {
         return ParseU32(value, &s.gpu_wide_memo) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pixel_stores") {
+        return ParseBool(value, &s.pixel_stores) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dof_ps4_step") {
         return ParseBool(value, &s.dof_ps4_step) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_fast_registers") {

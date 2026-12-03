@@ -421,6 +421,14 @@ bool CreateDevice(Context& c, std::string* error) {
     features.features.fragmentStoresAndAtomics = offered.features.fragmentStoresAndAtomics;
     features.features.shaderStorageImageWriteWithoutFormat =
         offered.features.shaderStorageImageWriteWithoutFormat;
+    if (Config::Get().pixel_stores && features.features.fragmentStoresAndAtomics &&
+        features.features.shaderStorageImageWriteWithoutFormat) {
+        VkFormatProperties3 format3{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3};
+        VkFormatProperties2 format2{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2};
+        format2.pNext = &format3;
+        Vk::vkGetPhysicalDeviceFormatProperties2(c.physical, VK_FORMAT_R16G16B16A16_SFLOAT, &format2); // g.physical is set later
+        g.fragment_stores = (format3.optimalTilingFeatures & VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT) != 0;
+    }
     features.features.shaderStorageImageExtendedFormats = offered.features.shaderStorageImageExtendedFormats;
     features.features.shaderFloat64 = offered.features.shaderFloat64; // one compute program needs it
     g.depth_bounds = offered.features.depthBounds == VK_TRUE;

@@ -104,7 +104,7 @@ struct Translation {
     // Compute: a buffer write through the buffer's format (BUFFER_STORE_FORMAT_*). The packed
     // formats (10-11-11 and the like) are not converted; the caller checks the buffers it hands over.
     bool stores_formatted = false;
-    // Compute: the textures the program writes (indices into ProgramResources::textures); the
+    // The textures the program writes (indices into ProgramResources::textures); the
     // n-th one is written through element n of the `written` array.
     std::vector<u8> stored;
     // How the program's flow was laid out when it has more than one block: empty for structured
@@ -286,6 +286,7 @@ struct PixelSetup {
     u32 debug_end_register; // with debug_at: the third value is this register + 1 as the program ends
                             // instead (0: the third caught one), to tell pixels apart by a final value
     u8 texture_kind[kMaxProgramTextures]; // per texture: one of the kinds below
+    bool pixel_stores = false; // enable fragment GDS append, buffer stores and storage image writes
 };
 inline constexpr u8 kTextureNone = 0;  // reads of it give zero
 inline constexpr u8 kTexture2D = 1;    // a two-dimensional texture with float results
