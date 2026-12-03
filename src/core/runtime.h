@@ -71,6 +71,7 @@ struct Settings {
     u64 gpu_show = 0;            // show the picture drawn at this address instead (hexadecimal)
     u32 gpu_show_pass = 0;       // show the first colour picture of this pass as the pass left it
                                  // (passes are numbered as gpu_trace lists them)
+    u64 gpu_save_picture = 0;    // with gpu_save_all: also the picture at this address (hex), drawn in that frame or not
     bool gpu_save_all = false;   // with gpu_save: also save every picture that frame drew into
     bool gpu_save_alpha = false; // the saved pictures hold the fourth channel (as grey) instead of the colours
     bool gpu_save_motion = false; // with gpu_save or an F8 mark: each saved frame's motion picture as it is

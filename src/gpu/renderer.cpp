@@ -14925,7 +14925,10 @@ void Present(State& s, Host::Presenter::Target* deferred_window) {
     if (first_of_burst && s.readback != VK_NULL_HANDLE && Config::Get().gpu_save_all) {
         // Every colour picture of some size this frame drew into, as it is at the frame's end.
         for (Target& target : s.targets) {
-            if (target.depth || target.width < 240 || target.written_in_frame != s.frame) {
+            // gpu_save_picture=<hex address>: that picture too, drawn in this frame or not (what a
+            // texture still reads long after the game stopped drawing it).
+            const bool asked = Config::Get().gpu_save_picture != 0 && target.address == Config::Get().gpu_save_picture;
+            if (target.depth || ((target.width < 240 || target.written_in_frame != s.frame) && !asked)) {
                 continue;
             }
             Vk::vkResetCommandBuffer(s.side, 0);

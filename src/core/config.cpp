@@ -609,6 +609,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.forget_freed_pictures) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"picture_reuse_check") {
         return ParseBool(value, &s.picture_reuse_check) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_save_picture") {
+        s.gpu_save_picture = std::wcstoull(value.c_str(), nullptr, 16);
     } else if (key == L"overlay_scene_depth") {
         return ParseBool(value, &s.overlay_scene_depth) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"snorm_no_zero") {
