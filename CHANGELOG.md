@@ -2,6 +2,18 @@
 
 One step per entry, with the date.
 
+## 03/12/2026 (night, 3): Xbox controller: View held = the touch pad held (drain)
+
+**The owner's report (29/11):** "O simbolo de sugar do xbox também está completamente errado."
+
+Seen with his save at the burnt car (fixtures `car-smoke-us-2026-11-29-a/b`, `out/dr-zoom.png`): with Xbox pictures the "Drenar fumaça" prompt shows the View button, and View did not drain: a short tap pressed the pad for 120 ms and a held View was only a finger resting on it; draining wants the pad pressed and held, which only d-pad up did. The keyboard shows R (which works) and a Sony controller the touch pad.
+
+**Change (`src/host/gamepad.cpp`):** View held still for a quarter of a second now presses and holds the pad on its left half, as d-pad up does. Moving the right stick while View is held is still a finger for swipes (the press ends), and a short tap is still a short press of the right half.
+
+**Not tested with a controller** (none on the test machine's hands at night): built, and the keyboard and Sony paths are untouched. For the owner to try at the next smoke source.
+
+Also looked at from his report of that session: the smoke of the burnt car (a soft dark column with sparks in the port, `out/cs3-smoke.png`; nothing proves it wrong without a PS4 picture of the same car) and the pink dots on the car (the checkpoint's pink DUP lights are around it; no defect shown).
+
 ## 03/12/2026 (night, 2): frame limits: the wait for the flip no longer holds the reader's lock (Codex, task 38)
 
 With a frame limit (the game's own 30 FPS option, or `vblank_hz`), the last batch of the frame is sent before the wait for the flip, and the reader's lock is released during that wait, so compute submissions and late deliveries go on meanwhile. A flip slot that woke more than half a period late is skipped instead of shown late. A vertex program the check gave up on counts once per program. `shots.ps1` and `flicker_test.ps1` print the gamma the renderer applied.

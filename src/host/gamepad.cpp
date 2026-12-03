@@ -291,7 +291,16 @@ void ReadController(Devices& d, State* out) {
             view_last = now;
             view_x = std::clamp(view_x + fx * 3600.0f * seconds, 0.0f, 1919.0f);
             view_y = std::clamp(view_y + fy * 1760.0f * seconds, 0.0f, 942.0f);
-            if (out->fingers == 0) { // a Sony controller's own fingers, when there are any, stay (B2)
+            // View held still for a quarter of a second = the pad pressed and held, on its left half,
+            // as d-pad up does (the game's "hold the touch pad" prompts, drain among them, show the
+            // View picture: owner, 29/11/2026: "O simbolo de sugar do xbox também está completamente
+            // errado": a held View did nothing). The stick moved: a finger again, no press.
+            if (!view_moved && now - view_from >= 250) {
+                out->buttons |= kTouchPad;
+                if (out->touch == kNoTouch) {
+                    out->touch = kTouchLeft;
+                }
+            } else if (out->fingers == 0) { // a Sony controller's own fingers, when there are any, stay (B2)
                 out->fingers = 1;
                 out->finger[0] = State::Finger{static_cast<u16>(view_x), static_cast<u16>(view_y), view_id};
             }
