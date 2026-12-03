@@ -343,6 +343,9 @@ void TestFormatter() {
         }
     }
     SAME("[%*d] [%-*d] [%.*d] [%*.*d]", 6, 42, 6, 42, 4, 42, 8, 3, 42);
+    // The shipped PS4 libc keeps field zero-padding with alternate octal.
+    EXPECT("[00000]", "[%#05o]", 0u);
+    EXPECT("[00010]", "[%#05o]", 8u);
     SAME("[%*d]", -6, 42);  // negative width from an argument: left-justified
     SAME("[%.*d]", -1, 42); // negative precision from an argument: as if not given
 
@@ -486,7 +489,7 @@ void TestPrintf() {
     int n = ps4_printf("plain line\n");
     CHECK_EQ(n, 11);
     n = ps4_printf("%s=%d %s=%#llx\n", "five", 5, "big", 0x123456789abcull);
-    CHECK_EQ(n, 28);
+    CHECK_EQ(n, 26);
     // Five integer registers, eight xmm registers, then the stack for both kinds.
     n = ps4_printf("%d %d %d %d %d %d %d %d | %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f | %s %lld\n", 1, 2, 3, 4, 5, 6,
                    7, 8, 0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, "tail", -99ll);
@@ -499,7 +502,7 @@ void TestPrintf() {
         if (lines[2] != "1 2 3 4 5 6 7 8 | 0.5 1.5 2.5 3.5 4.5 5.5 6.5 7.5 8.5 9.5 | tail -99")
             std::printf("    got: %s\n", lines[2].c_str());
     }
-    CHECK_EQ(n, 66);
+    CHECK_EQ(n, 69);
 
     // One log line per text line; a partial line waits for its end or for fflush.
     mark = LogLines().size();

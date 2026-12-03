@@ -157,7 +157,7 @@ bool CheckRamp(VkDevice device, VkPhysicalDevice physical, u32 family) {
                 const VkPipeline pipeline = blit.Pipeline(device, format);
                 Require(pipeline != VK_NULL_HANDLE, "create gamma pipeline");
                 blit.SetSource(device, 0, source.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-                blit.Draw(commands, pipeline, 0, output.view, kExtent, gamma);
+                blit.Draw(commands, pipeline, 0, output.view, kExtent, gamma, 0.0f, kExtent);
             } else {
                 Gpu::Blit(commands, source.image, kExtent, output.image, kExtent);
             }

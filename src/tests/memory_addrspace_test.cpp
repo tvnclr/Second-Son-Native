@@ -160,7 +160,7 @@ int RunNormal() {
     CHECK_EQ(GetStats().committed, committed_before + kPageSize);
     CHECK_EQ(Bytes(a)[100], 0xAB);
     CHECK(!Commit(kArenaBase + 32_GB, kPageSize, kRead)); // not reserved
-    CHECK(!Commit(b, 2 * kPageSize, kRead));              // runs past the reserved range...
+    CHECK(!Commit(g + kPageSize, 2 * kPageSize, kRead)); // starts at the last page of g and runs into a hole
     CHECK(!Commit(a, 0, kRead));
     CHECK_EQ(StateOf(kArenaBase + 32_GB), MEM_RESERVE);   // still only address space of the area
 
@@ -291,7 +291,7 @@ int RunNormal() {
     CHECK(Release(r2, 2 * kPageSize));
     CHECK_EQ(ReserveRuntime(kPageSize, 0), r3 + 4 * kPageSize);
     CHECK_EQ(ReserveRuntime(0, 0), 0);
-    CHECK_EQ(ReserveRuntime(kPageSize, 3), 0);
+    CHECK_EQ(ReserveRuntime(kPageSize, 0x6000), 0); // above the minimum but not a power of two
     CHECK_EQ(ReserveRuntime(kRuntimeSize + kPageSize, 0), 0);
 
     TestSupport::Section("Fixed address outside the three areas");

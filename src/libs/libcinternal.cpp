@@ -219,14 +219,15 @@ void EmitInteger(Sink& sink, const Spec& spec, const char* prefix, u64 prefix_le
         sink.Fill(' ', pad);
 }
 
-void FormatUnsigned(Sink& sink, Spec spec, u64 value, u32 base, bool upper, const char* sign) {
-    char digits[24]; // 64 bits in octal need 22 digits
+void FormatUnsigned(Sink& sink, const Spec& spec, u64 value, u32 base, bool upper, const char* sign) {
+    char digits[24]; // 64 bits in octal need 22 digits plus a possible leading zero
     s64 count = 0;
     const char* alphabet = upper ? "0123456789ABCDEF" : "0123456789abcdef";
     for (u64 v = value; v != 0; v /= base)
         digits[sizeof(digits) - 1 - count++] = alphabet[v % base];
-    // Zero prints as "0", except with an explicit precision of 0, which prints no digits at all.
-    if (count == 0 && spec.precision != 0)
+    // Alternate octal needs a leading zero, which an existing digit or precision may supply.
+    const bool leading_octal_zero = spec.alternate && base == 8 && (count == 0 || spec.precision <= count);
+    if (leading_octal_zero || (count == 0 && spec.precision != 0))
         digits[sizeof(digits) - 1 - count++] = '0';
     const char* first = digits + sizeof(digits) - count;
 
@@ -237,8 +238,6 @@ void FormatUnsigned(Sink& sink, Spec spec, u64 value, u32 base, bool upper, cons
     } else if (spec.alternate && base == 16 && value != 0) {
         prefix[prefix_len++] = '0';
         prefix[prefix_len++] = upper ? 'X' : 'x';
-    } else if (spec.alternate && base == 8 && spec.precision <= count) {
-        spec.precision = count + 1; // '#' with octal: the first digit must be a zero
     }
     EmitInteger(sink, spec, prefix, prefix_len, first, count);
 }
