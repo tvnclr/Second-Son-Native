@@ -1033,6 +1033,8 @@ constexpr u32 kScriptTwoFingers = 0x80000000;
 // on the PS4's grid (0..1919 across, 0..942 down). "swipe=x0/y0/x1/y1" gives the line;
 // "swipeleft", "swiperight", "swipeup" and "swipedown" cross the whole pad through its middle.
 constexpr u32 kScriptSwipe = 0x40000000;
+// "sideways" and "shake": the spray can's two motions, as the keyboard's Z and X held (MakePose).
+constexpr u32 kScriptSideways = 0x20000000, kScriptShake = 0x10000000;
 struct Press {
     u64 from_ms, to_ms;
     u32 button;
@@ -1050,7 +1052,7 @@ const std::vector<Press>& ScriptedPresses() {
             {L"options", kOptions}, {L"touchpad", kTouchPad}, {L"up", kUp},  {L"down", kDown},
             {L"left", kLeft},   {L"right", kRight},   {L"l1", kL1},             {L"r1", kR1},
             {L"l2", kL2},       {L"r2", kR2},         {L"l3", kL3},             {L"r3", kR3},
-            {L"touch2", kScriptTwoFingers}};
+            {L"touch2", kScriptTwoFingers}, {L"sideways", kScriptSideways}, {L"shake", kScriptShake}};
         struct Line {
             const wchar_t* name;
             float x0, y0, x1, y1;
@@ -1513,12 +1515,26 @@ void Read(State* out) {
     // mouse is moved in a slow circle, as counts of the real mouse (one turn in 4 s, 6 counts a read).
     if (const u32 aim_test = Config::Get().pad_spray_aim;
         aim_test != 0 && spray_aim && Log::Milliseconds() >= 1000ull * aim_test) {
+        // The speed swells and shrinks over 17 s, so the circle's size does too and the aim sweeps a
+        // disc instead of one ring (a stencil is finished by covering it).
         const float angle = static_cast<float>(Log::Milliseconds() % 4000) * (2.0f * 3.14159265f / 4000.0f);
-        taken_dx += static_cast<s32>(std::lround(6.0f * std::cos(angle)));
-        taken_dy += static_cast<s32>(std::lround(6.0f * std::sin(angle)));
+        const float reach = 2.0f + 8.0f * std::fabs(std::sin(static_cast<float>(Log::Milliseconds() % 17000) *
+                                                             (3.14159265f / 17000.0f)));
+        taken_dx += static_cast<s32>(std::lround(reach * std::cos(angle)));
+        taken_dy += static_cast<s32>(std::lround(reach * std::sin(angle)));
+    }
+    bool script_sideways = false, script_shake = false; // pad_script: "sideways" and "shake"
+    if (!Config::Get().pad_script.empty()) {
+        const u64 ms = Log::Milliseconds();
+        for (const Press& press : ScriptedPresses()) {
+            if (ms >= press.from_ms && ms < press.to_ms) {
+                script_sideways = script_sideways || press.button == kScriptSideways;
+                script_shake = script_shake || press.button == kScriptShake;
+            }
+        }
     }
     if (!sensor) {
-        MakePose(out, key_sideways, key_shake, taken_dx, taken_dy, spray_aim);
+        MakePose(out, key_sideways || script_sideways, key_shake || script_shake, taken_dx, taken_dy, spray_aim);
     }
     const u32 walk = Config::Get().pad_walk; // test runs without hands: walk and look around
     const u32 walk_until = Config::Get().pad_walk_until; // ... and stop at this second (0: never)
@@ -1576,6 +1592,9 @@ void Read(State* out) {
                 if (press.button == kScriptTwoFingers) {
                     TwoFingers(out);
                     continue;
+                }
+                if (press.button == kScriptSideways || press.button == kScriptShake) {
+                    continue; // taken by MakePose above
                 }
                 if (press.button == kScriptSwipe) { // one touch (id 0x70) along the swipe's line
                     const float done = static_cast<float>(ms - press.from_ms) /
