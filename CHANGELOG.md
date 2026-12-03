@@ -2,6 +2,16 @@
 
 One step per entry, with the date.
 
+## 03/12/2026 (night, 4): test tools: several hero placements in one run, a direct move for near places; where the open reports stand
+
+- `--hero_put_more="second:x,y,z[:yaw];..."`: more placements after `hero_put`, taken in order.
+- A placement within 60 m of the hero moves him at once, without the tile preload. On top of the Space Needle the game holds a tile context of its own and the preload could never begin (`hero_put: placement expired`); the near move works there.
+- `out/fixture_from_mark.ps1` makes test saves from a mark's save zip whose slot dates were lost (one variant per Auto slot, that slot given the newest date). Made from the owner's marks of 29/11: `obelisk-us-2026-11-29-a/b`, `car-smoke-us-2026-11-29-a/b`, `push-car-us-2026-11-29-a/b`, `marker-double-us-2026-11-29-a/b`.
+
+**The obelisk cut-scene (his mark 290585, the picture in colour steps): not reached.** On top of the Needle a scripted melee destroys the anchor (objective "DRENE O NÚCLEO DE TRANSMISSÃO", icons of kinds 73/74 at -63417 -47517 12009), but standing at the icon and holding the touch pad starts nothing. Codex task 57 studies the final pass's 4x4 picture (bound twice; the port ignores a sampler's Z filter) and what the drain needs.
+
+**White ground, more ruled out:** rain forced for 20 minutes at the ferry plaza (wetness, puddles and streaks 1.0, ripple rate 6, weather kind 1; `out/soak2-*.png`): normal.
+
 ## 03/12/2026 (night, 3): Xbox controller: View held = the touch pad held (drain)
 
 **The owner's report (29/11):** "O simbolo de sugar do xbox também está completamente errado."

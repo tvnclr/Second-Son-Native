@@ -526,12 +526,49 @@ struct HeroPlacement {
 
 HeroPlacement g_placement;
 
-bool ParsePlacement(HeroPlacement& placement) {
-    const auto& config = Config::Get();
+// hero_put, hero_put_at and hero_face give the first placement; hero_put_more adds others,
+// "second:x,y,z[:yaw]" separated by ';', taken in order once the one before is done or expired
+// (a test that needs two places in one run: destroy something here, then use something there).
+struct PlacementRequest {
+    u32 at = 0;
+    std::wstring put, face;
+};
+const std::vector<PlacementRequest>& PlacementRequests() {
+    static const std::vector<PlacementRequest> requests = [] {
+        const auto& config = Config::Get();
+        std::vector<PlacementRequest> list;
+        if (!config.hero_put.empty()) {
+            list.push_back({config.hero_put_at, config.hero_put, config.hero_face});
+        }
+        size_t at = 0;
+        const std::wstring& more = config.hero_put_more;
+        while (at < more.size()) {
+            size_t end = more.find(L';', at);
+            end = end == std::wstring::npos ? more.size() : end;
+            const std::wstring entry = more.substr(at, end - at);
+            at = end + 1;
+            const size_t first = entry.find(L':');
+            if (first == std::wstring::npos) {
+                continue;
+            }
+            const size_t second = entry.find(L':', first + 1);
+            PlacementRequest request;
+            request.at = static_cast<u32>(std::wcstoul(entry.c_str(), nullptr, 10));
+            request.put = entry.substr(first + 1, second == std::wstring::npos ? std::wstring::npos : second - first - 1);
+            request.face = second == std::wstring::npos ? std::wstring() : entry.substr(second + 1);
+            list.push_back(std::move(request));
+        }
+        return list;
+    }();
+    return requests;
+}
+size_t g_placement_index = 0;
+
+bool ParsePlacement(HeroPlacement& placement, const PlacementRequest& request) {
     auto& to = placement.destination;
     wchar_t extra;
-    if (std::swscanf(config.hero_put.c_str(), L" %f , %f , %f %lc", &to[0], &to[1], &to[2], &extra) != 3 &&
-        std::swscanf(config.hero_put.c_str(), L" %f %f %f %lc", &to[0], &to[1], &to[2], &extra) != 3) {
+    if (std::swscanf(request.put.c_str(), L" %f , %f , %f %lc", &to[0], &to[1], &to[2], &extra) != 3 &&
+        std::swscanf(request.put.c_str(), L" %f %f %f %lc", &to[0], &to[1], &to[2], &extra) != 3) {
         return false;
     }
     to[3] = 1.0f;
@@ -539,9 +576,9 @@ bool ParsePlacement(HeroPlacement& placement) {
     if (!Finite(to) || std::abs(to[0]) >= 327'000'000.0f || std::abs(to[1]) >= 327'000'000.0f) {
         return false;
     }
-    if (!config.hero_face.empty()) {
+    if (!request.face.empty()) {
         float yaw;
-        if (std::swscanf(config.hero_face.c_str(), L" %f %lc", &yaw, &extra) != 1 || !std::isfinite(yaw)) {
+        if (std::swscanf(request.face.c_str(), L" %f %lc", &yaw, &extra) != 1 || !std::isfinite(yaw)) {
             return false;
         }
         placement.yaw = std::remainder(yaw, 360.0f) * (3.14159265358979323846f / 180.0f);
@@ -664,10 +701,18 @@ void MoveHero(u64 hero, u64 camera, u64 view_target, const HeroPlacement& placem
 }
 
 void PutHero(u64 manager, u64 us) {
-    const auto& config = Config::Get();
+    const auto& requests = PlacementRequests();
+    if (g_placement.done && g_placement_index + 1 < requests.size()) {
+        ++g_placement_index; // the next place
+        g_placement = HeroPlacement{};
+    }
     auto& placement = g_placement;
-    const u64 start = 1'000'000ull * config.hero_put_at;
-    if (placement.done || config.hero_put.empty() || us < start) {
+    if (placement.done || g_placement_index >= requests.size()) {
+        return;
+    }
+    const PlacementRequest& request = requests[g_placement_index];
+    const u64 start = 1'000'000ull * request.at;
+    if (us < start) {
         return;
     }
     const u64 world = Read<u64>(manager + 0x30).value_or(0);
@@ -681,7 +726,7 @@ void PutHero(u64 manager, u64 us) {
     const u64 camera = Read<u64>(kCameraStack + 0x7e0).value_or(0);
     const u64 view_target = Read<u64>(camera + 0x658).value_or(0);
     if (!world || !hero || !view_target || Read<s32>(kPauseCount) != 0 || Read<u8>(kMovieByte) != 0 ||
-        Read<u64>(kForegroundMenu) != 0 || (!placement.context && TopTileContext(manager) != 0)) {
+        Read<u64>(kForegroundMenu) != 0) {
         return;
     }
     if (us < placement.next_ground_check) {
@@ -698,9 +743,24 @@ void PutHero(u64 manager, u64 us) {
         return;
     }
     if (!placement.context) {
+        // A place within 60 m needs no tiles: moved at once, also while the game holds a tile
+        // context of its own (on top of the Space Needle the preload below can never begin).
+        HeroPlacement near_by;
+        if (ParsePlacement(near_by, request) &&
+            std::hypot(near_by.destination[0] - (*origin)[0], near_by.destination[1] - (*origin)[1]) < 6000.0f) {
+            MoveHero(hero, camera, view_target, near_by, *origin);
+            placement.done = true;
+            const auto at = ReadActorPosition(hero).value_or(Point{});
+            LOG_INFO("moment", "hero_put: moved nearby from %g %g %g to %g %g %g", (*origin)[0], (*origin)[1],
+                     (*origin)[2], at[0], at[1], at[2]);
+            return;
+        }
+        if (TopTileContext(manager) != 0) {
+            return;
+        }
         placement.world = world;
         placement.hero = hero;
-        if (!ParsePlacement(placement) || !BeginPreload(manager, placement, *origin)) {
+        if (!ParsePlacement(placement, request) || !BeginPreload(manager, placement, *origin)) {
             LOG_WARN("moment", "hero_put: expected finite x,y,z and optional yaw, with tiles at both ends");
             EndPreload(manager, placement, true);
         }

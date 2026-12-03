@@ -23,6 +23,7 @@ struct Settings {
     bool stream_log = false;     // trace changes to the 1.07 tile slots
     bool texture_timeline = false; // trace texture conversion, submission and draws
     std::wstring hero_put;       // test runs: world "x,y,z" from a mark's hero_position
+    std::wstring hero_put_more;  // more placements after the first: "second:x,y,z[:yaw]" separated by ';'
     std::wstring hero_face;      // with hero_put: yaw in degrees around world +Z
     u32 hero_put_at = 30;        // with hero_put: start trying at this second of the run
     bool moment_replay = true;   // with moment_report: F8 also records the next 8 frames whole (about 2 GB, a
