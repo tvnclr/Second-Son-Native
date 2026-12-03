@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 03/12/2026 (morning, 3): the "reused picture" reading of the white ground checked against the marks (Codex, task 59): not supported; an opt-in diagnostic
+
+- **What the game's code allows:** render targets the game owns and streamed pack pages share the large graphics arena, and a freed target block can go to a later pack request (allocator at `0x80005A360`, whole-block release at `0x80005A790`, drained once per update at `0x80029CD71`). So an ordinary texture can land where a picture was.
+- **What his marks show:** none of the ground candidates' texture descriptors in the three white frames (the four big terrain index buffers, the planter's mesh, the decals; 493 to 1,156 distinct G-buffer descriptors per frame) sits at an address an earlier mark of the session shows as a picture, also by address range. The alley has three such bindings, in forward lighting (the shadow masks at `0x11033C0000`, `0x11034B0000` and the depth array at `0x10FCFF0000`), and a normal mark has the same three. **So the marks argue against the reading of "night, 5"; the guard of that entry stays (it never fires in normal play) but is not expected to be the fix.** The old marks cannot say what the white surface's draw read; the cause is still open.
+- **Opt-in diagnostic `--forget_freed_pictures=1`:** a byte-checked hook on the game's whole-block release tells the renderer, between submissions, to stop matching the pictures in the freed range (their images stay). The log names each freed range and picture. Off by default. Checked: built, the four replays the same, the hook installs and a 150 s walk at the ferry terminal with validation gives 0 messages and no release.
+
 ## 03/12/2026 (morning, 2): the code audit of 28/11, part 2 (Codex, task 55)
 
 - **Programs at a reused address.** The analysis and the translated variants of vertex, pixel and compute programs were kept by code address only. Each now keeps the bytes it was made from and is made again when the game's code there differs; the helper threads translate their own copy of the bytes. The compare runs once per program every 16th frame: at every draw it cost the walker 0.4 ms a frame, once a frame 0.14 ms (replays `market-off` and `roof-off`, 5 plays a side). As shipped: +0.06 (market) and +0.16 ms (roof) on the walker over 7 plays a side, at the edge of what the replay can tell.

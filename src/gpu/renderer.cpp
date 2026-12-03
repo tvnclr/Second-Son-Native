@@ -321,6 +321,7 @@ struct Target {
     std::vector<VkImageView> layer_views; // for drawing into one layer
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     bool fresh = true;       // nothing drawn yet: zeroed on first use
+    bool retired = false;    // the guest released its backing block
     u64 written = 0;         // the draw counter when it was last drawn into
     u64 written_in_frame = 0;
     // Draws left out while their pipeline was made (NoteWaiting): the last frame in which the game
@@ -623,7 +624,7 @@ struct State {
     // drawn at its own address), in the order they were added. Asked about ~25,000 times a frame
     // (every texture of every draw): a hash map, not a tree.
     std::unordered_map<u64, std::vector<Target*>> by_address;
-    u64 target_changes = 0; // pictures added, listed at another address or grown (gpu_target_memo)
+    u64 target_changes = 0; // pictures added, listed at another address, grown or retired (gpu_target_memo)
     u64 target_bytes = 0;   // card memory taken by pictures, also the old images of grown ones (never freed)
 
     // Work for the helper threads that make pipelines.
@@ -15707,6 +15708,55 @@ void NoteWrite(u64 address, u64 bytes) {
     }
 }
 
+void ForgetPicturesIn(u64 address, u64 bytes) {
+    State& s = GetState();
+    if (s.by_address.empty() || bytes == 0) {
+        return;
+    }
+    bool changed = false;
+    for (const auto& [alias, pictures] : s.by_address) {
+        if (alias < address || alias - address >= bytes) {
+            continue;
+        }
+        for (Target* picture : pictures) {
+            if (picture->retired) {
+                continue;
+            }
+            picture->retired = true;
+            changed = true;
+            LOG_INFO(kLog, "frame %llu: forget_freed_pictures: released block %#llx + %#llx, retired picture "
+                           "%#llx (alias %#llx, %ux%u, %u layers, Vulkan format %d, last drawn in frame %llu)",
+                     s.frame, address, bytes, picture->address, alias, picture->width, picture->height, picture->layers,
+                     picture->format, picture->written_in_frame);
+        }
+    }
+    if (!changed) {
+        return;
+    }
+    const auto retired = [](const Target* picture) { return picture != nullptr && picture->retired; };
+    // A picture can have colour layer or depth stencil aliases outside the released range.
+    for (auto it = s.by_address.begin(); it != s.by_address.end();) {
+        std::erase_if(it->second, retired);
+        it = it->second.empty() ? s.by_address.erase(it) : std::next(it);
+    }
+    ++s.target_changes;
+    if (s.in_scope && (retired(s.scope.depth) || std::any_of(s.scope.colours.begin(), s.scope.colours.end(), retired))) {
+        EndScope(s);
+    }
+    for (Target*& colour : s.pass_colours) {
+        if (retired(colour)) {
+            colour = nullptr;
+        }
+    }
+    if (retired(s.pass_depth)) {
+        s.pass_depth = nullptr;
+    }
+    if (retired(s.fsr_native_colour)) {
+        s.fsr_native_colour = nullptr;
+    }
+    // The images, views and their slots remain valid for work already recorded or submitted.
+}
+
 void PresentWindow(const Host::Presenter::Target& window) {
     State& s = GetState();
     DrainSender(s); // a compute submission may have queued work during the VideoOut wait
@@ -16482,11 +16532,11 @@ bool SaveReplayState(std::vector<u8>* out, std::string* error) {
     u32 pictures = 0, unknown = 0;
     u64 picture_bytes = 0;
     for (const Target& t : s.targets) {
-        pictures += t.image != VK_NULL_HANDLE ? 1 : 0;
+        pictures += t.image != VK_NULL_HANDLE && !t.retired ? 1 : 0;
     }
     ReplayPut(out, pictures);
     for (Target& t : s.targets) {
-        if (t.image == VK_NULL_HANDLE) {
+        if (t.image == VK_NULL_HANDLE || t.retired) {
             continue;
         }
         ReplayPut(out, t.address);
@@ -16524,7 +16574,7 @@ bool SaveReplayState(std::vector<u8>* out, std::string* error) {
     std::unordered_map<const Target*, u32> number;
     u32 next = 0;
     for (const Target& t : s.targets) {
-        if (t.image != VK_NULL_HANDLE) {
+        if (t.image != VK_NULL_HANDLE && !t.retired) {
             number[&t] = next++;
         }
     }

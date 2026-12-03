@@ -25,6 +25,7 @@
 #include "core/modules.h"
 #include "core/tls.h"
 #include "hle/hle.h"
+#include "libs/gnm_gpu.h"
 #include "libs/videoout.h"
 #include "loader/module_image.h"
 
@@ -868,6 +869,66 @@ void PatchClothTimeScale(Modules::Module* module) {
     LOG_INFO("linker", "cloth_time_scale: 60 Hz reference for the cloth link correction");
 }
 
+constexpr u64 kGraphicsReleaseJump = 0x5a77d;
+constexpr u64 kGraphicsReleaseBlock = 0x5a790;
+
+// The allocator has found its block record. A normal block is returned to its arena.
+// Small bin slots share a parent record and are not individual picture allocations here.
+void PS4_ABI ReleaseGraphicsBlock(u64 arena, const u8* block) noexcept {
+    if (block[0x3a] == 1) {
+        u64 address = 0, bytes = 0;
+        std::memcpy(&address, block + 0x28, sizeof(address));
+        std::memcpy(&bytes, block + 0x30, sizeof(bytes));
+        Gpu::NotePictureRelease(address, bytes);
+    }
+    const auto release = reinterpret_cast<void(PS4_ABI*)(u64, const u8*)>(
+        AddrSpace::kImageBase + kGraphicsReleaseBlock);
+    release(arena, block);
+}
+
+void PatchGraphicsRelease(Modules::Module* module) {
+    const auto& config = Config::Get();
+    if (module->name != "eboot.bin" || !config.gpu_view || !config.forget_freed_pictures) {
+        return;
+    }
+    constexpr u8 kBlockBranch[] = {0x0F, 0xB6, 0xC0, 0x83, 0xF8, 0x02, 0x0F, 0x85, 0x3F, 0x01, 0, 0};
+    constexpr u8 kJump[] = {0xE9, 0x0E, 0, 0, 0};
+    constexpr u8 kEntry[] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x50};
+    const u64 site = module->base + kGraphicsReleaseJump;
+    if (module->base != AddrSpace::kImageBase || module->size < kGraphicsReleaseBlock + sizeof(kEntry) ||
+        std::memcmp(reinterpret_cast<const void*>(module->base + 0x5a632), kBlockBranch, sizeof(kBlockBranch)) != 0 ||
+        std::memcmp(reinterpret_cast<const void*>(site), kJump, sizeof(kJump)) != 0 ||
+        std::memcmp(reinterpret_cast<const void*>(module->base + kGraphicsReleaseBlock), kEntry, sizeof(kEntry)) != 0) {
+        LOG_WARN("linker", "forget_freed_pictures: the graphics release differs from update 1.07");
+        return;
+    }
+    // Keep both PS4 arguments and the original caller's return address across the near jump.
+    u8 code[] = {0xFF, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}; // jmp [rip], then the address
+    const auto entry = reinterpret_cast<u64>(&ReleaseGraphicsBlock);
+    std::memcpy(code + 6, &entry, sizeof(entry));
+    const u64 stub = AddrSpace::Reserve(module->base + module->size + 64_MB, AddrSpace::kPageSize,
+                                       AddrSpace::kPageSize, false);
+    const s64 span = static_cast<s64>(stub) - static_cast<s64>(site + sizeof(kJump));
+    if (!stub || span < std::numeric_limits<s32>::min() || span > std::numeric_limits<s32>::max() ||
+        !AddrSpace::Commit(stub, AddrSpace::kPageSize, AddrSpace::kRead | AddrSpace::kWrite)) {
+        if (stub) {
+            AddrSpace::Release(stub, AddrSpace::kPageSize);
+        }
+        LOG_WARN("linker", "forget_freed_pictures: could not allocate the graphics release stub");
+        return;
+    }
+    std::memcpy(reinterpret_cast<void*>(stub), code, sizeof(code));
+    if (!AddrSpace::Protect(stub, AddrSpace::kPageSize, AddrSpace::kRead | AddrSpace::kExec)) {
+        AddrSpace::Release(stub, AddrSpace::kPageSize);
+        LOG_WARN("linker", "forget_freed_pictures: could not seal the graphics release stub");
+        return;
+    }
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(stub), sizeof(code));
+    const auto displacement = static_cast<s32>(span);
+    std::memcpy(reinterpret_cast<void*>(site + 1), &displacement, sizeof(displacement));
+    LOG_INFO("linker", "forget_freed_pictures: graphics block release hook installed at %#llx", site);
+}
+
 // Rewrites the thread-pointer loads in the code and gives every segment its final access rights.
 bool Seal(Modules::Module* module, Counters& counters, std::string* error) {
     for (const Loader::Segment& segment : module->image.segments) {
@@ -877,6 +938,7 @@ bool Seal(Modules::Module* module, Counters& counters, std::string* error) {
         }
     }
     PatchRenderSize(module);
+    PatchGraphicsRelease(module);
     if (!PatchClothFixedStep(module)) {
         PatchClothTimeScale(module);
     }

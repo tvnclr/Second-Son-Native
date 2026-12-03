@@ -57,6 +57,9 @@ constexpr u32 kSmallCardFill = 4096; // gpu_card_fills: fills up to this size ar
 
 struct State {
     std::mutex lock; // one command stream at a time
+    std::atomic<bool> picture_release_pending{false};
+    std::mutex picture_release_lock;
+    std::vector<std::pair<u64, u64>> picture_releases;
     std::condition_variable graphics_wake;
     bool graphics_presenting = false; // a capped flip is waiting outside the walker lock
     std::atomic<u64> graphics_submits{0}, compute_submits{0}, draws{0}, dispatches{0},
@@ -748,6 +751,38 @@ void ReleaseAtEnd(State& state) {
 
 } // namespace
 
+void NotePictureRelease(u64 address, u64 bytes) noexcept {
+    if (address == 0 || bytes == 0) {
+        return;
+    }
+    try {
+        State& state = GetState();
+        std::lock_guard guard(state.picture_release_lock);
+        state.picture_releases.emplace_back(address, bytes);
+        state.picture_release_pending.store(true, std::memory_order_release);
+    } catch (...) {
+        LOG_WARN(kLog, "forget_freed_pictures: could not queue the release at %#llx (%#llx bytes)", address, bytes);
+    }
+}
+
+// The reader holds its own lock here. The allocator can publish a release even while an older
+// submission is being walked or the reader is waiting for another game thread.
+static void ApplyPictureReleases(State& state) {
+    if (!state.picture_release_pending.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::vector<std::pair<u64, u64>> releases;
+    {
+        std::lock_guard guard(state.picture_release_lock);
+        releases.swap(state.picture_releases);
+        state.picture_release_pending.store(false, std::memory_order_relaxed);
+    }
+    for (const auto& [address, bytes] : releases) {
+        Replay::OnPictureRelease(address, bytes);
+        Renderer::ForgetPicturesIn(address, bytes);
+    }
+}
+
 void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_words,
                     u32 constant_count) {
     State& state = GetState();
@@ -756,6 +791,7 @@ void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_w
     if (state.graphics_presenting) {
         state.graphics_wake.wait(guard, [&] { return !state.graphics_presenting; });
     }
+    ApplyPictureReleases(state);
     {
         Replay::OnGraphics(draw_words, draw_count, constant_words, constant_count);
         const Replay::EventEnd event_end;
@@ -805,6 +841,7 @@ void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_w
 void SubmitCompute(u32 pipe, const u32* words, u32 count) {
     State& state = GetState();
     std::lock_guard guard(state.lock);
+    ApplyPictureReleases(state);
     Replay::OnCompute(pipe, words, count);
     const Replay::EventEnd event_end;
     state.compute_submits.fetch_add(1, std::memory_order_relaxed);

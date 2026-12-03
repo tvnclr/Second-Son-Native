@@ -95,6 +95,8 @@ void WaitMark(u64 mark);
 // The command stream wrote these bytes of the game's memory (a label, data, a copy): they reach
 // the card's copy of the memory before the next batch runs.
 void NoteWrite(u64 address, u64 bytes);
+// The command reader holds its lock between submissions. Keep the images backing recorded work.
+void ForgetPicturesIn(u64 address, u64 bytes);
 // The game makes a call that hands over command buffers (a submit, a compute queue's doorbell):
 // what the buffers' draws read was written before it.
 void OnGameCall(bool compute);

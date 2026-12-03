@@ -33,7 +33,7 @@ constexpr u64 kPage = 0x1000;
 constexpr u64 kZeroPage = 1;              // in a page's tag (its address): the page is all zero
 constexpr u64 kEndTag = ~0ull;            // the end of the snapshot's pages
 
-enum Kind : u32 { kCallStart = 1, kGraphics, kCompute, kSubmitsDone, kWait, kMappings };
+enum Kind : u32 { kCallStart = 1, kGraphics, kCompute, kSubmitsDone, kWait, kMappings, kPictureRelease };
 
 // One event in events.bin, followed by `extra` bytes (kMappings: the mappings) and `pages` pages
 // (a u64 tag, then 4096 bytes unless the tag says the page is all zero).
@@ -42,6 +42,7 @@ struct EventHead {
     u32 kind;
     u64 gap_us; // the time between the end of the event before and this one (the game's own)
     u64 a, b;   // kGraphics: draw buffer, constant buffer; kCompute: words; kWait: address, waited us
+                // kPictureRelease: address, bytes
     u32 c, d;   // kGraphics: their word counts; kCompute: words, pipe; kCallStart: compute; kWait: outcome
     u32 pages;
     u32 extra;
@@ -667,6 +668,12 @@ void OnSubmitsDone() {
     }
 }
 
+void OnPictureRelease(u64 address, u64 bytes) {
+    if (Recording()) {
+        Capture(kPictureRelease, address, bytes, 0, 0);
+    }
+}
+
 void OnEventEnd() {
     if (Recording()) {
         Recorder& r = Rec();
@@ -889,6 +896,11 @@ void Play() {
     while (const EventHead* head = Peek(p)) {
         if (head->kind == kMappings) {
             TakeMappings(p);
+            continue;
+        }
+        if (head->kind == kPictureRelease) {
+            Gpu::NotePictureRelease(head->a, head->b); // the next submission applies it as it did live
+            ApplyAndSkip(p);
             continue;
         }
         if (head->kind == kWait) { // the walker did not reach this wait: its bytes now

@@ -603,6 +603,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_copy_trace) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"cloth_time_scale") {
         return ParseBool(value, &s.cloth_time_scale) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"forget_freed_pictures") {
+        return ParseBool(value, &s.forget_freed_pictures) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"picture_reuse_check") {
         return ParseBool(value, &s.picture_reuse_check) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"overlay_scene_depth") {

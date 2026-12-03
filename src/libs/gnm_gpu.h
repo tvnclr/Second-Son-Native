@@ -23,6 +23,8 @@ void SubmitCompute(u32 pipe, const u32* words, u32 count);
 // stream that wait for the card (labels, interrupts) are made by the "gpu deliverer" thread once
 // the card is done (gpu_deliver_late), or here.
 void SubmitsDone();
+// A guest free publishes a range without taking the command reader's lock.
+void NotePictureRelease(u64 address, u64 bytes) noexcept;
 // The game's call that hands over buffers starts (before its first SubmitGraphics/SubmitCompute).
 void CallStarts(bool compute);
 

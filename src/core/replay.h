@@ -40,6 +40,7 @@ void OnCallStart(bool compute);
 void OnGraphics(const u32* draw_words, u32 draw_count, const u32* constant_words, u32 constant_count);
 void OnCompute(u32 pipe, const u32* words, u32 count);
 void OnSubmitsDone();
+void OnPictureRelease(u64 address, u64 bytes); // applied between submissions
 void OnEventEnd(); // the end of each of the four above
 struct EventEnd {
     ~EventEnd() { OnEventEnd(); }

@@ -349,6 +349,7 @@ struct Settings {
     float video_gamma_override = 0.0f; // 0 uses the game's VideoOut gamma
     u32 video_flip_rate_override = ~0u; // ~0u uses the game's VideoOut flip rate
     bool cloth_time_scale = true; // use a time-scaled cloth link correction above 60 FPS
+    bool forget_freed_pictures = false; // diagnose reuse of guest graphics blocks previously drawn into
     bool picture_reuse_check = true; // a block-compressed texture is not the picture once drawn at its address (0, tests: any texture of a drawn picture's address and size reads that picture, as before 03/12/2026)
     bool overlay_scene_depth = true; // with DLSS or FSR: draws the game makes over the finished scene (world icons) test the scene's depth, copied to full size (0, tests: a cleared depth, as before 03/12/2026: the icons show through walls)
     bool snorm_no_zero = true; // buffer number format 6 read as (2x + 1) / (2^bits - 1), as the PS4 does (0, tests: as plain signed normalised, the reading before 02/12/2026)
