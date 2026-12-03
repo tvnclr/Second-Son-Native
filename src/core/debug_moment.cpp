@@ -1086,6 +1086,124 @@ PS4_ABI void TraceClothStep(u64 state, u64 data, u64 job, u64 inputs, u64 output
     }
 }
 
+// The ferry script polls a Sprig method that counts the cells whose fill is 1.0.
+constexpr u64 kFindScriptMethod = 0x8004CF4A0;
+constexpr u64 kQueueSprayStamp = 0x8004E6570;
+constexpr u64 kStencilCoverage = 0x7DB08F4214AB68B7;
+constexpr u64 kStencilPrepareLayer = 0xB143E26EF87DDB90;
+constexpr u64 kStencilFinishLayer = 0xCD861F75EBA01A5D;
+constexpr s32 kStencilCoverageSlot = 0x48;
+constexpr size_t kStencilMethodSize = 0xE8;
+constexpr size_t kStencilCallerOffset = 0x602C;
+constexpr size_t kStencilCellBranch = 0x78;
+constexpr Sha1::Digest kStencilMethodHash{
+    0x38, 0x65, 0xdb, 0x7f, 0xdc, 0x86, 0x97, 0x1d, 0x0f, 0xae,
+    0xaa, 0x18, 0xc8, 0x34, 0x40, 0x8c, 0xe2, 0xc1, 0x0e, 0x27};
+constexpr Sha1::Digest kStencilCallerHash{
+    0x44, 0x73, 0x97, 0x3b, 0x3e, 0x68, 0x64, 0x0c, 0x94, 0x89,
+    0x1d, 0x1c, 0x71, 0x59, 0xbe, 0x01, 0x40, 0x02, 0xd3, 0xe5};
+
+struct StencilTest {
+    u64 method_table = 0;
+    u64 first_stamp_ms = 0;
+    u32 layer = 0;
+    u32 stamps = 0;
+    bool pending = false;
+    bool forced = false;
+    bool warned = false;
+    u8 saved_branch = 0;
+    // Sprig aligns some operands to eight bytes. The checked method starts at 4 mod 8.
+    alignas(8) std::array<u8, kStencilMethodSize + 4> bytecode{};
+    u64 method = 0;
+    struct MethodDefinition {
+        u64 unused[9]{};
+        u64 table = 0;
+    };
+    static_assert(offsetof(MethodDefinition, table) == 0x48);
+    MethodDefinition definition;
+};
+
+thread_local StencilTest g_stencil_test;
+
+bool PrepareStencilCoverage(StencilTest& test, u64 method_table) {
+    const u64 original = Read<u64>(method_table + kStencilCoverageSlot).value_or(0);
+    const auto method = Read<std::array<u8, kStencilMethodSize>>(original);
+    const auto caller = Read<std::array<u8, 0x34>>(original + kStencilCallerOffset);
+    if ((original & 7) != 4 || !method || !caller ||
+        Sha1::Compute(method->data(), method->size()) != kStencilMethodHash ||
+        Sha1::Compute(caller->data(), caller->size()) != kStencilCallerHash) {
+        return false;
+    }
+
+    // The checked method stays where it is (a private copy handed to the interpreter crashed it:
+    // it looks the running method's owner up, 03/12/2026). When the layer is to pass, one byte of
+    // the method is changed in place: the displacement of the cell test's conditional jump, so that
+    // both outcomes reach the increment; the byte is put back when the layer's finish method is
+    // looked up.
+    test.method = original;
+    return true;
+}
+
+void PS4_ABI FindStencilMethod(u64 klass, u64 key, s32 kind, u64* definition, s32* offset) noexcept {
+    using FindMethod = void(PS4_ABI*)(u64, u64, s32, u64*, s32*);
+    reinterpret_cast<FindMethod>(kFindScriptMethod)(klass, key, kind, definition, offset);
+    if (kind != 0x11 || *definition == 0 ||
+        (key != kStencilPrepareLayer && key != kStencilCoverage && key != kStencilFinishLayer)) {
+        return;
+    }
+
+    auto& test = g_stencil_test;
+    const u64 method_table = Read<u64>(*definition + 0x48).value_or(0);
+    if (key == kStencilPrepareLayer && *offset == 0xC0) {
+        if (!PrepareStencilCoverage(test, method_table)) {
+            if (!test.warned) {
+                LOG_WARN("stencil.test", "ferry coverage signature not found for this script");
+                test.warned = true;
+            }
+            return;
+        }
+        test.layer = method_table == test.method_table ? test.layer + 1 : 1;
+        test.method_table = method_table;
+        test.pending = true;
+        test.forced = false;
+        test.stamps = 0;
+        LOG_INFO("stencil.test", "layer %u started; waiting for paint", test.layer);
+    } else if (test.pending && method_table == test.method_table) {
+        if (key == kStencilCoverage && *offset == kStencilCoverageSlot &&
+            test.stamps >= 30 && Log::Milliseconds() - test.first_stamp_ms >= 4000) {
+            if (!test.forced) {
+                test.forced = true;
+                auto* branch = reinterpret_cast<u8*>(test.method + kStencilCellBranch + 2);
+                test.saved_branch = *branch;
+                *branch = 4;
+                LOG_INFO("stencil.test", "layer %u coverage accepted after %u paint stamps", test.layer, test.stamps);
+            }
+        } else if (key == kStencilFinishLayer && *offset == 0xF0) {
+            LOG_INFO("stencil.test", "layer %u passed the coverage gate (%s); running the game's transition",
+                     test.layer, test.forced ? "test" : "native");
+            if (test.forced) {
+                *reinterpret_cast<u8*>(test.method + kStencilCellBranch + 2) = test.saved_branch;
+            }
+            test.pending = false;
+        }
+    }
+}
+
+void PS4_ABI QueueStencilStamp(u64 painter, const void* stamp) noexcept {
+    using QueueStamp = void(PS4_ABI*)(u64, const void*);
+    reinterpret_cast<QueueStamp>(kQueueSprayStamp)(painter, stamp);
+    auto& test = g_stencil_test;
+    if (test.pending && !test.forced && ++test.stamps == 1) {
+        test.first_stamp_ms = Log::Milliseconds();
+        LOG_INFO("stencil.test", "layer %u first paint stamp", test.layer);
+    }
+}
+
+bool StencilTestRequested() {
+    wchar_t enabled[2]{};
+    return GetEnvironmentVariableW(L"SSN_TEST_STENCIL", enabled, std::size(enabled)) == 1 && enabled[0] == L'1';
+}
+
 struct Hook {
     u64 site, original, replacement;
     u8 opcode = 0xe8;
@@ -1175,17 +1293,21 @@ void CaptureClothMotion(u32 solves, float step, bool fixed, const void* targets,
 bool IsSupportedImage(const u8* file, size_t bytes) {
     const auto& config = Config::Get();
     return (config.stream_log || config.texture_timeline || config.moment_report || config.cloth_step_log_at ||
-            !config.hero_put.empty()) &&
+            !config.hero_put.empty() || StencilTestRequested()) &&
            Sha1::ToHex(Sha1::Compute(file, bytes)) == "d0fce0094e27a31e866cce6e400b373144035770";
 }
 
 void Install(bool supported) {
     const auto& config = Config::Get();
+    const bool stencil_test = StencilTestRequested();
     if (!config.stream_log && !config.texture_timeline && !config.moment_report && !config.cloth_step_log_at &&
-        config.hero_put.empty()) {
+        config.hero_put.empty() && !stencil_test) {
         return;
     }
     if (!supported || !Modules::Main() || Modules::Main()->base != AddrSpace::kImageBase) {
+        if (stencil_test) {
+            LOG_WARN("stencil.test", "the stencil test requires the supported 1.07 executable");
+        }
         if (config.cloth_step_log_at) {
             LOG_WARN("cloth.probe", "cloth step logging requires the supported 1.07 executable");
         }
@@ -1196,6 +1318,17 @@ void Install(bool supported) {
             LOG_WARN("moment", "hero_put requires the supported 1.07 executable");
         }
         return;
+    }
+    if (stencil_test) {
+        const Hook hooks[] = {
+            {0x8001B0D11, kFindScriptMethod, reinterpret_cast<u64>(&FindStencilMethod)},
+            {0x8000E9443, kQueueSprayStamp, reinterpret_cast<u64>(&QueueStencilStamp)},
+        };
+        if (InstallHooks(hooks)) {
+            LOG_INFO("stencil.test", "ferry stencil test installed");
+        } else {
+            LOG_WARN("stencil.test", "ferry stencil test call signatures did not install");
+        }
     }
     if (config.stream_log || config.moment_report) {
         const Hook hooks[] = {
