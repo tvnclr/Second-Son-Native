@@ -842,8 +842,14 @@ struct EnvironmentPoke {
     s32 i;
 };
 std::vector<EnvironmentPoke> g_environment_pokes;
+// SSN_TEST_WEATHER=<hex key>: the time-of-day preset asked for at every update (a mark prints the
+// key in use as weather_requested_key; blustery, the rain, is 8136092ea1a1ce51).
+u64 g_weather_key = 0;
 
 PS4_ABI void ResolveEnvironmentForWetnessTest(u64 manager) {
+    if (g_weather_key != 0 && Read<u64>(kTimeOfDay + 0x10)) {
+        std::memcpy(reinterpret_cast<void*>(kTimeOfDay + 0x10), &g_weather_key, sizeof(u64));
+    }
     if (!g_environment_pokes.empty()) {
         const u64 preset = Read<u64>(kTimeOfDay).value_or(0);
         const u64 environment = preset ? preset : Read<u64>(kTimeOfDay + 0x08).value_or(0);
@@ -1223,7 +1229,12 @@ void Install(bool supported) {
             LOG_INFO("moment", "environment test: %zu values written into the active preset each update",
                      g_environment_pokes.size());
         }
-        if (length != 0 || !g_environment_pokes.empty()) {
+        wchar_t weather[32]{};
+        const DWORD weather_length = GetEnvironmentVariableW(L"SSN_TEST_WEATHER", weather, std::size(weather));
+        if (weather_length != 0 && weather_length < std::size(weather)) {
+            g_weather_key = std::wcstoull(weather, nullptr, 16);
+        }
+        if (length != 0 || !g_environment_pokes.empty() || g_weather_key != 0) {
             if (length < std::size(mode) && std::wcscmp(mode, L"dry") == 0) {
                 g_wetness_override = 0.0f;
             } else if (length < std::size(mode) && std::wcscmp(mode, L"wet") == 0) {
@@ -1231,7 +1242,7 @@ void Install(bool supported) {
             } else if (length != 0) {
                 LOG_WARN("moment", "SSN_TEST_WETNESS expects dry or wet");
             }
-            if (g_wetness_override || !g_environment_pokes.empty()) {
+            if (g_wetness_override || !g_environment_pokes.empty() || g_weather_key != 0) {
                 const Hook hooks[] = {
                     {0x80029CC58, kResolveEnvironment, reinterpret_cast<u64>(&ResolveEnvironmentForWetnessTest)},
                 };
