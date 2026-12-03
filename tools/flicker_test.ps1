@@ -39,6 +39,10 @@ for ($run = 1; $run -le $Runs; $run++) {
     $lines = python tools\watch_dips.py "out\flicker-$run.log"
     $code = $LASTEXITCODE
     "run ${run}: " + ($lines | Select-Object -First 1)
+    $gamma = (Select-String -LiteralPath "out\flicker-$run.log" -Pattern 'VideoOut gamma applied: ([0-9]+\.[0-9]+)').Matches |
+        ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique
+    if ($gamma) { "run ${run} VideoOut gamma used: $($gamma -join ', ')" }
+    else { "run ${run} VideoOut gamma unavailable in the run log" }
     if ($code -ne 0) {
         $failed++
         $lines | Select-Object -Skip 1 -First 5

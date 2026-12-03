@@ -28,9 +28,10 @@ u64 BufferLabelAddress(s32 handle, u32 buffer_index);
 
 // A flip was submitted together with command buffers. Returns 0 or a PS4 video-out error.
 s32 QueueFlip(s32 handle, u32 buffer_index, u32 mode, s64 argument);
-// Marks the oldest unfinished flip ready. The renderer can wait for its emulated scanout slot
-// before presenting a capped flip. The rate-0 path always returns immediately.
-void FlipReady(bool wait_for_presentation = false);
+// Marks the oldest unfinished flip ready. Returns a ticket for a capped presentation, or zero
+// when there is nothing to wait for.
+u64 FlipReady(bool wait_for_presentation = false);
+void WaitForPresentation(u64 ticket);
 float OutputGamma();
 
 // Shared with the cloth timing patch, which reads the aligned rate word on the animation workers.

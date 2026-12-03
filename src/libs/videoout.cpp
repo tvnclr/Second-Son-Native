@@ -175,11 +175,21 @@ DWORD WINAPI VblankThread(void*) {
         const u64 now = Kernel::Sync::MonotonicNs() - epoch;
         if (next > now) {
             Kernel::Sync::SleepNs(next - now);
-            if (rate != 0 && Kernel::Sync::MonotonicNs() - epoch < next) {
-                continue;
-            }
         } else if (rate == 0 && now - next > 10 * period) {
             next = now; // the process was stopped for a while: do not replay the missed blanks
+        }
+        if (rate != 0) {
+            const u64 woke = Kernel::Sync::MonotonicNs() - epoch;
+            if (woke < next) {
+                continue;
+            }
+            if (CappedFlipTooLate(next, woke, period)) {
+                // A rate change still has to take effect when an old slot was missed.
+                rate = GetState().flip_rate.load(std::memory_order_relaxed);
+                period = FlipPeriodNs(hz, rate);
+                next = rate == 0 ? woke + period : NextCappedFlipNs(woke, period);
+                continue;
+            }
         }
         const u32 current_rate = VerticalBlank(rate);
         if (current_rate == 0 && rate == 0) {
@@ -475,34 +485,28 @@ s32 QueueFlip(s32 handle, u32 buffer_index, u32 mode, s64 argument) {
     return 0;
 }
 
-void FlipReady(bool wait_for_presentation) {
+u64 FlipReady(bool wait_for_presentation) {
     State& state = GetState();
-    u64 ticket = 0;
-    {
-        Kernel::Sync::Guard guard(state.lock);
-        u64 count = state.status.count;
-        for (PendingFlip& flip : state.flips) {
-            ++count;
-            if (!flip.ready) {
-                flip.ready = true;
-                if (state.status.gc_queue_num > 0) {
-                    state.status.gc_queue_num -= 1;
-                }
-                if (!wait_for_presentation || state.flip_rate.load(std::memory_order_relaxed) == 0) {
-                    return;
-                }
-                flip.wait_for_presentation = true;
-                ticket = count;
-                break;
+    Kernel::Sync::Guard guard(state.lock);
+    u64 ticket = state.status.count;
+    for (PendingFlip& flip : state.flips) {
+        ++ticket;
+        if (!flip.ready) {
+            flip.ready = true;
+            if (state.status.gc_queue_num > 0) {
+                state.status.gc_queue_num -= 1;
             }
+            flip.wait_for_presentation =
+                wait_for_presentation && state.flip_rate.load(std::memory_order_relaxed) != 0;
+            return flip.wait_for_presentation ? ticket : 0;
         }
     }
-    if (ticket == 0) {
-        LOG_WARN(kLog, "the command stream reached a flip point, but no flip is queued");
-        return;
-    }
-    // The window may take this frame from the walker only when its VideoOut slot has arrived.
-    // The renderer still acquires a window image independently, with its usual timeout.
+    LOG_WARN(kLog, "the command stream reached a flip point, but no flip is queued");
+    return 0;
+}
+
+void WaitForPresentation(u64 ticket) {
+    State& state = GetState();
     u64 completed = state.presentation_flip.load(std::memory_order_acquire);
     while (completed < ticket) {
         state.presentation_flip.wait(completed, std::memory_order_acquire);

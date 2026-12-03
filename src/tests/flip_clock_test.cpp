@@ -62,7 +62,11 @@ bool CheckPeriods() {
     return VideoOut::NextCappedFlipNs(0, kCapped) == kCapped &&
            VideoOut::NextCappedFlipNs(kCapped - 1, kCapped) == kCapped &&
            VideoOut::NextCappedFlipNs(kCapped, kCapped) == 2 * kCapped &&
-           VideoOut::NextCappedFlipNs(5 * kCapped + 1, kCapped) == 6 * kCapped;
+           VideoOut::NextCappedFlipNs(5 * kCapped + 1, kCapped) == 6 * kCapped &&
+           !VideoOut::CappedFlipTooLate(kCapped, kCapped - 1, kCapped) &&
+           !VideoOut::CappedFlipTooLate(kCapped, kCapped + kCapped / 2, kCapped) &&
+           VideoOut::CappedFlipTooLate(kCapped, kCapped + kCapped / 2 + 1, kCapped) &&
+           VideoOut::CappedFlipTooLate(kCapped, 5 * kCapped + 1, kCapped);
 }
 
 } // namespace
@@ -82,7 +86,7 @@ bool AddrSpace::Commit(u64, u64, u32) { return true; }
 
 int main(int argc, char** argv) {
     if (!CheckPeriods()) {
-        std::puts("FAIL: the native divider or rate-0 period was wrong");
+        std::puts("FAIL: wrong period, capped slot or late-wake threshold");
         return 1;
     }
     if (argc == 2) {
@@ -130,7 +134,29 @@ int main(int argc, char** argv) {
     }
 
     const auto set_rate = Import<s32(PS4_ABI*)(s32, s32)>("sceVideoOutSetFlipRate");
-    for (const int rate : {1, 0}) {
+    if (set_rate(handle, 1) != 0) {
+        return 2;
+    }
+    constexpr u64 kQueued = 10;
+    const u64 last_ticket = status.count + kQueued;
+    for (u64 expected = status.count + 1; expected <= last_ticket; ++expected) {
+        if (VideoOut::QueueFlip(handle, 0, 0, expected) != 0 || VideoOut::FlipReady(true) != expected) {
+            std::puts("FAIL: marking a capped flip ready did not return its ticket");
+            return 1;
+        }
+    }
+    if (flip_status(handle, &status) != 0 || status.count >= last_ticket) {
+        std::puts("FAIL: marking flips ready waited for presentation");
+        return 1;
+    }
+    VideoOut::WaitForPresentation(last_ticket);
+    if (flip_status(handle, &status) != 0 || status.count != last_ticket || status.argument != last_ticket) {
+        std::puts("FAIL: the wait did not observe the last queued flip");
+        return 1;
+    }
+    std::puts("PASS: capped tickets are handed back before presentation and wait in FIFO order");
+
+    for (const int rate : {1, 2, 0}) {
         if (set_rate(handle, rate) != 0) {
             return 2;
         }
@@ -143,7 +169,14 @@ int main(int argc, char** argv) {
             if (VideoOut::QueueFlip(handle, 0, 0, i) != 0) {
                 return 2;
             }
-            VideoOut::FlipReady(true);
+            const u64 ticket = VideoOut::FlipReady(true);
+            if (ticket != (rate == 0 ? 0 : expected)) {
+                std::puts("FAIL: unexpected presentation ticket");
+                return 1;
+            }
+            if (ticket != 0) {
+                VideoOut::WaitForPresentation(ticket);
+            }
             const u64 deadline = process_time() + 500'000;
             do {
                 if (flip_status(handle, &status) != 0) {

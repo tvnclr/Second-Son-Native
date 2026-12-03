@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 03/12/2026 (night, 2): frame limits: the wait for the flip no longer holds the reader's lock (Codex, task 38)
+
+With a frame limit (the game's own 30 FPS option, or `vblank_hz`), the last batch of the frame is sent before the wait for the flip, and the reader's lock is released during that wait, so compute submissions and late deliveries go on meanwhile. A flip slot that woke more than half a period late is skipped instead of shown late. A vertex program the check gave up on counts once per program. `shots.ps1` and `flicker_test.ps1` print the gamma the renderer applied.
+
+**Checked by the main session:** the flip clock unit test passes (`src/tests/flip_clock_test.cpp`); at the ferry terminal with DLSS off the pace is the same as before with limits of 120, 60 and 30 (94.8, 59.9, 30.0 frames a second against 94.7 and 59.9 before); validation 0 messages at a limit of 60; the four replays the same. **Not measured:** the case the change was written for, a scene slower than the game's own 30 FPS option (it cannot be chosen from a test script yet); the PS4's rule for the phase after a missed flip is still unknown (R2 of the task).
+
+**A trap for measuring:** with the validation layer on, this scene runs at about 30 frames a second whatever the limit; never read a frame rate from a validation run.
+
 ## 03/12/2026 (night): world icons no longer show through walls with DLSS or FSR; the cache fixes of Codex's task 53; two test switches
 
 **The owner's report (29/11):** "Simbolos de missão aparecendo à kilometros de distancia atrás da parede".

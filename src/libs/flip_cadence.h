@@ -22,4 +22,9 @@ constexpr u64 NextCappedFlipNs(u64 elapsed_ns, u64 period_ns) {
     return elapsed_ns - elapsed_ns % period_ns + period_ns;
 }
 
+// A late wake must not bunch this completion up against the next eligible slot.
+constexpr bool CappedFlipTooLate(u64 slot_ns, u64 elapsed_ns, u64 period_ns) {
+    return elapsed_ns > slot_ns && elapsed_ns - slot_ns > period_ns / 2;
+}
+
 } // namespace VideoOut

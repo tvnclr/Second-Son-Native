@@ -21,6 +21,10 @@
 #include <string>
 #include <vector>
 
+namespace Host::Presenter {
+struct Target;
+}
+
 namespace Gpu::Renderer {
 
 // The replay (src/core/replay.cpp): the renderer's own state at a quiet point (the registers the
@@ -120,6 +124,9 @@ u8* GlobalStore();
 // dump, the last count the card gave for the same query (its result is not waited for); else 0.
 u64 OcclusionDump(u64 address);
 // A frame ends: the picture goes to the window.
-void OnFlip();
+// If deferred_window is supplied, send the frame to the card but leave the window present to
+// the caller. The caller must keep another graphics flip from acquiring a window image first.
+void OnFlip(Host::Presenter::Target* deferred_window = nullptr);
+void PresentWindow(const Host::Presenter::Target& window);
 
 } // namespace Gpu::Renderer

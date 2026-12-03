@@ -182,6 +182,7 @@ struct KeyHash {
 struct VertexProgram {
     bool known = false;
     bool failed = false;
+    bool check_gave_up = false;
     s32 call_register = -1;
     // By the subroutine it calls and the strides and formats of the buffers it reads through.
     std::unordered_map<u64, VertexVariant*, KeyHash> variants;
@@ -432,7 +433,7 @@ struct State {
     Target capture_picture; // gpu_save: the shown picture as 8-bit colours
     GammaBlit gamma_blit;
     FpsCounter fps_counter;
-    float last_output_gamma = 1.0f;
+    float last_output_gamma = 0.0f; // log the first final copy, including neutral gamma
     Textures::Cache textures;
 
     // The game's memory as the card sees it.
@@ -701,7 +702,7 @@ struct State {
     const VertexVariant* vertex_check_stale_variant = nullptr;
     u64 vertex_check_stale_program = 0;
     u32 checked = 0, agreed = 0, vertex_inputs_differed = 0;
-    u32 vertex_never_compared = 0; // variants whose inputs differed at every try of the check
+    u32 vertex_never_compared = 0; // program keys with a variant whose check ran out of tries
     u32 vertex_check_pending = 0;  // variants whose inputs differed and that still wait for another try
     u64 checked_vertices = 0;
     double worst = 0;
@@ -6763,9 +6764,20 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
     // A variant whose inputs differed is tried again on a later draw, three times at most and not
     // before half a second of frames has passed. From its first failed try until it is compared or
     // its tries run out it counts as pending (the run may end, or the variant may never be drawn
-    // again, before that); one whose tries ran out counts as never compared and is left alone.
+    // again, before that); one whose tries ran out is left alone and counts once per program key
+    // that reaches it, including keys that share the variant.
+    const auto note_gave_up = [&] {
+        if (!program.check_gave_up) {
+            program.check_gave_up = true;
+            ++s.vertex_never_compared;
+        }
+    };
     const auto check = [&](const VertexVariant& variant) {
-        if (!Config::Get().translator_check || variant.check_tries == kVertexCheckGaveUp) {
+        if (variant.check_tries == kVertexCheckGaveUp) {
+            note_gave_up();
+            return;
+        }
+        if (!Config::Get().translator_check) {
             return;
         }
         const bool again = variant.check_tries != 0;
@@ -6789,13 +6801,14 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
         } else if (--variant.check_tries == 0) {
             variant.check_tries = kVertexCheckGaveUp;
             --s.vertex_check_pending;
-            ++s.vertex_never_compared;
+            note_gave_up();
         }
     };
     if (const auto found = program.variants.find(key); found != program.variants.end()) {
         const VertexVariant* result = note(*found->second);
-        if (result != nullptr && result->check_tries != 0 && result->check_tries != kVertexCheckGaveUp &&
-            s.frame - result->check_frame >= kVertexCheckRetryFrames) {
+        if (result != nullptr && result->check_tries != 0 &&
+            (result->check_tries == kVertexCheckGaveUp ||
+             s.frame - result->check_frame >= kVertexCheckRetryFrames)) {
             check(*result);
         }
         return result;
@@ -6810,6 +6823,7 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
             program.variants.emplace(key, found->second);
             const VertexVariant* result = note(*found->second);
             if (result != nullptr && (result->check_tries == 0 ||
+                                      result->check_tries == kVertexCheckGaveUp ||
                                       s.frame - result->check_frame >= kVertexCheckRetryFrames)) {
                 check(*result);
             }
@@ -14276,7 +14290,7 @@ bool FrameAhead(const State& s) {
 // Until 18/11/2026 the walker waited here for the whole frame: in the tunnel the card works
 // about 11 ms on a frame and the walker 3, and a frame took 14; an experiment without the wait
 // gave 12.
-void PresentAhead(State& s) {
+void PresentAhead(State& s, Host::Presenter::Target* deferred_window) {
     Host::Presenter::Target window;
     const bool show = !s.hide_frame && Host::Presenter::AcquireTarget(s.frame, &window);
     // gpu_watch_*: the watched part is read back with the frame too, into one of two buffers, and
@@ -14334,10 +14348,14 @@ void PresentAhead(State& s) {
     // waited for it at once: about 2 ms of every frame.
     s.sync_whole_due = !EarlyWholeLook(s);
     s.present_target = nullptr;
-    if (show && !s.broken) {
-        DrainSender(s); // gpu_submit_thread: the batch with the picture is on the queue first
-        if (!s.broken) { // a failed submission: its picture's semaphore is never signaled
-            Host::Presenter::PresentTarget(window);
+    if ((show || deferred_window != nullptr) && !s.broken) {
+        DrainSender(s); // send the frame's last batch before its present or VideoOut wait
+        if (show && !s.broken) { // a failed submission: its picture's semaphore is never signaled
+            if (deferred_window != nullptr) {
+                *deferred_window = window;
+            } else {
+                Host::Presenter::PresentTarget(window);
+            }
         }
     }
     ReleasePrevious(s);
@@ -14387,7 +14405,7 @@ void PresentAhead(State& s) {
     ++s.frames_ahead;
 }
 
-void Present(State& s) {
+void Present(State& s, Host::Presenter::Target* deferred_window) {
     const bool ahead = FrameAhead(s);
     if (!ahead) {
         Flush(s, 6);
@@ -14428,7 +14446,7 @@ void Present(State& s) {
     }
     s.textures.NewFrame();
     if (ahead && !s.broken) {
-        PresentAhead(s); // it starts the look at the whole memory itself, after the frame's last batch
+        PresentAhead(s, deferred_window); // starts the whole memory look after the last batch
         return;
     }
     s.sync_whole_due = !EarlyWholeLook(s);
@@ -14598,7 +14616,11 @@ void Present(State& s) {
     if (show) {
         DrainSender(s); // the batch with the picture was sent and waited for (SubmitAndWait drained before it)
         if (!s.broken) {
-            Host::Presenter::PresentTarget(window);
+            if (deferred_window != nullptr) {
+                *deferred_window = window;
+            } else {
+                Host::Presenter::PresentTarget(window);
+            }
         }
     }
     if (watch && s.readback_data != nullptr) {
@@ -15627,7 +15649,15 @@ void NoteWrite(u64 address, u64 bytes) {
     }
 }
 
-void OnFlip() {
+void PresentWindow(const Host::Presenter::Target& window) {
+    State& s = GetState();
+    DrainSender(s); // a compute submission may have queued work during the VideoOut wait
+    if (!s.broken) {
+        Host::Presenter::PresentTarget(window);
+    }
+}
+
+void OnFlip(Host::Presenter::Target* deferred_window) {
     Sampler::OnFrame(); // cpu_samples: the looks at this thread start with its first frame
     State& s = GetState();
     if (s.broken) {
@@ -15635,7 +15665,7 @@ void OnFlip() {
     }
     EndPass(s);
     s.pass_number = 0;
-    Present(s);
+    Present(s, deferred_window);
     if (Config::Get().moment_report) {
         AcquireSRWLockShared(&s.pipeline_content_lock);
         const size_t pipelines = std::count_if(s.pipeline_content.begin(), s.pipeline_content.end(),

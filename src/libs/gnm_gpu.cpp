@@ -19,6 +19,7 @@
 #include "gpu/gcn_spirv.h"
 #include "gpu/geometry_view.h"
 #include "gpu/renderer.h"
+#include "host/presenter.h"
 #include "kernel/equeue.h"
 #include "kernel/time.h"
 #include "libs/gnm_census.h"
@@ -56,6 +57,8 @@ constexpr u32 kSmallCardFill = 4096; // gpu_card_fills: fills up to this size ar
 
 struct State {
     std::mutex lock; // one command stream at a time
+    std::condition_variable graphics_wake;
+    bool graphics_presenting = false; // a capped flip is waiting outside the walker lock
     std::atomic<u64> graphics_submits{0}, compute_submits{0}, draws{0}, dispatches{0},
         memory_writes{0}, interrupts{0}, flips{0}, unknown_packets{0};
     std::atomic<u64> occlusion_dumps{0}; // EVENT_WRITE ZPASS_DONE counter dumps answered
@@ -251,9 +254,15 @@ void ReleaseHeld(State& state) {
     state.held.clear();
 }
 
+struct PendingPresentation {
+    u64 ticket = 0;
+    Host::Presenter::Target window{};
+};
+
 struct Stream {
     bool compute;
     u32 pipe;
+    std::vector<PendingPresentation>* presentations = nullptr;
 };
 
 void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
@@ -387,8 +396,11 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
             if (body_words >= 1 && body[0] == Pm4::kMarkFlipPatched) {
                 state.flips.fetch_add(1, std::memory_order_relaxed);
                 Replay::OnFlip();
-                if (!Replay::Playing()) { // a replay has no flip queue: the game is not there
-                    VideoOut::FlipReady(render);
+                const bool live = !Replay::Playing();
+                const bool capped = live && render && stream.presentations != nullptr &&
+                                    VideoOut::EffectiveFlipRate().load(std::memory_order_relaxed) != 0;
+                if (live && !capped) {
+                    VideoOut::FlipReady();
                 }
                 if (census) {
                     Census::OnFlip();
@@ -397,9 +409,13 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                     GeometryView::OnFlip();
                 }
                 if (render) {
-                    Renderer::OnFlip();
+                    PendingPresentation* pending = capped ? &stream.presentations->emplace_back() : nullptr;
+                    Renderer::OnFlip(pending != nullptr ? &pending->window : nullptr);
                     ReleaseHeld(state); // the frame's last batch went with the flip
                     RunLate(state, !Renderer::WritesLate()); // the frame before this one has run by now
+                    if (pending != nullptr) {
+                        pending->ticket = VideoOut::FlipReady(true);
+                    }
                 }
             }
             break;
@@ -735,32 +751,55 @@ void ReleaseAtEnd(State& state) {
 void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_words,
                     u32 constant_count) {
     State& state = GetState();
-    std::lock_guard guard(state.lock);
-    Replay::OnGraphics(draw_words, draw_count, constant_words, constant_count);
-    const Replay::EventEnd event_end;
-    state.graphics_submits.fetch_add(1, std::memory_order_relaxed);
-    const bool timed = Renderer::Enabled();
-    if (timed) {
-        Renderer::OnSubmitTime(true);
+    std::vector<PendingPresentation> presentations;
+    std::unique_lock guard(state.lock);
+    if (state.graphics_presenting) {
+        state.graphics_wake.wait(guard, [&] { return !state.graphics_presenting; });
     }
-    const Stream stream{false, 0};
-    g_stream_kind.store(0, std::memory_order_relaxed);
-    if (timed && draw_words != nullptr && draw_count != 0) {
-        Renderer::Foresee(draw_words, draw_count, false, 0);
+    {
+        Replay::OnGraphics(draw_words, draw_count, constant_words, constant_count);
+        const Replay::EventEnd event_end;
+        state.graphics_submits.fetch_add(1, std::memory_order_relaxed);
+        const bool timed = Renderer::Enabled();
+        if (timed) {
+            Renderer::OnSubmitTime(true);
+        }
+        const Stream stream{false, 0, &presentations};
+        g_stream_kind.store(0, std::memory_order_relaxed);
+        if (timed && draw_words != nullptr && draw_count != 0) {
+            Renderer::Foresee(draw_words, draw_count, false, 0);
+        }
+        // The constant buffer carries data for the draws and is walked first.
+        if (constant_words != nullptr && constant_count != 0) {
+            Run(stream, constant_words, constant_count, 0);
+        }
+        if (draw_words != nullptr && draw_count != 0) {
+            Run(stream, draw_words, draw_count, 0);
+        }
+        ReleaseAtEnd(state);
+        if (timed) {
+            Renderer::OnSubmitEnd();
+            Renderer::OnSubmitTime(false);
+        }
     }
-    // The constant buffer only carries data for the draws; it is walked for the same observable
-    // packets, before the draw buffer that uses it.
-    if (constant_words != nullptr && constant_count != 0) {
-        Run(stream, constant_words, constant_count, 0);
+    if (presentations.empty()) {
+        return;
     }
-    if (draw_words != nullptr && draw_count != 0) {
-        Run(stream, draw_words, draw_count, 0);
+    // Keep graphics and swapchain operations in order. Compute and late delivery can use the
+    // walker while VideoOut paces this frame. Reacquire it to serialize the Vulkan queue call.
+    state.graphics_presenting = true;
+    for (const PendingPresentation& pending : presentations) {
+        if (pending.ticket != 0) {
+            guard.unlock();
+            VideoOut::WaitForPresentation(pending.ticket);
+            guard.lock();
+        }
+        if (pending.window.image != VK_NULL_HANDLE) {
+            Renderer::PresentWindow(pending.window);
+        }
     }
-    ReleaseAtEnd(state);
-    if (timed) {
-        Renderer::OnSubmitEnd();
-        Renderer::OnSubmitTime(false);
-    }
+    state.graphics_presenting = false;
+    state.graphics_wake.notify_all();
 }
 
 void SubmitCompute(u32 pipe, const u32* words, u32 count) {

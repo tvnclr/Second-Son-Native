@@ -206,4 +206,8 @@ for ($n = 1; $n -le $Burst -and -not $game.HasExited; $n++) {
 }
 $game.WaitForExit()
 Copy-Item local\logs\tests\ssn.log "out\$Name.log" -Force
+$gamma = (Select-String -LiteralPath "out\$Name.log" -Pattern 'VideoOut gamma applied: ([0-9]+\.[0-9]+)').Matches |
+    ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique
+if ($gamma) { "VideoOut gamma used: $($gamma -join ', ')" }
+else { "VideoOut gamma unavailable in the run log" }
 "exit $($game.ExitCode) (2 is the normal end by the time limit)"
