@@ -43,6 +43,8 @@ constexpr u64 kPauseCount = 0x801D1F7FC;
 constexpr u64 kForegroundMenu = 0x801D1F800;
 constexpr u64 kMovieByte = 0x801D1FB0A;
 constexpr u64 kTimeOfDay = 0x807F8E800;
+constexpr u64 kWetness = 0x800E87C80;
+constexpr u64 kResolveEnvironment = 0x8001BA7C0;
 constexpr u64 kActiveMission = 0x807F10DA0;
 constexpr u64 kMapIcons = 0x807F8E900;
 constexpr u64 kFindPack = 0x800305520;
@@ -54,6 +56,8 @@ constexpr char kStreamLog[] = "stream.log";
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_requested{false};
 std::atomic<u32> g_marks{0};
+std::optional<float> g_wetness_override;
+std::optional<float> g_wetness_resolved;
 SRWLOCK g_renderer_lock = SRWLOCK_INIT;
 struct RendererState {
     u64 frame = 0;
@@ -226,6 +230,26 @@ void WriteWorldState(FILE* out, bool supported) {
     const u64 preset = supported ? Read<u64>(kTimeOfDay).value_or(0) : 0;
     const u64 preset_data = Read<u64>(preset + 0x28).value_or(0);
     std::fprintf(out, "time_of_day_preset=%s\n", ReadName(Read<u64>(preset_data + 0x58).value_or(0)).c_str());
+    // The wetness getters fall back to the local preset at manager +0x08.
+    const u64 environment = preset ? preset : (supported ? Read<u64>(kTimeOfDay + 0x08).value_or(0) : 0);
+    const auto authored = [environment](u64 offset) {
+        return environment ? Read<float>(environment + offset) : std::nullopt;
+    };
+    auto request = supported ? Read<u64>(kTimeOfDay + 0x10) : std::nullopt;
+    if (request == ~0ull) {
+        request.reset();
+    }
+    std::fprintf(out, "weather_kind=%s\nweather_params=%s\nweather_requested_key=%s\n"
+                      "wetness_authored=%s\nwetness_puddle_level=%s\nwetness_wall_multiplier=%s\n"
+                      "wetness_streak_level=%s\nwetness_ripple_rate=%s\nwetness_effective=%s\n"
+                      "wetness_override=%s\nwetness_before_override=%s\n",
+                 Value(environment ? Read<s32>(environment + 0x3d8) : std::nullopt).c_str(),
+                 Pointer(environment).c_str(), Pointer(request).c_str(),
+                 Value(authored(0x348)).c_str(), Value(authored(0x350)).c_str(), Value(authored(0x34c)).c_str(),
+                 Value(authored(0x354)).c_str(), Value(authored(0x358)).c_str(),
+                 Value(supported ? Read<float>(kWetness) : std::nullopt).c_str(),
+                 Value(supported ? g_wetness_override : std::nullopt).c_str(),
+                 Value(supported ? g_wetness_resolved : std::nullopt).c_str());
 
     // 0x8004FD010 records the current mission. The mission update reads the state
     // and substate at +0x11c and +0x120, and CURRENT_CHECKPOINT caches a key at +0x140.
@@ -747,6 +771,41 @@ PS4_ABI void SelectAndSample(u64 manager) {
     }
 }
 
+// SSN_TEST_ENVIRONMENT="350=1.0,358=4,3d8=i2": floats (or, with i, integers) written into the
+// active environment preset at those hex offsets before the game resolves it (tests of the wet
+// ground: +0x348 wetness, +0x34c wall multiplier, +0x350 puddle level, +0x354 streaks,
+// +0x358 ripple rate, +0x3d8 the weather kind).
+struct EnvironmentPoke {
+    u32 offset;
+    bool integer;
+    float f;
+    s32 i;
+};
+std::vector<EnvironmentPoke> g_environment_pokes;
+
+PS4_ABI void ResolveEnvironmentForWetnessTest(u64 manager) {
+    if (!g_environment_pokes.empty()) {
+        const u64 preset = Read<u64>(kTimeOfDay).value_or(0);
+        const u64 environment = preset ? preset : Read<u64>(kTimeOfDay + 0x08).value_or(0);
+        if (environment != 0 && Read<float>(environment + 0x3d8)) {
+            for (const EnvironmentPoke& poke : g_environment_pokes) {
+                if (poke.integer) {
+                    std::memcpy(reinterpret_cast<void*>(environment + poke.offset), &poke.i, sizeof(s32));
+                } else {
+                    std::memcpy(reinterpret_cast<void*>(environment + poke.offset), &poke.f, sizeof(float));
+                }
+            }
+        }
+    }
+    reinterpret_cast<void(PS4_ABI*)(u64)>(kResolveEnvironment)(manager);
+    // The original call just published the resolved wetness. The deferred pass checks
+    // this value before drawing. Leave the authored preset and the request alone.
+    g_wetness_resolved = Read<float>(kWetness);
+    if (g_wetness_resolved && g_wetness_override) {
+        std::memcpy(reinterpret_cast<void*>(kWetness), &*g_wetness_override, sizeof(float));
+    }
+}
+
 PS4_ABI u64 FindTilePack(u64 out, u64 manager, u64 name, u32 kind) {
     const u64 us = Log::Microseconds();
     const u64 result = reinterpret_cast<u64(PS4_ABI*)(u64, u64, u64, u32)>(kFindPack)(out, manager, name, kind);
@@ -1073,6 +1132,57 @@ void Install(bool supported) {
         const Hook hooks[] = {{0x80029CA50, kSelect, reinterpret_cast<u64>(&SelectAndSample)}};
         if (!InstallHooks(hooks)) {
             LOG_WARN("moment", "hero_put: the update hook could not be installed");
+        }
+    }
+    if (config.moment_report) {
+        wchar_t mode[8]{};
+        const DWORD length = GetEnvironmentVariableW(L"SSN_TEST_WETNESS", mode, std::size(mode));
+        wchar_t pokes[256]{};
+        const DWORD pokes_length = GetEnvironmentVariableW(L"SSN_TEST_ENVIRONMENT", pokes, std::size(pokes));
+        if (pokes_length != 0 && pokes_length < std::size(pokes)) {
+            const wchar_t* at = pokes;
+            while (*at != 0) {
+                wchar_t* end = nullptr;
+                const u32 offset = std::wcstoul(at, &end, 16);
+                if (end == at || *end != L'=' || offset >= 0x400) {
+                    break;
+                }
+                at = end + 1;
+                EnvironmentPoke poke{offset, *at == L'i', 0.0f, 0};
+                if (poke.integer) {
+                    poke.i = std::wcstol(at + 1, &end, 10);
+                } else {
+                    poke.f = std::wcstof(at, &end);
+                }
+                g_environment_pokes.push_back(poke);
+                at = *end == L',' ? end + 1 : end;
+                if (*end != L',' ) {
+                    break;
+                }
+            }
+            LOG_INFO("moment", "environment test: %zu values written into the active preset each update",
+                     g_environment_pokes.size());
+        }
+        if (length != 0 || !g_environment_pokes.empty()) {
+            if (length < std::size(mode) && std::wcscmp(mode, L"dry") == 0) {
+                g_wetness_override = 0.0f;
+            } else if (length < std::size(mode) && std::wcscmp(mode, L"wet") == 0) {
+                g_wetness_override = 1.0f;
+            } else if (length != 0) {
+                LOG_WARN("moment", "SSN_TEST_WETNESS expects dry or wet");
+            }
+            if (g_wetness_override || !g_environment_pokes.empty()) {
+                const Hook hooks[] = {
+                    {0x80029CC58, kResolveEnvironment, reinterpret_cast<u64>(&ResolveEnvironmentForWetnessTest)},
+                };
+                if (InstallHooks(hooks)) {
+                    LOG_INFO("moment", "wetness test: overriding resolved wetness to %g", g_wetness_override.value_or(-1.0f));
+                } else {
+                    g_environment_pokes.clear();
+                    g_wetness_override.reset();
+                    LOG_WARN("moment", "wetness test: the environment update hook could not be installed");
+                }
+            }
         }
     }
     if (config.cloth_step_log_at) {
