@@ -278,7 +278,16 @@ The program is `tools\save-capture\save_capture.cpp`, built together with the po
 
 ## Next step
 
-The white ground the owner saw in long sessions (alley, ferry terminal): reproduce it with a long unattended run and `--moment_texture_slots=1`, then read the floor draw's `binding:` lines. The doubled mission marker: look at it with his save of that mission now that icons are depth tested.
+**State on 03/12/2026 (night).** The owner plays the US copy through the launcher and reports with F8. Of his reports of 29/11: fixed are the finished stencil missing on a wall (number format 6), mission icons seen through walls and the doubled mission marker (both: world icons now test the scene's depth with DLSS/FSR), the clothes above 60 FPS (fixed-step cloth, his eye still to confirm at 144), the keyboard key for the ultimate and for the touch pad prompt, and the Xbox View button now holding the touch pad (drain; not tried with a controller).
+
+Open, in this order:
+
+1. **White ground in long sessions** (alley, ferry terminal planters and plaza: mirror-like white floor). Not reproduced. Ruled out with his save at the terminal: number format 6, texture slots running out, a short session, 20 minutes standing still, and the game's wet ground forced to its maximum. His next F8 on it carries the place, the weather values and eight whole frames to replay; `--moment_texture_slots=1` adds what every draw's textures hold. Codex's answers 53 and 54 list the candidates left (the G-buffer feedback read of the deferred wetness pass, its fourth colour input, constants).
+2. **The obelisk cut-scene** (his mark 290585: the picture in colour steps). Fixtures `obelisk-us-2026-11-29-a/b` load on top of the Space Needle before the anchor is destroyed; the cut-scene needs the fight played. The final pass binds a 4x4 picture twice (a colour table?): look at its sampler and contents in the cut-scene.
+3. **Prompt pictures:** the push-the-car prompt near the start (fixtures `push-car-us-2026-11-29-a/b` load at the fallen trees just before it; task 37 says its finger art is not bound to a painted picture), T+arrow prompts on the keyboard.
+4. **The burnt car's smoke** (fixtures `car-smoke-us-2026-11-29-a/b`): a PS4 or legacy picture of the same car is needed to say what is wrong.
+5. Codex: tasks 55 (code audit of 28/11, part 2) and 56 (two failing unit tests) queued; task 34 (input recording driven by the game's clock) answered and not brought in.
+6. Then speed again (goal 144 FPS; table in skill `secondson-speed`).
 
 The cloth link correction now uses 60 Hz as its reference. Confirm Betty's sleeve on the same cut-scene pose with frame-ahead at the owner's 90–140 FPS. The motion readback with frame-ahead off slowed the reproduction to about 60 FPS.
 
