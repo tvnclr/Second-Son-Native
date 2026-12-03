@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include "base/log.h"
+#include "base/utf8.h"
 
 // Settings come from three places, later ones winning: built-in defaults derived from the project
 // folder, <root>\local\ssn.cfg, and "--key=value" arguments. Keys are the names of the fields of
@@ -82,20 +83,6 @@ std::wstring Widen(const std::string& utf8) {
     if (needed > 0) {
         MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(),
                             needed);
-    }
-    return out;
-}
-
-std::string Narrow(const std::wstring& wide) {
-    if (wide.empty()) {
-        return {};
-    }
-    const int needed = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
-                                           nullptr, 0, nullptr, nullptr);
-    std::string out(static_cast<size_t>(needed > 0 ? needed : 0), '\0');
-    if (needed > 0) {
-        WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(),
-                            needed, nullptr, nullptr);
     }
     return out;
 }
@@ -214,7 +201,7 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
     } else if (key == L"names_file") {
         s.names_file = ResolvePath(value);
     } else if (key == L"log_level") {
-        std::string level = Narrow(value);
+        std::string level = Utf8::FromWide(value);
         for (char& c : level) {
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         }
@@ -385,8 +372,6 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_card_textures) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_ask_hot") {
         return ParseBool(value, &s.gpu_ask_hot) ? SetResult::Ok : SetResult::BadValue;
-    } else if (key == L"gpu_ask_every_batch") {
-        return ParseBool(value, &s.gpu_ask_every_batch) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_touch_table_words") {
         return ParseU32(value, &s.gpu_touch_table_words) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_touch_analysed") {
@@ -819,11 +804,11 @@ bool ReadFile(const std::wstring& path, std::string* error) {
         case SetResult::UnknownKey:
             // Not fatal: a settings file may be shared with a newer or older build.
             LOG_WARN("config", "ssn.cfg line %u: unknown key \"%s\" ignored", line_number,
-                     Narrow(key).c_str());
+                     Utf8::FromWide(key).c_str());
             break;
         case SetResult::BadValue:
             *error = "ssn.cfg line " + std::to_string(line_number) + ": bad value for \"" +
-                     Narrow(key) + "\"";
+                     Utf8::FromWide(key) + "\"";
             return false;
         }
     }
@@ -880,7 +865,7 @@ bool Load(int argc, wchar_t** argv, std::string* error) {
     for (int i = 1; i < argc; ++i) {
         std::wstring key, value;
         if (!SplitArgument(argv[i], &key, &value)) {
-            *error = "argument \"" + Narrow(argv[i]) + "\": expected --key=value";
+            *error = "argument \"" + Utf8::FromWide(argv[i]) + "\": expected --key=value";
             return false;
         }
         if (key == L"root_dir") {
@@ -890,10 +875,10 @@ bool Load(int argc, wchar_t** argv, std::string* error) {
         case SetResult::Ok:
             break;
         case SetResult::UnknownKey:
-            *error = "unknown setting \"--" + Narrow(key) + "\"";
+            *error = "unknown setting \"--" + Utf8::FromWide(key) + "\"";
             return false;
         case SetResult::BadValue:
-            *error = "bad value for \"--" + Narrow(key) + "\"";
+            *error = "bad value for \"--" + Utf8::FromWide(key) + "\"";
             return false;
         }
     }

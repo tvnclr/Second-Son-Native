@@ -194,8 +194,6 @@ struct Settings {
     bool gpu_ask_hot = true;        // the hot parts the programs point at are asked about too (0: only looked
                                     // at once per call of the game, as before 19/11/2026: particle data written
                                     // between two batches of one call reached the card late and froze it)
-    bool gpu_ask_every_batch = false; // test: the parts the programs point at are asked about in every batch, not
-                                      // once per call of the game
     u32 gpu_touch_table_words = 64; // words of each table the user-data registers point at that are read for
                                     // buffer descriptors (what the programs can reach)
     bool gpu_touch_analysed = true;  // what a draw's programs read is taken from their analysis (the loads and
@@ -481,8 +479,6 @@ bool LoadGame(std::string* error);
 // (which must be a guest thread). Returns only if the game's entry returns.
 void RunGame();
 
-// A library the game asks for at run time (sceKernelLoadStartModule). Null on failure.
-Modules::Module* LoadLibrary(const std::wstring& host_path, std::string* error);
 // Calls a library's start routine with the PS4's (args, argp) pair; returns what it returned.
 s32 StartModule(Modules::Module* m, u64 args, const void* argp);
 

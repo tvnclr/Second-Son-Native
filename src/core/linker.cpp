@@ -19,6 +19,7 @@
 #include <atomic>
 
 #include "base/log.h"
+#include "base/utf8.h"
 #include "core/addrspace.h"
 #include "core/debug_moment.h"
 #include "core/modules.h"
@@ -91,18 +92,6 @@ bool FileExists(const std::wstring& path) {
 
 std::wstring Widen(std::string_view text) {
     return std::wstring(text.begin(), text.end()); // file names inside PS4 files are ASCII
-}
-
-std::string Narrow(const std::wstring& text) {
-    if (text.empty()) {
-        return {};
-    }
-    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
-                                         nullptr, 0, nullptr, nullptr);
-    std::string out(static_cast<size_t>(size), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size,
-                        nullptr, nullptr);
-    return out;
 }
 
 // A file of the game: the update's copy wins over the base game's. Empty when neither has it.
@@ -213,9 +202,6 @@ Modules::Module* MapModule(Loader::ModuleImage&& image, std::string* error) {
                                symbol.bind == Loader::SymbolBind::Weak);
         if (!exported) {
             continue;
-        }
-        if (symbol.type != Loader::SymbolType::Tls) {
-            module->exports.emplace(symbol.nid, base + symbol.value);
         }
         state.by_nid_and_library.emplace(symbol.nid + "#" + symbol.library, Provider{module, i});
         state.by_nid.emplace(symbol.nid, Provider{module, i});
@@ -976,10 +962,10 @@ bool LoadGame(std::string* error) {
         queue.erase(queue.begin());
         Loader::ModuleImage image;
         if (!Loader::LoadModuleImage(path, &image, error)) {
-            *error = Narrow(path) + ": " + *error;
+            *error = Utf8::FromWide(path) + ": " + *error;
             return false;
         }
-        LOG_INFO("linker", "read %s", Narrow(path).c_str());
+        LOG_INFO("linker", "read %s", Utf8::FromWide(path).c_str());
         if (loaded.empty()) {
             debug_image = DebugMoment::IsSupportedImage(image.file.data(), image.file.size());
         }
@@ -1025,27 +1011,6 @@ bool LoadGame(std::string* error) {
         }
     }
     return true;
-}
-
-Modules::Module* LoadLibrary(const std::wstring& host_path, std::string* error) {
-    State& state = GetState();
-    std::lock_guard guard(state.lock);
-    std::string local_error;
-    if (error == nullptr) {
-        error = &local_error;
-    }
-    Loader::ModuleImage image;
-    if (!Loader::LoadModuleImage(host_path, &image, error)) {
-        return nullptr;
-    }
-    if (Modules::Module* existing = Modules::ByName(image.file_name)) {
-        return existing;
-    }
-    Modules::Module* module = MapModule(std::move(image), error);
-    if (module == nullptr || !Link(module, error)) {
-        return nullptr;
-    }
-    return module;
 }
 
 s32 StartModule(Modules::Module* m, u64 args, const void* argp) {

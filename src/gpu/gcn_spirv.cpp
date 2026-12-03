@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gpu/gcn_spirv.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdio>
@@ -87,27 +88,33 @@ bool Readable(u64 address, u64 size) {
     return Kernel::Memory::Readable(address, size);
 }
 
-bool ReadBytes(u64 address, void* out, u64 size) {
+bool ReadBytes(u64 address, void* out, u64 size, CodeSnapshot* snapshot = nullptr) {
     if (!Readable(address, size)) {
+        if (snapshot != nullptr) {
+            snapshot->Remember(address, nullptr, size);
+        }
         return false;
     }
     const CodeImage* image = ImageAt(address, size);
     std::memcpy(out,
                 image != nullptr ? image->bytes + (address - image->address) : reinterpret_cast<const u8*>(address),
                 size);
+    if (snapshot != nullptr) {
+        snapshot->Remember(address, out, size);
+    }
     return true;
 }
 
 // The program's name in the game's shader files (ProgramInfo::hash): the first hash of the
 // 28-byte description ("OrbShdr") after its code, which the code's second word says is that
 // many 8-byte steps away, less one. 0 when there is none.
-u32 DescriptionHash(u64 program) {
+u32 DescriptionHash(u64 program, CodeSnapshot* snapshot = nullptr) {
     u32 head[2];
-    if (!ReadBytes(program, head, sizeof(head)) || head[1] >= (1u << 20)) {
+    if (!ReadBytes(program, head, sizeof(head), snapshot) || head[1] >= (1u << 20)) {
         return 0;
     }
     u8 description[28];
-    if (!ReadBytes(program + (static_cast<u64>(head[1]) + 1) * 8, description, sizeof(description)) ||
+    if (!ReadBytes(program + (static_cast<u64>(head[1]) + 1) * 8, description, sizeof(description), snapshot) ||
         std::memcmp(description, "OrbShdr", 7) != 0) {
         return 0;
     }
@@ -117,12 +124,20 @@ u32 DescriptionHash(u64 program) {
 }
 
 // The caller checks the decoded size. Guest memory must have three readable words.
-Inst Decode(u64 address) {
+Inst Decode(u64 address, CodeSnapshot* snapshot) {
     u32 copied[3] = {};
     const u32* p = reinterpret_cast<const u32*>(address);
     if (const CodeImage* image = ImageAt(address, 4)) {
         const u64 at = address - image->address;
-        std::memcpy(copied, image->bytes + at, std::min<u64>(sizeof(copied), image->size - at));
+        const size_t bytes = std::min<u64>(sizeof(copied), image->size - at);
+        std::memcpy(copied, image->bytes + at, bytes);
+        if (snapshot != nullptr) {
+            snapshot->Remember(address, copied, bytes);
+        }
+        p = copied;
+    } else if (snapshot != nullptr) {
+        std::memcpy(copied, p, sizeof(copied));
+        snapshot->Remember(address, copied, sizeof(copied));
         p = copied;
     }
     Inst in;
@@ -554,7 +569,8 @@ void FindResources(Program* out) {
     out->resources.loads = std::move(loads);
 }
 
-bool Discover(u64 entry, const u32 user_data[16], Program* out, bool bounded = false) {
+bool Discover(u64 entry, const u32 user_data[16], Program* out, bool bounded = false,
+              CodeSnapshot* snapshot = nullptr) {
     struct End {
         Block::End kind;
         u32 condition;
@@ -577,15 +593,23 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out, bool bounded = f
                 out->error = "the program is too long";
                 return false;
             }
-            if (!Readable(at, t_code_image != nullptr ? 4 : 12)) {
+            constexpr size_t kDecodeBytes = 12;
+            const size_t readable_bytes = t_code_image != nullptr ? 4 : kDecodeBytes;
+            if (!Readable(at, readable_bytes)) {
+                if (snapshot != nullptr) {
+                    snapshot->Remember(at, nullptr, readable_bytes);
+                }
                 char text[96];
                 std::snprintf(text, sizeof(text), "the program runs into unmapped memory at %#llx", at);
                 out->error = text;
                 return false;
             }
-            Inst in = Decode(at);
+            Inst in = Decode(at, snapshot);
             in.fetch = fetch;
             if (t_code_image != nullptr && !Readable(at, 4ull * in.words)) {
+                if (snapshot != nullptr) {
+                    snapshot->Remember(at, nullptr, 4ull * in.words);
+                }
                 out->error = "instruction extends past its code span";
                 return false;
             }
@@ -4374,34 +4398,45 @@ Translation TranslateVertexProgram(u64 program, const u32 user_data[16], bool ca
     return out;
 }
 
-VertexLayout AnalyzeVertexProgram(u64 program, const u32 user_data[16]) {
+VertexLayout AnalyzeVertexProgram(u64 program, const u32 user_data[16], CodeSnapshot* code) {
     VertexLayout layout;
     Program discovered;
-    if (!Discover(program, user_data, &discovered)) {
-        return layout;
+    if (code != nullptr) {
+        *code = {};
     }
-    layout.ok = true;
+    layout.ok = Discover(program, user_data, &discovered, false, code);
     layout.call_register = discovered.call_register;
     layout.call_target = discovered.call_target;
     layout.resources = std::move(discovered.resources);
+    if (code != nullptr) {
+        // The description is also used for the graphics translation cache.
+        DescriptionHash(program, code);
+        code->Finish();
+    }
     return layout;
 }
 
-ProgramInfo AnalyzeProgram(u64 program) {
+ProgramInfo AnalyzeProgram(u64 program, CodeSnapshot* code) {
     ProgramInfo info;
     Program discovered;
     discovered.stage = Stage::Pixel;
-    if (!Discover(program, nullptr, &discovered)) {
-        info.error = discovered.error;
-        return info;
+    if (code != nullptr) {
+        *code = {};
     }
-    info.ok = true;
-    info.resources = std::move(discovered.resources);
-    info.uses = std::move(discovered.uses);
-    info.writes_memory = discovered.writes_memory;
-    info.attributes = discovered.attributes;
-    info.instructions = discovered.instructions;
-    info.hash = DescriptionHash(program);
+    if (Discover(program, nullptr, &discovered, false, code)) {
+        info.ok = true;
+        info.resources = std::move(discovered.resources);
+        info.uses = std::move(discovered.uses);
+        info.writes_memory = discovered.writes_memory;
+        info.attributes = discovered.attributes;
+        info.instructions = discovered.instructions;
+        info.hash = DescriptionHash(program, code);
+    } else {
+        info.error = discovered.error;
+    }
+    if (code != nullptr) {
+        code->Finish();
+    }
     return info;
 }
 
@@ -4542,6 +4577,86 @@ void SetClipDistance(bool on) {
 
 bool ClipDistance() {
     return g_clip_distance;
+}
+
+void CodeSnapshot::Remember(u64 address, const void* data, size_t size) {
+    if (data == nullptr) {
+        unreadable_.emplace_back(address, size);
+        return;
+    }
+    const auto* bytes = static_cast<const u8*>(data);
+    if (!ranges_.empty()) {
+        Range& last = ranges_.back();
+        if (address >= last.address && address - last.address < last.bytes.size()) {
+            const size_t overlap = last.bytes.size() - (address - last.address);
+            if (overlap < size) {
+                last.bytes.insert(last.bytes.end(), bytes + overlap, bytes + size);
+            }
+            return;
+        }
+    }
+    ranges_.push_back(Range{address, std::vector<u8>(bytes, bytes + size)});
+}
+
+void CodeSnapshot::Finish() {
+    if (ranges_.size() < 2) {
+        return;
+    }
+    std::sort(ranges_.begin(), ranges_.end(), [](const Range& a, const Range& b) {
+        return a.address < b.address;
+    });
+    size_t kept = 0;
+    for (size_t n = 1; n < ranges_.size(); ++n) {
+        Range& previous = ranges_[kept];
+        Range& next = ranges_[n];
+        const u64 offset = next.address - previous.address;
+        if (offset < previous.bytes.size()) {
+            const size_t overlap = previous.bytes.size() - offset;
+            if (overlap < next.bytes.size()) {
+                previous.bytes.insert(previous.bytes.end(), next.bytes.begin() + overlap, next.bytes.end());
+            }
+        } else if (++kept != n) {
+            ranges_[kept] = std::move(next);
+        }
+    }
+    ranges_.resize(kept + 1);
+}
+
+namespace {
+u64 g_code_epoch = 1;
+}
+
+void NextCodeEpoch() {
+    ++g_code_epoch;
+}
+
+bool CodeSnapshot::MatchesGuest() const {
+    if (matched_epoch_ == g_code_epoch) {
+        return true;
+    }
+    for (const Range& range : ranges_) {
+        if (!Kernel::Memory::Readable(range.address, range.bytes.size()) ||
+            std::memcmp(range.bytes.data(), reinterpret_cast<const void*>(range.address), range.bytes.size()) != 0) {
+            return false;
+        }
+    }
+    for (const auto& [address, bytes] : unreadable_) {
+        if (Kernel::Memory::Readable(address, bytes)) {
+            return false;
+        }
+    }
+    matched_epoch_ = g_code_epoch;
+    return true;
+}
+
+std::vector<CodeImage> CodeSnapshot::Images() const {
+    std::vector<CodeImage> images;
+    images.reserve(ranges_.size());
+    for (const Range& range : ranges_) {
+        images.push_back(CodeImage{range.address, range.bytes.data(), range.bytes.size(),
+                                  images.empty() ? nullptr : &images.back()});
+    }
+    return images;
 }
 
 void SetCodeImage(const CodeImage* image) {

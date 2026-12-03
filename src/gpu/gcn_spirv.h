@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/types.h"
@@ -188,7 +189,8 @@ struct VertexLayout {
     u64 call_target = 0;
     ProgramResources resources; // loads, read_buffers, and the textures and samplers it reads
 };
-VertexLayout AnalyzeVertexProgram(u64 program, const u32 user_data[16]);
+struct CodeSnapshot;
+VertexLayout AnalyzeVertexProgram(u64 program, const u32 user_data[16], CodeSnapshot* code = nullptr);
 
 // What a program does with one of its textures (bits of ImageUse::how).
 inline constexpr u8 kUseSample = 1;   // filtered read
@@ -216,7 +218,7 @@ struct ProgramInfo {
     u32 hash = 0;
 };
 // What can be known about a pixel or compute program from its code alone.
-ProgramInfo AnalyzeProgram(u64 program);
+ProgramInfo AnalyzeProgram(u64 program, CodeSnapshot* code = nullptr);
 
 struct TextureWords {
     u32 w[8];
@@ -343,6 +345,30 @@ struct CodeImage {
     const CodeImage* next = nullptr; // a separately mapped fetch routine, if any
 };
 void SetCodeImage(const CodeImage* image); // null: the game's memory again
+
+// The bytes analysis read, including the vertex fetch routine and the shader description.
+// An unreadable range also belongs to the result: it can become readable when a pack is loaded.
+// A new frame: every snapshot compares its bytes with the game's memory again at its next
+// MatchesGuest, and then once more only in the following frame (the compare of every program at
+// every draw cost the walker 0.4 ms a frame: replays, 03/12/2026).
+void NextCodeEpoch();
+
+struct CodeSnapshot {
+    void Remember(u64 address, const void* bytes, size_t size);
+    void Finish();
+    bool MatchesGuest() const;
+    // These views borrow the snapshot's bytes. The last image links to the preceding ones.
+    std::vector<CodeImage> Images() const;
+
+private:
+    struct Range {
+        u64 address = 0;
+        std::vector<u8> bytes;
+    };
+    std::vector<Range> ranges_;
+    mutable u64 matched_epoch_ = 0; // MatchesGuest: the epoch (NextCodeEpoch) in which the bytes last compared equal
+    std::vector<std::pair<u64, size_t>> unreadable_;
+};
 
 // Checks that all reachable graphics instructions come from these spans and reports the
 // spans whose PC is used as data. The known fetch call and its return are control flow.

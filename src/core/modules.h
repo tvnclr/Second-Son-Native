@@ -3,7 +3,6 @@
 
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 #include "base/types.h"
@@ -27,7 +26,6 @@ struct Module {
     u64 eh_frame_hdr = 0, eh_frame_hdr_size = 0;
     bool started = false; // its start routine has run
     Loader::ModuleImage image;
-    std::unordered_map<std::string, u64> exports; // NID -> absolute address
 };
 
 const std::vector<Module*>& All(); // load order; element 0 is the executable

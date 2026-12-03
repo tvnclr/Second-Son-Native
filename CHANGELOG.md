@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 03/12/2026 (morning, 2): the code audit of 28/11, part 2 (Codex, task 55)
+
+- **Programs at a reused address.** The analysis and the translated variants of vertex, pixel and compute programs were kept by code address only. Each now keeps the bytes it was made from and is made again when the game's code there differs; the helper threads translate their own copy of the bytes. The compare runs once per program every 16th frame: at every draw it cost the walker 0.4 ms a frame, once a frame 0.14 ms (replays `market-off` and `roof-off`, 5 plays a side). As shipped: +0.06 (market) and +0.16 ms (roof) on the walker over 7 plays a side, at the edge of what the replay can tell.
+- A depth picture's stencil address is indexed once (it was added again on every A, B, A change). One refused vertex variant no longer disables the whole program. A cut-short replay snapshot is refused. `replay.ps1 -Check` fails when a run gave nothing to compare (its first version failed every time: a local `$LASTEXITCODE` hid the real one from the child script; fixed by the main session).
+- Removed: the test switch `gpu_ask_every_batch`, `Linker::LoadLibrary` and the unread `Module::exports`. Shared: the compute cache's record writing, the rebuild of a picture's views, the three wide-to-UTF-8 conversions (`base/utf8.h`).
+
+**Checked by the main session:** the four replays the same; tunnel with combat, 110 s, `--translator_check=1 --compute_check=1 --vk_validation=1 --gpu_sync_gap=2`: 653 of 653 vertex programs agree, 34 compute programs differ only by rounding, 0 validation messages.
+
 ## 03/12/2026 (morning): the obelisk cut-scene: what is known (Codex, task 57); a scripted touch pad press now carries a finger
 
 - **A scene that uses the one pixel program the translator refuses.** The owner's mark 290585 (the descent inside the Space Needle) runs a cinematic depth-of-field chain (passes 85 to 95 of that frame) that his normal marks do not have. Its pass 91 is the bokeh highlight program `A55DAC75`, the fifth refused program of the 19/11 census: it appends to a list (`ds_append`), writes records into a buffer and stores into a picture from a pixel program, none of which the translator does in pixel programs; the draw is listed as "draws nothing". So the round highlights of that depth of field are missing in the port. Whether this is what he called "bugs de efeitos" there is not proven; it is the one confirmed missing effect of the frame.

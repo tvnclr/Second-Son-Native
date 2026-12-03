@@ -179,14 +179,17 @@ struct KeyHash {
     }
 };
 
+struct VertexFetch {
+    Gcn::CodeSnapshot code;
+    Gcn::VertexLayout layout;
+    // By the buffers' strides and formats and the textures' kinds.
+    std::unordered_map<u64, VertexVariant*, KeyHash> variants;
+};
+
 struct VertexProgram {
-    bool known = false;
-    bool failed = false;
     bool check_gave_up = false;
     s32 call_register = -1;
-    // By the subroutine it calls and the strides and formats of the buffers it reads through.
-    std::unordered_map<u64, VertexVariant*, KeyHash> variants;
-    std::unordered_map<u64, Gcn::ProgramResources, KeyHash> layouts; // by subroutine: where those buffers' descriptors are
+    std::unordered_map<u64, VertexFetch, KeyHash> fetches; // by fetch routine (0: none)
 };
 
 struct PixelVariant {
@@ -206,7 +209,8 @@ struct PixelVariant {
 };
 
 struct PixelProgram {
-    bool analysed = false;
+    u64 revision = 0;
+    Gcn::CodeSnapshot code;
     Gcn::ProgramInfo info;
     std::unordered_map<u64, PixelVariant*, KeyHash> variants; // by the GPU state the translation depends on
     u8 dof_blur = 0; // dof_ps4_step: 0 not looked at, 1 the depth of field's blur, 2 another program
@@ -220,9 +224,10 @@ struct ComputeVariant {
 };
 
 struct ComputeProgram {
-    bool analysed = false;
+    Gcn::CodeSnapshot code;
     bool format_warned = false; // a buffer it writes through a format the translator does not convert
     Gcn::ProgramInfo info;
+    std::set<u64> foreseen; // register combinations already looked at by ForeseeDispatch
     std::unordered_map<u64, ComputeVariant, KeyHash> variants;
 };
 
@@ -584,7 +589,9 @@ struct State {
 
     std::unordered_map<u64, VertexProgram, KeyHash> vertex_programs; // by address
     std::unordered_map<u64, PixelProgram, KeyHash> pixel_programs;
-    std::unordered_map<u64, ComputeProgram, KeyHash> compute_programs;
+    u64 pixel_revision = 0;
+    // Keep previously used compute pipelines alive for batches that still refer to them.
+    std::unordered_map<u64, std::vector<std::unique_ptr<ComputeProgram>>, KeyHash> compute_programs;
     std::deque<VertexVariant> vertex_variants;
     std::deque<PixelVariant> pixel_variants;
     std::unordered_map<u64, VertexVariant*, KeyHash> vertex_content; // by translation key
@@ -661,7 +668,6 @@ struct State {
     std::atomic<u64> prepare_microseconds{0};
     u32 prepared_listed = 0; // records of earlier runs
     u32 prepared_used = 0, prepared_waited = 0, copies_used = 0, records_kept = 0;
-    std::set<u64> foreseen; // ForeseeDispatch: program and register combinations looked at
     u32 foreseen_queued = 0, foreseen_used = 0;
     // Compute programs found in the game's memory before their first dispatch (ProgramScanner):
     // the pages the game wrote, waiting to be looked through, and the records found in them,
@@ -3647,7 +3653,7 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
         s.audit_chunks.clear();
     }
     s.asked_chunks.clear();
-    if (!same || Config::Get().gpu_ask_every_batch) { // test option: the memo of what was asked lasts one batch
+    if (!same) {
         ++s.sync_batch;
     }
     for (const auto& [start, end] : s.noted) { // the command stream's own writes, with what the looks found
@@ -4788,6 +4794,8 @@ u64 RecordHashAt(const std::vector<u8>& record) {
 
 std::wstring CacheFolder() { return Config::Get().root_dir + L"\\local\\cache\\" + Config::Get().gpu_cache_name; }
 
+bool WriteWhole(const std::wstring& path, const void* data, size_t bytes);
+
 // Keeps a record for the next runs: written under another name first, so that a run stopped
 // halfway never leaves a file whose name does not match what is in it.
 bool KeepRecord(u64 hash, const std::vector<u8>& record) {
@@ -4796,17 +4804,7 @@ bool KeepRecord(u64 hash, const std::vector<u8>& record) {
     std::filesystem::create_directories(folder, ignored);
     wchar_t name[40];
     std::swprintf(name, std::size(name), L"\\%016llx.bin", hash);
-    const std::wstring path = folder + name, partial = path + L".part";
-    const HANDLE file = CreateFileW(partial.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-                                    nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    DWORD written = 0;
-    const bool whole = WriteFile(file, record.data(), static_cast<DWORD>(record.size()), &written, nullptr) &&
-                       written == record.size();
-    CloseHandle(file);
-    return whole && MoveFileExW(partial.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+    return WriteWhole(folder + name, record.data(), record.size());
 }
 
 // ---- Graphics pipelines kept between runs ----
@@ -6581,24 +6579,31 @@ void StoreCode(State& s, const wchar_t* kind, u64 hash, const u8* bytes, size_t 
     listed.code.emplace_back(CodePath(kind, hash), std::vector<u8>(bytes, bytes + count));
 }
 
+struct VertexCode {
+    std::vector<u8> program;
+    std::vector<u32> routine;
+};
+
 // What a new vertex variant is translated from, including any live guest PCs.
 bool NoteVertexPart(State& s, PipelineList::VertexPart& part, u64 program, s32 call_register, u64 subroutine,
-                    const std::vector<Gcn::BufferWords>* words, const u8* kinds, u32 kind_count) {
+                    const std::vector<Gcn::BufferWords>* words, const u8* kinds, u32 kind_count,
+                    VertexCode& saved) {
     const u32 bytes = CodeBytes(program);
-    std::vector<u32> routine;
-    if (bytes == 0 || (subroutine != 0 && !RoutineWords(subroutine, &routine))) {
+    if (bytes == 0 || (subroutine != 0 && !RoutineWords(subroutine, &saved.routine))) {
         return false;
     }
-    const u8* code = reinterpret_cast<const u8*>(program);
-    const u8* routine_bytes = reinterpret_cast<const u8*>(routine.data());
+    const auto* guest = reinterpret_cast<const u8*>(program);
+    saved.program.assign(guest, guest + bytes);
+    const u8* code = saved.program.data();
+    const u8* routine_bytes = reinterpret_cast<const u8*>(saved.routine.data());
     part.address = program;
     part.code = PipelineList::CodeHash(code, bytes);
     part.bytes = bytes;
     part.call_register = call_register;
     part.routine_address = subroutine;
     if (subroutine != 0) {
-        part.routine_code = PipelineList::CodeHash(routine_bytes, 4 * routine.size());
-        part.routine_words = static_cast<u32>(routine.size());
+        part.routine_code = PipelineList::CodeHash(routine_bytes, 4 * saved.routine.size());
+        part.routine_words = static_cast<u32>(saved.routine.size());
     }
     part.formats_known = words != nullptr;
     if (words != nullptr) {
@@ -6615,7 +6620,7 @@ bool NoteVertexPart(State& s, PipelineList::VertexPart& part, u64 program, s32 c
     }
     if (ListsOn() && !Config::Get().translator_check) {
         if (subroutine != 0) {
-            StoreCode(s, L"fr", part.routine_code, routine_bytes, 4 * routine.size());
+            StoreCode(s, L"fr", part.routine_code, routine_bytes, 4 * saved.routine.size());
         }
         StoreCode(s, L"vs", part.code, code, bytes);
     }
@@ -6658,28 +6663,25 @@ void AppendSlotBinding(State& s, const char* stage, u64 program, u32 draw, u32 i
 
 const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scope, bool z_minus_w_to_w) {
     VertexProgram& program = s.vertex_programs[draw.program];
-    if (program.failed) {
-        return nullptr;
-    }
-    u64 subroutine = 0;
-    const Gcn::ProgramResources* layout = nullptr;
-    if (program.known) {
-        if (program.call_register >= 0) {
-            subroutine = draw.user_data[program.call_register] |
-                         (static_cast<u64>(draw.user_data[program.call_register + 1]) << 32);
+    const auto call_target = [&] {
+        return program.call_register < 0 ? 0
+             : draw.user_data[program.call_register] |
+                   (static_cast<u64>(draw.user_data[program.call_register + 1]) << 32);
+    };
+    u64 subroutine = call_target();
+    auto found_fetch = program.fetches.find(subroutine);
+    if (found_fetch == program.fetches.end() || !found_fetch->second.code.MatchesGuest()) {
+        VertexFetch fresh;
+        fresh.layout = Gcn::AnalyzeVertexProgram(draw.program, draw.user_data, &fresh.code);
+        if (program.call_register != fresh.layout.call_register) {
+            program.fetches.clear();
+            program.call_register = fresh.layout.call_register;
         }
-        const auto found = program.layouts.find(subroutine);
-        layout = found != program.layouts.end() ? &found->second : nullptr;
+        subroutine = fresh.layout.call_target;
+        found_fetch = program.fetches.insert_or_assign(subroutine, std::move(fresh)).first;
     }
-    if (layout == nullptr) {
-        Gcn::VertexLayout analysed = Gcn::AnalyzeVertexProgram(draw.program, draw.user_data);
-        if (analysed.ok) {
-            program.known = true;
-            program.call_register = analysed.call_register;
-            subroutine = analysed.call_target;
-            layout = &(program.layouts[subroutine] = std::move(analysed.resources));
-        }
-    }
+    VertexFetch& fetch = found_fetch->second;
+    const Gcn::ProgramResources* layout = fetch.layout.ok ? &fetch.layout.resources : nullptr;
     s.vertex_resources = layout; // what the program reads (TouchProgram)
     std::vector<Gcn::BufferWords>& words = s.vertex_words;
     const bool formats_known = layout != nullptr && Config::Get().gpu_vertex_formats && EnsureMemory(s) &&
@@ -6748,14 +6750,11 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
             variant.noted = true;
             NoteFlow(draw.program, variant.flow_fallback);
             if (state == kNotTranslated) {
-                LOG_WARN(kLog, "vertex program at %#llx is not translated: %s; its draws are left out", draw.program,
-                         variant.error.c_str());
+                LOG_WARN(kLog, "vertex variant at %#llx is not translated: %s; draws using it are left out",
+                         draw.program, variant.error.c_str());
                 DumpRefused("vs", draw.program);
-                program.failed = true;
                 ++s.vertex_failed;
             } else {
-                program.known = true;
-                program.call_register = variant.call_register;
                 ++s.vertex_translated;
             }
         }
@@ -6804,7 +6803,7 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
             note_gave_up();
         }
     };
-    if (const auto found = program.variants.find(key); found != program.variants.end()) {
+    if (const auto found = fetch.variants.find(key); found != fetch.variants.end()) {
         const VertexVariant* result = note(*found->second);
         if (result != nullptr && result->check_tries != 0 &&
             (result->check_tries == kVertexCheckGaveUp ||
@@ -6814,13 +6813,15 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
         return result;
     }
     PipelineList::VertexPart part;
+    VertexCode named_code;
     const bool identified = layout != nullptr && !Config::Get().shader_dump &&
                             NoteVertexPart(s, part, draw.program, program.call_register, subroutine,
-                                           formats_known ? &words : nullptr, kinds.data(), s.vertex_texture_count);
+                                           formats_known ? &words : nullptr, kinds.data(), s.vertex_texture_count,
+                                           named_code);
     const u64 identity = identified ? VertexTranslationKeyOf(part) : 0;
     if (identity != 0) {
         if (const auto found = s.vertex_content.find(identity); found != s.vertex_content.end()) {
-            program.variants.emplace(key, found->second);
+            fetch.variants.emplace(key, found->second);
             const VertexVariant* result = note(*found->second);
             if (result != nullptr && (result->check_tries == 0 ||
                                       result->check_tries == kVertexCheckGaveUp ||
@@ -6831,7 +6832,7 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
         }
     }
     VertexVariant& variant = s.vertex_variants.emplace_back();
-    program.variants.emplace(key, &variant);
+    fetch.variants.emplace(key, &variant);
     if (identified) {
         variant.part = std::move(part);
         variant.recorded = true;
@@ -6847,13 +6848,22 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
         check(variant);
         return note(variant);
     }
-    const auto translate = [&variant, record_key, kinds, reads_textures, subroutine](
-                               u64 address, const u32* user_data, const std::vector<Gcn::BufferWords>* known) {
+    const auto translate = [&variant, record_key, kinds, reads_textures](
+                               u64 address, const u32* user_data, const std::vector<Gcn::BufferWords>* known,
+                               const VertexCode& named, const Gcn::CodeSnapshot* snapshot) {
         const u8* kinds_data = reads_textures ? kinds.data() : nullptr;
-        Gcn::Translation translation =
-            variant.recorded ? TranslateVertexFromCode(variant.part, reinterpret_cast<const u8*>(address),
-                                                       reinterpret_cast<const u8*>(subroutine), false, known, kinds_data)
-                             : Gcn::TranslateVertexProgram(address, user_data, false, known, kinds_data);
+        Gcn::Translation translation;
+        if (variant.recorded) {
+            const auto* routine = named.routine.empty() ? nullptr : reinterpret_cast<const u8*>(named.routine.data());
+            translation = TranslateVertexFromCode(variant.part, named.program.data(), routine, false, known, kinds_data);
+        } else {
+            const auto images = snapshot != nullptr ? snapshot->Images() : std::vector<Gcn::CodeImage>{};
+            if (!images.empty()) {
+                Gcn::SetCodeImage(&images.back());
+            }
+            translation = Gcn::TranslateVertexProgram(address, user_data, false, known, kinds_data);
+            Gcn::SetCodeImage(nullptr);
+        }
         variant.spirv = std::move(translation.spirv);
         variant.parameters = translation.parameters;
         variant.call_register = translation.call_register;
@@ -6864,21 +6874,23 @@ const VertexVariant* VertexFor(State& s, const DrawCall& draw, const Scope& scop
         }
         variant.state.store(translation.ok ? kTranslated : kNotTranslated, std::memory_order_release);
     };
-    if (TranslateAhead()) {
+    if (TranslateAhead() && fetch.layout.ok) {
         std::array<u32, 16> user_data;
         std::memcpy(user_data.data(), draw.user_data, sizeof(user_data));
         std::optional<std::vector<Gcn::BufferWords>> known;
         if (formats_known) {
             known = words;
         }
-        QueueTranslation(s, [translate, address = draw.program, user_data, known] {
-            translate(address, user_data.data(), known ? &*known : nullptr);
+        Gcn::CodeSnapshot code = variant.recorded ? Gcn::CodeSnapshot{} : fetch.code;
+        QueueTranslation(s, [translate, address = draw.program, user_data, known,
+                             named = std::move(named_code), code = std::move(code)] {
+            translate(address, user_data.data(), known ? &*known : nullptr, named, &code);
         });
         return &variant;
     }
     LARGE_INTEGER start;
     QueryPerformanceCounter(&start);
-    translate(draw.program, draw.user_data, formats_known ? &words : nullptr);
+    translate(draw.program, draw.user_data, formats_known ? &words : nullptr, named_code, nullptr);
     s.translate_ms += MillisecondsSince(start);
     const VertexVariant* result = note(variant);
     if (result != nullptr) {
@@ -6972,15 +6984,7 @@ VkImageView MakeTextureView(State& s, const Target& target, u64 key) {
     return view;
 }
 
-// More layers for a picture: a new image. What was drawn is lost; this happens while the game
-// draws its first frame.
-bool Grow(State& s, Target& target, u32 layers) {
-    Flush(s);
-    target.layers = layers;
-    ++s.target_changes;
-    if (!CreateTargetImage(s, &target)) { // the old image and its views are left behind
-        return false;
-    }
+bool ReplaceTextureViews(State& s, Target& target) {
     for (auto& [key, view] : target.texture_views) {
         const bool feedback = (key >> 63) != 0; // see TargetSlot
         view.view = MakeTextureView(s, target, key & ~(1ull << 63));
@@ -6992,6 +6996,18 @@ bool Grow(State& s, Target& target, u32 layers) {
                                (key & 3) == kAspectStencil);
     }
     return !s.broken;
+}
+
+// More layers for a picture: a new image. What was drawn is lost; this happens while the game
+// draws its first frame.
+bool Grow(State& s, Target& target, u32 layers) {
+    Flush(s);
+    target.layers = layers;
+    ++s.target_changes;
+    if (!CreateTargetImage(s, &target)) { // the old image and its views are left behind
+        return false;
+    }
+    return ReplaceTextureViews(s, target);
 }
 
 // More layers for a picture, keeping what its layers hold: a new image, the old one copied into it.
@@ -7019,17 +7035,7 @@ bool GrowKeeping(State& s, Target& target, u32 layers) {
         Vk::vkCmdCopyImage(Direct(s), old_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     }
-    for (auto& [key, view] : target.texture_views) {
-        const bool feedback = (key >> 63) != 0; // see TargetSlot
-        view.view = MakeTextureView(s, target, key & ~(1ull << 63));
-        if (view.slot == 0) {
-            continue; // it has no slot yet (SlotAgain): slot 0 belongs to the stand-in
-        }
-        s.textures.ReplaceView(view.slot, view.view,
-                               feedback ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT : ReadLayout(target),
-                               (key & 3) == kAspectStencil);
-    }
-    return !s.broken;
+    return ReplaceTextureViews(s, target);
 }
 
 // The bytes one pixel of a colour picture takes in the game's memory (0: not known here).
@@ -7158,7 +7164,10 @@ Target* DepthTarget(State& s, u32 width, u32 height, u32* layer) {
     }
     if (stencil != 0 && stencil != address && target->stencil_address != stencil) {
         target->stencil_address = stencil;
-        s.by_address[stencil].push_back(target);
+        auto& pictures = s.by_address[stencil];
+        if (std::find(pictures.begin(), pictures.end(), target) == pictures.end()) {
+            pictures.push_back(target);
+        }
         ++s.target_changes;
     }
     return target;
@@ -7540,12 +7549,15 @@ Gcn::PixelSetup SetupOf(const PipelineList::PixelPart& part) {
 }
 
 // A new pixel variant (not a test one: PixelFor leaves those out): what it is translated from.
-bool NotePixelPart(State& s, PipelineList::PixelPart& part, u64 address, const Gcn::PixelSetup& setup) {
+bool NotePixelPart(State& s, PipelineList::PixelPart& part, u64 address, const Gcn::PixelSetup& setup,
+                   std::vector<u8>& saved) {
     const u32 bytes = CodeBytes(address);
     if (bytes == 0) {
         return false;
     }
-    const u8* code = reinterpret_cast<const u8*>(address);
+    const auto* guest = reinterpret_cast<const u8*>(address);
+    saved.assign(guest, guest + bytes);
+    const u8* code = saved.data();
     part.address = address;
     part.code = PipelineList::CodeHash(code, bytes);
     part.bytes = bytes;
@@ -8578,7 +8590,7 @@ void MomentBefore(State& s) {
 // drawing into it is read the same way. Not kept: answers with a texture read as the stand-in, one
 // still being prepared, or one whose picture depends on which picture at its address was drawn last.
 constexpr u32 kWideTextures = 16, kWideSamplers = 16, kWideSlots = 16384;
-// The key, as words: the program's address, the bias, the vertex outputs, the pictures drawn into, six
+// The key, as words: the program's revision, the bias, the vertex outputs, the pictures drawn into, six
 // registers, the counts, the attribute inputs the program reads (0x191 + n for each attribute n it
 // uses: PixelFor reads no other), then the descriptors' words.
 constexpr u32 kWideKeyMax = 4 + 2 * kMaxTargets + 6 + 3 + 32 + kWideTextures * 8 + kWideSamplers * 4;
@@ -8627,15 +8639,15 @@ u32 WideMode() {
 }
 
 // The key of a draw's question, and its hash (two CRC32 runs of the processor's instruction).
-__attribute__((target("sse4.2"))) u64 WideKeyOf(const State& s, u64 address, s32 bias, u32 parameters,
+__attribute__((target("sse4.2"))) u64 WideKeyOf(const State& s, u64 revision, s32 bias, u32 parameters,
                                                   u32 attributes, const Scope& scope,
                                                   const std::vector<Gcn::TextureWords>& textures,
                                                   const std::vector<Gcn::SamplerWords>& samplers, WideKeyBuf* key) {
     static constexpr u32 kRegisters[6] = {0x1B3, 0x1B4, 0x1C5, 0x203, 0x2DC, 0x1E0};
     u32* w = key->w;
     u32 n = 0;
-    w[n++] = static_cast<u32>(address);
-    w[n++] = static_cast<u32>(address >> 32);
+    w[n++] = static_cast<u32>(revision);
+    w[n++] = static_cast<u32>(revision >> 32);
     w[n++] = static_cast<u32>(bias);
     w[n++] = parameters;
     for (u32 i = 0; i < kMaxTargets; ++i) {
@@ -8716,7 +8728,7 @@ const WideAnswer* WideFind(State& s, u64 hash, const WideKeyBuf& key, const Scop
 struct PixelMemo {
     static constexpr u32 kRegisters[] = {0x1B3, 0x1B4, 0x1C5, 0x203, 0x2DC, 0x1E0}; // and 0x191..0x1B0
     bool valid = false;
-    u64 address = 0, frame = 0, submission = 0, pass = 0;
+    u64 revision = 0, frame = 0, submission = 0, pass = 0;
     u64 changes = 0; // State::target_changes: no picture added, moved or grown since (FindTarget's answers hold)
     u64 structure = 0; // Cache::Structure: no texture slot in the answer was released
     s32 bias = 0;    // State::sampler_bias the samplers were found with
@@ -8748,6 +8760,21 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     if (address == 0) {
         return nullptr;
     }
+    PixelProgram& program = s.pixel_programs[address];
+    if (program.revision == 0 || !program.code.MatchesGuest()) {
+        program = {};
+        program.revision = ++s.pixel_revision;
+        program.info = Gcn::AnalyzeProgram(address, &program.code);
+        if (!program.info.ok) {
+            LOG_WARN(kLog, "pixel program at %#llx is not translated: %s", address,
+                     program.info.error.c_str());
+            DumpRefused("ps", address);
+            ++s.pixel_failed;
+        }
+    }
+    if (!program.info.ok) {
+        return nullptr;
+    }
     static PixelMemo memo;
     static const bool tracing = Config::Get().texture_timeline;
     static const bool slot_report = Config::Get().moment_texture_slots;
@@ -8757,7 +8784,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     static std::vector<std::pair<Textures::Shape, const char*>> notes; // of the draw being worked out
     if (memo_on) {
         const u32* data = &s.sh[Pm4::kShPgmLoPs + 4];
-        bool same = memo.valid && memo.address == address && memo.frame == s.frame &&
+        bool same = memo.valid && memo.revision == program.revision && memo.frame == s.frame &&
                     memo.submission == s.submission && memo.pass == s.pass && memo.changes == s.target_changes &&
                     memo.structure == s.textures.Structure() && memo.bias == s.sampler_bias && memo.parameters == vertex.parameters && memo.colours == scope.colours &&
                     std::memcmp(memo.user_data, data, sizeof(memo.user_data)) == 0 &&
@@ -8798,20 +8825,6 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         s.pixel_ticks[n] += now - mark;
         mark = now;
     };
-    PixelProgram& program = s.pixel_programs[address];
-    if (!program.analysed) {
-        program.analysed = true;
-        program.info = Gcn::AnalyzeProgram(address);
-        if (!program.info.ok) {
-            LOG_WARN(kLog, "pixel program at %#llx is not translated: %s", address,
-                     program.info.error.c_str());
-            DumpRefused("ps", address);
-            ++s.pixel_failed;
-        }
-    }
-    if (!program.info.ok) {
-        return nullptr;
-    }
     s.pixel_resources = &program.info.resources; // what the program reads (TouchProgram)
     const u32* user_data = &s.sh[Pm4::kShPgmLoPs + 4];
     std::vector<Gcn::TextureWords>& textures = s.pixel_textures; // kept from draw to draw: no allocation
@@ -8831,7 +8844,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     // per-object constants) but the program reads the same textures and samplers through them, with
     // the same registers, pictures and pass: everything PixelFor works out from here on is the same.
     static const bool memo_textures = Config::Get().gpu_pixel_memo_textures;
-    if (memo_on && memo_textures && memo.valid && memo.address == address && memo.frame == s.frame &&
+    if (memo_on && memo_textures && memo.valid && memo.revision == program.revision && memo.frame == s.frame &&
         memo.submission == s.submission && memo.pass == s.pass && memo.changes == s.target_changes &&
         memo.parameters == vertex.parameters && memo.colours == scope.colours &&
         memo.structure == s.textures.Structure() && memo.bias == s.sampler_bias && memo.textures.size() == textures.size() &&
@@ -8874,7 +8887,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     const u32 wide_mode = reported && !slot_report ? 0 : WideMode();
     WideKeyBuf wide_key;
     const u64 wide_hash = wide_mode != 0 && textures.size() <= kWideTextures && samplers.size() <= kWideSamplers
-                              ? WideKeyOf(s, address, s.sampler_bias, vertex.parameters, program.info.attributes, scope,
+                              ? WideKeyOf(s, program.revision, s.sampler_bias, vertex.parameters, program.info.attributes, scope,
                                           textures, samplers, &wide_key)
                               : 0;
     const WideAnswer* wide_hit = wide_hash != 0 ? WideFind(s, wide_hash, wide_key, scope) : nullptr;
@@ -8887,7 +8900,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
         uses->insert(uses->end(), wide_hit->uses, wide_hit->uses + wide_hit->use_count);
         if (memo_on) { // the draw after this one may ask the same: as the long way leaves it
             memo.valid = true;
-            memo.address = address;
+            memo.revision = program.revision;
             memo.frame = s.frame;
             memo.submission = s.submission;
             memo.pass = s.pass;
@@ -9033,7 +9046,9 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     if (found == program.variants.end()) {
         const bool debug = setup.debug_attribute != 0 || setup.debug_register != 0;
         PipelineList::PixelPart inputs;
-        const bool identified = !debug && !Config::Get().shader_dump && NotePixelPart(s, inputs, address, setup);
+        std::vector<u8> named_code;
+        const bool identified = !debug && !Config::Get().shader_dump &&
+                                NotePixelPart(s, inputs, address, setup, named_code);
         const u64 identity = identified ? PixelTranslationKeyOf(inputs) : 0;
         const auto [shared, added] = identity != 0 ? s.pixel_content.try_emplace(identity, nullptr)
                                                   : std::pair{s.pixel_content.end(), true};
@@ -9052,11 +9067,15 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             variant->debug = debug;
             PixelVariant& fresh = *variant;
             const u64 record_key = Config::Get().gpu_shader_cache && TranslatorStamp() != 0 ? identity : 0;
-            const auto translate = [&fresh, record_key](u64 program_address, const Gcn::PixelSetup& program_setup) {
-                const Gcn::CodeImage image{fresh.part.address, reinterpret_cast<const u8*>(program_address),
-                                             fresh.part.bytes};
+            const auto translate = [&fresh, record_key](u64 program_address, const Gcn::PixelSetup& program_setup,
+                                                        const std::vector<u8>& named,
+                                                        const Gcn::CodeSnapshot* snapshot) {
+                const auto images = snapshot != nullptr ? snapshot->Images() : std::vector<Gcn::CodeImage>{};
+                const Gcn::CodeImage image{fresh.part.address, named.data(), fresh.part.bytes};
                 if (fresh.recorded) {
                     Gcn::SetCodeImage(&image);
+                } else if (!images.empty()) {
+                    Gcn::SetCodeImage(&images.back());
                 }
                 Gcn::Translation translation =
                     Gcn::TranslatePixelProgram(fresh.recorded ? image.address : program_address, program_setup);
@@ -9080,11 +9099,14 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
             if (loaded) {
                 ++s.pixel_from_records;
             } else if (TranslateAhead()) {
-                QueueTranslation(s, [translate, address, setup] { translate(address, setup); });
+                Gcn::CodeSnapshot code = fresh.recorded ? Gcn::CodeSnapshot{} : program.code;
+                QueueTranslation(s, [translate, address, setup, named = std::move(named_code), code = std::move(code)] {
+                    translate(address, setup, named, &code);
+                });
             } else {
                 LARGE_INTEGER start;
                 QueryPerformanceCounter(&start);
-                translate(address, setup);
+                translate(address, setup, named_code, nullptr);
                 s.translate_ms += MillisecondsSince(start);
             }
         }
@@ -9202,7 +9224,7 @@ const PixelVariant* PixelFor(State& s, const VertexVariant& vertex, const Scope&
     part(4);
     if (memo_on && !*textures_waiting && !retry_binding) { // the next draw can reuse this answer
         memo.valid = true;
-        memo.address = address;
+        memo.revision = program.revision;
         memo.frame = s.frame;
         memo.submission = s.submission;
         memo.pass = s.pass;
@@ -10563,7 +10585,8 @@ void TraceDraw(State& s, u64 index_address, u32 index_count, u32 number) {
         return;
     }
     const auto program = s.pixel_programs.find(pixel);
-    if (program != s.pixel_programs.end() && program->second.info.ok) { // the textures it reads
+    if (program != s.pixel_programs.end() && program->second.info.ok &&
+        program->second.code.MatchesGuest()) { // the textures it reads
         std::vector<Gcn::TextureWords> textures;
         std::vector<Gcn::SamplerWords> samplers;
         if (Gcn::ReadResources(program->second.info.resources, &s.sh[Pm4::kShPgmLoPs + 4], &textures, &samplers)) {
@@ -11067,7 +11090,7 @@ bool IsDofBlur(u64 address) {
     return hash == kHash;
 }
 
-void Ps4DofStep(State& s) {
+void Ps4DofStep(State& s, bool pixel_validated) {
     static const bool on = Config::Get().dof_ps4_step && Config::Get().render_scene_height != 0 &&
                            Config::Get().render_height == 0;
     if (!on) {
@@ -11075,14 +11098,11 @@ void Ps4DofStep(State& s) {
     }
     const u64 address = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
                         (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
-    // Most draws have the program of the draw before: known not to be the blur, no lookup (twelfth
-    // review, R6: the lookup on every draw cost about 0.1 ms a frame).
-    static u64 last_other = 0;
-    if (address == 0 || address == last_other) {
+    if (address == 0) {
         return;
     }
     const auto found = s.pixel_programs.find(address);
-    if (found == s.pixel_programs.end()) {
+    if (found == s.pixel_programs.end() || (!pixel_validated && !found->second.code.MatchesGuest())) {
         return;
     }
     PixelProgram& program = found->second;
@@ -11093,7 +11113,6 @@ void Ps4DofStep(State& s) {
         }
     }
     if (program.dof_blur != 1) {
-        last_other = address;
         return;
     }
     // The scene's size as the linker gave it to the game (PatchSceneSize), and its half.
@@ -11646,7 +11665,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
         ++s.frame_no_pixel; // without its pixel program a draw has no colours to write
         return;
     }
-    Ps4DofStep(s);
+    Ps4DofStep(s, pixel != nullptr);
     if (touch_analysed || touch_audit) { // the programs are known now: what they read
         AskProgram(s, s.vertex_resources, draw.user_data, touch_analysed ? kSideReal : kSideOther);
         if (pixel != nullptr) {
@@ -12018,19 +12037,23 @@ VkDescriptorSet WrittenSet(State& s, const std::array<VkImageView, Gcn::kStorage
     return set;
 }
 
-// The compute program at `address`, analysed the first time it is asked for.
+// The current compute program at this address. The usual case is the most recently used code.
 ComputeProgram& AnalyzedCompute(State& s, u64 address) {
-    ComputeProgram& program = s.compute_programs[address];
-    if (!program.analysed) {
-        program.analysed = true;
-        program.info = Gcn::AnalyzeProgram(address);
-        if (!program.info.ok) {
-            LOG_WARN(kLog, "compute program at %#llx is not translated: %s", address, program.info.error.c_str());
-            DumpRefused("cs", address);
-            ++s.compute_failed;
+    auto& versions = s.compute_programs[address];
+    for (auto at = versions.rbegin(); at != versions.rend(); ++at) {
+        if ((*at)->code.MatchesGuest()) {
+            std::swap(*at, versions.back());
+            return *versions.back();
         }
     }
-    return program;
+    auto fresh = std::make_unique<ComputeProgram>();
+    fresh->info = Gcn::AnalyzeProgram(address, &fresh->code);
+    if (!fresh->info.ok) {
+        LOG_WARN(kLog, "compute program at %#llx is not translated: %s", address, fresh->info.error.c_str());
+        DumpRefused("cs", address);
+        ++s.compute_failed;
+    }
+    return *versions.emplace_back(std::move(fresh));
 }
 
 // What a compute program's translation depends on that the shader registers `sh` say, all but
@@ -12069,20 +12092,23 @@ Gcn::ComputeSetup ComputeSetupOf(const u32* sh, const ComputeProgram& program) {
 void ForeseeDispatch(State& s, const u32* sh, bool soon = true) {
     const u64 address = (static_cast<u64>(sh[Pm4::kShComputePgmLo]) << 8) |
                         (static_cast<u64>(sh[Pm4::kShComputePgmLo + 1] & 0xFF) << 40);
-    if (address == 0) {
+    if (address == 0 || !Config::Get().gpu_shader_cache || Config::Get().shader_dump) {
         return;
     }
-    // Every combination once: the same programs come frame after frame.
-    const u64 seen = address ^ (static_cast<u64>(sh[Pm4::kShComputeRsrc1 + 1]) << 48) ^
+    ComputeProgram& program = AnalyzedCompute(s, address);
+    if (!program.info.ok || !program.info.resources.textures.empty()) {
+        return;
+    }
+    // Every combination of the current code and registers once.
+    const u64 seen = (static_cast<u64>(sh[Pm4::kShComputeRsrc1 + 1]) << 48) ^
                      (static_cast<u64>(sh[Pm4::kShComputeNumThreadX] & 0x3FF) << 20) ^
                      (static_cast<u64>(sh[Pm4::kShComputeNumThreadX + 1] & 0x3FF) << 30) ^
                      (static_cast<u64>(sh[Pm4::kShComputeNumThreadX + 2] & 0x3FF) << 40);
-    if (!s.foreseen.insert(seen).second || !Config::Get().gpu_shader_cache || Config::Get().shader_dump) {
+    if (!program.foreseen.insert(seen).second) {
         return;
     }
-    const ComputeProgram& program = AnalyzedCompute(s, address);
     const u32 code_bytes = CodeBytes(address);
-    if (!program.info.ok || !program.info.resources.textures.empty() || code_bytes == 0) {
+    if (code_bytes == 0) {
         return;
     }
     std::vector<u8> record =
@@ -12556,15 +12582,14 @@ constexpr u8 kCheckTries = 4, kCheckDone = 0xFF;
 constexpr u8 kProbeRan = 1, kProbeLacks = 2, kProbeLeftOut = 3; // State::check_probes
 constexpr u32 kProbeSteps = 20000;                              // per thread of the probe
 
-// The program's name for the check: its hash (as the log prints it), or its address without one.
-u64 CheckedProgram(const ComputeProgram& program, u64 address) {
-    return program.info.hash != 0 ? program.info.hash : address;
+// The program's name for the check: its hash (as the log prints it), or the cached code's identity.
+u64 CheckedProgram(const ComputeProgram& program) {
+    return program.info.hash != 0 ? program.info.hash : reinterpret_cast<u64>(&program);
 }
 
 // The gate: whether this dispatch of the program (`variant`, Dispatch's key) is one to compare.
 // Programs it leaves out are counted once, by reason.
-bool WantComputeCheck(State& s, u64 address, const ComputeProgram& program, const Gcn::ComputeSetup& setup,
-                      u64 variant) {
+bool WantComputeCheck(State& s, const ComputeProgram& program, const Gcn::ComputeSetup& setup, u64 variant) {
     if (s.check_buffer == VK_NULL_HANDLE) {
         return false;
     }
@@ -12572,7 +12597,7 @@ bool WantComputeCheck(State& s, u64 address, const ComputeProgram& program, cons
     if (only != 0 && only != program.info.hash) {
         return false;
     }
-    const u64 id = CheckedProgram(program, address);
+    const u64 id = CheckedProgram(program);
     u8& probe = s.check_probes[id];
     if (probe == 0) {
         State::ComputeCheckTotals& c = s.compute_check;
@@ -12599,7 +12624,7 @@ bool WantComputeCheck(State& s, u64 address, const ComputeProgram& program, cons
 // instruction; anything else that stops the run is left to the comparison, which reports it.
 bool ProbeCompute(State& s, u64 address, const ComputeProgram& program, const Gcn::ComputeSetup& setup,
                   const u32* user_data) {
-    u8& probe = s.check_probes[CheckedProgram(program, address)];
+    u8& probe = s.check_probes[CheckedProgram(program)];
     if (probe != 0) {
         return probe == kProbeRan;
     }
@@ -12721,7 +12746,7 @@ bool PrepareComputeCheck(State& s, u64 address, const ComputeProgram& program, c
                          const u32* sh, const u32 direct_groups[3], u64 indirect_args, u64 variant,
                          const std::vector<std::array<u32, 4>>& written_buffers, ComputeCheck* check) {
     State::ComputeCheckTotals& totals = s.compute_check;
-    const u64 id = CheckedProgram(program, address);
+    const u64 id = CheckedProgram(program);
     check->tries_key = Mix(id, variant);
     ++s.check_tries[check->tries_key];
     const auto give_up = [&](bool inconclusive, const char* why) {
@@ -13814,7 +13839,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     // compute_check (docs/compute-check.md): the gate, the probe, then a wait for the card and the
     // interpreter over the sampled groups.
     std::unique_ptr<ComputeCheck> check;
-    if (Config::Get().compute_check && WantComputeCheck(s, address, program, setup, key) &&
+    if (Config::Get().compute_check && WantComputeCheck(s, program, setup, key) &&
         ProbeCompute(s, address, program, setup, user_data)) {
         check = std::make_unique<ComputeCheck>();
         const u32 direct[3] = {groups_x, groups_y, groups_z};
@@ -15691,6 +15716,12 @@ void PresentWindow(const Host::Presenter::Target& window) {
 }
 
 void OnFlip(Host::Presenter::Target* deferred_window) {
+    // The programs' code is compared with the game's memory every 16th frame: every frame cost the
+    // walker 0.14 ms (replays, 03/12/2026); a program replaced at the same address is seen within 16.
+    static u32 code_epoch_frames = 0;
+    if ((++code_epoch_frames & 15) == 0) {
+        Gcn::NextCodeEpoch();
+    }
     Sampler::OnFrame(); // cpu_samples: the looks at this thread start with its first frame
     State& s = GetState();
     if (s.broken) {
@@ -16630,7 +16661,13 @@ bool LoadReplayState(const u8* data, size_t size, std::string* error) {
                 r.failed = true;
                 break;
             }
-            list.push_back(loaded[index]);
+            Target* target = loaded[index];
+            // Older recordings may list the same stencil picture more than once.
+            if (target->depth && address != target->address &&
+                std::find(list.begin(), list.end(), target) != list.end()) {
+                continue;
+            }
+            list.push_back(target);
         }
     }
     if (r.failed) {

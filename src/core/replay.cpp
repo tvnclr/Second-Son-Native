@@ -801,13 +801,23 @@ void Play() {
         Fail("no snapshot.bin in", folder);
     }
     u64 pages = 0;
-    for (size_t at = 0; at + 8 <= snapshot.size();) {
+    for (size_t at = 0;;) {
         u64 tag = 0;
-        std::memcpy(&tag, snapshot.data() + at, 8);
-        at += 8;
+        if (snapshot.size() - at < sizeof(tag)) {
+            Fail("snapshot.bin has no end tag in", folder);
+        }
+        std::memcpy(&tag, snapshot.data() + at, sizeof(tag));
+        at += sizeof(tag);
         if (tag == kEndTag) {
             break;
         }
+        const bool zero = (tag & kZeroPage) != 0;
+        const size_t payload = zero ? 0 : kPage;
+        if (snapshot.size() - at < payload) {
+            Fail("snapshot.bin has a cut-short page in", folder);
+        }
+        const u8* source = snapshot.data() + at;
+        at += payload;
         const u64 page = tag & ~kZeroPage;
         if (page >= AddrSpace::kRuntimeBase && page < AddrSpace::kRuntimeBase + AddrSpace::kRuntimeSize) {
             MEMORY_BASIC_INFORMATION info{};
@@ -821,15 +831,13 @@ void Play() {
                     Fail("a page of the runtime area could not be made again");
                 }
             } else {
-                at += (tag & kZeroPage) != 0 ? 0 : kPage; // this run's own runtime objects stay
-                continue;
+                continue; // this run's own runtime objects stay
             }
         }
-        if ((tag & kZeroPage) != 0) {
+        if (zero) {
             std::memset(reinterpret_cast<void*>(page), 0, kPage);
         } else {
-            std::memcpy(reinterpret_cast<void*>(page), snapshot.data() + at, kPage);
-            at += kPage;
+            std::memcpy(reinterpret_cast<void*>(page), source, kPage);
         }
         ++pages;
     }

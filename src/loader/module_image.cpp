@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include "base/log.h"
+#include "base/utf8.h"
 #include "loader/byte_view.h"
 #include "loader/file_formats.h"
 #include "loader/image_parser.h"
@@ -49,25 +50,11 @@ const Segment* SegmentHolding(const ModuleImage& image, u64 vaddr, u64 size) {
     return nullptr;
 }
 
-std::string ToUtf8(std::wstring_view text) {
-    if (text.empty()) {
-        return {};
-    }
-    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
-                                         nullptr, 0, nullptr, nullptr);
-    std::string utf8(static_cast<size_t>(size > 0 ? size : 0), '\0');
-    if (size > 0) {
-        WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), utf8.data(),
-                            size, nullptr, nullptr);
-    }
-    return utf8;
-}
-
 // "C:\game\sce_module\libc.prx" -> "libc.prx"
 std::string FileNameOf(const std::wstring& path) {
     const size_t slash = path.find_last_of(L"\\/");
-    return ToUtf8(slash == std::wstring::npos ? std::wstring_view(path)
-                                              : std::wstring_view(path).substr(slash + 1));
+    const std::wstring_view file_name(path);
+    return Utf8::FromWide(slash == std::wstring::npos ? file_name : file_name.substr(slash + 1));
 }
 
 bool ReadWholeFile(const std::wstring& path, std::vector<u8>* bytes, std::string* error) {

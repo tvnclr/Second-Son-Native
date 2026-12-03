@@ -23,9 +23,40 @@
 param([Parameter(Mandatory = $true)][string]$Name, [int]$Runs = 1, [string]$Option = '', [string[]]$Values = @(''),
       [string[]]$Exes = @(), [string[]]$More = @(), [switch]$Picture, [double]$Tolerance = 3.0, [switch]$Shared,
       [switch]$Accept, [switch]$Check)
+function Test-ReplayComparison {
+    param([int]$ReplayCode, [string]$Timing, [string]$Reference, [string]$PicturePath, [string]$Sheet)
+    if ($ReplayCode -ne 0 -or $Timing -notmatch 'frame [\d.]+ ms, walker [\d.]+ ms' -or
+        -not (Test-Path -LiteralPath $PicturePath -PathType Leaf)) {
+        return @{Code = 3; Note = "NO RESULT (exit $ReplayCode; a successful replay with timing and a picture is required)"}
+    }
+    if (-not (Test-Path -LiteralPath $Reference -PathType Leaf)) {
+        return @{Code = 2; Note = 'NO ref.png (run with -Accept first)'}
+    }
+    $ErrorActionPreference = 'Stop'
+    try {
+        $compare = & python tools\picture_compare.py $Reference $PicturePath 0.1 $Sheet 2>&1
+        $checkCode = $LASTEXITCODE
+    } catch {
+        return @{Code = 3; Note = "comparison failed ($_)"}
+    }
+    if (-not $compare -or ($compare | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })) {
+        return @{Code = 3; Note = "comparison failed ($compare)"}
+    }
+    return @{Code = $checkCode; Note = "$compare (against ref.png, tolerance 0.1) | $Timing"}
+}
+if ($Check -and $Accept) {
+    'NOT RUN: choose either -Check or -Accept'
+    exit 3
+}
 if ($Name -eq 'all') {
     $worst = 0
-    foreach ($dir in Get-ChildItem (Join-Path (Split-Path -Parent $PSScriptRoot) 'local\captures\replay') -Directory) {
+    $recordings = @(Get-ChildItem -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'local\captures\replay') -Directory -ErrorAction SilentlyContinue)
+    if ($Check -and $recordings.Count -eq 0) {
+        'NOT RUN: no replay recordings to compare'
+        exit 3
+    }
+    foreach ($dir in $recordings) {
+        if ($Check) { $global:LASTEXITCODE = 3 } # global: a local of that name would hide the real one from the child
         & $PSCommandPath -Name $dir.Name -Accept:$Accept -Check:$Check -More $More -Shared:$Shared
         $worst = [Math]::Max($worst, $LASTEXITCODE)
     }
@@ -69,11 +100,29 @@ for ($r = 1; $r -le $Runs; $r++) {
         $runArgs = @("--replay=$from", '--window=1', '--display=2', '--sound=0', '--timeout_seconds=120',
                      "--log_file=out\replay-$Name-$r-$($v -replace '[^\w]', '').log") + $More
         if ($Option) { $runArgs += "--$Option=$v" }
-        if ($Picture) { $runArgs += '--replay_picture=1'; Remove-Item $shot -ErrorAction SilentlyContinue }
+        if ($Picture) {
+            $runArgs += '--replay_picture=1'
+            if ($Check -and (Test-Path -LiteralPath $shot)) {
+                try { Remove-Item -LiteralPath $shot -ErrorAction Stop }
+                catch { "NOT RUN: could not remove the previous picture ($_)"; exit 3 }
+            } else {
+                Remove-Item -LiteralPath $shot -ErrorAction SilentlyContinue
+            }
+        }
         # The whole output first: cutting the pipeline short (Select-Object -First) stops the program.
         $output = & $exe @runArgs 2>&1
         $code = $LASTEXITCODE
         $line = $output | Where-Object { "$_" -like 'replay: frame*' } | Select-Object -First 1
+        if ($Check) {
+            $verdict = Test-ReplayComparison $code $line (Join-Path $folder 'ref.png') $shot "out\replay-$Name-check-sheet.png"
+            if (Test-Path -LiteralPath $shot -PathType Leaf) {
+                $kept = Join-Path $root "out\replay-$Name-$r-$($v -replace '[^\w]', '').png"
+                try { Move-Item -LiteralPath $shot -Destination $kept -Force -ErrorAction Stop }
+                catch { "Could not keep the comparison picture ($_)"; exit 3 }
+            }
+            "$($Name): $($verdict.Note)"
+            exit $verdict.Code
+        }
         if (-not $line) { "${tag} run ${r}: NO RESULT (exit $code; see out\replay-$Name-$r-*.log)"; continue }
         $m = [regex]::Match("$line", 'frame ([\d.]+) ms, walker ([\d.]+) ms')
         $frame = [double]$m.Groups[1].Value; $walker = [double]$m.Groups[2].Value
@@ -90,12 +139,6 @@ for ($r = 1; $r -le $Runs; $r++) {
                 if ($Accept) {
                     Copy-Item $kept $ref -Force
                     $note += " | kept as ref.png"
-                } elseif ($Check) {
-                    if (-not (Test-Path $ref)) { "${Name}: NO ref.png (run with -Accept first)"; exit 2 }
-                    $compare = python tools\picture_compare.py $ref $kept 0.1 "out\replay-$Name-check-sheet.png"
-                    $checkCode = $LASTEXITCODE
-                    "${Name}: $compare (against ref.png, tolerance 0.1) | $line"
-                    exit $checkCode
                 } elseif (Test-Path $live) {
                     $compare = python tools\picture_compare.py $live $kept $Tolerance "out\replay-$Name-$r-sheet.png"
                     $note += " | against live: $compare"
