@@ -2,6 +2,25 @@
 
 One step per entry, with the date.
 
+## 04/12/2026 (dawn): speed restarts: where the memory look's millisecond goes, one small cut kept, four tried and dropped
+
+**The owner (04/12):** "a velocidade vc resolve comigo dormindo". Goal 6.9 ms a frame; the night market is at 10.8 to 11.1 ms live (card 7.4, walker 8.2 to 8.5, game 2.6; DLSS Balanced).
+
+**A new profile of the market** (`--cpu_samples=2000`, ms a frame on the game's thread): draws 3.58 (DrawOne itself 0.91, VertexFor 0.56, PixelFor 0.27), the walker's other work 1.29, `NtGetWriteWatch` **1.05**, the copy of the written pages into the staging buffer **0.44** (the sampler names it `_NLG_Return2 <- SyncMemory`), the game's clock-reading wait for the card 0.57, the game's own code 0.75.
+
+**Counters of the memory look by kind** (Codex's task 64; new test setting `gpu_look_counts=1`, with `gpu_times`; pace lines "written-page questions, ..."). Market, per frame: the hot parts 105 questions over 111,000 pages, **2,456 pages found**, 0.43 ms; the parts the programs point at 181 questions over 122,000 pages (39,000 of them gaps bridged), **0 found**, 0.39 ms; the ranges of batches sent ahead 111 questions over 37,000 pages, **0 found**, 0.12 ms; others 0.06 ms. 33 looks a frame; 10.2 MB staged a frame, most of it in one copy over 2 MiB and one of 512 KiB to 2 MiB. So in a standing market the hot sweeps find every written page and 0.57 ms a frame goes to questions that find nothing. Fit: a question costs about 0.55 µs plus 2.4 ns a page spanned. Task 65 (Codex) splits the questions that find nothing and writes the cuts with audit modes.
+
+**Kept: `gpu_stage_copy_helper`** (512 by default: KiB; 0 = one thread as before). A look that found that much or more copies its pages into the staging buffer on two threads (a helper takes the second half of the regions; it is woken when a sweep of the hot parts begins and stays near for half a millisecond). Market live, alternating runs: 10.85, 10.87, 10.82, 10.90, 10.84, 10.81 ms without against 10.75, 10.84, 10.75, 10.78, 10.76, 10.75, 10.76 with: **about -0.09 ms** (walker 8.24 -> 8.13). Replays (5 plays a side): market walker 9.868 -> 9.750, rooftop 8.733 -> 8.741 (no big copies there). 2 looks a frame are helped.
+
+**Tried and dropped (replays `market-off`/`roof-off`, 5 to 7 plays a side, resolution about 0.1 ms):**
+- task 45 F6, a table by hash in front of the pipeline tree: market walker 9.751 -> 9.747, pier 11.541 -> 11.539. Nothing.
+- task 45 F9, Dispatch's three vectors kept between dispatches: 9.743 -> 9.709. Inside the noise.
+- task 44 L2, not asking twice about a part inside one look: market 9.680 -> 9.709, rooftop 8.703 -> 8.786. Nothing.
+- task 44 T1, `gpu_sync_gap` 4 or 2 instead of 16: replays market 9.748 -> 9.643 (4) and 9.665 (2), rooftop 8.733 -> 8.686 (2); live market three pairs 10.83, 10.75, 10.71 (16) against 10.67, 11.02, 10.61 (4): not shown. The default stays 16 (the wide questions are also a net for data reached through pointers).
+
+**Checked:** `replay.ps1 -Name all -Check`: the four recordings "same" (worst tile 0.03). Tunnel with combat, `--vk_validation=1 --translator_check=1 --compute_check=1 --gpu_sync_gap=2`, to the end: 0 validation messages; 684 of 684 vertex programs agree, 0 times the inputs differed; compute 150 agree, 30 differ only in rounding. One compute program "had different inputs on the card" in one of three runs with the helper and in one of three without it (the old build 0 of 1): it comes and goes between runs and does not follow the helper.
+**Not checked:** the city and the rooftop live with the helper; a long session.
+
 ## 04/12/2026: the clothes are right at any frame rate: the cloth is solved 30 times a second (the owner's eye; 60 was the wrong reference)
 
 **What the owner saw (04/12, the infirmary scene with Betty, three windows in a row):** with the fixed step of 02/12 on and no frame limit (about 93 FPS): "Igual, mexendo do mesmo jeito. A física, então, não está resolvida". At a limit of 60: "com certeza ta flicando, se movimentando mais do que deveria". At 30: smooth. His description of the fault: the dress, from the waist down, moves like a stiff heavy thing hung on a rope, with too much inertia and abrupt stops, where a cloth should barely move.

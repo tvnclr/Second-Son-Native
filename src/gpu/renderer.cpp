@@ -351,6 +351,108 @@ struct Scope {
     bool operator==(const Scope&) const = default;
 };
 
+enum SyncLookKind : u32 {
+    kWholeLook, kHotLook, kAskedLook, kLateFlagsLook, kCopyBackLook, kTextureLook, kMixedLook, kSyncLookKindCount
+};
+
+// gpu_times: the same questions as pace_looks, and the staging copies they feed.
+struct SyncLookPace {
+    struct Look {
+        u64 questions = 0, spanned = 0, found = 0, ticks = 0;
+    };
+    struct Page {
+        u64 stage_stamp = 0;
+        u32 owner = 0; // first look in this SyncMemory to return the page (one-based)
+    };
+    struct Totals {
+        std::array<Look, kSyncLookKindCount> looks{};
+        std::array<u64, 4> look_sizes{}, batch_sizes{};
+        u64 stage_bytes = 0, noted_bytes = 0, repeated_pages = 0, extra_page_copies = 0;
+        u64 syncs = 0, hot_sweeps = 0, with_late = 0;
+        u64 asked_gap_pages = 0, hot_gap_pages = 0, hot_unknown_pages = 0;
+        u64 mixed_with_late = 0, mixed_with_late_pages = 0;
+    } total;
+    u64 hot_gap_pages = 0;
+    bool hot_gaps_known = false;
+    std::vector<std::pair<std::pair<u64, u64>, u32>> must_look_sources;
+    std::vector<Page> pages;
+    std::vector<u32> owned_pages;
+    std::vector<u64> look_bytes;
+
+    void BeginSync(u64 memory_size) {
+        for (const u32 page : owned_pages) {
+            pages[page].owner = 0;
+        }
+        owned_pages.clear();
+        look_bytes.clear();
+        pages.resize((memory_size + 0xFFF) / 0x1000);
+        ++total.syncs;
+    }
+
+    u32 BeginLook() {
+        look_bytes.push_back(0);
+        ++total.look_sizes[0]; // a look that takes nothing to staging belongs in the first bucket
+        return static_cast<u32>(look_bytes.size());
+    }
+
+    void FoundPage(u64 offset, u32 look) {
+        const u32 page = static_cast<u32>(offset / 0x1000);
+        if (pages[page].owner == 0) {
+            pages[page].owner = look;
+            owned_pages.push_back(page);
+        }
+    }
+
+    static size_t SizeBucket(u64 bytes) {
+        if (bytes < (64ull << 10)) {
+            return 0;
+        }
+        if (bytes < (512ull << 10)) {
+            return 1;
+        }
+        return bytes <= (2ull << 20) ? 2 : 3;
+    }
+
+    // The final regions are disjoint, but LeaveOut can leave two fragments of the same page.
+    void Staged(const std::vector<VkBufferCopy>& regions, u64 bytes, u64 frame) {
+        ++total.batch_sizes[SizeBucket(bytes)];
+        total.stage_bytes += bytes;
+        const u64 stamp = (frame + 1) << 1; // low bit means this page has already been counted as repeated
+        u64 previous = ~0ull;
+        for (const VkBufferCopy& region : regions) {
+            const u64 end = region.dstOffset + region.size;
+            for (u64 at = region.dstOffset; at < end;) {
+                const u64 index = at / 0x1000;
+                const u64 next = std::min(end, (index + 1) * 0x1000);
+                Page& page = pages[index];
+                if (page.owner != 0) {
+                    look_bytes[page.owner - 1] += next - at;
+                } else {
+                    total.noted_bytes += next - at;
+                }
+                if (index != previous) {
+                    if ((page.stage_stamp & ~1ull) == stamp) {
+                        ++total.extra_page_copies;
+                        total.repeated_pages += page.stage_stamp == stamp ? 1 : 0;
+                        page.stage_stamp = stamp | 1;
+                    } else {
+                        page.stage_stamp = stamp;
+                    }
+                    previous = index;
+                }
+                at = next;
+            }
+        }
+        for (const u64 staged : look_bytes) {
+            const size_t bucket = SizeBucket(staged);
+            if (bucket != 0) {
+                --total.look_sizes[0];
+                ++total.look_sizes[bucket];
+            }
+        }
+    }
+};
+
 struct State {
     bool enabled = false;
     bool broken = false; // something basic failed: nothing more is drawn
@@ -552,7 +654,9 @@ struct State {
     bool timing = false; // gpu_times, read once per frame: the per-draw clock readings below run only with it
     double pace_part_ms[8] = {};
     double pace_sync_part_ms[3] = {}; // of finding written pages: the whole look, hot parts, parts asked for
-    u64 pace_looks = 0, pace_looked_pages = 0; // questions to Windows on the walker's thread, and pages they spanned
+    u64 pace_stage_helped = 0; // gpu_stage_copy_helper: looks whose bytes two threads copied
+    u64 pace_looks = 0, pace_looked_pages = 0; // logical questions on the sync thread, and pages they spanned
+    SyncLookPace sync_look_pace;
     u32 gap_audit_lines = 0;                   // gpu_sync_gap_audit lines logged
     LARGE_INTEGER inside_start{};                    // a submission of the game's is being walked since then
     double frame_inside_ms = 0, pace_inside_ms = 0; // time the game's submissions spent in here
@@ -3320,7 +3424,33 @@ void AskProgram(State& s, const Gcn::ProgramResources* resources, const u32* dat
 }
 
 void FinishAll(State& s);
-void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions);
+void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions, SyncLookPace* pace);
+
+// Build the hot runs, joining hot chunks across gaps up to the configured limit.
+void BuildHotRuns(State& s, SyncLookPace* pace) {
+    s.hot_runs.clear();
+    if (pace) {
+        pace->hot_gap_pages = 0;
+        pace->hot_gaps_known = true;
+    }
+    const u64 chunks = s.chunk_heat.size();
+    for (u64 n = 0; n < chunks; ++n) {
+        if (s.chunk_heat[n] == 0) {
+            continue;
+        }
+        --s.chunk_heat[n];
+        const u64 start = n * kSyncChunk;
+        const u64 end = std::min(start + kSyncChunk, s.memory_size);
+        if (!s.hot_runs.empty() && start - s.hot_runs.back().second <= SyncGap() * kSyncChunk) {
+            if (pace) {
+                pace->hot_gap_pages += (start - s.hot_runs.back().second) / 0x1000;
+            }
+            s.hot_runs.back().second = end;
+        } else {
+            s.hot_runs.push_back({start, end});
+        }
+    }
+}
 
 // What a batch's programs and the card's copies write in the game's memory reaches the game's
 // pages without Windows noting it (the card writes them, when the batch has run: at the latest
@@ -3402,10 +3532,55 @@ void CensusWake(State& s, u64 chunk) {
 // so the game may write them again at once and nothing has to be waited for.
 // Returns 0: nothing to copy; 1: copies from the staging buffer; 2: too much for the staging
 // buffer, the copies read the game's own pages: they have to have run before the game goes on.
-u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
+// gpu_stage_copy_helper: the bytes of the written pages go into the staging buffer on two threads
+// when there are many (megabytes a look in busy scenes: the copy is as fast as the memory allows on
+// one thread). The helper takes the second half of the regions and the walker waits for it; both
+// only read the game's pages, as the one copy did.
+struct StageCopier {
+    std::atomic<u32> asked{0}, done{0};
+    std::atomic<u32> signal{0}; // changes when a look with a sweep of the hot parts begins (its copy is
+                                // likely big: the helper wakes and stays near) and when a copy is asked
+    const VkBufferCopy* regions = nullptr;
+    size_t count = 0;
+    u8* stage = nullptr;
+    u64 memory_base = 0;
+    bool started = false;
+};
+StageCopier g_stage_copier;
+
+void StageCopierRun() {
+    StageCopier& c = g_stage_copier;
+    u32 seen = 0;
+    for (;;) {
+        u32 signal = c.signal.load(std::memory_order_acquire);
+        u32 asked = c.asked.load(std::memory_order_acquire);
+        for (u32 spin = 0; asked == seen && spin < 20000; ++spin) { // about half a millisecond near at hand
+            _mm_pause();
+            asked = c.asked.load(std::memory_order_acquire);
+        }
+        if (asked == seen) {
+            WaitOnAddress(&c.signal, &signal, sizeof(signal), INFINITE);
+            continue;
+        }
+        seen = asked;
+        for (size_t i = 0; i < c.count; ++i) {
+            std::memcpy(c.stage + c.regions[i].srcOffset,
+                        reinterpret_cast<const void*>(c.memory_base + c.regions[i].dstOffset), c.regions[i].size);
+        }
+        c.done.store(seen, std::memory_order_release);
+    }
+}
+
+u32 SyncMemory(State& s, VkCommandBuffer into, size_t copy_back_ranges = 0) {
     WaitForAsker(); // what the programs of this batch read is all noted (gpu_touch_thread)
     if (s.memory == s.host_memory || s.memory == VK_NULL_HANDLE) {
         return 0;
+    }
+    static const bool look_counts = Config::Get().gpu_times && Config::Get().gpu_look_counts;
+    SyncLookPace* const pace = look_counts ? &s.sync_look_pace : nullptr;
+    if (pace) {
+        pace->BeginSync(s.memory_size);
+        pace->total.with_late += !s.late_flags.empty() ? 1 : 0;
     }
     std::vector<VkBufferCopy>& regions = s.sync_regions;
     regions.clear();
@@ -3432,11 +3607,30 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     // point at (Touch). A page neither hot nor pointed at from a program's registers (reached
     // only through an address inside a buffer) that is written and used inside the same frame
     // reaches the card one frame late.
-    const auto look = [&](u64 start, u64 size) {
+    const auto look = [&](u64 start, u64 size, SyncLookKind kind, u32 sources = 0) {
+        u32 owner = 0;
+        SyncLookPace::Look counts;
         ++s.pace_looks;
         s.pace_looked_pages += (size + 0xFFF) / 0x1000;
+        if (pace) {
+            owner = pace->BeginLook();
+            counts.spanned = (size + 0xFFF) / 0x1000;
+        }
         for (;;) {
+            LARGE_INTEGER before;
+            if (pace) {
+                QueryPerformanceCounter(&before);
+            }
             const size_t count = AddrSpace::TakeWrittenPages(start, size, s.sync_pages.data(), s.sync_pages.size());
+            if (pace) {
+                LARGE_INTEGER after;
+                QueryPerformanceCounter(&after);
+                counts.ticks += static_cast<u64>(after.QuadPart - before.QuadPart);
+                counts.found += count;
+                for (size_t i = 0; i < count; ++i) {
+                    pace->FoundPage(s.sync_pages[i] - s.memory_base, owner);
+                }
+            }
             for (size_t i = 0; i < count; ++i) {
                 const u64 offset = s.sync_pages[i] - s.memory_base;
                 CensusWake(s, offset / kSyncChunk);
@@ -3453,6 +3647,17 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
                 break;
             }
         }
+        if (pace) {
+            SyncLookPace::Look& totals = pace->total.looks[kind];
+            ++totals.questions;
+            totals.spanned += counts.spanned;
+            totals.found += counts.found;
+            totals.ticks += counts.ticks;
+            if (kind == kMixedLook && (sources & (1u << kLateFlagsLook)) != 0) {
+                ++pace->total.mixed_with_late;
+                pace->total.mixed_with_late_pages += counts.spanned;
+            }
+        }
     };
     LARGE_INTEGER lap_from = asked;
     const auto lap = [&](u32 n) { // gpu_times: the time since the last call goes to part n
@@ -3466,8 +3671,7 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     // A piece of a submission whose pages were already looked at: only the parts its programs
     // point at that nothing earlier in the submission did are asked about, and the memo of what
     // was asked (chunk_asked, touched) carries on.
-    (void)piece;
-    TakeEarlyWholeLook(s, regions); // what the look at the last frame's end found
+    TakeEarlyWholeLook(s, regions, pace); // what the look at the last frame's end found
     lap(0);
     // gpu_sync_whole_always (a test): every page the game wrote, before every batch; and an audit
     // of the pages the usual looks of this batch would not have found (they reach the card a frame
@@ -3511,7 +3715,7 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     if (s.sync_whole_due) {
         s.sync_whole_due = false;
         s.hot_looked = s.submission;
-        look(s.memory_base, s.memory_size); // one question: Windows answers them one at a time anyway
+        look(s.memory_base, s.memory_size, kWholeLook); // Windows answers the questions one at a time anyway
         lap(0);
         if (audit && !usually_whole) {
             ++s.audit_batches;
@@ -3546,21 +3750,7 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
                 s.audit_batches = s.audit_missed_pages = 0;
             }
         }
-        s.hot_runs.clear();
-        const u64 chunks = s.chunk_heat.size();
-        for (u64 n = 0; n < chunks; ++n) {
-            if (s.chunk_heat[n] == 0) {
-                continue;
-            }
-            --s.chunk_heat[n];
-            const u64 start = n * kSyncChunk;
-            const u64 end = start + kSyncChunk < s.memory_size ? start + kSyncChunk : s.memory_size;
-            if (!s.hot_runs.empty() && start - s.hot_runs.back().second <= SyncGap() * kSyncChunk) {
-                s.hot_runs.back().second = end; // a quiet gap: one question for both parts (see SyncGap())
-            } else {
-                s.hot_runs.push_back({start, end});
-            }
-        }
+        BuildHotRuns(s, pace);
     } else {
         // gpu_sync_gap_audit (a test, with a gpu_sync_gap under 16): pages written in the gaps that
         // a gap of 16 would have spanned and this one does not, asked without taking them (they stay
@@ -3579,9 +3769,22 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
             }
         };
         if (!same) {
+            if (g_stage_copier.started) { // the copy after this sweep is likely big: the helper comes near
+                g_stage_copier.signal.fetch_add(1, std::memory_order_release);
+                WakeByAddressSingle(&g_stage_copier.signal);
+            }
+            if (pace) {
+                ++pace->total.hot_sweeps;
+                if (pace->hot_gaps_known) {
+                    pace->total.hot_gap_pages += pace->hot_gap_pages;
+                }
+            }
             for (size_t r = 0; r < s.hot_runs.size(); ++r) {
                 const auto& [start, end] = s.hot_runs[r];
-                look(s.memory_base + start, end - start);
+                if (pace && !pace->hot_gaps_known) {
+                    pace->total.hot_unknown_pages += (end - start + 0xFFF) / 0x1000;
+                }
+                look(s.memory_base + start, end - start, kHotLook);
                 if (r + 1 < s.hot_runs.size()) {
                     audit_gap(end, s.hot_runs[r + 1].first, "hot");
                 }
@@ -3611,7 +3814,11 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
                 }
                 QueryPerformanceCounter(&before);
             }
-            look(s.memory_base + start, (end < s.memory_size ? end : s.memory_size) - start);
+            if (pace) {
+                const u64 gap_chunks = s.asked_chunks[j - 1] - s.asked_chunks[i] + 1 - (j - i);
+                pace->total.asked_gap_pages += gap_chunks * (kSyncChunk / 0x1000);
+            }
+            look(s.memory_base + start, std::min(end, s.memory_size) - start, kAskedLook);
             if (census) {
                 LARGE_INTEGER after, per_second;
                 QueryPerformanceCounter(&after);
@@ -3630,9 +3837,22 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
     // And the pieces batches sent ahead wrote that are not back in the game's pages yet: what
     // another thread wrote there since is caught now (then the copy back waits, see below), not
     // found only when the copy back has already gone over it.
+    const size_t late_start = s.must_look.size();
     for (const VkBufferCopy& range : s.late_flags) {
         const u64 piece_bytes = 4ull * Gcn::kWrittenPieceWords;
         s.must_look.push_back({range.srcOffset / 4 * piece_bytes, (range.srcOffset + range.size) / 4 * piece_bytes});
+    }
+    if (pace) {
+        // Texture entries come first, then Flush appends copy_back, and the loop above adds late_flags.
+        // Preserve the provenance beside the original sorted ranges without changing the merge.
+        auto& sources = pace->must_look_sources;
+        sources.clear();
+        for (size_t i = 0; i < s.must_look.size(); ++i) {
+            const SyncLookKind kind = i >= late_start ? kLateFlagsLook :
+                                      i >= late_start - copy_back_ranges ? kCopyBackLook : kTextureLook;
+            sources.emplace_back(s.must_look[i], 1u << kind);
+        }
+        std::sort(sources.begin(), sources.end());
     }
     std::sort(s.must_look.begin(), s.must_look.end());
     for (size_t i = 0; i < s.must_look.size();) { // overlapping buffers: one question
@@ -3644,7 +3864,17 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
             ++j;
         }
         to = (to + 0xFFF) & ~0xFFFull;
-        look(s.memory_base + from, (to < s.memory_size ? to : s.memory_size) - from);
+        u32 sources = 0;
+        SyncLookKind kind = kMixedLook;
+        if (pace) {
+            for (size_t n = i; n < j; ++n) {
+                sources |= pace->must_look_sources[n].second;
+            }
+            if (std::has_single_bit(sources)) {
+                kind = static_cast<SyncLookKind>(std::countr_zero(sources));
+            }
+        }
+        look(s.memory_base + from, std::min(to, s.memory_size) - from, kind, sources);
         i = j;
     }
     s.must_look.clear();
@@ -3758,10 +3988,45 @@ u32 SyncMemory(State& s, VkCommandBuffer into, bool piece = false) {
             FinishAll(s); // the card has to be done with what is staged before it is written over
         }
         for (VkBufferCopy& region : regions) {
-            std::memcpy(s.stage_data + s.stage_used, reinterpret_cast<const void*>(s.memory_base + region.dstOffset),
-                        region.size);
             region.srcOffset = s.stage_used;
             s.stage_used += region.size;
+        }
+        static const u64 helper_from = static_cast<u64>(Config::Get().gpu_stage_copy_helper) << 10; // KiB; 0: off
+        size_t mine = regions.size();
+        if (helper_from != 0 && total >= helper_from && regions.size() > 1) {
+            u64 bytes = 0;
+            mine = 0;
+            while (mine + 1 < regions.size() && bytes + regions[mine].size <= total / 2) {
+                bytes += regions[mine++].size;
+            }
+            mine = mine == 0 ? 1 : mine;
+            StageCopier& c = g_stage_copier;
+            if (!c.started) {
+                c.started = true;
+                std::thread(StageCopierRun).detach();
+            }
+            c.regions = regions.data() + mine;
+            c.count = regions.size() - mine;
+            c.stage = s.stage_data;
+            c.memory_base = s.memory_base;
+            c.asked.fetch_add(1, std::memory_order_release);
+            c.signal.fetch_add(1, std::memory_order_release);
+            WakeByAddressSingle(&c.signal);
+            ++s.pace_stage_helped;
+        }
+        for (size_t i = 0; i < mine; ++i) {
+            std::memcpy(s.stage_data + regions[i].srcOffset,
+                        reinterpret_cast<const void*>(s.memory_base + regions[i].dstOffset), regions[i].size);
+        }
+        if (mine != regions.size()) {
+            StageCopier& c = g_stage_copier;
+            const u32 asked = c.asked.load(std::memory_order_relaxed);
+            while (c.done.load(std::memory_order_acquire) != asked) {
+                _mm_pause();
+            }
+        }
+        if (pace) {
+            pace->Staged(regions, total, s.frame);
         }
     }
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -4177,7 +4442,8 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
     // they write through are read back with the batch, and the flagged pieces are copied after it.
     const u64 piece_bytes = 4ull * Gcn::kWrittenPieceWords;
     std::vector<VkBufferCopy> flag_ranges; // parts of the flags buffer, in bytes
-    if (!s.copy_back.empty()) {
+    const size_t copy_back_ranges = s.copy_back.size();
+    if (copy_back_ranges != 0) {
         std::sort(s.copy_back.begin(), s.copy_back.end());
         for (const auto& [start, end] : s.copy_back) {
             const u64 first = 4 * (start / piece_bytes), after = 4 * ((end + piece_bytes - 1) / piece_bytes);
@@ -4259,7 +4525,7 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
         WaitSite full(s, 8);
         FinishAll(s); // no free batch to record the next one into
     }
-    const u32 synced = SyncMemory(s, batch.sync, reason == 7);
+    const u32 synced = SyncMemory(s, batch.sync, copy_back_ranges);
     if (may_go_ahead && synced != 2) {
         const VkCommandBuffer both[2] = {batch.sync, batch.commands};
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -14474,7 +14740,7 @@ bool EarlyWholeLook(State& s) {
 
 // The pages the look at the last frame's end found: into the copies, and the parts written often
 // worked out again (as the look at the frame's start does).
-void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions) {
+void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions, SyncLookPace* pace) {
     if (!s.whole_pending) {
         return;
     }
@@ -14500,12 +14766,16 @@ void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions) {
         }
         s.look_found_frame = s.frame;
     }
+    const u32 owner = pace && !read_only ? pace->BeginLook() : 0;
     for (const u64 offset : pages) {
         CensusWake(s, offset / kSyncChunk);
         s.chunk_heat[offset / kSyncChunk] = SyncHeat();
         s.chunk_written[offset / kSyncChunk] = s.frame;
         if (read_only) {
             continue; // the pages stay noted as written: the batches' looks take them to the card
+        }
+        if (pace) {
+            pace->FoundPage(offset, owner);
         }
         if (!regions.empty() && regions.back().srcOffset + regions.back().size == offset) {
             regions.back().size += 0x1000;
@@ -14514,21 +14784,44 @@ void TakeEarlyWholeLook(State& s, std::vector<VkBufferCopy>& regions) {
         }
     }
     s.frame_synced_pages += read_only ? 0u : static_cast<u32>(pages.size());
-    s.hot_runs.clear();
-    const u64 chunks = s.chunk_heat.size();
-    for (u64 n = 0; n < chunks; ++n) {
-        if (s.chunk_heat[n] == 0) {
-            continue;
-        }
-        --s.chunk_heat[n];
-        const u64 start = n * kSyncChunk;
-        const u64 end = start + kSyncChunk < s.memory_size ? start + kSyncChunk : s.memory_size;
-        if (!s.hot_runs.empty() && start - s.hot_runs.back().second <= SyncGap() * kSyncChunk) {
-            s.hot_runs.back().second = end;
-        } else {
-            s.hot_runs.push_back({start, end});
-        }
+    BuildHotRuns(s, pace);
+}
+
+// Each line uses raw totals so that the look kinds reconcile without rounding.
+void LogSyncLookPace(State& s) {
+    SyncLookPace::Totals& total = s.sync_look_pace.total;
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
+    constexpr std::array<const char*, kSyncLookKindCount> names = {
+        "whole fallback", "hot runs", "asked runs", "late_flags", "copy_back", "texture must_look", "mixed must_look"};
+    u64 questions = 0, pages = 0;
+    for (size_t i = 0; i < names.size(); ++i) {
+        const SyncLookPace::Look& look = total.looks[i];
+        LOG_INFO(kLog, "pace, written-page questions, %s (50 frames): %llu questions over %llu pages, "
+                       "%llu pages found, %.3f ms a frame in TakeWrittenPages",
+                 names[i], look.questions, look.spanned, look.found,
+                 static_cast<double>(look.ticks) * 1000.0 / static_cast<double>(frequency.QuadPart) / 50);
+        questions += look.questions;
+        pages += look.spanned;
     }
+    if (questions != s.pace_looks || pages != s.pace_looked_pages) {
+        LOG_WARN(kLog, "pace, written-page question totals disagree: %llu of %llu questions, %llu of %llu pages",
+                 questions, s.pace_looks, pages, s.pace_looked_pages);
+    }
+    LOG_INFO(kLog, "pace, written-page coverage in 50 frames: %llu syncs (%llu with late_flags), %llu hot sweeps, "
+                   "%llu gap pages in asked runs, %llu gap pages in hot runs, %llu hot pages with unknown gaps. "
+                   "Of mixed questions %llu over %llu pages included late_flags",
+             total.syncs, total.with_late, total.hot_sweeps, total.asked_gap_pages, total.hot_gap_pages,
+             total.hot_unknown_pages, total.mixed_with_late, total.mixed_with_late_pages);
+    LOG_INFO(kLog, "pace, staging bytes per look in 50 frames (<64 KiB, 64..<512 KiB, 512 KiB..2 MiB, >2 MiB): "
+                   "%llu, %llu, %llu, %llu looks. Per staging copy %llu, %llu, %llu, %llu. "
+                   "%llu bytes staged (%llu from noted writes alone)",
+             total.look_sizes[0], total.look_sizes[1], total.look_sizes[2], total.look_sizes[3],
+             total.batch_sizes[0], total.batch_sizes[1], total.batch_sizes[2], total.batch_sizes[3],
+             total.stage_bytes, total.noted_bytes);
+    LOG_INFO(kLog, "pace, pages staged more than once in a frame: %llu pages, %llu extra page copies in 50 frames",
+             total.repeated_pages, total.extra_page_copies);
+    total = {};
 }
 
 // gpu_watch_*: the mean colour and the spread of the brightness of the watched part of a frame's
@@ -16233,6 +16526,14 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                      s.pace_sync_part_ms[0] / 50, s.pace_sync_part_ms[1] / 50, s.pace_sync_part_ms[2] / 50,
                      (s.pace_sync_ms - s.pace_sync_part_ms[0] - s.pace_sync_part_ms[1] - s.pace_sync_part_ms[2]) / 50,
                      static_cast<double>(s.pace_looks) / 50, static_cast<double>(s.pace_looked_pages) / 50);
+            if (s.pace_stage_helped != 0) {
+                LOG_INFO(kLog, "pace, gpu_stage_copy_helper: %.1f looks a frame had their bytes copied by two threads",
+                         static_cast<double>(s.pace_stage_helped) / 50);
+                s.pace_stage_helped = 0;
+            }
+            if (Config::Get().gpu_look_counts) {
+                LogSyncLookPace(s);
+            }
             LOG_INFO(kLog, "pace, full waits inside the looks in 50 frames: %u for a page in a buffer a batch on its way "
                            "writes, %u for room to stage pages", s.pace_late_met, s.pace_stage_waits);
             const u32 looks = s.whole_looks.exchange(0, std::memory_order_relaxed);
@@ -16877,6 +17178,12 @@ bool LoadReplayState(const u8* data, size_t size, std::string* error) {
     u64 run_bytes = 0;
     const u8* runs = r.Bytes(&run_bytes);
     s.hot_runs.resize(run_bytes / sizeof(std::pair<u64, u64>));
+    if (Config::Get().gpu_times) {
+        // The saved runs do not say which intervening chunks were hot when they were built.
+        s.sync_look_pace.hot_gaps_known = false;
+        s.sync_look_pace.owned_pages.clear();
+        s.sync_look_pace.pages.clear();
+    }
     if (run_bytes != 0) {
         std::memcpy(s.hot_runs.data(), runs, run_bytes);
     }

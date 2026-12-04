@@ -278,6 +278,8 @@ The program is `tools\save-capture\save_capture.cpp`, built together with the po
 
 ## Next step
 
+**Speed, 04/12/2026 (dawn).** Speed work restarted. Night market live 10.85 -> 10.76 ms with `gpu_stage_copy_helper` (the staging copy of written pages on two threads). The memory look is counted by kind (`gpu_look_counts=1` with `gpu_times`): of about 1 ms a frame of write-watch questions in the market, 0.43 ms finds every written page and 0.57 ms finds nothing; cutting those is the next speed step (Codex task 65: `gpu_ask_once`, `gpu_late_done`, each with an audit mode), then the gates and a live A/B. Dropped as no gain: task 45 F6 and F9, task 44 L2 and T1 (CHANGELOG 04/12 dawn).
+
 **State on 03/12/2026 (night).** The owner plays the US copy through the launcher and reports with F8. Of his reports of 29/11: fixed are the finished stencil missing on a wall (number format 6), mission icons seen through walls and the doubled mission marker (both: world icons now test the scene's depth with DLSS/FSR), the clothes above 60 FPS (fixed-step cloth, his eye still to confirm at 144), the keyboard key for the ultimate and for the touch pad prompt, and the Xbox View button now holding the touch pad (drain; not tried with a controller).
 
 Open, in this order:

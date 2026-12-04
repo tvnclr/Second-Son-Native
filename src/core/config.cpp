@@ -460,6 +460,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_look_read_only) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_touch_audit") {
         return ParseBool(value, &s.gpu_touch_audit) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_stage_copy_helper") {
+        return ParseU32(value, &s.gpu_stage_copy_helper) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_look_counts") {
+        return ParseBool(value, &s.gpu_look_counts) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_sync_gap_audit") {
         return ParseBool(value, &s.gpu_sync_gap_audit) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_sync_gap") {

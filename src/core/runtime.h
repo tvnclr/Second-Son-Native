@@ -278,6 +278,11 @@ struct Settings {
                                      // batches' own looks take the pages to the card
     bool gpu_touch_audit = false;    // test: both ways for every draw and dispatch, one of them only counted; the
                                      // pace line says how many parts only one of them would ask about
+    u32 gpu_stage_copy_helper = 512; // a look that found this many KiB of written pages or more copies them
+                                     // into the staging buffer on two threads (0: always one, as before)
+    bool gpu_look_counts = false;    // test, with gpu_times: the questions about written pages by kind, the
+                                     // bytes staged per look and the pages staged twice a frame (pace lines;
+                                     // costs the walker about 0.1 ms a frame)
     bool gpu_sync_gap_audit = false; // test, with gpu_sync_gap under 16: log the pages written in the gaps only
                                      // a gap of 16 would span
     u32 gpu_sync_gap = 16;          // quiet parts of 256 KiB one question about written pages may span
