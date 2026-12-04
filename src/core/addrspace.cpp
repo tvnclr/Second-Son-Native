@@ -703,7 +703,10 @@ std::atomic<TakenHook> g_taken_hook{nullptr};
 
 void SetTakenHook(TakenHook hook) { g_taken_hook.store(hook, std::memory_order_release); }
 
-size_t TakeWrittenPages(u64 start, u64 size, u64* pages, size_t capacity) {
+size_t TakeWrittenPages(u64 start, u64 size, u64* pages, size_t capacity, bool* success) {
+    if (success != nullptr) {
+        *success = false;
+    }
     if (!GetState().tracks_writes || capacity == 0) {
         return 0;
     }
@@ -717,6 +720,9 @@ size_t TakeWrittenPages(u64 start, u64 size, u64* pages, size_t capacity) {
     if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, reinterpret_cast<void*>(start), size,
                       reinterpret_cast<void**>(pages), &count, &granularity) != 0) {
         return 0;
+    }
+    if (success != nullptr) {
+        *success = true;
     }
     if (const TakenHook hook = g_taken_hook.load(std::memory_order_acquire); hook != nullptr && count != 0) {
         hook(pages, count);
@@ -738,17 +744,16 @@ size_t PeekWrittenPages(u64 start, u64 size, u64* pages, size_t capacity) {
     return count;
 }
 
-size_t CountWrittenPages(u64 start, u64 size) {
-    if (!GetState().tracks_writes) {
-        return 0;
-    }
+size_t CountWrittenPages(u64 start, u64 size, bool* success) {
     void* pages[64];
     ULONG_PTR count = std::size(pages);
     DWORD granularity = 0;
-    if (GetWriteWatch(0, reinterpret_cast<void*>(start), size, pages, &count, &granularity) != 0) {
-        return 0;
+    const bool ok = GetState().tracks_writes &&
+                    GetWriteWatch(0, reinterpret_cast<void*>(start), size, pages, &count, &granularity) == 0;
+    if (success != nullptr) {
+        *success = ok;
     }
-    return count;
+    return ok ? count : 0;
 }
 
 void ForgetWrittenPages(u64 start, u64 size) {

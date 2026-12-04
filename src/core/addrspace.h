@@ -59,11 +59,13 @@ bool IsReserved(u64 addr, u64 size);        // the whole range is reserved
 bool TracksWrites();
 // The pages of [start, start + size), inside the arena, written since they were last taken: up to
 // `capacity` addresses into `pages`, ascending; returns how many. The pages returned are forgotten.
-size_t TakeWrittenPages(u64 start, u64 size, u64* pages, size_t capacity);
+// Pass success to distinguish an empty answer from a failed question.
+size_t TakeWrittenPages(u64 start, u64 size, u64* pages, size_t capacity, bool* success = nullptr);
 // The same without forgetting them: the pages stay noted as written (a later Take finds them too).
 size_t PeekWrittenPages(u64 start, u64 size, u64* pages, size_t capacity);
 // How many pages of the range were written since they were last taken (up to 64), keeping the notes.
-size_t CountWrittenPages(u64 start, u64 size);
+// Pass success to distinguish an empty answer from a failed question.
+size_t CountWrittenPages(u64 start, u64 size, bool* success = nullptr);
 // Forgets every written page of the range.
 void ForgetWrittenPages(u64 start, u64 size);
 // The replay's recorder (src/core/replay.cpp): told of every page Take or Forget clears, so that it

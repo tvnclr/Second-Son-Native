@@ -847,7 +847,7 @@ void SubmitCompute(u32 pipe, const u32* words, u32 count) {
     state.compute_submits.fetch_add(1, std::memory_order_relaxed);
     const bool timed = Renderer::Enabled();
     if (timed) {
-        Renderer::OnSubmitTime(true);
+        Renderer::OnSubmitTime(true, true);
     }
     if (words != nullptr && count != 0) {
         if (timed) {

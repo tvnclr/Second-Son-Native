@@ -283,6 +283,11 @@ struct Settings {
     bool gpu_look_counts = false;    // test, with gpu_times: the questions about written pages by kind, the
                                      // bytes staged per look and the pages staged twice a frame (pace lines;
                                      // costs the walker about 0.1 ms a frame)
+    u32 gpu_ask_once = 0;           // test: 1 cuts repeated asks, 2 audits with the original questions (04/12:
+                                    // the audit found written pages in what it would skip: stays off)
+    u32 gpu_late_done = 0;          // test: 1 drops completed flag ranges, 2 peeks and keeps them
+    u32 gpu_late_memo = 1;          // a range a batch sent ahead writes is asked about once per call of the
+                                    // game's, not at every look (0: every look, as before; 2: peeks and still asks)
     bool gpu_sync_gap_audit = false; // test, with gpu_sync_gap under 16: log the pages written in the gaps only
                                      // a gap of 16 would span
     u32 gpu_sync_gap = 16;          // quiet parts of 256 KiB one question about written pages may span

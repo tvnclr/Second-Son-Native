@@ -104,7 +104,7 @@ void OnGameCall(bool compute);
 void OnCallEnd();
 // A submission of the game's starts or ends being walked: the time between the two is spent in
 // here, the rest of a frame is the game's own (the pace report of the setting gpu_times).
-void OnSubmitTime(bool starting);
+void OnSubmitTime(bool starting, bool compute = false);
 // A copy (or a fill with a 32-bit value) that the command stream asks the GPU for, made by the
 // card at this point of the stream, with no wait. An end is the game's memory (an address) or
 // the GPU's global store (`from_store` / `to_store`: a byte offset into it). False: not done
