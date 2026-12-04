@@ -7,8 +7,19 @@
 
 namespace DebugMoment {
 
+struct ClothPenetration {
+    u32 count = 0;
+    u32 pinned = 0;
+    double depth_sum = 0;
+    double depth_max = 0;
+    double movable_depth_max = 0;
+};
+
+bool IsCapturingClothMotion() noexcept;
 // Records the skinned targets and positions handed to the garment's output stage.
-void CaptureClothMotion(u32 solves, float step, bool fixed, const void* targets, const void* positions) noexcept;
+void CaptureClothMotion(u32 solves, float step, bool fixed, const void* targets, const void* positions,
+                        u32 iteration, u32 warmup_count, s32 volumes,
+                        const ClothPenetration& before, const ClothPenetration& after) noexcept;
 
 bool IsSupportedImage(const u8* file, size_t bytes);
 void Install(bool supported);

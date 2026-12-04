@@ -2,6 +2,24 @@
 
 One step per entry, with the date.
 
+## 04/12/2026 (evening): the vest no longer sinks into the hero's torso above 30 FPS (cloth output collided with the body)
+
+**The owner (04/12, a 60 FPS limit, save at 59%):** "A roupa ta ignorando a fisica ... do torso do Delsin, entrando pra dentro do peito intermitentemente, especialmente quando eu pulo"; three F8 marks in mid-jump (session `2026-12-04 19.02.13`: the vest is eaten by the hoodie under it).
+
+**Cause (Codex's task 70, from the disassembly):** this morning's fixed cloth step. The game collides the cloth with 18 ellipsoids attached to the hero's bones inside its solver; above 30 FPS the port returns, on every frame, an array blended from the last two solves, which never went through that collision (and the solve itself gets targets of an earlier moment with the current frame's ellipsoids).
+
+**Fix:** `cloth_output_collision` (on by default; 0 = as this morning). After the blend, each movable point that lies inside an ellipsoid of the current frame is pushed out along the ellipsoid's normal, as the game's own pass does (`src\core\linker.cpp`, up to four sweeps; pinned points stay). The 30 solves a second and the smooth dress are unchanged.
+
+**Proof (EU save 34 at a 60 FPS limit, the hero running and jumping by script, `--cloth_step_log_at=42`, the new line "cloth.probe collision" counts the returned points inside the body):** without the fix, over 226 calls: 34.8 movable points of 240 inside on average, up to 84, up to 16.3 units deep. With it, 299 calls: 0.0 on average, at most 1, 0.03 deep. The game's own path (its warm-up solves) gives 0.005.
+**Not checked:** his eye on it; Betty's dress and Reggie's jacket again with the collision on.
+
+## 04/12/2026 (evening): button pictures keep the sprayed look: the circles' letters, and any key in the touch pad prompts
+
+**The owner (04/12):** of the Heal / Execute letters: "deixa eles meio tortinhos e pichados igual ao quadrado, pra manter a estéticas. O f e y não tortos, mas pixados"; of the DRAIN prompt after he bound the touch pad to H (a clean key cap showed where the sprayed R block had been): "só ta na estética errada, deveria estar pixado".
+- `RepaintSymbol` gives a circle's letter a sprayed look (uneven edges, thin patches, pinholes, uneven colour; the same every run) and turns the one standing for the square 5 degrees, as the game's square is drawn.
+- Every key has a white sprayed block now (`assets\button-icons\spray\white\key_*.png`, `tools\draw_spray_badges.ps1 -Only all-keys`; one block a process, a second block in one run came out as noise). The touch pad plate, the scanner's finger key and the spray can's badges take the block of whatever key is bound (`SprayKeyOr`), no longer only R, Tab, T, Z and X.
+**Checked offline:** `symbol_repaint_test` PASS ×4, sheet `out\execute-circle-sprayed.png`. **Not checked:** in a run.
+
 ## 04/12/2026 (evening): the letter of the Execute circle sits in the middle of the circle
 
 **The owner (04/12, three screenshots of the Heal / Execute prompt with keyboard, Xbox and Sony pictures):** "o C fora de dentro, o X também, talvez pela forma que o Quadrado ta desenhado". He is right about the cause: in the game's picture (core_common 2207) the red square sits about 6 pixels of 128 to the right of and below the middle of the dark circle; a fat square hides that, a thin C or X painted on the square's place shows it. `RepaintSymbol` now puts a circle's new symbol (kind `kSaturated`: the Heal and Execute circles) on the middle of the opaque shape instead of the old symbol's box; the stencil blocks keep the old place.

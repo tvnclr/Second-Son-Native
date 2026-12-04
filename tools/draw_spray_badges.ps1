@@ -8,7 +8,7 @@
 # Writes 256x256 pictures (red, green, blue, alpha):
 #   white\key_T.png, white\mouse.png    a white block, the symbol dark on it
 #   orange\key_T.png, orange\mouse.png  an orange block, the symbol in white
-param([string]$Out = 'assets\button-icons\spray', [string]$Key = 'T', [int]$Seed = 11, [string[]]$Only = @())
+param([string]$Out = 'assets\button-icons\spray', [string]$Key = 'T', [int]$Seed = 11, [string[]]$Only = @(), [switch]$Redraw, [string]$Name = '', [string]$Label = '')
 Add-Type -AssemblyName System.Drawing
 $root = Split-Path -Parent $PSScriptRoot
 $dir = if ([IO.Path]::IsPathRooted($Out)) { $Out } else { Join-Path $root $Out }
@@ -276,4 +276,42 @@ if ($sets -contains 'xbox-icons') {
                          xbox_dpad = 'dpad'; xbox_up = 'dpad_up'; xbox_down = 'dpad_down'; xbox_left = 'dpad_left'; xbox_right = 'dpad_right' }
     $k = 0
     foreach ($name in $icons.Keys) { Save (Badge $icons[$name] 'white' (New-Object Random ($Seed + 50 + $k))) (Join-Path $xbox "$name.png"); "drew xbox\$name.png"; $k++ }
+}
+
+# Every key of the keyboard as a white sprayed block (spray\white\key_<name>.png): the touch pad's
+# press and the scanner's finger can be bound to any key in the controls window, and the block on
+# screen must stay in the game's sprayed look whatever the key (owner, 04/12/2026, of a clean "H"
+# key cap in the DRAIN prompt: "ta na estetica errada, deveria estar pixado"). A set of its own
+# (-Only all-keys): about a hundred pictures, minutes of drawing. Keys already drawn (R, T, Tab,
+# X, Z) are left as they are unless -Redraw.
+if ($sets -contains 'all-keys') {
+    $labels = [ordered]@{}
+    foreach ($c in [char[]]'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') { $labels["key_$c"] = "$c" }
+    1..12 | ForEach-Object { $labels["key_F$_"] = "F$_" }
+    $labels += [ordered]@{
+        key_Space = 'SPC'; key_Enter = 'ENT'; key_Esc = 'ESC'; key_Tab = 'Tab'; key_Backspace = 'BKS'
+        key_Caps = 'CAP'; key_LShift = 'SHF'; key_RShift = 'RSH'; key_LCtrl = 'CTL'; key_RCtrl = 'RCT'
+        key_LAlt = 'ALT'; key_RAlt = 'RAL'; key_Insert = 'INS'; key_Delete = 'DEL'; key_Home = 'HOM'
+        key_End = 'END'; key_PageUp = 'PGU'; key_PageDown = 'PGD'
+        key_NumPlus = 'N+'; key_NumMinus = 'N-'; key_NumEnter = 'NEN'
+        key_Minus = '-'; key_Equals = '='; key_Comma = ','; key_Period = '.'; key_Slash = '/'; key_Semicolon = ';'
+        key_Quote = "'"; key_LBracket = '['; key_RBracket = ']'; key_Backslash = '\'; key_Grave = '`'
+        key_Up = 'UP'; key_Down = 'DN'; key_Left = 'LT'; key_Right = 'RT'
+    }
+    0..9 | ForEach-Object { $labels["key_Num$_"] = "N$_" }
+    $n = 0
+    foreach ($name in $labels.Keys) {
+        $path = Join-Path $dir "white\$name.png"
+        if ((Test-Path $path) -and -not $Redraw) { continue }
+        # One block a process: the drawing keeps state between two blocks of one run (a second
+        # block came out as noise on 04/12/2026).
+        & (Get-Process -Id $PID).Path -NoProfile -File $PSCommandPath -Out $Out -Seed $Seed -Only one-key -Name $name -Label $labels[$name] | Out-Null
+        $n++
+    }
+    "drew $n key blocks in white\"
+}
+if ($sets -contains 'one-key') {
+    if ($Label.Length -eq 1) { $Key = $Label; $badge = Badge 'key' 'white' (New-Object Random ($Seed + 21)) }
+    else { $badge = Badge "text:$Label" 'white' (New-Object Random ($Seed + 27)) }
+    Save $badge (Join-Path $dir "white\$Name.png"); "drew white\$Name.png"
 }

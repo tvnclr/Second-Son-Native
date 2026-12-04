@@ -288,7 +288,109 @@ u32 ComposeScannerPlate(std::vector<u8>& plate, u32 size, const Image& key, cons
     return dots;
 }
 
-bool RepaintSymbol(std::vector<u8>& picture, u32 width, u32 height, SymbolKind kind, const Image& glyph) {
+// A number in 0..1 from a place (the same every run: the picture must not change between sends).
+double Speck(int x, int y, u32 salt) {
+    u32 h = static_cast<u32>(x) * 0x9E3779B1u ^ static_cast<u32>(y) * 0x85EBCA77u ^ salt * 0xC2B2AE3Du;
+    h ^= h >> 15;
+    h *= 0x2C1B3C6Du;
+    h ^= h >> 12;
+    h *= 0x297A2D39u;
+    h ^= h >> 15;
+    return (h & 0xFFFFFF) / 16777215.0;
+}
+
+// The same, smooth over `cell` pixels.
+double Cloud(double x, double y, double cell, u32 salt) {
+    const double gx = x / cell, gy = y / cell;
+    const int x0 = static_cast<int>(std::floor(gx)), y0 = static_cast<int>(std::floor(gy));
+    const double fx = gx - x0, fy = gy - y0;
+    const double top = Speck(x0, y0, salt) * (1 - fx) + Speck(x0 + 1, y0, salt) * fx;
+    const double bottom = Speck(x0, y0 + 1, salt) * (1 - fx) + Speck(x0 + 1, y0 + 1, salt) * fx;
+    return top * (1 - fy) + bottom * fy;
+}
+
+// A clean symbol made to look sprayed through a stencil by hand, as the game's own triangle and
+// square are (owner, 04/12/2026: "deixa eles meio tortinhos e pichados igual ao quadrado, pra
+// manter a estetica"): uneven edges, thin places where the paint did not cover, pinholes, and a
+// colour that is not quite even.
+void SprayLook(Image& symbol) {
+    const int w = static_cast<int>(symbol.width), h = static_cast<int>(symbol.height);
+    if (w < 4 || h < 4) {
+        return;
+    }
+    std::vector<double> cover(static_cast<size_t>(w) * h);
+    for (int y = 0; y < h; ++y) { // a soft copy of the coverage: the edge can then move in and out
+        for (int x = 0; x < w; ++x) {
+            double sum = 0;
+            int count = 0;
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int xx = x + dx, yy = y + dy;
+                    sum += xx >= 0 && yy >= 0 && xx < w && yy < h ? symbol.rgba[4ull * (static_cast<size_t>(yy) * w + xx) + 3] / 255.0 : 0;
+                    ++count;
+                }
+            }
+            cover[static_cast<size_t>(y) * w + x] = sum / count;
+        }
+    }
+    const double grain = std::max(2.0, h / 9.0);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            u8* p = symbol.rgba.data() + 4ull * (static_cast<size_t>(y) * w + x);
+            const double edge = cover[static_cast<size_t>(y) * w + x] + (Cloud(x, y, grain, 1) - 0.5) * 0.55;
+            double alpha = std::clamp((edge - 0.38) / 0.24, 0.0, 1.0);
+            const double thin = Cloud(x, y, grain * 1.7, 2); // patches the can passed over quickly
+            alpha *= thin < 0.3 ? 0.62 + thin : 1.0;
+            alpha *= Speck(x, y, 3) < 0.045 ? 0.25 : 1.0;   // pinholes
+            const double shade = 0.86 + 0.24 * Cloud(x, y, grain * 0.8, 4);
+            for (int c = 0; c < 3; ++c) {
+                p[c] = static_cast<u8>(std::clamp(p[c] * shade, 0.0, 255.0));
+            }
+            p[3] = static_cast<u8>(std::lround(std::clamp(alpha, 0.0, 1.0) * 255.0));
+        }
+    }
+}
+
+// `symbol` turned by `degrees` (clockwise on the screen) about its middle, on a canvas that holds it.
+Image Turned(const Image& symbol, double degrees) {
+    const double angle = degrees * 3.14159265358979 / 180.0, c = std::cos(angle), s = std::sin(angle);
+    const double w = symbol.width, h = symbol.height;
+    const u32 out_w = static_cast<u32>(std::ceil(std::abs(w * c) + std::abs(h * s))) + 2;
+    const u32 out_h = static_cast<u32>(std::ceil(std::abs(w * s) + std::abs(h * c))) + 2;
+    Image out{out_w, out_h, std::vector<u8>(4ull * out_w * out_h, 0)};
+    for (u32 y = 0; y < out_h; ++y) {
+        for (u32 x = 0; x < out_w; ++x) {
+            const double dx = x + 0.5 - out_w / 2.0, dy = y + 0.5 - out_h / 2.0;
+            const double sx = c * dx + s * dy + w / 2.0 - 0.5, sy = -s * dx + c * dy + h / 2.0 - 0.5;
+            const int x0 = static_cast<int>(std::floor(sx)), y0 = static_cast<int>(std::floor(sy));
+            const double fx = sx - x0, fy = sy - y0;
+            double sum[4] = {}, weight = 0;
+            for (int k = 0; k < 4; ++k) {
+                const int xx = x0 + (k & 1), yy = y0 + (k >> 1);
+                if (xx < 0 || yy < 0 || xx >= static_cast<int>(symbol.width) || yy >= static_cast<int>(symbol.height)) {
+                    continue;
+                }
+                const u8* p = symbol.rgba.data() + 4ull * (static_cast<u64>(yy) * symbol.width + xx);
+                const double part = ((k & 1) ? fx : 1 - fx) * ((k >> 1) ? fy : 1 - fy), a = p[3] / 255.0 * part;
+                for (int ch = 0; ch < 3; ++ch) {
+                    sum[ch] += p[ch] * a;
+                }
+                sum[3] += a;
+                weight += part;
+            }
+            (void)weight;
+            u8* to = out.rgba.data() + 4ull * (static_cast<u64>(y) * out_w + x);
+            for (int ch = 0; ch < 3; ++ch) {
+                to[ch] = static_cast<u8>(sum[3] > 0 ? std::clamp(sum[ch] / sum[3], 0.0, 255.0) : 0);
+            }
+            to[3] = static_cast<u8>(std::lround(std::clamp(sum[3], 0.0, 1.0) * 255.0));
+        }
+    }
+    return out;
+}
+
+bool RepaintSymbol(std::vector<u8>& picture, u32 width, u32 height, SymbolKind kind, const Image& glyph,
+                   double tilt_degrees) {
     if (glyph.width == 0 || glyph.height == 0 || width == 0 || height == 0 || picture.size() != 4ull * width * height) {
         return false;
     }
@@ -464,8 +566,14 @@ bool RepaintSymbol(std::vector<u8>& picture, u32 width, u32 height, SymbolKind k
             middle_y = sum_y / opaque;
         }
     }
-    LayOn(filled, width, height, tinted, static_cast<int>(std::lround(middle_x - new_w / 2.0)),
-          static_cast<int>(std::lround(middle_y - new_h / 2.0)), true);
+    if (kind == SymbolKind::kSaturated) { // the circles: sprayed by hand, as the game's own symbols
+        SprayLook(tinted);
+        if (tilt_degrees != 0) {
+            tinted = Turned(tinted, tilt_degrees);
+        }
+    }
+    LayOn(filled, width, height, tinted, static_cast<int>(std::lround(middle_x - tinted.width / 2.0)),
+          static_cast<int>(std::lround(middle_y - tinted.height / 2.0)), true);
     for (int y = 0; y < h; ++y) {
         std::memcpy(picture.data() + 4ull * (h - 1 - y) * w, filled.data() + 4ull * y * w, 4ull * w);
     }

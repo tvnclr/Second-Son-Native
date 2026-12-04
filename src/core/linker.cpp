@@ -565,20 +565,162 @@ T ReadClothField(u64 address) {
 }
 
 struct ClothCall {
-    using Solver = const ClothPoint*(PS4_ABI*)(u64, const ClothPoint*, u64, const ClothPoint*, u64, u64,
+    using Solver = ClothPoint*(PS4_ABI*)(u64, const ClothPoint*, u64, const ClothPoint*, u64, u64,
                                                u64, u64, u64, u64, u64, u64, float);
     u64 state;
     const ClothPoint* pose;
     u64 data;
     const ClothPoint* targets;
-    u64 volumes, shape, scratch_a, scratch_b, scratch_c, scratch_d, scratch_e, scratch_f;
+    u64 volumes, chain_weights, scratch_a, scratch_b, scratch_c, scratch_d, scratch_e, scratch_f;
 
-    const ClothPoint* Solve(float step, const ClothPoint* input_pose, const ClothPoint* input_targets) const {
-        return reinterpret_cast<Solver>(kClothSolver)(state, input_pose, data, input_targets, volumes, shape,
+    ClothPoint* Solve(float step, const ClothPoint* input_pose, const ClothPoint* input_targets) const {
+        return reinterpret_cast<Solver>(kClothSolver)(state, input_pose, data, input_targets, volumes, chain_weights,
                                                      scratch_a, scratch_b, scratch_c, scratch_d, scratch_e, scratch_f,
                                                      step);
     }
 };
+
+using ClothVector = std::array<double, 3>;
+
+double ClothDot(const ClothVector& a, const ClothVector& b) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+// The current job builds 0xc0-byte ellipsoids. The four columns at +0x40
+// map world coordinates to the unit sphere. The solver tests the XYZ lanes.
+struct ClothVolume {
+    std::array<ClothPoint, 4> world_to_unit;
+
+    ClothVector ToUnit(const ClothVector& vector, double w) const {
+        ClothVector result;
+        for (size_t axis = 0; axis < result.size(); ++axis) {
+            result[axis] = world_to_unit[0][axis] * vector[0] + world_to_unit[1][axis] * vector[1] +
+                           world_to_unit[2][axis] * vector[2] + world_to_unit[3][axis] * w;
+        }
+        return result;
+    }
+};
+static_assert(sizeof(ClothVolume) == 0x40);
+
+struct ClothContact {
+    ClothVector normal{};
+    double depth = 0;
+};
+
+ClothContact FindClothContact(const ClothVolume& volume, const ClothPoint& point, const ClothPoint& target) {
+    const auto local = volume.ToUnit({point[0], point[1], point[2]}, 1);
+    const double radius_sq = ClothDot(local, local);
+    if (!(radius_sq < 1)) {
+        return {};
+    }
+
+    // The guest projects along the world-space gradient of |world_to_unit(p)| squared.
+    ClothVector normal;
+    for (size_t axis = 0; axis < normal.size(); ++axis) {
+        const auto& column = volume.world_to_unit[axis];
+        normal[axis] = ClothDot(local, {column[0], column[1], column[2]});
+    }
+    double normal_sq = ClothDot(normal, normal);
+    if (normal_sq <= 1e-30) {
+        // At the center, use the direction toward the skinned target if it gives one.
+        normal = {static_cast<double>(target[0]) - point[0], static_cast<double>(target[1]) - point[1],
+                  static_cast<double>(target[2]) - point[2]};
+        normal_sq = ClothDot(normal, normal);
+        if (!(normal_sq > 1e-30) || !std::isfinite(normal_sq)) {
+            normal = {1, 0, 0};
+            normal_sq = 1;
+        }
+    }
+    const double length = std::sqrt(normal_sq);
+    for (double& axis : normal) {
+        axis /= length;
+    }
+
+    // Intersect the world-space ray with the ellipsoid. The positive root is
+    // the correction distance in game units. Use its rationalized form near contact.
+    const auto direction = volume.ToUnit(normal, 0);
+    const double a = ClothDot(direction, direction);
+    const double b = ClothDot(local, direction);
+    const double gap = 1 - radius_sq;
+    if (!(a > 0) || !std::isfinite(a)) {
+        return {};
+    }
+    const double root = std::sqrt(b * b + a * gap);
+    const double depth = b >= 0 ? gap / (root + b) : (root - b) / a;
+    return std::isfinite(depth) ? ClothContact{normal, depth} : ClothContact{};
+}
+
+struct ClothCollision {
+    u64 volumes, particles;
+    s32 volume_count;
+
+    ClothVolume Volume(s32 index) const {
+        return ReadClothField<ClothVolume>(volumes + static_cast<u64>(index) * 0xc0 + 0x40);
+    }
+
+    float Radius(size_t index) const {
+        return ReadClothField<float>(particles + index * 0x30 + 0x10);
+    }
+};
+
+bool ProjectClothOutput(const ClothCollision& collision, ClothPoint* positions, const ClothPoint* targets,
+                        size_t count) {
+    bool changed = false;
+    for (size_t i = 0; i < count; ++i) {
+        if (!(collision.Radius(i) > 0)) {
+            continue; // A zero-radius particle is attached to the skinned target.
+        }
+        // A push out of one volume can enter another. Bound the work for overlapping volumes.
+        for (unsigned pass = 0; pass < 4; ++pass) {
+            bool moved = false;
+            for (s32 volume = 0; volume < collision.volume_count; ++volume) {
+                auto& point = positions[i];
+                const auto contact = FindClothContact(collision.Volume(volume), point, targets[i]);
+                if (!(contact.depth > 0)) {
+                    continue;
+                }
+                // Leave room for rounding back to the game's float world coordinates.
+                const float scale = std::max({1.0f, std::abs(point[0]), std::abs(point[1]), std::abs(point[2])});
+                const double distance = contact.depth + scale * std::numeric_limits<float>::epsilon();
+                ClothPoint projected = point;
+                for (size_t axis = 0; axis < contact.normal.size(); ++axis) {
+                    projected[axis] = static_cast<float>(point[axis] + distance * contact.normal[axis]);
+                }
+                if (std::isfinite(projected[0]) && std::isfinite(projected[1]) && std::isfinite(projected[2]) &&
+                    (projected[0] != point[0] || projected[1] != point[1] || projected[2] != point[2])) {
+                    point = projected;
+                    moved = changed = true;
+                }
+            }
+            if (!moved) {
+                break;
+            }
+        }
+    }
+    return changed;
+}
+
+DebugMoment::ClothPenetration MeasureClothPenetration(const ClothCollision& collision, const ClothPoint* positions,
+                                                     const ClothPoint* targets, size_t count) {
+    DebugMoment::ClothPenetration result;
+    for (size_t i = 0; i < count; ++i) {
+        double depth = 0;
+        for (s32 volume = 0; volume < collision.volume_count; ++volume) {
+            depth = std::max(depth, FindClothContact(collision.Volume(volume), positions[i], targets[i]).depth);
+        }
+        if (depth > 0) {
+            ++result.count;
+            result.depth_sum += depth;
+            result.depth_max = std::max(result.depth_max, depth);
+            if (collision.Radius(i) == 0) {
+                ++result.pinned;
+            } else {
+                result.movable_depth_max = std::max(result.movable_depth_max, depth);
+            }
+        }
+    }
+    return result;
+}
 
 struct ClothHistory {
     u64 particles = 0;
@@ -666,7 +808,7 @@ void UpdateClothCadence(ClothHistory& history, u64 data, u32 update, float dt) {
 }
 
 struct ClothResult {
-    const ClothPoint* positions;
+    ClothPoint* positions;
     u32 solves;
     float step;
     bool fixed;
@@ -696,7 +838,7 @@ ClothResult StepCloth(const ClothCall& call, float dt, unsigned iteration, unsig
         // Keep that sequence together and seed both interpolation endpoints from its last result.
         const bool fixed_warmup = history.fixed && warmup_count > 1 && dt > 0.0f;
         const float step = fixed_warmup ? static_cast<float>(ClothTick()) : dt;
-        const auto* result = call.Solve(step, call.pose, call.targets);
+        auto* result = call.Solve(step, call.pose, call.targets);
         if (iteration + 1 == warmup_count) {
             history.remainder = 0;
             history.root = call.pose[3];
@@ -718,8 +860,8 @@ ClothResult StepCloth(const ClothCall& call, float dt, unsigned iteration, unsig
         for (size_t i = 0; i < count; ++i) {
             temporary[i] = LerpClothPoint(history.targets[i], call.targets[i], t);
         }
-        // The inner solver reads only the root translation from this argument. Collision volumes
-        // and the other scratch data still come from the current animation job.
+        // The inner solver reads only the root translation here. The ellipsoids were built
+        // from the current animation pose and can be newer than this tick's inputs.
         std::array<ClothPoint, 4> pose{};
         pose[3] = LerpClothPoint(history.root, call.pose[3], t);
         const auto* result = call.Solve(static_cast<float>(ClothTick()), pose.data(), temporary.data());
@@ -743,11 +885,39 @@ ClothResult StepCloth(const ClothCall& call, float dt, unsigned iteration, unsig
 }
 
 PS4_ABI const ClothPoint* ClothSolve(u64 state, const ClothPoint* pose, u64 data, const ClothPoint* targets,
-                                    u64 volumes, u64 shape, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f,
+                                    u64 volumes, u64 chain_weights, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f,
                                     float dt, float iteration, float warmup_count) {
-    const ClothCall call{state, pose, data, targets, volumes, shape, a, b, c, d, e, f};
-    const auto result = StepCloth(call, dt, static_cast<unsigned>(iteration), static_cast<unsigned>(warmup_count));
-    DebugMoment::CaptureClothMotion(result.solves, result.step, result.fixed, targets, result.positions);
+    const ClothCall call{state, pose, data, targets, volumes, chain_weights, a, b, c, d, e, f};
+    const auto index = static_cast<u32>(iteration);
+    const auto loop_count = static_cast<u32>(warmup_count);
+    const auto result = StepCloth(call, dt, index, loop_count);
+    const bool capture = DebugMoment::IsCapturingClothMotion();
+    // Only the ordinary fixed path returns the hook's scratch array.
+    const bool project = result.fixed && loop_count == 1 && Config::Get().cloth_output_collision;
+    if (capture || project) {
+        const auto count = ReadClothField<s32>(data + 0x18);
+        const auto volume_count = volumes ? std::max(0, ReadClothField<s32>(data + 0x48)) : 0;
+        const auto particles = volume_count > 0 ? ReadClothField<u64>(data + 0x10) : 0;
+        const ClothCollision collision{volumes, particles, volume_count};
+        DebugMoment::ClothPenetration before, after;
+        bool corrected = false;
+        if (count > 0 && particles) {
+            if (capture) {
+                before = MeasureClothPenetration(collision, result.positions, targets, count);
+            }
+            // As in the guest, a record with no constraint passes skips projection.
+            if (project && (ReadClothField<s32>(state + 0x3c) > 0 || ReadClothField<s32>(data + 0x8) > 0)) {
+                corrected = ProjectClothOutput(collision, result.positions, targets, count);
+            }
+            if (capture && corrected) {
+                after = MeasureClothPenetration(collision, result.positions, targets, count);
+            }
+        }
+        if (capture) {
+            DebugMoment::CaptureClothMotion(result.solves, result.step, result.fixed, targets, result.positions,
+                                           index, loop_count, volume_count, before, corrected ? after : before);
+        }
+    }
     return result.positions;
 }
 

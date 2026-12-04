@@ -49,7 +49,8 @@ int main(int argc, char** argv) {
                                                          : Gpu::Prompts::SymbolKind::kSaturated;
     std::vector<u8> picture = Gpu::Bc::DecodeLevel(blocks.data(), w, h, true);
     const std::vector<u8> before = picture;
-    const bool found = Gpu::Prompts::RepaintSymbol(picture, w, h, kind, glyph);
+    const double tilt = argc > 7 ? std::atof(argv[7]) : 0; // [out.png] [tilt in degrees]
+    const bool found = Gpu::Prompts::RepaintSymbol(picture, w, h, kind, glyph, tilt);
     size_t changed = 0, alpha_changed = 0; // alpha: down where opaque, or up where see-through
     for (size_t i = 0; i < picture.size(); i += 4) {
         changed += std::memcmp(&picture[i], &before[i], 4) != 0;

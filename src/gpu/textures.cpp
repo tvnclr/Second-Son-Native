@@ -1423,12 +1423,27 @@ const Prompts::Image& SpraySymbol(const wchar_t* name) {
     return image;
 }
 
+// The white sprayed block of a key (spray\white\<key>.png: every key has one since 04/12/2026, so a
+// key bound in the controls window keeps the sprayed look); the plain key icon when there is none.
+const Prompts::Image* SprayKeyOr(const std::string& key) {
+    if (!key.empty()) {
+        const std::wstring name = L"white\\" + std::wstring(key.begin(), key.end()) + L".png";
+        const std::wstring& folder = IconFolder();
+        if (!folder.empty() && GetFileAttributesW((folder + L"\\spray\\" + name).c_str()) != INVALID_FILE_ATTRIBUTES) {
+            const Prompts::Image& sprayed = SpraySymbol(name.c_str());
+            if (sprayed.width != 0) {
+                return &sprayed;
+            }
+        }
+    }
+    return IconOf(key);
+}
+
 const Prompts::Image* ScannerKeyIcon(bool xbox) {
     if (xbox) {
         return &SpraySymbol(L"white\\xbox_view.png");
     }
-    const std::string key = Host::Gamepad::IconName(Host::Gamepad::Control::kFinger);
-    return key == "key_T" ? &SpraySymbol(L"white\\key_T.png") : IconOf(key);
+    return SprayKeyOr(Host::Gamepad::IconName(Host::Gamepad::Control::kFinger));
 }
 
 // How much brighter than white the painted symbols are sent. The game draws the scanner's plate
@@ -1555,9 +1570,7 @@ std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const 
         const bool sideways = p.paint == PromptPaint::kBadgeSideways;
         const std::string key = xbox ? Host::Gamepad::XboxIconName(sideways ? Control::kCross : Control::kSquare)
                                      : Host::Gamepad::IconName(sideways ? Control::kSideways : Control::kShake);
-        const Prompts::Image* badge = key == "key_Z" ? &SpraySymbol(L"white\\key_Z.png")
-                                    : key == "key_X" ? &SpraySymbol(L"white\\key_X.png")
-                                                     : IconOf(key);
+        const Prompts::Image* badge = xbox ? IconOf(key) : SprayKeyOr(key);
         paint = badge != nullptr && badge->width != 0;
         if (paint) {
             const u32 side = d.height; // each picture is as high as the texture, and square
@@ -1575,7 +1588,9 @@ std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const 
                 Prompts::RepaintSymbol(rgba, d.width, d.height,
                                        p.paint == PromptPaint::kStencilText ? Prompts::SymbolKind::kLight
                                                                             : Prompts::SymbolKind::kSaturated,
-                                       glyph);
+                                       glyph,
+                                       // The game's square is drawn a little crooked; what stands for it too.
+                                       p.paint == PromptPaint::kCircleSymbol && p.control == Control::kSquare ? 5.0 : 0.0);
     } else if (paint && p.paint == PromptPaint::kTouchPlate) {
         // The HUD's touch pad plate: the game shows it wherever the touch pad is PRESSED (drain a
         // source, start the scanner, a vent, back to the beach), with the fingerprint on it. The
@@ -1589,10 +1604,7 @@ std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const 
         if (!xbox && key.empty()) {
             key = Host::Gamepad::IconName(Control::kTouchPad);
         }
-        const Prompts::Image* block = key == "xbox_view" ? &SpraySymbol(L"white\\xbox_view.png")
-                                    : key == "key_R"     ? &SpraySymbol(L"white\\key_R.png")
-                                    : key == "key_Tab"   ? &SpraySymbol(L"white\\key_Tab.png")
-                                                         : IconOf(key);
+        const Prompts::Image* block = key == "xbox_view" ? &SpraySymbol(L"white\\xbox_view.png") : SprayKeyOr(key);
         paint = block != nullptr && block->width != 0 && d.width == d.height;
         if (paint) {
             Prompts::ComposeScannerPlate(rgba, d.width, *block, Prompts::Image{}, mask);

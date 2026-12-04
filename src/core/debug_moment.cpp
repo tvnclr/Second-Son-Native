@@ -1278,8 +1278,24 @@ bool InstallHooks(const Hook (&hooks)[N]) {
 
 } // namespace
 
-void CaptureClothMotion(u32 solves, float step, bool fixed, const void* targets, const void* positions) noexcept {
+bool IsCapturingClothMotion() noexcept {
+    return g_cloth_sample != nullptr;
+}
+
+void CaptureClothMotion(u32 solves, float step, bool fixed, const void* targets, const void* positions,
+                        u32 iteration, u32 warmup_count, s32 volumes,
+                        const ClothPenetration& before, const ClothPenetration& after) noexcept {
     if (auto* sample = g_cloth_sample) {
+        LOG_INFO("cloth.probe",
+                 "collision us=%llu update=%u state=%#llx data=%#llx iteration=%u/%u fixed=%u solves=%u "
+                 "points=%u volumes=%d before_inside=%u before_pinned=%u before_max=%.6f before_mean=%.6f "
+                 "before_movable_max=%.6f after_inside=%u after_pinned=%u after_max=%.6f after_mean=%.6f "
+                 "after_movable_max=%.6f",
+                 sample->time_us, sample->update, sample->state, sample->data, iteration + 1, warmup_count,
+                 static_cast<u32>(fixed), solves, sample->count, volumes, before.count, before.pinned,
+                 before.depth_max, before.count ? before.depth_sum / before.count : 0.0,
+                 before.movable_depth_max, after.count, after.pinned, after.depth_max,
+                 after.count ? after.depth_sum / after.count : 0.0, after.movable_depth_max);
         sample->solve_count += solves;
         sample->solver_step = step;
         sample->fixed |= fixed;

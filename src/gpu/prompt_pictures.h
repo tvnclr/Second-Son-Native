@@ -42,7 +42,10 @@ enum class SymbolKind : u8 {
 // (narrower if it would grow much wider), centred on it, in the old symbol's own mean colour. The
 // picture goes through the game's own dimming as before, so the new symbol shows as the old one
 // did. False, and `picture` unchanged, when no symbol is found.
-bool RepaintSymbol(std::vector<u8>& picture, u32 width, u32 height, SymbolKind kind, const Image& glyph);
+// A circle's symbol (kSaturated) goes to the middle of the dark circle, is given a sprayed look and
+// is turned by `tilt_degrees` (clockwise), as the game's own square is drawn a little crooked.
+bool RepaintSymbol(std::vector<u8>& picture, u32 width, u32 height, SymbolKind kind, const Image& glyph,
+                   double tilt_degrees = 0);
 
 // The spray can's motion prompts (owner, 28/11/2026: "faz a plaquinha"): the game's drawing stays,
 // and `badge` (a sprayed key block, rows from the top) is laid over it, `size` pixels a side, its

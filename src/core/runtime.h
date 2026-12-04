@@ -366,7 +366,8 @@ struct Settings {
     bool overlay_scene_depth = true; // with DLSS or FSR: draws the game makes over the finished scene (world icons) test the scene's depth, copied to full size (0, tests: a cleared depth, as before 03/12/2026: the icons show through walls)
     bool snorm_no_zero = true; // buffer number format 6 read as (2x + 1) / (2^bits - 1), as the PS4 does (0, tests: as plain signed normalised, the reading before 02/12/2026)
     u32 cloth_step_hz = 30;       // with cloth_fixed_step: the cloth's steps a second (the frame rate at which the clothes look right)
-    bool cloth_fixed_step = true; // above 60 FPS the cloth is solved in steps of 1/60 s, as the game does at 60, and its output is interpolated (0: the game's own step)
+    bool cloth_fixed_step = true; // above cloth_step_hz, solve at that rate and interpolate the output
+    bool cloth_output_collision = true; // project blended cloth output against the current pose's collision volumes
     u32 vblank_hz = 240;            // vertical blanks a second (60 is the PS4's 59.94); 240 lets the game
                                     // show more frames a second (libs/videoout.cpp), as the legacy build
                                     // runs it. At 60 the game's motion blur came out far stronger than
