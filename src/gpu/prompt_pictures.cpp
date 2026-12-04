@@ -444,8 +444,28 @@ bool RepaintSymbol(std::vector<u8>& picture, u32 width, u32 height, SymbolKind k
             tinted.rgba[p + c] = static_cast<u8>(std::lround(tint[c] / count));
         }
     }
-    LayOn(filled, width, height, tinted, static_cast<int>(std::lround((x0 + x1 + 1) / 2.0 - new_w / 2.0)),
-          static_cast<int>(std::lround((y0 + y1 + 1) / 2.0 - new_h / 2.0)), true);
+    // Where its middle goes: on the old symbol's (the stencil blocks: the letters sit where the
+    // game's did). A circle's symbol goes to the middle of the dark circle instead: the game's
+    // square sits a twentieth of the picture right of and below it, which a fat square hides and a
+    // thin letter shows (owner, 04/12/2026, of C and X in the Execute circle: "fora de dentro").
+    double middle_x = (x0 + x1 + 1) / 2.0, middle_y = (y0 + y1 + 1) / 2.0;
+    if (kind == SymbolKind::kSaturated) {
+        double sum_x = 0, sum_y = 0;
+        int opaque = 0;
+        for (int i = 0; i < n; ++i) {
+            if (px[4ull * i + 3] > kOpaque) {
+                sum_x += i % w + 0.5;
+                sum_y += i / w + 0.5;
+                ++opaque;
+            }
+        }
+        if (opaque != 0) {
+            middle_x = sum_x / opaque;
+            middle_y = sum_y / opaque;
+        }
+    }
+    LayOn(filled, width, height, tinted, static_cast<int>(std::lround(middle_x - new_w / 2.0)),
+          static_cast<int>(std::lround(middle_y - new_h / 2.0)), true);
     for (int y = 0; y < h; ++y) {
         std::memcpy(picture.data() + 4ull * (h - 1 - y) * w, filled.data() + 4ull * y * w, 4ull * w);
     }

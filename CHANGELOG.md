@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 04/12/2026 (evening): the letter of the Execute circle sits in the middle of the circle
+
+**The owner (04/12, three screenshots of the Heal / Execute prompt with keyboard, Xbox and Sony pictures):** "o C fora de dentro, o X também, talvez pela forma que o Quadrado ta desenhado". He is right about the cause: in the game's picture (core_common 2207) the red square sits about 6 pixels of 128 to the right of and below the middle of the dark circle; a fat square hides that, a thin C or X painted on the square's place shows it. `RepaintSymbol` now puts a circle's new symbol (kind `kSaturated`: the Heal and Execute circles) on the middle of the opaque shape instead of the old symbol's box; the stencil blocks keep the old place.
+**Checked offline:** `symbol_repaint_test` on both circles with key_C, xbox_x, key_F, xbox_y: PASS ×4 (0 pixels with the shape changed), sheet `out\execute-circle-centred.png`. New helper `local\handoff\work\extract-prompt-blocks.py` (a pack texture's level 0 by pack key; `out\rec1904\detile.py` puts 8x8-tile order into rows).
+**Not checked:** in a run (the owner was playing; his next Heal / Execute prompt shows it).
+
+**Also reported by him the same evening (open):** at a 60 FPS limit the hero's vest sinks into his torso now and then, mostly on jumps (his recording, sheets in `out\rec1904\`). Likely the fixed cloth step of this morning (blended offsets between the 30 solves a second are not collided with the body); Codex task 70 studies the collision volumes and writes the fix with a penetration count.
+
 ## 04/12/2026 (evening): saves from the launcher (start from zero, stored playthroughs); the port's question window in the standard look
 
 **The owner (04/12):** "me faz um plano de como trocar o save pra começar do zero direto pelo launcher ... existe a janela de se criar um save dentro do jogo, tem auto saves vinculados ... mover e/ou excluir ... com a interface em ingles e portugues"; and of the save windows inside the game: "elas estavam no modo antigo, modo branco, sem nenhuma estética ... A ideia é ser um padrão". Plan approved by him (PLAU).
