@@ -73,6 +73,12 @@ function Invoke-Named([string]$name) {
     $window = [Windows.Automation.AutomationElement]::FromHandle($launcher.MainWindowHandle)
     $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $name
     $element = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+    if ($null -eq $element -and $name -match '^(.*)#(last|\d+)$') { # "Delete#last", "Delete#2": which of several
+        $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $Matches[1]
+        $all = @($window.FindAll([Windows.Automation.TreeScope]::Descendants, $condition) |
+                 Where-Object { $_.GetSupportedPatterns() -contains [Windows.Automation.InvokePattern]::Pattern }) # the buttons, not their texts
+        if ($all.Count -gt 0) { $element = if ($Matches[2] -eq 'last') { $all[$all.Count - 1] } else { $all[[Math]::Min([int]$Matches[2], $all.Count) - 1] } }
+    }
     if ($null -eq $element) { "no element named $name"; return $false }
     $pattern = $null
     if ($element.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) { $pattern.Select() }
