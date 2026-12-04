@@ -27,6 +27,8 @@ One step per entry, with the date.
 - task 44 L2, not asking twice about a part inside one look: market 9.680 -> 9.709, rooftop 8.703 -> 8.786. Nothing.
 - task 44 T1, `gpu_sync_gap` 4 or 2 instead of 16: replays market 9.748 -> 9.643 (4) and 9.665 (2), rooftop 8.733 -> 8.686 (2); live market three pairs 10.83, 10.75, 10.71 (16) against 10.67, 11.02, 10.61 (4): not shown. The default stays 16 (the wide questions are also a net for data reached through pointers).
 
+**Also measured (07:40):** Codex's task 66 (`gpu_hot_narrow`: the hot sweep of a compute call narrowed to a proved address set): its audit found 0 eligible looks in the market, the tunnel and the city; not kept (task 67 asks which condition fails). The market by DLSS mode, one run each: Balanced frame 10.71 ms with the card at 7.40, Performance 10.80 / 7.30, Ultra Performance 10.62 / 6.14: the frame does not follow the card there, the processor side holds it. City at Performance: 9.08 ms (card 6.80).
+
 **Checked:** `replay.ps1 -Name all -Check`: the four recordings "same" (worst tile 0.03). Tunnel with combat, `--vk_validation=1 --translator_check=1 --compute_check=1 --gpu_sync_gap=2`, to the end: 0 validation messages; 684 of 684 vertex programs agree, 0 times the inputs differed; compute 150 agree, 30 differ only in rounding. One compute program "had different inputs on the card" in one of three runs with the helper and in one of three without it (the old build 0 of 1): it comes and goes between runs and does not follow the helper.
 **Not checked:** the city and the rooftop live with the helper; a long session.
 
