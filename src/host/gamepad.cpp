@@ -325,6 +325,20 @@ void ReadController(Devices& d, State* out) {
     }
     StickPair(g.sThumbLX, g.sThumbLY, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE, &out->left_x, &out->left_y);
     StickPair(g.sThumbRX, g.sThumbRY, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE, &out->right_x, &out->right_y);
+    // xinput_log (tests): every read, the controller's own numbers beside what the game gets (owner,
+    // 04/12/2026: the Xbox-style stick "catches" when turned fast, a DualSense does not).
+    static const bool xinput_log = Config::Get().xinput_log;
+    if (xinput_log) {
+        static ULONGLONG last_ms = 0;
+        static DWORD last_packet = 0;
+        const ULONGLONG ms = Log::Milliseconds();
+        LOG_INFO("host.gamepad", "xinput: +%llu ms, packet %lu (+%lu), left %6d %6d -> %3u %3u, right %6d %6d -> %3u %3u, "
+                                 "buttons %#06x",
+                 ms - last_ms, state.dwPacketNumber, state.dwPacketNumber - last_packet, g.sThumbLX, g.sThumbLY,
+                 out->left_x, out->left_y, g.sThumbRX, g.sThumbRY, out->right_x, out->right_y, g.wButtons);
+        last_ms = ms;
+        last_packet = state.dwPacketNumber;
+    }
     if (view_finger) { // the right stick is the finger while View is held
         out->right_x = out->right_y = 0x80;
     }

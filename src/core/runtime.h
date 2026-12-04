@@ -395,6 +395,7 @@ struct Settings {
                                         // pixels a side, not only 512x512 (other prompt pictures: touch pad, d-pad)
     bool save_dialog_window = true; // the system's save dialogs ask the player in a window (0: they end at once
                                     // with the usual answer, for test runs without hands)
+    bool xinput_log = false;        // tests: every read of an Xbox-style controller goes to the log (raw sticks, packet number, what the game gets)
     std::wstring pad_script;        // test runs: buttons pressed at given moments, "second:button[:ms]" separated
                                     // by commas ("40:options,41.5:down,42:cross:500"; 250 ms when not given)
     u32 pad_walk_until = 0;         // test runs: the pad_walk walk stops at this second (0: it never stops)
