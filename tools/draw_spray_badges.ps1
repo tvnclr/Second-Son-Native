@@ -95,9 +95,10 @@ function Symbol([string]$what, [float]$x0, [float]$y0, [float]$x1, [float]$y1) {
     } elseif ($what.StartsWith('text:')) {
         # A button's letters (A, LB, ...): one letter large, two a little smaller.
         $label = $what.Substring(5)
-        $size = if ($label.Length -eq 1) { $h * 0.86 } elseif ($label.Length -eq 2) { $h * 0.62 } else { $h * 0.60 }
+        $size = if ($label.Length -eq 1) { $h * 0.86 } elseif ($label.Length -eq 2) { $h * 0.62 } elseif ($label -eq 'Tab') { $h * 0.60 } else { $h * 0.44 }
         $font = New-Object Drawing.Font 'Bahnschrift', $size, ([Drawing.FontStyle]::Bold), ([Drawing.GraphicsUnit]::Pixel)
         $fmt = New-Object Drawing.StringFormat; $fmt.Alignment = 'Center'; $fmt.LineAlignment = 'Center'
+        if ($label.Length -ge 3) { $fmt.FormatFlags = 'NoWrap' } # three letters on one line (a key's short name)
         $g.DrawString($label, $font, [Drawing.Brushes]::White, (New-Object Drawing.RectangleF $x0, ($y0 + $h * 0.04), $w, $h), $fmt)
     } elseif ($what -eq 'view') {
         # View: two overlapping squares (thick outlines).
