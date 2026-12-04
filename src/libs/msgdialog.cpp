@@ -2,18 +2,28 @@
 // libSceMsgDialog: a system-drawn message box (text with OK / Yes-No buttons, a progress bar, or a
 // standard system message).
 //
-// There is no screen to draw on yet, so a dialog is never shown: its text goes to the log. A dialog
-// with buttons behaves as if the user had dismissed it right away (running for one status poll,
-// then finished). A dialog without buttons stays "running" until the game closes it, as on the PS4.
+// The PS4 draws these over the game; the port asks in its own question window (Host::ChoiceDialog,
+// the look of the controls window and the launcher) and logs the text. A dialog with buttons is
+// "running" until the player answers. A dialog without buttons stays "running" until the game
+// closes it, as on the PS4; its text is shown too, with one button that only closes the window.
+// With save_dialog_window off (test runs without hands) nothing is shown: a dialog with buttons
+// ends after one status poll, as before.
 //
 // inFAMOUS Second Son opens exactly one message dialog: a button-less text it shows when a file
 // read failed with EIO, after which it polls the status forever. Seeing that open in the log means
 // the game has given up, not that this library hangs.
+#include <windows.h>
+
 #include <mutex>
+#include <string>
+#include <thread>
 
 #include "base/log.h"
 #include "base/types.h"
+#include "core/runtime.h"
 #include "hle/hle.h"
+#include "host/choice_dialog.h"
+#include "host/gamepad.h"
 #include "libs/syslib_util.h"
 
 namespace {
@@ -84,6 +94,47 @@ std::mutex g_mutex;
 s32 g_status = SysLib::kDialogNone;
 bool g_auto_finish = false; // the open dialog has buttons: nobody is there to press them
 bool g_polled = false;      // the running state has been reported once
+u64 g_opened = 0;           // counts the dialogs opened: an answer belongs to the one it was asked for
+
+std::wstring Widen(const char* text) {
+    std::wstring wide;
+    const int bytes = text != nullptr ? static_cast<int>(std::strlen(text)) : 0;
+    const int length = bytes > 0 ? MultiByteToWideChar(CP_UTF8, 0, text, bytes, nullptr, 0) : 0;
+    wide.resize(static_cast<size_t>(length > 0 ? length : 0));
+    if (length > 0) {
+        MultiByteToWideChar(CP_UTF8, 0, text, bytes, wide.data(), length);
+    }
+    return wide;
+}
+
+// The port's own words follow the game's text language (PS4 numbers 16 and 17: Portuguese).
+const wchar_t* Tr(const wchar_t* english, const wchar_t* portuguese) {
+    const u32 language = Config::Get().game_language;
+    return language == 16 || language == 17 ? portuguese : english;
+}
+
+// Shows the message in the port's question window, on a thread of its own (the game polls the
+// status meanwhile). `ends`: the answer finishes the dialog (it has buttons); false: only the
+// window closes and the dialog stays running, as the game left it.
+void Show(std::wstring text, u32 buttons, bool ends) {
+    Host::ChoiceDialog::Question question;
+    question.title = L"Second Son";
+    question.text = std::move(text);
+    const bool yes_no = buttons == kButtonsYesNo || buttons == kButtonsYesNoFocusNo;
+    const bool ok_cancel = buttons == kButtonsOkCancel || buttons == kButtonsOkCancelFocusCancel;
+    question.yes = yes_no ? Tr(L"Yes", L"Sim") : L"OK";
+    question.no = yes_no ? Tr(L"No", L"N\u00E3o") : ok_cancel ? Tr(L"Cancel", L"Cancelar") : L"";
+    const u64 opened = ++g_opened;
+    Host::Gamepad::HeldBySystem(true);
+    std::thread([question = std::move(question), opened, ends] {
+        Host::ChoiceDialog::Ask(question);
+        Host::Gamepad::HeldBySystem(false);
+        std::lock_guard lock(g_mutex);
+        if (ends && g_opened == opened && g_status == SysLib::kDialogRunning) {
+            g_status = SysLib::kDialogFinished;
+        }
+    }).detach();
+}
 
 // sceMsgDialogInitialize: prepares the library; needs the common dialog system and a free screen.
 PS4_ABI s32 sceMsgDialogInitialize() {
@@ -131,6 +182,8 @@ PS4_ABI s32 sceMsgDialogOpen(const Param* param) {
                  static_cast<unsigned long long>(param->base.size), param->base.magic);
     }
     bool has_buttons = false;
+    const bool window = Config::Get().save_dialog_window;
+    bool shown = false;
     switch (param->mode) {
     case kModeUserMsg: {
         if (!param->user_msg) {
@@ -141,14 +194,17 @@ PS4_ABI s32 sceMsgDialogOpen(const Param* param) {
         has_buttons = type != kButtonsNone && type != kButtonsWait;
         const char* text = param->user_msg->message ? param->user_msg->message : "";
         if (has_buttons) {
-            LOG_WARN(kChannel, "sceMsgDialogOpen: the game shows a message (button set %u) that "
-                               "nobody can see or answer; treated as dismissed. Text: \"%s\"",
-                     type, text);
+            LOG_INFO(kChannel, "sceMsgDialogOpen: the game shows a message (button set %u)%s. Text: \"%s\"", type,
+                     window ? ", asked in a window" : " with no window to show it; treated as dismissed", text);
         } else {
             LOG_ERROR(kChannel, "sceMsgDialogOpen: the game shows a message without buttons and "
                                 "waits (in this game: its fatal file-read-error screen; it will "
                                 "not continue). Text: \"%s\"",
                       text);
+        }
+        if (window && text[0] != 0) {
+            Show(Widen(text), has_buttons ? type : kButtonsOk, has_buttons);
+            shown = has_buttons;
         }
         break;
     }
@@ -169,7 +225,7 @@ PS4_ABI s32 sceMsgDialogOpen(const Param* param) {
         return SysLib::kDialogErrParamInvalid;
     }
     g_status = SysLib::kDialogRunning;
-    g_auto_finish = has_buttons;
+    g_auto_finish = has_buttons && !shown; // shown: the player's answer finishes it (Show)
     g_polled = false;
     return 0;
 }

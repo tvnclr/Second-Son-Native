@@ -2,6 +2,24 @@
 
 One step per entry, with the date.
 
+## 04/12/2026 (evening): saves from the launcher (start from zero, stored playthroughs); the port's question window in the standard look
+
+**The owner (04/12):** "me faz um plano de como trocar o save pra começar do zero direto pelo launcher ... existe a janela de se criar um save dentro do jogo, tem auto saves vinculados ... mover e/ou excluir ... com a interface em ingles e portugues"; and of the save windows inside the game: "elas estavam no modo antigo, modo branco, sem nenhuma estética ... A ideia é ser um padrão". Plan approved by him (PLAU).
+
+**Launcher** (Settings > Game and saves; `Core\SaveProfiles.cs`, `ViewModels\SaveRows.cs`, `launcher\README.md`):
+- **Saves of this copy:** one row per save, newest first: the game's own line for it (the subtitle of its `sce_sys\param.sfo`), "Automatic save N" or "Manual slot N", date; **Delete** asks in the row and sends the save to the Recycle Bin.
+- **Start a new game** ("Começar do zero"): asks in the page what to do with the current saves of the copy, the automatic ones included: **Store** (they become a stored playthrough in `local\user\save-profiles\<title id>\<name>`, name editable) or **Delete** (Recycle Bin, asked twice). The game then starts a new game.
+- **Stored playthroughs:** **Switch to this one** (the current saves are stored first, nothing is lost), **Rename**, **Delete** (Recycle Bin).
+- Every action is refused while the game runs, makes the usual zip first (`SaveBackups.Create`) and stops if that fails; saves are moved, so their dates stay (the game continues from the newest).
+- The launcher's error notice is a window in its own look (`ErrorWindow.xaml`) instead of a Windows message box.
+
+**Port:** the question window (`src\host\choice_dialog.cpp`: where to save, which save to load or delete, "save over this save?", the system's save messages) is drawn in the launcher's colours and type, as the controls window (F1): dark title bar, a small title line, the question, rows with a card and accent edge for the chosen one, the first button in the accent colour. Keys, mouse and controller as before. Its words follow the game's text language: Portuguese when the game shows Portuguese (`game_language` 16 or 17), English otherwise. The game's message dialogs (`src\libs\msgdialog.cpp`) are shown in the same window instead of only logged (this game opens one: its fatal read-error text, which now can be read; the dialog stays running as before).
+
+**Checked:** `launcher\test-save-profiles.ps1` (38 checks on a temporary folder: store, switch back, rename, deletes, dates kept): PASS. In the launcher's window on a development root (`launcher\shot.ps1 -DevRoot ... -Press`, a copy of the saves, never `local\user`): the rows, "Começar do zero" > "Guardar" (savedata empty, a stored playthrough of 7 saves, a zip made), "Voltar para esta" (7 saves back), "Apagar" > "Sim, apagar" (one save to the real Recycle Bin); pictures in `out\launcher-saves\`. The question window without the game: `src\tests\choice_dialog_test.cpp` (list, yes/no, a long message; `out\dlg-*.png`).
+**Not checked:** the question window inside a run of the game (the owner's next save or load shows it); the controller in it after the redraw (the code that reads it is unchanged); the error window's look; deleting a whole copy's saves and a stored playthrough to the real Recycle Bin (the same call as the one save).
+
+Also 04/12: Codex's task 69: the owner's "smoke over the blur" shot (mark 291636) is a frame of the game's own movie file `v_ctn_liberation.bsf` (offline decode matches the mark): the same on the PS4, nothing to fix in the port.
+
 ## 04/12/2026 (dawn): a key changed while playing changes the button picture at once (checked)
 
 **The owner (04/12):** "Só lembra de ver se troca quando vc muda a tecla la no f1". New test setting `pad_rebind_at=S`: at second S the Circle control gets the B key as its first binding, through the same `SetBindings` the F1 window calls. Run on the push-car save with the dash hint on screen: at 134 s the hint reads "Pressione [SHIFT] para passar...", the change comes at 137.005 s, the log says "the bindings changed: 1 glyph atlas texture(s) to be sent again" at 137.016 and the atlas is sent at 137.055; the pictures at 139 and 145 s read "Pressione [B]" (`out\rebind-134.png`, `-145.png`).

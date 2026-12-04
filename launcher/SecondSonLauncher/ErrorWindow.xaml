@@ -1,0 +1,34 @@
+<Window x:Class="SecondSonLauncher.ErrorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:core="clr-namespace:SecondSonLauncher.Core"
+        Title="Second Son"
+        Width="640" Height="440" ResizeMode="CanResizeWithGrip" MinWidth="420" MinHeight="300" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource BgBrush}"
+        Foreground="{StaticResource TextBrush}"
+        FontFamily="{StaticResource BodyFont}"
+        TextOptions.TextFormattingMode="Display"
+        UseLayoutRounding="True">
+    <DockPanel Margin="28,24,28,22">
+        <TextBlock DockPanel.Dock="Top" Style="{StaticResource PageTitle}" FontSize="30"
+                   Text="{core:T En='The launcher hit a problem', Pt='O launcher deu um problema'}"/>
+        <TextBlock DockPanel.Dock="Top" Foreground="{StaticResource SubTextBrush}" FontSize="13" Margin="0,8,0,12" TextWrapping="Wrap"
+                   Text="{core:T En='It keeps running. If this comes back, copy the text below and send it to the developer.', Pt='Ele continua aberto. Se isto voltar a aparecer, copie o texto abaixo e mande para o desenvolvedor.'}"/>
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button Content="{core:T En='Copy', Pt='Copiar'}" Click="CopyText" Margin="0,0,8,0" Width="110"/>
+            <Button Style="{StaticResource AccentButton}" Content="{core:T En='Close', Pt='Fechar'}" Click="CloseWindow" Width="110" IsCancel="True"/>
+        </StackPanel>
+        <!-- A card with the error's text: read-only, so it can be selected and copied. -->
+        <TextBox x:Name="DetailBox" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                 Height="Auto" FontSize="12" FontFamily="Consolas" Background="{StaticResource CardBrush}">
+            <TextBox.Template>
+                <ControlTemplate TargetType="TextBox">
+                    <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8">
+                        <ScrollViewer x:Name="PART_ContentHost" Margin="12,10" VerticalAlignment="Stretch"/>
+                    </Border>
+                </ControlTemplate>
+            </TextBox.Template>
+        </TextBox>
+    </DockPanel>
+</Window>

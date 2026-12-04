@@ -23,7 +23,10 @@ public static class AppPaths
 
     /// Each copy of the game keeps its own saves: the port files them under its title id
     /// (src/libs/savedata.cpp), CUSA00004 for the EU copy and CUSA00223 for the US one.
-    public static string SavesDir(string titleId) => Path.Combine(Local, "user", "savedata", titleId);
+    public static string UserDir => Path.Combine(Local, "user");
+    public static string SavesDir(string titleId) => Path.Combine(UserDir, "savedata", titleId);
+    /// The stored playthroughs of a copy (SaveProfiles), one folder each.
+    public static string ProfilesDir(string titleId) => Path.Combine(UserDir, "save-profiles", titleId);
     public static string BackupDir => Path.Combine(Local, "user", "save-backups");
     public static string LauncherSettings => Path.Combine(Local, "launcher.json");
 

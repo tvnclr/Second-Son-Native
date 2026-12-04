@@ -11,8 +11,9 @@ public partial class App : Application
         base.OnStartup(e);
         DispatcherUnhandledException += (_, args) =>
         {
-            MessageBox.Show(args.Exception.ToString(), "Launcher error", MessageBoxButton.OK, MessageBoxImage.Error);
+            // In the launcher's look (ErrorWindow), the text selectable; the launcher keeps running.
             args.Handled = true;
+            ErrorWindow.Show(args.Exception);
         };
         Lang.Use(LauncherSettings.Load().Language);
         MainWindow = new MainWindow { DataContext = new MainViewModel() };

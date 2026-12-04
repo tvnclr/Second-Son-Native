@@ -40,6 +40,32 @@ It is the way to play without a command line.
   - **Text language and voice language:** two lists with only what the copy carries: a text language for each `art\cache\lang_<name>_text.xpps`, a voice language for each `lang_<name>_audio.xpps` (the US copy: English, French, Brazilian Portuguese, Latin American Spanish; the EU copy: 15 for the text, 10 of them with voices). The game turns the PS4's language number into that name with a table in its program, in the PS4's order (0 japanese, 1 english, 2 french, 3 spanish, 4 german, 5 italian, 6 dutch, 7 portuguese, 8 russian, 9 korean, 10 chinese, 11 chinese_s, 12 finnish, 13 swedish, 14 danish, 15 norwegian, 16 polish, 17 brazilian, 18 british, 19 turkish, 20 latino, 21 arabic, 22 quebecois): the launcher passes that number as `--game_language` and `--game_voice_language` (the voice one only when it differs from the text). Until the player chooses, both start at the player's language when the copy has it (Windows' display language, or Brazilian Portuguese when the launcher itself is in Portuguese: Brazilian Portuguese on the US copy, Portuguese from Portugal on the EU one), else English. Each copy keeps its own choice.
   - **DLC folder** (optional): a folder with the game's add-on `.pkg` files, passed as `--dlc_dir`. The launcher says how many packages in it are this copy's: a package's content id is at byte 0x40 (36 characters, `UP9000-CUSA00223_00-UNLOCKCOLEJACKET`), its title id is characters 7 to 15, and the game's own package and update (the game's own content id) do not count. Only the folder itself is read, not the folders inside it. Kept per copy.
   - **Saves:** each copy has its own (`local\user\savedata\<title id>`, as the port files them). A zip of the copy's saves before each Play (the last 10 of each copy), and **Copy saves from the other version**: after a question on the page, the other copy's saves come into this one; a save here with the same name is replaced whole, the others stay, and a zip of what was here is made first (an EU save loads on the US copy).
+  - **Saves of this copy and stored playthroughs** (Settings > Game and saves, under the SAVES group;
+    `Core\SaveProfiles.cs`, rows in `ViewModels\SaveRows.cs`). Each save is a folder in
+    `local\user\savedata\<title id>\`: `infamousssAuto0` and `infamousssAuto1` (the game's two automatic
+    saves) and `infamousssUser0` to `infamousssUser4` (the five manual slots). The list shows each one, newest
+    first, with what the game calls it (its `SUBTITLE`: where the story is), automatic or manual and the
+    slot, and the date: the texts come from the save's own `sce_sys\param.sfo` (`MAINTITLE`, `SUBTITLE`, as
+    the port's `Describe` in `src\libs\savedata.cpp` reads them), the date is the newest file date inside
+    it (the port's `NewestWrite`; the game continues from the newest). Per save: **Delete** (asks in the row).
+    **Start a new game** asks in the page what to do with ALL the saves of the copy, automatic ones
+    included: **Store** (the default; a name is offered: the date and time, plus the newest save's subtitle
+    when it is at most 60 characters and fit for a folder name) moves them into
+    `local\user\save-profiles\<title id>\<name>\`; **Delete** asks a second time and sends the copy's
+    savedata folder to the Recycle Bin. Either way the savedata folder is left empty and the game starts a
+    new game. **Stored playthroughs** lists each with its name, when it was stored (the folder's creation
+    time), how many saves and the newest one's subtitle: **Switch to this one** (the current saves, if any,
+    are first stored as a new playthrough, then the chosen one is moved back; nothing is lost), **Rename**
+    (a text box in the row; a name taken gets " (2)"), **Delete** (asks in the row).
+    Rules: every change is refused while the game (or any `ssn.exe`) runs; before any change a zip of the
+    copy's saves is made (`SaveBackups.Create`, so it counts among the last 10 kept) and nothing changes if
+    it fails; saves are moved (a rename: `savedata` and `save-profiles` are on the same drive), never copied
+    and deleted, so every file keeps its date; a move cut short puts back what had moved; deleting is only
+    ever to the Recycle Bin (`RecycleBin.Send`: the shell with "allow undo"; when Windows cannot use the
+    Recycle Bin it asks before deleting for good). `.\launcher\test-save-profiles.ps1` checks all of it on
+    fake saves in `out\save-profiles-test` (the Recycle Bin replaced by a move to a folder there).
+- **Errors:** an error the launcher did not expect opens a small window in its look (`ErrorWindow`) with
+  the text selectable, Copy and Close; the launcher keeps running.
 - **Sessions and reports:** each time the game is played, a folder in `local\logs\sessions\<date time>` gets the port's log, the marks made with F8 in the game (`moment-<frame>.txt`, the game's state; `moment-<frame>-drawn.txt`, what that frame drew and what it could not draw as the game asked; `moment-<frame>-p0.png` to `p7.png`, the pictures of that frame and the seven after it; `moment-<frame>-draws.txt`, every draw of that frame; and what came before the mark: `-before.zip` with the 240 small pictures of the frames before it, `-sound.wav` with the last thirty seconds, `-input.txt` with the controller, `-save.zip` with the saves at that moment), `session.txt` (length, exit code, error lines, the count of health warnings and the last line of health totals, the arguments) and, if the player writes it when the game closes, `what-i-saw.txt`. The last 30 sessions are kept.
   **Last session** (Settings > Sessions and reports): the last session's `session.txt` and the last 200
   lines of its `ssn.log`, error lines in red and warning lines in yellow; Copy (both, to the clipboard),
@@ -60,6 +86,7 @@ It is the way to play without a command line.
 | `local\logs\play\ssn.log` | The log of the session in progress. |
 | `local\logs\sessions\` | The kept sessions. |
 | `local\user\savedata\<title id>\` | The saves of each copy (CUSA00004 EU, CUSA00223 US), written by the port. |
+| `local\user\save-profiles\<title id>\<name>\` | The stored playthroughs of each copy: save folders moved out of `savedata`. |
 | `local\user\save-backups\` | The zips of the saves: `<title id> <date time>.zip` (those named by the date alone are older, of CUSA00004). |
 
 ## Build
@@ -71,6 +98,7 @@ Needs the .NET 8 SDK. From the repository's root:
 .\launcher\publish.ps1 -LauncherOnly   # only the launcher
 .\launcher\shot.ps1                    # pictures of its screens (its own window, on screen 2), into out\launcher
 .\launcher\shot.ps1 -Play              # also presses Play, lets the game run, closes it
+.\launcher\test-save-profiles.ps1      # builds it and checks the saves page's file work on fake saves (no window)
 # a build not yet published, on a development root (its own local\launcher.json), every section too,
 # the end of the long pages too; a root whose launcher.json is missing or says "SetupDone": false
 # (and has no GameFolder) gives the three setup steps instead

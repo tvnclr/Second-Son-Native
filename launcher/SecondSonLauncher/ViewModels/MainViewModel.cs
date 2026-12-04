@@ -12,7 +12,7 @@ using SecondSonLauncher.Core;
 
 namespace SecondSonLauncher.ViewModels;
 
-public sealed class MainViewModel : ObservableObject
+public sealed class MainViewModel : ObservableObject, ISaveRowHost
 {
     static readonly Brush Good = new SolidColorBrush(Color.FromRgb(0x82, 0xD9, 0x9D));
     static readonly Brush Warn = new SolidColorBrush(Color.FromRgb(0xF2, 0xC2, 0x5A));
@@ -35,6 +35,11 @@ public sealed class MainViewModel : ObservableObject
     IReadOnlyList<LogLine> _logLines = Array.Empty<LogLine>();
     bool _showSetup;
     int _setupStep = 1;
+    IReadOnlyList<SaveRow> _saveRows = Array.Empty<SaveRow>();
+    IReadOnlyList<PlaythroughRow> _storedRows = Array.Empty<PlaythroughRow>();
+    string _newGameStep = ""; // "", "choose" (store or delete) or "delete" (the second question)
+    string _storeName = "";
+    string _savesMessage = "";
 
     public MainViewModel()
     {
@@ -111,6 +116,22 @@ public sealed class MainViewModel : ObservableObject
         });
         SetupBackCommand = new RelayCommand(() => SetupStep--, () => SetupStep > 1);
         SetupSkipCommand = new RelayCommand(FinishSetup);
+        NewGameCommand = new RelayCommand(() =>
+        {
+            OpeningQuestion(this);
+            StoreName = SaveProfiles.DefaultName(SaveProfiles.ListSaves(AppPaths.UserDir, TitleId), DateTime.Now);
+            NewGameStep = "choose";
+        }, () => CanChangeSaves && _saveRows.Count > 0);
+        StoreAndStartCommand = new RelayCommand(StoreAndStart, () => CanChangeSaves);
+        DeleteAndStartCommand = new RelayCommand(() => NewGameStep = "delete", () => CanChangeSaves);
+        ConfirmDeleteAndStartCommand = new RelayCommand(DeleteAndStart, () => CanChangeSaves);
+        CancelNewGameCommand = new RelayCommand(() => NewGameStep = "");
+        OpenProfilesCommand = new RelayCommand(() =>
+        {
+            Directory.CreateDirectory(AppPaths.ProfilesDir(TitleId));
+            GameRunner.OpenFolder(AppPaths.ProfilesDir(TitleId));
+        });
+        RefreshSaves();
     }
 
     /// Opens a folder the player chose, only when it is there (Open folder must not make the game's folder).
@@ -153,6 +174,9 @@ public sealed class MainViewModel : ObservableObject
             // The last session's log is read each time its page is shown.
             if (value == "Sessions")
                 ReadLastSession();
+            // The saves are read again too: the game or a test may have written them meanwhile.
+            if (value == "Game")
+                RefreshSaves();
         }
     }
 
@@ -843,7 +867,7 @@ public sealed class MainViewModel : ObservableObject
         {
             StatusMessage = Lang.Pick("The saves could not be copied: ", "Os saves não puderam ser copiados: ") + e.Message;
         }
-        RaiseAll(nameof(GameCard), nameof(SaveCopyText));
+        RefreshSaves();
     }
 
     public bool BackupBeforePlay
@@ -858,6 +882,204 @@ public sealed class MainViewModel : ObservableObject
             }
         }
     }
+
+    // ---- the saves of this copy, start from zero, stored playthroughs (Core\SaveProfiles.cs)
+
+    public IReadOnlyList<SaveRow> SaveRows => _saveRows;
+    public IReadOnlyList<PlaythroughRow> StoredRows => _storedRows;
+    public bool HasSaveRows => _saveRows.Count > 0;
+    public bool HasStoredRows => _storedRows.Count > 0;
+
+    /// Saves change only with the game closed: the game holds its save files open and would write over
+    /// what the launcher moved.
+    public bool CanChangeSaves => !IsPlaying;
+
+    public string SavesIntro => Lang.Pick(
+        $"The saves of the {GameInspector.CopyLabel(TitleId)} ({TitleId}), newest first. The game continues from the newest.",
+        $"Os saves da {GameInspector.CopyLabel(TitleId)} ({TitleId}), o mais recente primeiro. O jogo continua do mais recente.");
+
+    /// A line in the saves group: what the last change did, or why it was refused.
+    public string SavesMessage
+    {
+        get => _savesMessage;
+        set => Set(ref _savesMessage, value);
+    }
+
+    /// "" (no question open), "choose" (store or delete) or "delete" (the second question).
+    public string NewGameStep
+    {
+        get => _newGameStep;
+        set
+        {
+            if (Set(ref _newGameStep, value))
+                RaiseAll(nameof(ChoosingNewGame), nameof(ConfirmingNewGameDelete), nameof(NewGameText), nameof(NewGameDeleteText));
+        }
+    }
+
+    public bool ChoosingNewGame => _newGameStep == "choose";
+    public bool ConfirmingNewGameDelete => _newGameStep == "delete";
+
+    /// The name the current saves get when stored (Start a new game > Store); the player may change it.
+    public string StoreName
+    {
+        get => _storeName;
+        set => Set(ref _storeName, value ?? "");
+    }
+
+    string HereName => $"{GameInspector.CopyLabel(TitleId)} ({TitleId})";
+
+    public string NewGameText => Lang.Pick(
+        $"What should happen to the {_saveRows.Count} save(s) of the {HereName}? Store: they become a stored playthrough below, and you can switch back to it at any time. Delete: they go to the Recycle Bin.",
+        $"O que fazer com os {_saveRows.Count} save(s) da {HereName}? Guardar: eles viram uma jogada guardada aqui embaixo, e você pode voltar para ela quando quiser. Apagar: eles vão para a Lixeira.");
+
+    public string NewGameDeleteText => Lang.Pick(
+        $"Send all {_saveRows.Count} save(s) of the {HereName}, automatic ones included, to the Recycle Bin? The game then starts a new game. A zip of them is kept in the backups first.",
+        $"Mandar todos os {_saveRows.Count} save(s) da {HereName}, inclusive os automáticos, para a Lixeira? Aí o jogo começa do zero. Antes, um zip deles fica guardado nas cópias.");
+
+    public ICommand NewGameCommand { get; }
+    public ICommand StoreAndStartCommand { get; }
+    public ICommand DeleteAndStartCommand { get; }
+    public ICommand ConfirmDeleteAndStartCommand { get; }
+    public ICommand CancelNewGameCommand { get; }
+    public ICommand OpenProfilesCommand { get; }
+
+    /// Reads the saves and the stored playthroughs again; every question open in them closes.
+    void RefreshSaves()
+    {
+        try
+        {
+            var saves = SaveProfiles.ListSaves(AppPaths.UserDir, TitleId);
+            _saveRows = saves.Select((s, i) => new SaveRow(s, i == 0 && saves.Count > 1, this)).ToList();
+            _storedRows = SaveProfiles.ListStored(AppPaths.UserDir, TitleId).Select(p => new PlaythroughRow(p, this)).ToList();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _saveRows = Array.Empty<SaveRow>();
+            _storedRows = Array.Empty<PlaythroughRow>();
+            SavesMessage = Lang.Pick("The saves could not be read: ", "Os saves não puderam ser lidos: ") + e.Message;
+        }
+        _newGameStep = "";
+        RaiseAll(nameof(SaveRows), nameof(StoredRows), nameof(HasSaveRows), nameof(HasStoredRows), nameof(SavesIntro),
+                 nameof(NewGameStep), nameof(ChoosingNewGame), nameof(ConfirmingNewGameDelete),
+                 nameof(GameCard), nameof(Chips), nameof(SaveCopyText));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    /// One question open at a time on the saves page: the others close.
+    public void OpeningQuestion(object row)
+    {
+        foreach (var save in _saveRows)
+            if (save != row)
+                save.Confirming = false;
+        foreach (var stored in _storedRows)
+            if (stored != row)
+                stored.Mode = "";
+        if (row != this)
+            NewGameStep = "";
+        ConfirmingCopy = false;
+    }
+
+    /// Before any change to the saves: the game must be closed and a zip of the saves must be made. A
+    /// refusal is said in the saves group and nothing changes.
+    bool ReadyToChangeSaves()
+    {
+        if (IsPlaying || GameRunner.PortIsOpen())
+        {
+            SavesMessage = Lang.Pick("Close the game first: saves cannot change while it runs.",
+                                     "Feche o jogo antes: os saves não podem mudar enquanto ele roda.");
+            return false;
+        }
+        try
+        {
+            SaveBackups.Create(TitleId);
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            SavesMessage = Lang.Pick("Nothing was changed: the zip backup of the saves could not be made: ",
+                                     "Nada mudou: o zip de cópia dos saves não pôde ser feito: ") + e.Message;
+            return false;
+        }
+    }
+
+    /// Runs one change of the saves after ReadyToChangeSaves; says what it did or why it failed, then
+    /// reads the saves again.
+    void ChangeSaves(Func<string> change)
+    {
+        if (ReadyToChangeSaves())
+        {
+            try
+            {
+                SavesMessage = change();
+            }
+            catch (ArgumentException)
+            {
+                SavesMessage = Lang.Pick("That name cannot be a folder name: avoid \\ / : * ? \" < > | and a dot at the end.",
+                                         "Esse nome não serve para pasta: evite \\ / : * ? \" < > | e ponto no final.");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                SavesMessage = Lang.Pick("It did not work, and what was moved went back: ",
+                                         "Não deu certo, e o que tinha sido movido voltou: ") + e.Message;
+            }
+        }
+        RefreshSaves();
+    }
+
+    void StoreAndStart() => ChangeSaves(() =>
+    {
+        var name = SaveProfiles.Store(AppPaths.UserDir, TitleId, StoreName, DateTime.Now);
+        return name == null
+            ? Lang.Pick("There were no saves to store.", "Não havia saves para guardar.")
+            : Lang.Pick($"The saves were stored as \"{name}\". The game starts a new game.",
+                        $"Os saves foram guardados como \"{name}\". O jogo vai começar do zero.");
+    });
+
+    void DeleteAndStart() => ChangeSaves(() =>
+        SaveProfiles.DeleteAll(AppPaths.UserDir, TitleId, RecycleBin.Send)
+            ? Lang.Pick("The saves went to the Recycle Bin. The game starts a new game.",
+                        "Os saves foram para a Lixeira. O jogo vai começar do zero.")
+            : Lang.Pick("There were no saves to delete.", "Não havia saves para apagar."));
+
+    public void DeleteSave(SaveRow row) => ChangeSaves(() =>
+    {
+        SaveProfiles.DeleteSave(AppPaths.UserDir, TitleId, row.Save.Name, RecycleBin.Send);
+        return Lang.Pick($"\"{row.Title}\" went to the Recycle Bin.", $"\"{row.Title}\" foi para a Lixeira.");
+    });
+
+    public void SwitchTo(PlaythroughRow row) => ChangeSaves(() =>
+    {
+        var stored = SaveProfiles.SwitchTo(AppPaths.UserDir, TitleId, row.Stored.Name, DateTime.Now);
+        return Lang.Pick($"Back to \"{row.Stored.Name}\".", $"De volta para \"{row.Stored.Name}\".") +
+               (stored == null ? "" : Lang.Pick($" The saves you had are stored as \"{stored}\".",
+                                                $" Os saves que você tinha foram guardados como \"{stored}\"."));
+    });
+
+    public void Rename(PlaythroughRow row, string newName)
+    {
+        // A name that cannot be a folder's is refused before the zip backup is made.
+        if (SaveProfiles.CleanName(newName).Length == 0)
+        {
+            SavesMessage = Lang.Pick("That name cannot be a folder name: avoid \\ / : * ? \" < > | and a dot at the end.",
+                                     "Esse nome não serve para pasta: evite \\ / : * ? \" < > | e ponto no final.");
+            return;
+        }
+        if (SaveProfiles.CleanName(newName) == row.Stored.Name)
+            return;
+        RenameChecked(row, newName);
+    }
+
+    void RenameChecked(PlaythroughRow row, string newName) => ChangeSaves(() =>
+    {
+        var name = SaveProfiles.Rename(AppPaths.UserDir, TitleId, row.Stored.Name, newName);
+        return Lang.Pick($"Renamed to \"{name}\".", $"Renomeada para \"{name}\".");
+    });
+
+    public void DeleteStored(PlaythroughRow row) => ChangeSaves(() =>
+    {
+        SaveProfiles.DeleteStored(AppPaths.UserDir, TitleId, row.Stored.Name, RecycleBin.Send);
+        return Lang.Pick($"\"{row.Stored.Name}\" went to the Recycle Bin.", $"\"{row.Stored.Name}\" foi para a Lixeira.");
+    });
 
     public ICommand BrowseGameCommand { get; }
     public ICommand BrowsePatchCommand { get; }
@@ -913,7 +1135,7 @@ public sealed class MainViewModel : ObservableObject
                  nameof(ShowSaveCopy), nameof(SaveCopyText), nameof(GameCard),
                  nameof(StatusText), nameof(StatusBrush), nameof(BackgroundImage), nameof(DlssStatus), nameof(DlssStatusBrush),
                  nameof(HomeSummary), nameof(Chips));
-        CommandManager.InvalidateRequerySuggested();
+        RefreshSaves();
     }
 
     // ---------------------------------------------------------------- settings: sessions, launcher
@@ -1153,9 +1375,9 @@ public sealed class MainViewModel : ObservableObject
     void PlayingChanged()
     {
         RaiseAll(nameof(IsPlaying), nameof(Summary), nameof(PlayLabel), nameof(StatusText), nameof(StatusBrush),
-                 nameof(SessionsCard), nameof(GameCard), nameof(SaveCopyText), nameof(Chips));
+                 nameof(SessionsCard), nameof(GameCard), nameof(SaveCopyText), nameof(Chips), nameof(CanChangeSaves));
         ConfirmingCopy = false;
-        CommandManager.InvalidateRequerySuggested();
+        RefreshSaves();
     }
 
     [DllImport("user32.dll")]

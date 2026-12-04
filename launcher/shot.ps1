@@ -8,8 +8,10 @@
 #       # local\launcher.json, so the player's choices are not touched), every settings section too;
 #       # a root with no local\launcher.json (or one with "SetupDone": false and no GameFolder) opens on
 #       # the first-start setup, pictured step by step.
+#   ... -DevRoot <folder> -Press 'Start a new game','Store'   # presses buttons on the Game and saves page
+#       # of a development root only (never the player's saves) and pictures the page after each
 param([int]$Screen = 2, [string]$Out = "out\launcher", [switch]$Play, [int]$Seconds = 45,
-      [string]$Exe = "local\play\SecondSon.exe", [string]$DevRoot = "", [switch]$AllPages)
+      [string]$Exe = "local\play\SecondSon.exe", [string]$DevRoot = "", [switch]$AllPages, [string[]]$Press = @())
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
@@ -165,6 +167,19 @@ if ($Play) {
         }
         Start-Sleep -Seconds 1
         Save-Shot "5-home-after"
+    }
+}
+# -Press: on the Game and saves page of a development root, press these buttons in order (by their
+# names on screen) and picture the end of the page after each: the saves rows and their questions.
+if ($Press.Count -gt 0 -and $DevRoot -ne "") {
+    [void](Invoke-Named "Settings")
+    [void](Invoke-Any @("Game and saves", "Jogo e saves"))
+    $step = 1
+    foreach ($name in $Press) {
+        $pressed = Invoke-Named $name
+        "press '$name': $pressed"
+        Save-Bottom "6-press-$step"
+        $step++
     }
 }
 $launcher.CloseMainWindow() | Out-Null

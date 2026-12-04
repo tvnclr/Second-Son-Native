@@ -247,6 +247,113 @@
                         <Button Content="{core:T En='Open saves folder', Pt='Abrir pasta dos saves'}" Command="{Binding OpenSavesCommand}" Margin="0,0,8,0"/>
                         <Button Content="{core:T En='Open backups folder', Pt='Abrir pasta das cópias'}" Command="{Binding OpenBackupsCommand}"/>
                     </StackPanel>
+
+                    <!-- The saves of this copy, one row each (Core\SaveProfiles.cs; rows in ViewModels\SaveRows.cs). -->
+                    <TextBlock Text="{core:T En='SAVES OF THIS COPY', Pt='SAVES DESTA CÓPIA'}" Style="{StaticResource GroupHeader}"/>
+                    <TextBlock Text="{Binding SavesIntro}" Foreground="{StaticResource SubTextBrush}" FontSize="13" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                    <!-- What the last change of the saves did, or why it was refused. -->
+                    <Border Style="{StaticResource InfoBox}" Visibility="{Binding SavesMessage, Converter={StaticResource TruthyToVis}}">
+                        <DockPanel>
+                            <TextBlock Style="{StaticResource Icon}" Text="&#xE946;" Foreground="{StaticResource SubTextBrush}" Margin="0,0,12,0"
+                                       DockPanel.Dock="Left"/>
+                            <TextBlock Text="{Binding SavesMessage}" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                        </DockPanel>
+                    </Border>
+                    <Border Style="{StaticResource InfoBox}" Visibility="{Binding CanChangeSaves, Converter={StaticResource TruthyToVis}, ConverterParameter=invert}">
+                        <DockPanel>
+                            <TextBlock Style="{StaticResource Icon}" Text="&#xE72E;" Foreground="#F2C25A" Margin="0,0,12,0" DockPanel.Dock="Left"/>
+                            <TextBlock FontSize="13" TextWrapping="Wrap" Foreground="#F2C25A" VerticalAlignment="Center"
+                                       Text="{core:T En='The game is open: close it to change saves.', Pt='O jogo está aberto: feche ele para mexer nos saves.'}"/>
+                        </DockPanel>
+                    </Border>
+                    <TextBlock FontSize="13" Foreground="{StaticResource SubTextBrush}" TextWrapping="Wrap" Margin="0,10,0,0"
+                               Visibility="{Binding HasSaveRows, Converter={StaticResource TruthyToVis}, ConverterParameter=invert}"
+                               Text="{core:T En='No saves for this copy: the game starts a new game.', Pt='Nenhum save nesta cópia: o jogo começa do zero.'}"/>
+                    <ItemsControl ItemsSource="{Binding SaveRows}" Focusable="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <ui:SettingRow Title="{Binding Title}" Description="{Binding Description}">
+                                    <Grid>
+                                        <Button Content="{core:T En='Delete', Pt='Apagar'}" Command="{Binding DeleteCommand}" Width="110"
+                                                Visibility="{Binding Confirming, Converter={StaticResource TruthyToVis}, ConverterParameter=invert}"/>
+                                        <StackPanel Orientation="Horizontal" Visibility="{Binding Confirming, Converter={StaticResource TruthyToVis}}">
+                                            <Button Style="{StaticResource AccentButton}" Content="{core:T En='Yes, delete', Pt='Sim, apagar'}"
+                                                    Command="{Binding ConfirmDeleteCommand}" Margin="0,0,8,0" Width="130"/>
+                                            <Button Content="{core:T En='Cancel', Pt='Cancelar'}" Command="{Binding CancelCommand}" Width="110"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </ui:SettingRow>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <!-- Start from zero: store the saves away or send them to the Recycle Bin; asked here, in the page. -->
+                    <ui:SettingRow Title="{core:T En='Start a new game', Pt='Começar do zero'}"
+                                   Description="{core:T En='Takes the saves of this copy out of the way, automatic ones too, so the game starts from the beginning. You choose: store them to come back later, or delete them.', Pt='Tira os saves desta cópia do caminho, os automáticos também, para o jogo começar do início. Você escolhe: guardar para voltar depois, ou apagar.'}">
+                        <Button Content="{core:T En='Start a new game', Pt='Começar do zero'}" Command="{Binding NewGameCommand}" Width="170"/>
+                    </ui:SettingRow>
+                    <Border Style="{StaticResource InfoBox}" BorderBrush="{StaticResource AccentBrush}"
+                            Visibility="{Binding ChoosingNewGame, Converter={StaticResource TruthyToVis}}">
+                        <StackPanel>
+                            <TextBlock Text="{Binding NewGameText}" FontSize="13" TextWrapping="Wrap"/>
+                            <TextBlock Text="{core:T En='Name of the stored playthrough', Pt='Nome da jogada guardada'}"
+                                       Foreground="{StaticResource SubTextBrush}" FontSize="13" Margin="0,12,0,6"/>
+                            <TextBox Text="{Binding StoreName, UpdateSourceTrigger=PropertyChanged}"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                <Button Style="{StaticResource AccentButton}" Content="{core:T En='Store', Pt='Guardar'}"
+                                        Command="{Binding StoreAndStartCommand}" Margin="0,0,8,0" Width="130"/>
+                                <Button Content="{core:T En='Delete', Pt='Apagar'}" Command="{Binding DeleteAndStartCommand}" Margin="0,0,8,0" Width="110"/>
+                                <Button Content="{core:T En='Cancel', Pt='Cancelar'}" Command="{Binding CancelNewGameCommand}" Width="110"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource InfoBox}" BorderBrush="{StaticResource AccentBrush}"
+                            Visibility="{Binding ConfirmingNewGameDelete, Converter={StaticResource TruthyToVis}}">
+                        <StackPanel>
+                            <TextBlock Text="{Binding NewGameDeleteText}" FontSize="13" TextWrapping="Wrap"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                <Button Style="{StaticResource AccentButton}" Content="{core:T En='Yes, delete all', Pt='Sim, apagar tudo'}"
+                                        Command="{Binding ConfirmDeleteAndStartCommand}" Margin="0,0,8,0" Width="150"/>
+                                <Button Content="{core:T En='Cancel', Pt='Cancelar'}" Command="{Binding CancelNewGameCommand}" Width="110"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Stored playthroughs: save folders moved out of savedata, one folder each in save-profiles. -->
+                    <TextBlock Text="{core:T En='STORED PLAYTHROUGHS', Pt='JOGADAS GUARDADAS'}" Style="{StaticResource GroupHeader}"/>
+                    <TextBlock FontSize="13" Foreground="{StaticResource SubTextBrush}" TextWrapping="Wrap" Margin="0,0,0,4"
+                               Visibility="{Binding HasStoredRows, Converter={StaticResource TruthyToVis}, ConverterParameter=invert}"
+                               Text="{core:T En='None yet: Start a new game, then Store, puts the current saves here.', Pt='Nenhuma ainda: Começar do zero e depois Guardar põe os saves atuais aqui.'}"/>
+                    <ItemsControl ItemsSource="{Binding StoredRows}" Focusable="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <ui:SettingRow Title="{Binding Title}" Description="{Binding Description}">
+                                    <Grid>
+                                        <StackPanel Orientation="Horizontal" Visibility="{Binding Idle, Converter={StaticResource TruthyToVis}}">
+                                            <Button Content="{core:T En='Switch to this one', Pt='Voltar para esta'}" Command="{Binding SwitchCommand}"
+                                                    Margin="0,0,8,0" Width="160"/>
+                                            <Button Content="{core:T En='Rename', Pt='Renomear'}" Command="{Binding RenameCommand}" Margin="0,0,8,0" Width="110"/>
+                                            <Button Content="{core:T En='Delete', Pt='Apagar'}" Command="{Binding DeleteCommand}" Width="100"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Visibility="{Binding Renaming, Converter={StaticResource TruthyToVis}}">
+                                            <TextBox Text="{Binding NewName, UpdateSourceTrigger=PropertyChanged}" Width="260" Margin="0,0,8,0"/>
+                                            <Button Style="{StaticResource AccentButton}" Content="{core:T En='Rename', Pt='Renomear'}"
+                                                    Command="{Binding ConfirmRenameCommand}" Margin="0,0,8,0" Width="110"/>
+                                            <Button Content="{core:T En='Cancel', Pt='Cancelar'}" Command="{Binding CancelCommand}" Width="100"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Visibility="{Binding Deleting, Converter={StaticResource TruthyToVis}}">
+                                            <Button Style="{StaticResource AccentButton}" Content="{core:T En='Yes, delete', Pt='Sim, apagar'}"
+                                                    Command="{Binding ConfirmDeleteCommand}" Margin="0,0,8,0" Width="130"/>
+                                            <Button Content="{core:T En='Cancel', Pt='Cancelar'}" Command="{Binding CancelCommand}" Width="110"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </ui:SettingRow>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                        <Button Content="{core:T En='Open stored playthroughs folder', Pt='Abrir pasta das jogadas guardadas'}" Command="{Binding OpenProfilesCommand}"/>
+                    </StackPanel>
                 </StackPanel>
 
                 <!-- ============================== Sessions and reports -->
