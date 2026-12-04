@@ -548,7 +548,12 @@ void PatchRenderSize(Modules::Module* module) {
 
 using ClothPoint = std::array<float, 4>;
 constexpr u64 kClothSolver = AddrSpace::kImageBase + 0x12c650;
-constexpr double kClothTick = 1.0 / 60.0;
+// The cloth's fixed step (cloth_step_hz, 30 by default: owner, 04/12/2026: the dress is smooth
+// at 30 frames a second and already too stiff and jumpy at 60, so 60 was the wrong reference).
+double ClothTick() {
+    static const double tick = 1.0 / static_cast<double>(std::clamp<u32>(Config::Get().cloth_step_hz, 15, 240));
+    return tick;
+}
 constexpr size_t kMaxClothParticles = 512;
 using ClothPoints = std::array<ClothPoint, kMaxClothParticles>;
 
@@ -657,7 +662,7 @@ void UpdateClothCadence(ClothHistory& history, u64 data, u32 update, float dt) {
     history.average_step = history.cadence_samples == 0 ? raw : std::lerp(history.average_step, raw, 1.0f / 8);
     history.cadence_samples = std::min(history.cadence_samples + 1, 8u);
     history.fixed = history.cadence_samples == 8 &&
-                    history.average_step < (history.fixed ? 0.0165f : 0.0160f);
+                    history.average_step < static_cast<float>(ClothTick()) * (history.fixed ? 0.99f : 0.96f);
 }
 
 struct ClothResult {
@@ -690,7 +695,7 @@ ClothResult StepCloth(const ClothCall& call, float dt, unsigned iteration, unsig
         // The caller resets both guest position buffers and runs five warm-up solves in one update.
         // Keep that sequence together and seed both interpolation endpoints from its last result.
         const bool fixed_warmup = history.fixed && warmup_count > 1 && dt > 0.0f;
-        const float step = fixed_warmup ? static_cast<float>(kClothTick) : dt;
+        const float step = fixed_warmup ? static_cast<float>(ClothTick()) : dt;
         const auto* result = call.Solve(step, call.pose, call.targets);
         if (iteration + 1 == warmup_count) {
             history.remainder = 0;
@@ -707,8 +712,8 @@ ClothResult StepCloth(const ClothCall& call, float dt, unsigned iteration, unsig
     history.remainder += dt;
     u32 solves = 0;
     // A hitch can leave debt for a later frame. A paused frame keeps its phase and poses.
-    while (dt > 0.0f && history.remainder >= kClothTick && solves < 2) {
-        history.remainder -= kClothTick;
+    while (dt > 0.0f && history.remainder >= ClothTick() && solves < 2) {
+        history.remainder -= ClothTick();
         const float t = static_cast<float>(std::clamp(1.0 - history.remainder / dt, 0.0, 1.0));
         for (size_t i = 0; i < count; ++i) {
             temporary[i] = LerpClothPoint(history.targets[i], call.targets[i], t);
@@ -717,7 +722,7 @@ ClothResult StepCloth(const ClothCall& call, float dt, unsigned iteration, unsig
         // and the other scratch data still come from the current animation job.
         std::array<ClothPoint, 4> pose{};
         pose[3] = LerpClothPoint(history.root, call.pose[3], t);
-        const auto* result = call.Solve(static_cast<float>(kClothTick), pose.data(), temporary.data());
+        const auto* result = call.Solve(static_cast<float>(ClothTick()), pose.data(), temporary.data());
         history.newest ^= 1;
         StoreClothOffsets(history.offsets[history.newest].data(), result, temporary.data(), count);
         ++solves;
@@ -728,13 +733,13 @@ ClothResult StepCloth(const ClothCall& call, float dt, unsigned iteration, unsig
     // simulated offset and add the current skin target each update so pinned points follow it.
     const auto& last = history.offsets[history.newest];
     const auto& older = history.offsets[history.newest ^ 1];
-    const float alpha = static_cast<float>(std::min(history.remainder / kClothTick, 1.0));
+    const float alpha = static_cast<float>(std::min(history.remainder / ClothTick(), 1.0));
     for (size_t i = 0; i < count; ++i) {
         const auto offset = LerpClothPoint(older[i], last[i], alpha);
         temporary[i] = {call.targets[i][0] + offset[0], call.targets[i][1] + offset[1],
                         call.targets[i][2] + offset[2], call.targets[i][3]};
     }
-    return {temporary.data(), solves, static_cast<float>(kClothTick), true};
+    return {temporary.data(), solves, static_cast<float>(ClothTick()), true};
 }
 
 PS4_ABI const ClothPoint* ClothSolve(u64 state, const ClothPoint* pose, u64 data, const ClothPoint* targets,
@@ -748,7 +753,7 @@ PS4_ABI const ClothPoint* ClothSolve(u64 state, const ClothPoint* pose, u64 data
 
 bool PatchClothFixedStep(Modules::Module* module) {
     const auto& config = Config::Get();
-    const bool enable = config.cloth_fixed_step && config.vblank_hz > 60;
+    const bool enable = config.cloth_fixed_step && config.vblank_hz > config.cloth_step_hz;
     if (module->name != "eboot.bin" || (!enable && !config.cloth_step_log_at)) {
         return false;
     }
@@ -798,7 +803,8 @@ bool PatchClothFixedStep(Modules::Module* module) {
     std::memcpy(reinterpret_cast<void*>(site + 1), &displacement, sizeof(displacement));
     g_cloth_fixed_enabled = enable;
     if (enable) {
-        LOG_INFO("linker", "cloth_fixed_step: experimental 60 Hz cloth solver with interpolated output");
+        LOG_INFO("linker", "cloth_fixed_step: the cloth is solved %u times a second and its output interpolated",
+                 config.cloth_step_hz);
     }
     return enable;
 }

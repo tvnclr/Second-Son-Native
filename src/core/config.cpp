@@ -615,6 +615,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.overlay_scene_depth) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"snorm_no_zero") {
         return ParseBool(value, &s.snorm_no_zero) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"cloth_step_hz") {
+        return ParseU32(value, &s.cloth_step_hz) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"cloth_fixed_step") {
         return ParseBool(value, &s.cloth_fixed_step) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"vblank_hz") {

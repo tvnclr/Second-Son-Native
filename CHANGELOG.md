@@ -2,6 +2,18 @@
 
 One step per entry, with the date.
 
+## 04/12/2026: the clothes are right at any frame rate: the cloth is solved 30 times a second (the owner's eye; 60 was the wrong reference)
+
+**What the owner saw (04/12, the infirmary scene with Betty, three windows in a row):** with the fixed step of 02/12 on and no frame limit (about 93 FPS): "Igual, mexendo do mesmo jeito. A física, então, não está resolvida". At a limit of 60: "com certeza ta flicando, se movimentando mais do que deveria". At 30: smooth. His description of the fault: the dress, from the waist down, moves like a stiff heavy thing hung on a rope, with too much inertia and abrupt stops, where a cloth should barely move.
+
+**So the reference was wrong.** The fixes of 29/11 (`cloth_time_scale`) and 02/12 (`cloth_fixed_step`) took 60 frames a second as the rate at which the cloth is right (his words of 28/11: natural at 60 and 30). It is right at 30: the solver does a fixed number of constraint passes per update, tuned for the PS4's pace.
+
+**Change:** `cloth_fixed_step` now solves the cloth `cloth_step_hz` times a second (new setting, 30 by default) and interpolates its output, whenever the frame limit is above that rate (it used to start above 60 and step at 60). The cadence test that turns the fixed step on follows the same rate.
+
+**His verdict:** Betty at a limit of 60 with the change: "perfeito porra, agora sim". Then he played from the car scene to the crashed bus with no frame limit and pressed F8 there: "a roupa do reggie ta perfeitamente funcional". Fixture from that mark: `local/test-saves/cloth-reggie-bus-eu-2026-12-04`.
+
+**Left to look at:** the mark's full-size picture (`the-mark.png`, a dark scene) shows the dark greens in flat steps, like his obelisk mark of 29/11. Either the game's dark gradients come out banded on the screen or the mark's saved picture does (it applies sharpening and brightness to 8 bits): to be told apart with a window picture of the same frame.
+
 ## 03/12/2026 (noon): the bokeh highlights of the cinematic depth of field (Codex, task 60): the last pixel program the translator refused
 
 **The owner's report (29/11):** "Bugs de efeitos na cutscene de liberação do obelisco". Task 57 had found the one confirmed missing effect of his marked frame: pixel program `A55DAC75`, which takes the bright points out of the small blurred picture, appends one record per point to a list (`ds_append`), stores the records in a buffer and the rest back into the picture, in a draw with no colour or depth target; a later indirect draw paints each record as a round highlight. The port skipped the first draw ("draws nothing"), so the highlights were missing and the bright points stayed in the blur.
