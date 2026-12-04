@@ -12,7 +12,7 @@ One step per entry, with the date.
 
 **His verdict:** Betty at a limit of 60 with the change: "perfeito porra, agora sim". Then he played from the car scene to the crashed bus with no frame limit and pressed F8 there: "a roupa do reggie ta perfeitamente funcional". Fixture from that mark: `local/test-saves/cloth-reggie-bus-eu-2026-12-04`.
 
-**Left to look at:** the mark's full-size picture (`the-mark.png`, a dark scene) shows the dark greens in flat steps, like his obelisk mark of 29/11. Either the game's dark gradients come out banded on the screen or the mark's saved picture does (it applies sharpening and brightness to 8 bits): to be told apart with a window picture of the same frame.
+**Not a defect (checked the same day):** the mark's full-size picture of that dark scene looked banded to the main session (flat steps in the dark greens, as in his obelisk mark of 29/11). The owner: "é o jeito que vc tira a foto, pra mim tava perfeito"; and the file is not banded either: its dark region uses every green level from 0 to 97. The steps come from how the session's own picture viewer shows a dark picture. So the "posterised" obelisk mark was never a defect of the port or of the mark (task 57 had already counted 252 to 256 levels there).
 
 ## 03/12/2026 (noon): the bokeh highlights of the cinematic depth of field (Codex, task 60): the last pixel program the translator refused
 
