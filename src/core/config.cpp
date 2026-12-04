@@ -693,6 +693,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.button_icons_find_all) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"save_dialog_window") {
         return ParseBool(value, &s.save_dialog_window) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_rebind_at") {
+        return ParseU32(value, &s.pad_rebind_at) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"xinput_log") {
         return ParseBool(value, &s.xinput_log) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_script") {

@@ -1549,6 +1549,19 @@ void Read(State* out) {
     if (!sensor) {
         MakePose(out, key_sideways || script_sideways, key_shake || script_shake, taken_dx, taken_dy, spray_aim);
     }
+    // pad_rebind_at (a test): at that second the Circle control gets the B key as its first binding,
+    // as a change in the controls window (F1) would: the button pictures must follow at once.
+    if (const u32 rebind = Config::Get().pad_rebind_at; rebind != 0 && Log::Milliseconds() >= 1000ull * rebind) {
+        static bool done = false;
+        if (!done) {
+            done = true;
+            Bindings changed = CurrentBindings();
+            changed[static_cast<size_t>(Control::kCircle)][0] = Binding{};
+            changed[static_cast<size_t>(Control::kCircle)][0].input = Input::kKey;
+            changed[static_cast<size_t>(Control::kCircle)][0].code[0] = 'B';
+            SetBindings(changed);
+        }
+    }
     const u32 walk = Config::Get().pad_walk; // test runs without hands: walk and look around
     const u32 walk_until = Config::Get().pad_walk_until; // ... and stop at this second (0: never)
     if (walk != 0 && Log::Milliseconds() >= 1000ull * walk &&

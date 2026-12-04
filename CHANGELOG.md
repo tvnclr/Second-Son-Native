@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 04/12/2026 (dawn): a key changed while playing changes the button picture at once (checked)
+
+**The owner (04/12):** "Só lembra de ver se troca quando vc muda a tecla la no f1". New test setting `pad_rebind_at=S`: at second S the Circle control gets the B key as its first binding, through the same `SetBindings` the F1 window calls. Run on the push-car save with the dash hint on screen: at 134 s the hint reads "Pressione [SHIFT] para passar...", the change comes at 137.005 s, the log says "the bindings changed: 1 glyph atlas texture(s) to be sent again" at 137.016 and the atlas is sent at 137.055; the pictures at 139 and 145 s read "Pressione [B]" (`out\rebind-134.png`, `-145.png`).
+**Not checked:** the stand-alone prompt pictures (stencil and spray blocks) after a change; they follow the same bindings version in the code (`entry.icons_bindings`).
+
 ## 04/12/2026 (dawn): speed restarts: where the memory look's millisecond goes, one small cut kept, four tried and dropped
 
 **The owner (04/12):** "a velocidade vc resolve comigo dormindo". Goal 6.9 ms a frame; the night market is at 10.8 to 11.1 ms live (card 7.4, walker 8.2 to 8.5, game 2.6; DLSS Balanced).
