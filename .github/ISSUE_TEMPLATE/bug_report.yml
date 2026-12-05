@@ -1,0 +1,109 @@
+name: "Bug report / Relato de problema"
+description: "Something went wrong in the game or the launcher / Algo deu errado no jogo ou no launcher"
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Fill in what you can; the session's log helps the most.
+        Obrigado por relatar. Preencha o que puder; o registro da sessão é o que mais ajuda.
+
+        **Testers' edition / Edição de testadores:** press F8 when it happens, then use **Send report** in the launcher. You can still open this issue to talk about it.
+        Aperte F8 na hora e depois use **Enviar relatório** no launcher. Dá para abrir este relato também, para conversar sobre ele.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: "What happened? / O que aconteceu?"
+      description: "What you saw, and what you expected instead. / O que você viu, e o que esperava ver."
+    validations:
+      required: true
+
+  - type: textarea
+    id: where
+    attributes:
+      label: "Where in the game? / Em que parte do jogo?"
+      description: "Mission or place, and what you were doing. / Missão ou lugar, e o que você estava fazendo."
+    validations:
+      required: true
+
+  - type: dropdown
+    id: often
+    attributes:
+      label: "Does it happen every time? / Acontece toda vez?"
+      options:
+        - "Yes / Sim"
+        - "Sometimes / Às vezes"
+        - "Only once / Só uma vez"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: "Version of the port / Versão do port"
+      description: "Launcher, bottom left corner (for example v0.1.1). / Launcher, canto de baixo à esquerda (por exemplo v0.1.1)."
+      placeholder: "v0.1.1"
+    validations:
+      required: true
+
+  - type: input
+    id: card
+    attributes:
+      label: "Graphics card / Placa de vídeo"
+      placeholder: "NVIDIA RTX 4060, AMD RX 7600, ..."
+    validations:
+      required: true
+
+  - type: dropdown
+    id: windows
+    attributes:
+      label: "Windows"
+      options:
+        - "Windows 11"
+        - "Windows 10"
+
+  - type: dropdown
+    id: copy
+    attributes:
+      label: "Copy of the game / Cópia do jogo"
+      options:
+        - "CUSA00004 (Europe / Europa)"
+        - "CUSA00223 (America / América)"
+        - "Not sure / Não sei"
+
+  - type: dropdown
+    id: upscaler
+    attributes:
+      label: "Upscaler / Reconstrução de imagem"
+      options:
+        - "DLSS"
+        - "FSR 4"
+        - "FSR 3.1"
+        - "Off / Desligada"
+        - "Not sure / Não sei"
+
+  - type: dropdown
+    id: hands
+    attributes:
+      label: "Played with / Jogando com"
+      options:
+        - "Keyboard and mouse / Teclado e mouse"
+        - "Xbox-style controller / Controle estilo Xbox"
+        - "DualSense or DualShock 4"
+        - "Other / Outro"
+
+  - type: textarea
+    id: log
+    attributes:
+      label: "The session's record / O registro da sessão"
+      description: |
+        Launcher: Settings → Sessions and reports → Open last session. Drag `ssn.log` and `session.txt` here (or the report zip of the testers' edition).
+        Launcher: Ajustes → Sessões e relatos → Abrir última sessão. Arraste o `ssn.log` e o `session.txt` para cá (ou o zip do relatório da edição de testadores).
+
+  - type: textarea
+    id: more
+    attributes:
+      label: "Anything else / Mais alguma coisa"
+      description: "Screenshots or a video help a lot. / Fotos ou um vídeo ajudam muito."
