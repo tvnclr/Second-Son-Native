@@ -580,9 +580,9 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
 
     public IReadOnlyList<Option> FsrVersions { get; } = new[]
     {
-        new Option("", Lang.Pick("Automatic: the newest your card runs (recommended)", "Automático: o mais novo que a sua placa roda (recomendado)")),
-        new Option("4", Lang.Pick("FSR 4: AMD Radeon RX 6000 or newer", "FSR 4: AMD Radeon RX 6000 ou mais nova")),
-        new Option("3", Lang.Pick("FSR 3.1: works on every card", "FSR 3.1: funciona em qualquer placa")),
+        new Option("", Lang.Pick("Automatic (recommended)", "Automático (recomendado)")),
+        new Option("4", Lang.Pick("FSR 4 (AMD RX 6000 or newer)", "FSR 4 (AMD RX 6000 ou mais nova)")),
+        new Option("3", Lang.Pick("FSR 3.1 (every card)", "FSR 3.1 (qualquer placa)")),
     };
 
     public string FsrVersion
