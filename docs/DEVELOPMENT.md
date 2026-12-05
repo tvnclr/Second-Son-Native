@@ -8,7 +8,7 @@ The game's original code runs directly on the PC's processor. This project provi
 - **Branches:** `dev` (work in progress).
 - **License:** GPL-3.0 (file `LICENSE`).
 
-## Current state (28/11/2026)
+## Current state
 
 **05/12 (night, later).** NVIDIA's DLSS files are not in the packages any more (their licence); the launcher fetches them from NVIDIA's GitHub on a click. Releases v0.1.0 to v0.3.0 were deleted for carrying them; the numbering starts again at 0.1.0. See [release.md](release.md).
 
@@ -287,6 +287,15 @@ To collect saves from any point of the game (cutscenes, sprays, powers), playing
 The program is `tools\save-capture\save_capture.cpp`, built together with the port (`build\RelWithDebInfo\save-capture.exe`); the shortcut uses a copy in `local\tools\`, so that a rebuild does not bump into it while the game is open.
 
 ## Next step
+
+**The order on 05/12/2026 (night).** Everything below this list is older and kept for the history.
+
+1. **Friends test release v0.1.0 on their own PCs.** No PC but the owner's has run the port yet. Their reports arrive through **Send report**; `tools\reports.ps1` fetches them into `local\logs\friends` (at every loop check: the receiver holds 800 MB). Each report is read like one of the owner's sessions.
+2. **Speed: 144 frames a second without frame generation** (the owner: frame generation is a stopgap for him; speed tests run with it off). Next: the walker on several cores, the real version, after reading how the other ports did it (skill `secondson-other-ports`). Codex task 88 (a second card queue: upper bound first) waits for Codex.
+3. **The rest of the story.** Codex task 86 (the rest of the game's index) when Codex is back (its weekly limit ran out on 05/12; back 10/12 if the owner's plan still runs); the owner's own playthrough past the night market.
+4. **Open picture items** (the list of 03/12 below): white ground in long sessions, the obelisk cut-scene, the push-the-car prompt, the burnt car's smoke.
+5. **Before the repository goes public:** two or three PCs other than the owner's (one with an AMD card: FSR 4 was never seen running), an issue form on GitHub (the owner makes it, with help), and whether the testers' zip goes public too.
+6. **Trophies: planned, last on the list.** Today the game asks for them (`sceNpTrophy*`) and the port answers yes with nothing behind it: no notice, no list, nothing kept (Codex task 84). Nothing else in the port depends on them, so they wait until everything above is done.
 
 **State on 04/12/2026 (evening).** The owner is replaying from a new game (saves are handled in the launcher now: Settings > Game and saves) and marks with F8. Done today: the cloth solved 30 times a second with its output collided with the body (`cloth_fixed_step`, `cloth_step_hz`, `cloth_output_collision`), the port's question window in the standard look, the Heal / Execute letters centred and sprayed, a sprayed block for every key. Waiting on him: an F8 at the push-the-car prompt (before pressing), the white ground if it ever shows again, another shot of the Space Needle cut-scene if the smoke over the blur was not the game's own movie (mark 291636 is). **Speed** (his decision of 04/12: the approach is the main session's to choose, the goal is 144 FPS; runs only while he sleeps): 1. memory tracking by page protection (`local\handoff\work\71-tracking-by-protection.diff`, `gpu_track_protect`, audit mode first), 2. the hot sweep narrowed (task 68), 3. the walker on several cores (plan and census of task 72), 4. the card. Numbers: market about 10.7 ms, city 9.2, tunnel 8.5, rooftop 10.0 (DLSS Balanced).
 

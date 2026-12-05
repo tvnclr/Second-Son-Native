@@ -112,7 +112,7 @@ both places), and the launcher passes settings on the command line, so a copy of
 DLC folder is chosen (the same for the settings added on 28/11/2026 and for `gpu_name` of 02/12/2026,
 once changed from their default): publish the port together with the launcher.
 
-The launcher always passes `--frame_generation` so its Off choice can override `local\ssn.cfg`. Publish with a port that accepts this setting (05/12/2026 or later). `publish.ps1` copies the two FSR DLLs from the selected build when present.
+The launcher always passes `--frame_generation` so its Off choice can override `local\ssn.cfg`. Publish with a port that accepts this setting (05/12/2026 or later). `publish.ps1` copies the bridge and AMD's three FSR DLLs (FSR SDK 2.4.0) from the selected build when present; NVIDIA's own files go into the developer's `local\play` too, but never into a download package: there the launcher offers to fetch them from NVIDIA (`Core\NvidiaFiles.cs`).
 
 The exe needs the .NET 8 Desktop Runtime on the PC that runs it. For development,
 `SECONDSON_LAUNCHER_ROOT` points the launcher at another project folder and

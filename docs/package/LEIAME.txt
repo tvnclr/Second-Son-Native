@@ -17,6 +17,12 @@ COMO COMEÇAR
 4. Aperte Jogar. A primeira vez prepara o jogo para a sua placa de vídeo e leva
    alguns minutos; as próximas são rápidas.
 
+PLACAS NVIDIA: os arquivos do DLSS não vêm neste zip (licença da NVIDIA). O
+launcher oferece "Baixar da NVIDIA" (63 MB, do GitHub oficial da NVIDIA). Sem eles
+o jogo usa o FSR.
+
+AINDA NÃO TEM: troféus (nos planos, no fim da lista).
+
 NO JOGO
 - F1: controles do teclado e mouse, e velocidades.
 - Alt+F4: fecha o jogo.

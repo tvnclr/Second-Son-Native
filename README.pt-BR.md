@@ -136,7 +136,7 @@ Num controle de estilo Xbox o touchpad é o botão View (segure e mova o analóg
 ## Problemas conhecidos
 
 - Só uns 60% da história foram jogados no port. O resto roda, mas não foi conferido.
-- Ainda não há troféus: o jogo pede e o port só responde que sim. Nada aparece quando você ganha um, e nada fica guardado.
+- Ainda não há troféus. O jogo pede e o port só responde que sim: nada aparece quando você ganha um, e nada fica guardado. Eles estão nos planos, mas no fim da lista: nenhuma outra parte do port depende deles.
 - O FSR 4 já entrou, mas não pôde ser testado: não há placa AMD no PC de desenvolvimento. Se ele der problema na sua, escolha FSR 3.1 no launcher (Ajustes → Tela e imagem → Versão do FSR) e nos avise.
 - A geração de quadros da NVIDIA só gera enquanto a janela do jogo está com o foco do teclado.
 - Depois de uma sessão longa o chão pode ficar branco em alguns lugares (ainda em investigação).
@@ -168,7 +168,7 @@ O arquivo leva o registro do port daquela sessão, as suas marcas com F8, o que 
 - [ ] A segunda metade da história conferida do começo ao fim
 - [ ] 144 quadros por segundo sem geração de quadros
 - [ ] FSR 4 confirmado numa placa AMD de verdade
-- [ ] Troféus: aviso ao ganhar, a lista, e guardados entre as sessões
+- [ ] Troféus (nos planos, no fim da lista): aviso ao ganhar, a lista, e guardados entre as sessões
 
 <details>
 <summary><b>Compilar</b></summary>

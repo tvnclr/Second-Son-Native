@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (late night): every document brought up to date; trophies said to be planned and last
+
+The owner: "reveja TODOS os seus arquivos que vc ja fez desse projeto e os atualize. Se a gente n colocou trofeus, não vai ter trofeus até isso estar no projeto, logo, coloca que os trofeus estão nos planos, mas como não são integrados a nada estão no fim da lista de prioridades".
+
+- `docs\DEVELOPMENT.md` "Next step" opens with the order of 05/12 (friends' tests, speed without frame generation, the rest of the story, before going public, trophies last); the older notes below it are kept as history. `README.md`, `README.pt-BR.md` and the package guides say trophies are planned and last, and (the guides) that NVIDIA's files are fetched by the launcher. `launcher\README.md`: AMD's three DLLs and the NVIDIA download.
+- Outside the repository (the agent's own files): the skills, the memory (expired notes archived in `local\docs-antigos6-12-05\memory`), the Desktop files (the needs-him file rewritten as a summary; the old one in the same archive).
+
 ## 05/12/2026 (night): NVIDIA's files out of the packages; the launcher fetches them from NVIDIA
 
 The owner: "essas dependecias da amd e nvidia e qualquer outro programa de terceiros que a gente usou precisa ser baixado separadamente", then "Apaga os outros releases, ja que eles estão comprometidos".

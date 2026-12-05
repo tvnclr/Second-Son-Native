@@ -136,7 +136,7 @@ On an Xbox-style controller the touch pad is the View button (hold it and move t
 ## Known problems
 
 - Only about 60% of the story has been played in the port. The rest runs but has not been checked.
-- No trophies yet: the game asks for them and the port only says yes. Nothing shows when you earn one, and nothing is kept.
+- No trophies yet. The game asks for them and the port only answers yes: nothing shows when you earn one, and nothing is kept. They are planned, but last on the list: nothing else in the port depends on them.
 - FSR 4 is in but could not be tried: there is no AMD card on the development PC. If it misbehaves on yours, choose FSR 3.1 in the launcher (Settings → Screen and picture → FSR version) and tell us.
 - NVIDIA's frame generation only generates while the game window has the keyboard focus.
 - After a long session the ground can turn white in places (still being investigated).
@@ -168,7 +168,7 @@ The file holds the port's record of that session, your F8 marks, what you wrote,
 - [ ] The second half of the story checked from start to end
 - [ ] 144 frames a second without frame generation
 - [ ] FSR 4 confirmed on a real AMD card
-- [ ] Trophies: a notice when you earn one, the list, kept between sessions
+- [ ] Trophies (planned, last on the list): a notice when you earn one, the list, kept between sessions
 
 <details>
 <summary><b>Build from source</b></summary>

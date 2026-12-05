@@ -17,6 +17,12 @@ HOW TO START
 4. Press Play. The first start prepares the game for your graphics card and takes
    a few minutes; later starts are fast.
 
+NVIDIA CARDS: DLSS's files are not in this zip (NVIDIA's licence). The launcher
+offers "Download from NVIDIA" (63 MB, from NVIDIA's own GitHub). Without them the
+game uses FSR.
+
+NOT YET IN: trophies (planned, last on the list).
+
 IN THE GAME
 - F1: keyboard and mouse controls, and speeds.
 - Alt+F4: closes the game.
