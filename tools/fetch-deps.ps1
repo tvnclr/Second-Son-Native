@@ -17,6 +17,7 @@ param(
     [string]$SpirvHeadersTag = 'vulkan-sdk-1.4.363.0',
     [switch]$Dlss,
     [switch]$Fsr,
+    [switch]$Streamline,
     [string]$DlssSdkCommit = '9981c6350dc58c0ce21f024fd65e31e851c31689' # "DLSS 310.9.16 SDK"
 )
 $ErrorActionPreference = 'Stop'
@@ -82,5 +83,29 @@ if ($Fsr) {
             if (-not (Test-Path (Join-Path $fidelityfx $file))) { throw "FidelityFX SDK $tag is missing $file" }
         }
         Write-Host "FidelityFX SDK $tag (ffx-api headers and signed Vulkan runtime) fetched into $fidelityfx"
+    }
+}
+
+# NVIDIA's Streamline kit (its own licence, only with -Streamline): the sl.* headers, the interposer's
+# import library and the signed plugins DLSS Frame Generation needs (sl.interposer.dll, sl.common.dll,
+# sl.dlss_g.dll, sl.reflex.dll, sl.pcl.dll, nvngx_dlssg.dll, NvLowLatencyVk.dll). The release
+# package from NVIDIA's GitHub (about 276 MB to download); nothing of it goes into the repository.
+if ($Streamline) {
+    $sl = Join-Path $dir 'Streamline-sdk'
+    $tag = 'v2.14.16'
+    if (Test-Path (Join-Path $sl 'include\sl_dlss_g.h')) {
+        Write-Host "Streamline kit already present: $sl"
+    } else {
+        New-Item -ItemType Directory -Force $sl | Out-Null
+        $zip = Join-Path $sl "streamline-sdk-$tag.zip"
+        gh release download $tag --repo NVIDIA-RTX/Streamline --pattern "streamline-sdk-$tag.zip" --dir $sl --clobber
+        if ($LASTEXITCODE -ne 0) { throw "download of the Streamline kit $tag failed (needs the gh command)" }
+        Expand-Archive -LiteralPath $zip -DestinationPath $sl -Force
+        Remove-Item -LiteralPath $zip
+        foreach ($extra in 'symbols', '_artifacts') {
+            $path = Join-Path $sl $extra
+            if (Test-Path $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+        }
+        Write-Host "Streamline kit $tag fetched into $sl"
     }
 }
