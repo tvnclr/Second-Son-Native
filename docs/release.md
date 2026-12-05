@@ -40,9 +40,9 @@ The owner, 05/12/2026: "essas dependecias da amd e nvidia e qualquer outro progr
 
 The launcher fetches the last three on the player's click (`Core\NvidiaFiles.cs`): the offer shows on an NVIDIA card when they are missing, in the first-start step 4 and in Settings > Screen and picture, with a button to NVIDIA's licence. They come from NVIDIA's own GitHub, at the versions the port was built with (`NVIDIA/DLSS` tag v310.9.16 `lib/Windows_x86_64/rel/`, `NVIDIA-RTX/Streamline` tag v2.14.16 `external/reflex-sdk-vk/lib/`, the last through GitHub's large-file address), and each is kept only if its SHA-256 is the known one. Without them the port runs with FSR.
 
-`tools\package.ps1 -Nvidia` still adds them, for a private share only. The releases v0.1.0 to v0.3.0 carried them and were deleted from GitHub on 05/12/2026 at the owner's word; their tags stay.
+`tools\package.ps1 -Nvidia` still adds them, for a private share only. The releases v0.1.0 to v0.3.0 carried them and were deleted from GitHub on 05/12/2026 at the owner's word, with their tags (they pointed at 2445e2f, 634078a, eded7de); the version numbers start again at 0.1.0 without NVIDIA's files.
 
-Checked on 05/12/2026: a 0.4.0 testers' zip in an empty folder, first-start step 4 shows the offer, **Download from NVIDIA** fetched the three files (hashes as above), and a play with DLSS Balanced started DLSS ("DLSS is ready on the port's device"), exit code 0. Not checked: DLSS Frame Generation with the fetched files (it needs the window to have the focus), a PC without an NVIDIA card (the offer must not show).
+Checked on 05/12/2026: a testers' zip in an empty folder (built as 0.4.0, the same programs published as 0.1.0), first-start step 4 shows the offer, **Download from NVIDIA** fetched the three files (hashes as above), and a play with DLSS Balanced started DLSS ("DLSS is ready on the port's device"), exit code 0. Not checked: DLSS Frame Generation with the fetched files (it needs the window to have the focus), a PC without an NVIDIA card (the offer must not show).
 
 ## A tester's report
 

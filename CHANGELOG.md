@@ -8,10 +8,10 @@ The owner: "essas dependecias da amd e nvidia e qualquer outro programa de terce
 
 - Every third-party licence in the packages was read (`docs\release.md`, the table). AMD's, Streamline's, Microsoft's runtime and .NET allow the files beside the program with their notices. NVIDIA's RTX SDK licence does not suit an open-source port (no use that puts the SDK under an open-source licence; NVIDIA's marks on splash and credits, with NVIDIA's approval), so `nvngx_dlss.dll`, `nvngx_dlssg.dll` and `NvLowLatencyVk.dll` no longer go in the packages.
 - **The launcher fetches them** on the player's click (`Core\NvidiaFiles.cs`; first-start step 4 and Settings > Screen and picture, only on an NVIDIA card with them missing): from NVIDIA's own GitHub at the exact versions the port was built with, each checked against its SHA-256; the button beside it opens NVIDIA's licence. Without them the port uses FSR.
-- The GitHub releases v0.1.0, v0.2.0 and v0.3.0 (they carried NVIDIA's files) were deleted; their tags stay. The packages shrink from 153 to 120 MB.
+- The GitHub releases v0.1.0, v0.2.0 and v0.3.0 (they carried NVIDIA's files) were deleted, and their tags too (they pointed at 2445e2f, 634078a and eded7de). The owner: "coloca ai 0.1.0 de novo, ja que ela n existe mais é bom deixar o mais baixo na versão possivel": these packages are published as **0.1.0** again, the first public-ready one. The packages shrink from 153 to 120 MB.
 - README: trophies are said plainly not to exist yet (the owner: "a gente nem colocou troféus dentro do jogo").
 
-**Checked:** a 0.4.0 testers' zip in an empty folder: the offer in step 4, the download (three files, hashes right), a play with DLSS Balanced (DLSS started, exit code 0). **Not checked:** DLSS Frame Generation with the fetched files; a PC without an NVIDIA card; a slow or broken connection during the download.
+**Checked:** a testers' zip in an empty folder (made as 0.4.0; published as 0.1.0, below): the offer in step 4, the download (three files, hashes right), a play with DLSS Balanced (DLSS started, exit code 0). **Not checked:** DLSS Frame Generation with the fetched files; a PC without an NVIDIA card; a slow or broken connection during the download.
 
 ## 05/12/2026 (night): Send report: a tester's report goes to the developer with one button
 
