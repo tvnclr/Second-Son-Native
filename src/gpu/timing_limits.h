@@ -11,6 +11,8 @@ namespace Gpu::Timing {
 // entry could be dropped after frame 300, and pending entries were scanned every 64 frames.
 inline constexpr u64 kTextureRetryUs = 10'000'000;
 inline constexpr u64 kTextureIdleUs = 10'000'000;
+// Past the card's allowance (Cache::SetBudget), textures not asked for in this long may go too.
+inline constexpr u64 kTexturePressureIdleUs = 3'000'000;
 inline constexpr u64 kPendingSweepUs = 64 * 1'000'000 / 30;
 
 constexpr bool TextureRetryDue(u64 now_us, u64 checked_us) {

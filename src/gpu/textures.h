@@ -188,6 +188,9 @@ public:
     u32 FlatCapacity() const;
     u32 FlatGivenBack() const { return flat_given_back_; }
     u64 ResidentBytes() const { return resident_bytes_; }
+    // The card memory the textures may keep (the renderer follows what Windows lets the port use).
+    void SetBudget(u64 bytes) { budget_ = bytes; }
+    u64 Budget() const { return budget_; }
     void LogReport() const;
     // For the periodic log: the slots given out so far (flat ones, textures and views together;
     // three-dimensional ones), the textures that could not get one, and the bytes sent.
@@ -369,6 +372,10 @@ private:
     u32 view_slots_ = 0;    // AddView: flat slots handed to views so far
     u32 views_refused_ = 0; // AddView: views of pictures that found no slot (tried again by the renderer)
     u64 resident_bytes_ = 0; // the pixels of the textures that have a slot (their size in the game's memory)
+    u64 budget_ = 2048ull << 20; // past this, the textures not asked for lately are let go (SetBudget)
+    u64 evict_quiet_until_us_ = 0; // Evict found nothing to let go, or let go for the allowance: not before this
+    u32 pressure_runs_ = 0, pressure_count_ = 0; // for the allowance, since the last line said so
+    u64 pressure_bytes_ = 0, pressure_said_us_ = 0;
     // For the end-of-run report: textures by format and arrangement.
     std::map<std::array<u32, 4>, u32> kinds_;
     u64 bytes_ = 0;
@@ -378,5 +385,8 @@ private:
     double straighten_ms_ = 0, prepare_ms_ = 0; // parts of it: putting pixels in row order; images and staging
     Split split_;
 };
+
+// Card memory the textures hold now: their blocks (kept once made) and memory of their own.
+u64 CardBytes();
 
 } // namespace Gpu::Textures

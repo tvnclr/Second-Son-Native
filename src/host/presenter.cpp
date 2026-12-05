@@ -592,6 +592,15 @@ bool CreateDevice(Context& c, std::string* error) {
     }
     // DLSS Frame Generation (frame_generation=dlss): what Streamline asked for, when the card offers it.
     Host::Dlssg::AddDeviceNeeds(available, &extensions, &features12, offered12, &features13, offered13);
+    // How much of the card's memory Windows lets the port use now, and how much it uses
+    // (VK_EXT_memory_budget, a query only): the memory line and the texture allowance follow it
+    // (05/12/2026). Streamline may have asked for it already.
+    g.memory_budget = has(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    if (g.memory_budget && std::none_of(extensions.begin(), extensions.end(), [](const char* name) {
+            return std::strcmp(name, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0;
+        })) {
+        extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    }
     // VK_NV_low_latency2 (Reflex, which Streamline asks for) requires VK_KHR_present_id with its feature
     // on (validation, card test of 05/12/2026): both when offered, else low_latency2 is left out.
     VkPhysicalDevicePresentIdFeaturesKHR present_id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};

@@ -792,6 +792,9 @@ struct State {
     std::unordered_map<u64, std::vector<Target*>> by_address;
     u64 target_changes = 0; // pictures added, listed at another address, grown or retired (gpu_target_memo)
     u64 target_bytes = 0;   // card memory taken by pictures, also the old images of grown ones (never freed)
+    u64 card_budget = 0, card_usage = 0; // the card's memory at the last look (FollowCardMemory): what Windows
+                                         // lets the port use, and what it uses
+    ULONGLONG card_memory_looked = 0;    // GetTickCount64 of that look
 
     // Work for the helper threads that make pipelines.
     SRWLOCK jobs_lock = SRWLOCK_INIT;
@@ -15695,6 +15698,75 @@ void PresentAhead(State& s, Host::Presenter::Target* deferred_window) {
     ++s.frames_ahead;
 }
 
+// The card's memory as Windows sees it for this program (VK_EXT_memory_budget), over the card's own
+// heaps: what it lets the port use now (less when other programs take more) and what the port uses.
+// False without the extension.
+bool CardMemory(const Graphics& g, u64* budget, u64* usage) {
+    *budget = *usage = 0;
+    if (!g.memory_budget) {
+        return false;
+    }
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT heaps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+    properties.pNext = &heaps;
+    Vk::vkGetPhysicalDeviceMemoryProperties2(g.physical, &properties);
+    for (u32 i = 0; i < properties.memoryProperties.memoryHeapCount; ++i) {
+        if ((properties.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0) {
+            *budget += heaps.heapBudget[i];
+            *usage += heaps.heapUsage[i];
+        }
+    }
+    return *budget != 0;
+}
+
+// Twice a second the texture allowance follows the card: the textures may hold what Windows lets the
+// port use, less everything else it uses (the copy of the game's memory, the pictures drawn into, the
+// driver's own, DLSS, frame generation) and a headroom for spikes and other programs. Owner, 05/12/2026:
+// frame generation stopped after a cut-scene on his 8 GB card, Streamline saying the card's budget
+// was used up, while the textures could grow to a fixed 2 GiB whatever the card had left
+// (gpu_texture_budget_mb=2048: as before).
+void FollowCardMemory(State& s) {
+    const ULONGLONG now = GetTickCount64();
+    if (now - s.card_memory_looked < 500) {
+        return;
+    }
+    s.card_memory_looked = now;
+    const Config::Settings& config = Config::Get();
+    if (config.gpu_texture_budget_mb != 0) {
+        s.textures.SetBudget(static_cast<u64>(config.gpu_texture_budget_mb) << 20);
+    }
+    u64 budget = 0, usage = 0;
+    if (!CardMemory(*s.g, &budget, &usage)) {
+        return; // no budget to follow: the fixed allowance stays
+    }
+    if (config.gpu_memory_test_budget_mb != 0) {
+        budget = std::min<u64>(budget, static_cast<u64>(config.gpu_memory_test_budget_mb) << 20);
+    }
+    s.card_budget = budget;
+    s.card_usage = usage;
+    if (config.gpu_texture_budget_mb != 0) {
+        return;
+    }
+    // What DLSS and frame generation hold is already in the use Windows reports (counting it again
+    // left the textures 0.6 GiB in the first city run of 05/12/2026, and they were let go 913 times).
+    const u64 headroom = static_cast<u64>(config.gpu_memory_headroom_mb != 0 ? config.gpu_memory_headroom_mb : 512u)
+                         << 20;
+    const u64 textures = Textures::CardBytes();
+    const u64 others = usage > textures ? usage - textures : 0;
+    constexpr u64 kLeast = 256ull << 20; // what the textures keep however full the card is
+    const u64 allowance = budget > others + headroom + kLeast ? budget - others - headroom : kLeast;
+    const u64 before = s.textures.Budget();
+    s.textures.SetBudget(allowance);
+    const u64 change = allowance > before ? allowance - before : before - allowance;
+    static bool told = false;
+    if (!told || change >= (256ull << 20)) {
+        told = true;
+        LOG_INFO(kLog, "card memory: Windows lets the port use %llu MiB and it uses %llu MiB (textures hold %llu MiB "
+                       "of it); the textures may keep %llu MiB (%llu MiB kept free)",
+                 budget >> 20, usage >> 20, textures >> 20, allowance >> 20, headroom >> 20);
+    }
+}
+
 void Present(State& s, Host::Presenter::Target* deferred_window) {
     const bool ahead = FrameAhead(s);
     if (!ahead) {
@@ -15734,6 +15806,7 @@ void Present(State& s, Host::Presenter::Target* deferred_window) {
             s.watched_word[n] = value;
         }
     }
+    FollowCardMemory(s);
     s.textures.NewFrame();
     if (ahead && !s.broken) {
         PresentAhead(s, deferred_window); // starts the whole memory look after the last batch
@@ -17107,6 +17180,53 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                  use.seen, use.bytes >> 20, use.refused, s.made.load(), s.targets.size(), s.compute_programs.size(),
                  s.frame_indirect, s.frame_indirect_left,
                  Host::Presenter::TargetsSkipped(), Host::Presenter::LongestTargetSkip());
+        // The card's memory and the port's own parts of it (05/12/2026). What the parts do not add up
+        // to is the driver's, DLSS's and frame generation's.
+        if (s.card_budget != 0) {
+            const u64 mirror = s.memory != s.host_memory ? s.memory_size : 0;
+            const u64 flags = 4ull * s.written_pieces + s.memory_size / 64;
+            LOG_INFO(kLog, "frame %llu: card memory: Windows lets the port use %llu MiB, it uses %llu MiB; the copy of "
+                           "the game's memory %llu MiB and its written flags %llu MiB, textures %llu MiB held (%llu MiB "
+                           "of pixels, allowance %llu MiB), pictures drawn into %llu MiB",
+                     s.frame, s.card_budget >> 20, s.card_usage >> 20, mirror >> 20, flags >> 20,
+                     Textures::CardBytes() >> 20, s.textures.ResidentBytes() >> 20, s.textures.Budget() >> 20,
+                     s.target_bytes >> 20);
+        }
+        // gpu_look_audit: which parts of that copy the card ever reads (the census for a smaller copy).
+        if (!s.chunk_asked_frame.empty()) {
+            u64 programs = 0, textures_only = 0, written_only = 0, never = 0, never_zero = 0, written_zero = 0;
+            // Of the parts no program reads, those whose bytes in the game's memory are all zero now: a part
+            // the game never wrote still holds on the card what the first whole copy took (a smaller copy
+            // could leave those out and read zero there, as today). Read in the game's own pages.
+            const auto zero = [&](size_t n) {
+                const u64* words = reinterpret_cast<const u64*>(s.memory_base + n * kSyncChunk);
+                const u64 count = std::min<u64>(kSyncChunk, s.memory_size - n * kSyncChunk) / 8;
+                for (u64 i = 0; i < count; ++i) {
+                    if (words[i] != 0) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            for (size_t n = 0; n < s.chunk_asked_frame.size(); ++n) {
+                if (s.chunk_asked_frame[n] != 0) {
+                    ++programs;
+                } else if (s.chunk_texture_frame[n] != 0) {
+                    ++textures_only;
+                } else if (s.chunk_written[n] != 0) {
+                    ++written_only;
+                    written_zero += zero(n) ? 1 : 0;
+                } else {
+                    ++never;
+                    never_zero += zero(n) ? 1 : 0;
+                }
+            }
+            LOG_INFO(kLog, "frame %llu: the copy of the game's memory by 256 KiB part since the start: %llu MiB read "
+                           "by programs, %llu MiB only under textures, %llu MiB only written by the game (%llu MiB of it "
+                           "all zero now), %llu MiB never touched (%llu MiB of it all zero)",
+                     s.frame, programs / 4, textures_only / 4, written_only / 4, written_zero / 4, never / 4,
+                     never_zero / 4);
+        }
         // One line the launcher copies into the session's summary: what went wrong so far, in all.
         LOG_INFO("health", "totals at frame %llu: %llu draws left out while something was prepared (%llu of them into a "
                            "picture not drawn again in the next frame), %llu dispatches left out, %u views of pictures "

@@ -421,6 +421,15 @@ struct Settings {
                                     // again, as before 26/11/2026 (to show what that fault looked like)
     u32 texture_slots = 0;          // test runs: the texture cache gives out only this many flat slots (0: all
                                     // 8,191), so that they run out within a short run
+    u32 gpu_texture_budget_mb = 0;  // card memory the textures may keep, in MiB: 0 follows the card (what
+                                    // Windows lets the port use, less everything else and the headroom);
+                                    // 2048 = the fixed limit used before 05/12/2026
+    u32 gpu_memory_headroom_mb = 0; // card memory kept free for the driver, DLSS, frame generation and other
+                                    // programs, in MiB (0: 512; what the card already holds for DLSS and
+                                    // frame generation is in the use Windows reports)
+    u32 gpu_memory_test_budget_mb = 0; // test runs: act as if Windows let the port use only this many MiB of
+                                       // the card (0: what it really allows), to make the texture
+                                       // allowance work in a short run
     u32 pad_speaker_volume = 35;    // percent: how loud the sounds the game plays on the controller's speaker
                                     // come out in the PC's speakers (100: as loud as the game's own sound)
     bool sound = true;              // the game's sound goes to the PC's speakers (0: silent test runs)

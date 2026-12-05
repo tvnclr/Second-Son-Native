@@ -290,6 +290,7 @@ The program is `tools\save-capture\save_capture.cpp`, built together with the po
 
 **The order on 05/12/2026 (night).** Everything below this list is older and kept for the history.
 
+0. **The card's memory (in progress, 05/12 night).** The owner's 8 GB card ran out after 10 minutes and frame generation stopped. Done: the memory line every 10 s, the census of the copy of the game's memory, the texture allowance that follows the card (CHANGELOG 05/12 night). Next: a smaller copy (1.8 GiB of its 3.6 GiB was never touched in the city), decided after two independent opinions (`local\handoff\research\mirror-shrink-*.md`).
 1. **Friends test release v0.1.0 on their own PCs.** No PC but the owner's has run the port yet. Their reports arrive through **Send report**; `tools\reports.ps1` fetches them into `local\logs\friends` (at every loop check: the receiver holds 800 MB). Each report is read like one of the owner's sessions.
 2. **Speed: 144 frames a second without frame generation** (the owner: frame generation is a stopgap for him; speed tests run with it off). Next: the walker on several cores, the real version, after reading how the other ports did it (skill `secondson-other-ports`). Codex task 88 (a second card queue: upper bound first) waits for Codex.
 3. **The rest of the story.** Codex task 86 (the rest of the game's index) when Codex is back (its weekly limit ran out on 05/12; back 10/12 if the owner's plan still runs); the owner's own playthrough past the night market.

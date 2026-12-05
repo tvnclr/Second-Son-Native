@@ -397,6 +397,9 @@ struct Blocks {
     std::vector<Block> list;
 };
 
+// Card memory the textures hold: whole blocks (kept once made) and memory of their own.
+std::atomic<u64> g_card_bytes{0};
+
 Blocks& TheBlocks() {
     static Blocks blocks;
     return blocks;
@@ -462,6 +465,7 @@ bool TakeMemory(const Host::Presenter::Graphics& g, VkImage image, MemoryPiece* 
             }
             block.free[0] = kBlockBytes;
             blocks.list.push_back(std::move(block));
+            g_card_bytes += kBlockBytes;
             LOG_INFO(kLog, "texture memory: block %zu of %llu MiB made (memory type %u)", blocks.list.size(),
                      kBlockBytes >> 20, type);
         }
@@ -477,6 +481,7 @@ bool TakeMemory(const Host::Presenter::Graphics& g, VkImage image, MemoryPiece* 
         Vk::vkFreeMemory(g.device, memory, nullptr);
         return false;
     }
+    g_card_bytes += needs.size;
     *piece = MemoryPiece{memory, 0, needs.size, -1};
     return true;
 }
@@ -488,6 +493,7 @@ void GiveBackMemory(const Host::Presenter::Graphics& g, MemoryPiece& piece) {
     }
     if (piece.block < 0) {
         Vk::vkFreeMemory(g.device, piece.memory, nullptr);
+        g_card_bytes -= std::min(g_card_bytes.load(), piece.size);
     } else {
         Blocks& blocks = TheBlocks();
         std::lock_guard guard(blocks.mutex);
@@ -1728,6 +1734,10 @@ u8 PromptFamily(u8 family_last) {
 
 } // namespace
 
+u64 CardBytes() {
+    return g_card_bytes.load(std::memory_order_relaxed);
+}
+
 // A texture's pixels put in row order, by Cache::Straighten, on any thread: the part of sending
 // it that needs no card (with Setup::later, a helper's work while the game goes on).
 struct Cache::Straightened {
@@ -2331,9 +2341,6 @@ Cache::Entry* Cache::Find(const Key& key) {
     return &found->second;
 }
 
-// The pixels kept on the card: past this, the textures not asked for lately are let go first.
-constexpr u64 kTextureBudget = 2048ull << 20;
-
 // A texture asked for once and never again keeps its slot and its pixels in row order while it
 // waits (Finish): after the idle limit both are let go. Its slot still shows what it showed before
 // (the stand-in): nothing was sent to it.
@@ -2382,25 +2389,36 @@ bool Cache::Replaces(const Gcn::TextureWords& texture) {
 
 void Cache::Evict(bool volume) {
     const Host::Presenter::Graphics& g = *setup_.graphics;
+    // Past the allowance (what the card has room for, SetBudget) the textures not asked for in the
+    // last few seconds may go too, oldest first: an 8 GB card filled up in the owner's session of
+    // 05/12/2026 while only those idle for 10 s could go (gpu_texture_budget_mb=2048: as before).
+    const bool over_budget = resident_bytes_ > budget_;
+    const u32 limit = volume ? Gcn::kVolumeTextureSlots : FlatSlots();
+    const bool slots_out = (volume ? next_volume_slot_ : next_slot_) >= limit &&
+                           (volume ? free_volume_slots_ : free_slots_).empty();
+    // Each time costs a wait for the card: at most once a second for the allowance (the first city
+    // run of 05/12/2026 let a few textures go 913 times in 150 s, one wait each).
+    if (!slots_out && frame_us_ < evict_quiet_until_us_) {
+        return;
+    }
     std::vector<std::pair<u64, Key>> idle;
     for (const auto& [key, entry] : slots_) {
         if (entry.image != VK_NULL_HANDLE && entry.slot != 0 && entry.volume == volume &&
-            Timing::TextureIdle(frame_us_, entry.checked_us)) {
+            (Timing::TextureIdle(frame_us_, entry.checked_us) ||
+             (over_budget && frame_us_ - entry.checked_us > Timing::kTexturePressureIdleUs))) {
             idle.emplace_back(entry.checked_us, key);
         }
     }
     if (idle.empty()) {
+        evict_quiet_until_us_ = frame_us_ + 1'000'000; // every texture is in use: not every new one looks
         return;
     }
     std::sort(idle.begin(), idle.end());
     // An eighth of the slots when they ran out; and, past the budget, as many as bring the
     // pixels kept an eighth under it (so that this does not come back with every new texture).
-    const u32 limit = volume ? Gcn::kVolumeTextureSlots : FlatSlots();
-    const bool slots_out = (volume ? next_volume_slot_ : next_slot_) >= limit &&
-                           (volume ? free_volume_slots_ : free_slots_).empty();
     size_t count = slots_out ? limit / 8 : 0;
-    const u64 target = kTextureBudget - kTextureBudget / 8;
-    u64 over = resident_bytes_ > kTextureBudget ? resident_bytes_ - target : 0;
+    const u64 target = budget_ - budget_ / 8;
+    u64 over = resident_bytes_ > budget_ ? resident_bytes_ - target : 0;
     for (size_t i = 0; i < idle.size() && over != 0; ++i) {
         const u64 bytes = slots_.find(idle[i].second)->second.bytes;
         over = over > bytes ? over - bytes : 0;
@@ -2408,8 +2426,13 @@ void Cache::Evict(bool volume) {
     }
     count = std::min(count, idle.size());
     if (count == 0) {
+        evict_quiet_until_us_ = frame_us_ + 1'000'000;
         return;
     }
+    if (over_budget) {
+        evict_quiet_until_us_ = frame_us_ + 1'000'000;
+    }
+    const u64 resident_before = resident_bytes_;
     // Nothing on the card may still read them. The renderer sends and waits for everything it
     // recorded before a texture is sent (Known), and none of these was used for a while; the
     // queue is waited for all the same.
@@ -2440,8 +2463,25 @@ void Cache::Evict(bool volume) {
     remembered_.fill({}); // it points into entries that may be gone
     given_back_ += static_cast<u32>(count);
     flat_given_back_ += volume ? 0 : static_cast<u32>(count);
-    LOG_INFO(kLog, "%zu %s texture slots given back: no draw asked for their textures in the last %.0f s",
-             count, volume ? "three-dimensional" : "flat", Timing::kTextureIdleUs / 1'000'000.0);
+    if (over_budget) {
+        // Said at most every 10 s, summed.
+        pressure_runs_ += 1;
+        pressure_count_ += static_cast<u32>(count);
+        pressure_bytes_ += resident_before - resident_bytes_;
+        if (frame_us_ - pressure_said_us_ >= 10'000'000) {
+            LOG_INFO(kLog, "%u textures (%llu MiB) let go in %u times to stay inside the card's allowance of %llu "
+                           "MiB (now %llu MiB kept): none asked for in the last %.0f s",
+                     pressure_count_, static_cast<unsigned long long>(pressure_bytes_ >> 20), pressure_runs_,
+                     static_cast<unsigned long long>(budget_ >> 20), static_cast<unsigned long long>(resident_bytes_ >> 20),
+                     Timing::kTexturePressureIdleUs / 1'000'000.0);
+            pressure_said_us_ = frame_us_;
+            pressure_runs_ = pressure_count_ = 0;
+            pressure_bytes_ = 0;
+        }
+    } else {
+        LOG_INFO(kLog, "%zu %s texture slots given back: no draw asked for their textures in the last %.0f s",
+                 count, volume ? "three-dimensional" : "flat", Timing::kTextureIdleUs / 1'000'000.0);
+    }
 }
 
 bool Cache::SteadyNow(const void* handle, u32 slot) {
@@ -2591,7 +2631,7 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
     u32& next = volume ? next_volume_slot_ : next_slot_;
     std::vector<u32>& free = volume ? free_volume_slots_ : free_slots_;
     const u32 limit = volume ? Gcn::kVolumeTextureSlots : FlatSlots();
-    if (Kind(texture) != Gcn::kTextureNone && ((next >= limit && free.empty()) || resident_bytes_ > kTextureBudget)) {
+    if (Kind(texture) != Gcn::kTextureNone && ((next >= limit && free.empty()) || resident_bytes_ > budget_)) {
         QueryPerformanceCounter(&start);
         Evict(volume);
         QueryPerformanceCounter(&end);

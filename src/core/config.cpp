@@ -270,6 +270,12 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.texture_views_old) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"texture_slots") {
         return ParseU32(value, &s.texture_slots) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_texture_budget_mb") {
+        return ParseU32(value, &s.gpu_texture_budget_mb) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_memory_headroom_mb") {
+        return ParseU32(value, &s.gpu_memory_headroom_mb) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_memory_test_budget_mb") {
+        return ParseU32(value, &s.gpu_memory_test_budget_mb) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_speaker_volume") {
         return ParseU32(value, &s.pad_speaker_volume) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"show_fps") {
