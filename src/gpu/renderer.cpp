@@ -16863,6 +16863,11 @@ void WaitMark(u64 mark) {
     s.mark_batches_left.fetch_add(mark > reached ? mark - reached : 0, std::memory_order_relaxed);
 }
 
+bool WritesBackByBatch() {
+    const State& s = GetState();
+    return s.enabled && !s.broken && s.copy_back_pipeline != VK_NULL_HANDLE && s.timeline != VK_NULL_HANDLE;
+}
+
 void OnGameCall(bool compute) {
     State& s = GetState();
     ++s.submission;

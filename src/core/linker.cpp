@@ -1388,6 +1388,142 @@ void PatchParticleWaits(Modules::Module* module) {
     }
 }
 
+// ---- gpu_overlap_log: where the game's main thread stands blocked waiting for the GPU ----
+// SubmitFrame (eboot.bin+0x1f1e30), update 1.07, after sceGnmSubmitDone:
+//   +0x1f2700 mov edi,50; call 0x53b2b0    the sleep of the loop that waits for the previous frame's
+//   +0x1f270a ... +0x1f2716 cmp [rcx+8*rax],rbx; jl +0x1f2700   end-of-pipe label (storage reuse)
+//   +0x1f27f0 mov edi,50; call 0x53b2b0    the sleep of the loop that waits while more flips than
+//   +0x1f27fa ... call sceVideoOutIsFlipPending                 allowed are not shown yet
+// 0x53b2b0 sleeps edi microseconds (sceKernelUsleep above 500). Both loops test before their first
+// sleep, so the time in these sleeps is the time the loop waited. The particle waits are the two
+// places PatchParticleWaits times (0x1695e0 inside 0x3edef0 and at the end of 0x3ee470); they are
+// hooked here only when particle_wait_log does not hold them. Runs after PatchParticleWaits, whose
+// byte checks cover those sites.
+constexpr u64 kGameSleep = 0x53b2b0;
+
+s64 OverlapNow() {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return now.QuadPart;
+}
+
+u64 TimedGameSleep(Gpu::GameWait where, u64 microseconds) {
+    const s64 begin = OverlapNow();
+    const u64 result = reinterpret_cast<u64(PS4_ABI*)(u64)>(AddrSpace::kImageBase + kGameSleep)(microseconds);
+    Gpu::NoteGameWait(where, static_cast<u64>(OverlapNow() - begin));
+    return result;
+}
+
+void TimedOverlapParticleWait(Gpu::GameWait where, u64 queue) {
+    const s64 begin = OverlapNow();
+    reinterpret_cast<void(PS4_ABI*)(u64)>(AddrSpace::kImageBase + kParticleWait)(queue);
+    Gpu::NoteGameWait(where, static_cast<u64>(OverlapNow() - begin));
+}
+
+// In place of `call 0x53b2b0` at +0x1f2705 and +0x1f27f5.
+PS4_ABI u64 OverlapFrameLabelSleep(u64 microseconds) {
+    return TimedGameSleep(Gpu::GameWait::kFrameLabel, microseconds);
+}
+PS4_ABI u64 OverlapFlipPendingSleep(u64 microseconds) {
+    return TimedGameSleep(Gpu::GameWait::kFlipPending, microseconds);
+}
+// In place of `call 0x1695e0` at +0x3edf1a (wait A) and `jmp 0x1695e0` at +0x3ee4e7 (wait B: a tail
+// jump, so this returns to the caller of 0x3ee470).
+PS4_ABI void OverlapParticleWaitA(u64 queue) {
+    TimedOverlapParticleWait(Gpu::GameWait::kParticleA, queue);
+}
+PS4_ABI void OverlapParticleWaitB(u64 queue) {
+    TimedOverlapParticleWait(Gpu::GameWait::kParticleB, queue);
+}
+
+void PatchOverlapWaits(Modules::Module* module) {
+    const auto& config = Config::Get();
+    if (module->name != "eboot.bin" || !config.gpu_overlap_log) {
+        return;
+    }
+    struct Check {
+        u64 offset;
+        std::vector<u8> bytes;
+    };
+    const bool particles = !config.particle_wait_log;
+    std::vector<Check> checks = {
+        // mov edi,50; call 0x53b2b0; mov rcx,[r13]; movsxd rax,[r12+0x124]; cmp [rcx+8*rax],rbx; jl -0x1c
+        {0x1f2700, {0xBF, 0x32, 0x00, 0x00, 0x00, 0xE8, 0xA6, 0x8B, 0x34, 0x00, 0x49, 0x8B, 0x4D, 0x00, 0x49, 0x63,
+                    0x84, 0x24, 0x24, 0x01, 0x00, 0x00, 0x48, 0x39, 0x1C, 0xC1, 0x7C, 0xE4}},
+        // mov edi,50; call 0x53b2b0; mov edi,[r12+0x14]; call sceVideoOutIsFlipPending
+        {0x1f27f0, {0xBF, 0x32, 0x00, 0x00, 0x00, 0xE8, 0xB6, 0x8A, 0x34, 0x00, 0x41, 0x8B, 0x7C, 0x24, 0x14, 0xE8}},
+        // push rbp; mov rbp,rsp; push rbx; push rax; mov ebx,edi
+        {kGameSleep, {0x55, 0x48, 0x89, 0xE5, 0x53, 0x50, 0x89, 0xFB}},
+    };
+    if (particles) {
+        // as in PatchParticleWaits: the call of 0x1695e0 in 0x3edef0, the jump to it at the end of 0x3ee470
+        checks.push_back({0x3edf08, {0x49, 0x89, 0xFE, 0x48, 0x8D, 0x3D, 0xFE, 0xEF, 0x94, 0x07, 0x49, 0x8B, 0x04,
+                                     0x24, 0x48, 0x89, 0x45, 0xD0, 0xE8, 0xC1, 0xB6, 0xD7, 0xFF}});
+        checks.push_back({0x3ee4da, {0x48, 0x8D, 0x3D, 0x2F, 0xEA, 0x94, 0x07, 0x48, 0x83, 0xC4, 0x08, 0x5B, 0x5D,
+                                     0xE9, 0xF4, 0xB0, 0xD7, 0xFF}});
+        checks.push_back({kParticleWait, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56}});
+    }
+    if (module->base != AddrSpace::kImageBase) {
+        LOG_WARN("linker", "gpu_overlap_log: the program is not at its usual address: nothing is timed");
+        return;
+    }
+    for (const Check& check : checks) {
+        if (check.offset + check.bytes.size() > module->size ||
+            std::memcmp(reinterpret_cast<const void*>(module->base + check.offset), check.bytes.data(),
+                        check.bytes.size()) != 0) {
+            LOG_WARN("linker", "gpu_overlap_log: eboot.bin+%#llx is not what update 1.07 has there: nothing is timed",
+                     check.offset);
+            return;
+        }
+    }
+    struct Hook {
+        u64 offset; // a call (E8) or jump (E9) whose target becomes a port function
+        u64 entry;
+    };
+    std::vector<Hook> hooks = {{0x1f2705, reinterpret_cast<u64>(&OverlapFrameLabelSleep)},
+                               {0x1f27f5, reinterpret_cast<u64>(&OverlapFlipPendingSleep)}};
+    if (particles) {
+        hooks.push_back({0x3edf1a, reinterpret_cast<u64>(&OverlapParticleWaitA)});
+        hooks.push_back({0x3ee4e7, reinterpret_cast<u64>(&OverlapParticleWaitB)});
+    }
+    constexpr u64 kEntryBytes = 16; // jmp qword ptr [rip]; the address; 2 bytes of padding
+    const u64 stub = AddrSpace::Reserve(module->base + module->size + 64_MB, AddrSpace::kPageSize,
+                                        AddrSpace::kPageSize, false);
+    bool reachable = stub != 0;
+    for (size_t i = 0; i < hooks.size(); ++i) {
+        const s64 span = static_cast<s64>(stub + kEntryBytes * i) - static_cast<s64>(module->base + hooks[i].offset + 5);
+        reachable = reachable && span >= std::numeric_limits<s32>::min() && span <= std::numeric_limits<s32>::max();
+    }
+    if (!reachable || !AddrSpace::Commit(stub, AddrSpace::kPageSize, AddrSpace::kRead | AddrSpace::kWrite)) {
+        if (stub) {
+            AddrSpace::Release(stub, AddrSpace::kPageSize);
+        }
+        LOG_WARN("linker", "gpu_overlap_log: could not allocate the call stubs");
+        return;
+    }
+    for (size_t i = 0; i < hooks.size(); ++i) {
+        u8 code[kEntryBytes] = {0xFF, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC};
+        std::memcpy(code + 6, &hooks[i].entry, sizeof(u64));
+        std::memcpy(reinterpret_cast<void*>(stub + kEntryBytes * i), code, sizeof(code));
+    }
+    if (!AddrSpace::Protect(stub, AddrSpace::kPageSize, AddrSpace::kRead | AddrSpace::kExec)) {
+        AddrSpace::Release(stub, AddrSpace::kPageSize);
+        LOG_WARN("linker", "gpu_overlap_log: could not seal the call stubs");
+        return;
+    }
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(stub), kEntryBytes * hooks.size());
+    for (size_t i = 0; i < hooks.size(); ++i) {
+        const u64 site = module->base + hooks[i].offset;
+        const auto displacement = static_cast<s32>(static_cast<s64>(stub + kEntryBytes * i) -
+                                                   static_cast<s64>(site + 5));
+        std::memcpy(reinterpret_cast<void*>(site + 1), &displacement, sizeof(displacement));
+    }
+    Gpu::SetParticleWaitsTimed(particles);
+    LOG_INFO("gpu.overlap", "gpu_overlap_log: timing the game's waits for the GPU (frame label +0x1f2716, flip "
+                            "pending +0x1f27f5%s), one line every ~5 s",
+             particles ? ", particle waits A and B" : "; the particle waits are particle_wait_log's");
+}
+
 // Rewrites the thread-pointer loads in the code and gives every segment its final access rights.
 bool Seal(Modules::Module* module, Counters& counters, std::string* error) {
     for (const Loader::Segment& segment : module->image.segments) {
@@ -1399,6 +1535,7 @@ bool Seal(Modules::Module* module, Counters& counters, std::string* error) {
     PatchRenderSize(module);
     PatchGraphicsRelease(module);
     PatchParticleWaits(module);
+    PatchOverlapWaits(module); // after PatchParticleWaits: it checks the bytes of two of these sites
     CameraTiming::Install(*module);
     if (!PatchClothFixedStep(module)) {
         PatchClothTimeScale(module);

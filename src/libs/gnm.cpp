@@ -898,9 +898,13 @@ PS4_ABI s32 sceGnmSubmitAndFlipCommandBuffers(u32 count, u32* const* draw_buffer
     if (patched != kOk) {
         return patched;
     }
-    return Submit("sceGnmSubmitAndFlipCommandBuffers", count,
-                  const_cast<const u32* const*>(draw_buffers), draw_sizes, constant_buffers,
-                  constant_sizes);
+    const s32 result = Submit("sceGnmSubmitAndFlipCommandBuffers", count,
+                              const_cast<const u32* const*>(draw_buffers), draw_sizes, constant_buffers,
+                              constant_sizes);
+    if (result == kOk) {
+        Gpu::GameFlipSubmitted(); // gpu_overlap_log: the game's frame ends
+    }
+    return result;
 }
 
 PS4_ABI s32 sceGnmSubmitAndFlipCommandBuffersForWorkload(u32 workload, u32 count,
@@ -917,9 +921,11 @@ PS4_ABI s32 sceGnmSubmitAndFlipCommandBuffersForWorkload(u32 workload, u32 count
 }
 
 // PS4 sceGnmSubmitDone: the game says "this frame's submissions are complete". It must call it
-// regularly even when it draws nothing, or the system considers it hung.
+// regularly even when it draws nothing, or the system considers it hung. With gpu_reader_thread
+// it waits until the command reader caught up with the previous one (Gpu::GameSubmitDone).
 PS4_ABI s32 sceGnmSubmitDone() {
     g_frames.fetch_add(1, std::memory_order_relaxed);
+    Gpu::GameSubmitDone();
     return kOk;
 }
 
@@ -1034,7 +1040,7 @@ PS4_ABI void sceGnmDingDong(u32 number, u32 next_offset) {
     const u32 end = next_offset != 0 ? next_offset : queue.ring_words;
     Gpu::SubmitCompute(queue.pipe, queue.ring + first, end - first);
     Gpu::SubmitsDone();
-    *queue.read_pointer = next_offset; // everything up to here has run
+    Gpu::ReadPointerAfter(queue.read_pointer, next_offset); // everything up to here has run
 }
 
 PS4_ABI void sceGnmDingDongForWorkload(u32 number, u32 next_offset, u64 workload) {

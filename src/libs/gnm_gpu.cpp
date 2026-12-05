@@ -21,6 +21,7 @@
 #include "gpu/renderer.h"
 #include "host/presenter.h"
 #include "kernel/equeue.h"
+#include "kernel/memory.h"
 #include "kernel/time.h"
 #include "libs/gnm_census.h"
 #include "libs/gnm_pm4.h"
@@ -83,6 +84,15 @@ struct State {
     std::condition_variable deliver_wake;
     bool deliver_due = false;
     bool deliver_started = false;
+    // The writes of the stream that tell the game "the GPU got this far" (`visible` in Run): how many
+    // were asked for (under the lock) and how many were made. sceGnmSubmitDone waits on these with
+    // gpu_reader_thread (GameSubmitDone).
+    u64 marks_queued = 0;
+    std::atomic<u64> marks_made{0};
+    std::atomic<u32> marks_waiters{0};
+    // gpu_reader_compute_first: the deliverer is about to take the lock; the reader lets it, between
+    // two notes, instead of taking it again at once.
+    std::atomic<bool> deliverer_waiting{false};
 };
 
 State& GetState() {
@@ -227,18 +237,31 @@ void Interrupt(u64 ident) {
     LOG_DEBUG(kLog, "interrupt %#llx delivered to %u event queue(s)", ident, queues);
 }
 
+// One write of the stream the game takes as "the GPU got this far" was made (marks_made).
+void NoteMarkMade(State& state) {
+    state.marks_made.fetch_add(1, std::memory_order_seq_cst);
+    if (state.marks_waiters.load(std::memory_order_seq_cst) != 0) {
+        state.marks_made.notify_all();
+    }
+}
+
 // The held-back writes happen now, in their order. The card has to be done with everything
 // that writes the game's memory.
 // Makes the held-back writes, in their order: all of them (`all`: the card has nothing left to
 // write), or those whose batches are known to have run (Renderer::DoneCount).
-void RunLate(State& state, bool all = true) {
-    const u64 done = all ? ~0ull : Renderer::DoneCount();
+// RunLateUpTo: those held back when no more than `done` batches had been sent.
+void RunLateUpTo(State& state, u64 done) {
     size_t made = 0;
     while (made < state.late.size() && state.late[made].sent <= done) {
         state.late[made].write();
+        NoteMarkMade(state);
         ++made;
     }
     state.late.erase(state.late.begin(), state.late.begin() + static_cast<std::ptrdiff_t>(made));
+}
+
+void RunLate(State& state, bool all = true) {
+    RunLateUpTo(state, all ? ~0ull : Renderer::DoneCount());
 }
 
 // gpu_hold_marks: the held end-of-pipe and end-of-shader writes, once the batch with the work
@@ -252,6 +275,7 @@ void ReleaseHeld(State& state) {
         } else {
             RunLate(state);
             mark.write();
+            NoteMarkMade(state);
         }
     }
     state.held.clear();
@@ -320,6 +344,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
         // Writes of the clocks keep cutting it (their time is the moment of the write).
         const auto visible = [&](u64 address, u64 bytes, std::function<void()> write, const char* what,
                                  bool hold = false) {
+            ++state.marks_queued;
             if (render || compute_render) {
                 if (hold && Config::Get().gpu_hold_marks && Renderer::HasRecorded()) {
                     if (state.held.empty()) {
@@ -337,6 +362,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                 RunLate(state);
             }
             write();
+            NoteMarkMade(state);
         };
         // A packet that reads or copies the game's memory here, or writes data a later draw may
         // read: the card has to be done with every draw before it, and what the card wrote has
@@ -783,8 +809,10 @@ static void ApplyPictureReleases(State& state) {
     }
 }
 
-void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_words,
-                    u32 constant_count) {
+// The walk of a submission, a compute stretch, a call's start and end: on the game's thread, or on
+// the command reader thread with gpu_reader_thread (the public functions below).
+static void SubmitGraphicsNow(const u32* draw_words, u32 draw_count, const u32* constant_words,
+                              u32 constant_count) {
     State& state = GetState();
     std::vector<PendingPresentation> presentations;
     std::unique_lock guard(state.lock);
@@ -838,7 +866,7 @@ void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_w
     state.graphics_wake.notify_all();
 }
 
-void SubmitCompute(u32 pipe, const u32* words, u32 count) {
+static void SubmitComputeNow(u32 pipe, const u32* words, u32 count) {
     State& state = GetState();
     std::lock_guard guard(state.lock);
     ApplyPictureReleases(state);
@@ -863,13 +891,24 @@ void SubmitCompute(u32 pipe, const u32* words, u32 count) {
     }
 }
 
-void CallStarts(bool compute) {
+static bool ReaderOn();
+
+static void CallStartsNow(bool compute) {
     if (!Renderer::Enabled()) {
         return;
     }
     State& state = GetState();
     std::lock_guard guard(state.lock);
-    if (Replay::StartDue()) { // a recording starts here: everything before this call done first
+    if (ReaderOn()) {
+        // gpu_reader_thread: a recording would keep the game's pages as they are when the reader gets
+        // here, which may already be the next frame's: it is refused.
+        static bool refused = false;
+        if (!refused && Replay::StartDue()) {
+            refused = true;
+            LOG_WARN(kLog, "replay: no recording with gpu_reader_thread=1 (the reader walks behind the game, so the "
+                           "pages it would keep are not the ones of the recorded calls)");
+        }
+    } else if (Replay::StartDue()) { // a recording starts here: everything before this call done first
         Renderer::OnSubmitEnd(true, "replay snapshot");
         ReleaseHeld(state);
         Renderer::Settle(true);
@@ -885,8 +924,14 @@ void CallStarts(bool compute) {
 // was sent since, settles (no wait left) and makes the held-back writes, in their order. If
 // something was sent meanwhile it waits for that too, so a write is never made before the
 // batches that come before it in the stream have run.
+// gpu_reader_compute_first: the command reader goes on sending graphics batches while a compute
+// doorbell's writes wait here, so "nothing was sent since" may not come before the frame's end.
+// Then the writes held back for the batches the card has reached are made at once (each batch
+// brings its compute writes back to the game's pages itself: Renderer::WritesBackByBatch), and the
+// reader is asked to leave the lock between two notes.
 void Deliverer() {
     SetThreadDescription(GetCurrentThread(), L"gpu deliverer");
+    static const bool by_batch = Config::Get().gpu_reader_compute_first;
     State& state = GetState();
     std::unique_lock guard(state.lock);
     for (;;) {
@@ -898,18 +943,28 @@ void Deliverer() {
             const u64 mark = Renderer::SentMark();
             guard.unlock();
             Renderer::WaitMark(mark);
+            if (by_batch) {
+                state.deliverer_waiting.store(true, std::memory_order_seq_cst);
+            }
             guard.lock();
+            state.deliverer_waiting.store(false, std::memory_order_relaxed);
             if (Renderer::SentMark() == mark) {
                 Renderer::Settle(true);
                 RunLate(state);
                 break;
+            }
+            if (by_batch && mark != 0 && Renderer::WritesBackByBatch()) {
+                RunLateUpTo(state, mark);
+                if (state.late.empty()) {
+                    break; // the rest is the reader's (ReleasePrevious, Settle) or the next call end's
+                }
             }
         }
         state.deliver_due = false;
     }
 }
 
-void SubmitsDone() {
+static void SubmitsDoneNow() {
     State& state = GetState();
     std::lock_guard guard(state.lock);
     if (!Renderer::Enabled()) {
@@ -935,6 +990,609 @@ void SubmitsDone() {
         Renderer::OnSubmitTime(false);
     }
     Renderer::OnCallEnd();
+}
+
+// ---- gpu_reader_thread: the walker on a thread of its own, beside the game ----
+// What the game asks: its submissions (sceGnmSubmit[AndFlip]CommandBuffers) and compute doorbells
+// (sceGnmDingDong) hand over command words that stay in its memory; on the PS4 the call returns at
+// once and the GPU reads them later. The game reuses them only after it saw a label the stream
+// writes after them (SubmitFrame 0x1f1e30 polls the previous frame's end-of-pipe label at
+// eboot+0x1f2716 before it submits and switches its five pairs of halves; a compute ring's words
+// after its read pointer passed them). Here every one of those labels is written by the walker or by
+// the gpu deliverer, after the walker walked the packets before it (and after the card ran them
+// when it still had to write memory the game reads), so the words can be read in place.
+// What this does: each call of the game leaves notes (call start, graphics pair, compute stretch,
+// call end, the ring's read pointer) in one queue, in its order, and the "command reader" thread
+// walks them with the same functions as before. The game waits only where it polls by itself:
+// labels and flips as written by the reader and the deliverer, and sceGnmSubmitDone, which lets it
+// be at most one SubmitDone ahead of the reader (GameSubmitDone). Everything the walker owns is
+// then touched by the reader and the deliverer only, under the reader's lock as before.
+namespace {
+
+s64 Ticks() {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return now.QuadPart;
+}
+
+bool OverlapOn() {
+    static const bool on = Config::Get().gpu_overlap_log;
+    return on;
+}
+
+// gpu_overlap_log: QueryPerformanceCounter ticks, summed between two log lines.
+struct Overlap {
+    std::atomic<u64> waits[static_cast<u32>(GameWait::kCount)]{};
+    std::atomic<u64> call_ticks{0};   // the game's threads inside the calls of this file
+    std::atomic<u64> reader_ticks{0}; // the command reader thread walking notes
+    std::atomic<bool> particle_timed{false};
+    std::mutex lock; // the rest: GameFlipSubmitted (the game's thread)
+    s64 last_flip = 0, window_start = 0;
+    u64 frame_ticks = 0, game_flips = 0, behind_sum = 0, behind_max = 0;
+    u32 frames = 0;
+};
+
+Overlap& GetOverlap() {
+    static Overlap* overlap = new Overlap;
+    return *overlap;
+}
+
+// The time a game's thread spends in one of the calls below (leaving notes, or walking).
+struct CallTimer {
+    s64 begin = OverlapOn() ? Ticks() : 0;
+    CallTimer() = default;
+    CallTimer(const CallTimer&) = delete;
+    CallTimer& operator=(const CallTimer&) = delete;
+    ~CallTimer() {
+        if (begin != 0) {
+            GetOverlap().call_ticks.fetch_add(static_cast<u64>(Ticks() - begin), std::memory_order_relaxed);
+        }
+    }
+};
+
+struct ReaderNote {
+    enum Kind : u8 { kCallStarts, kGraphics, kCompute, kCallEnds, kReadPointer, kSubmitDone } kind;
+    bool compute = false;          // kCallStarts
+    u32 pipe = 0;                  // kCompute
+    const u32* words = nullptr;    // kGraphics: the draw buffer; kCompute: the stretch of the ring
+    u32 count = 0;                 // their words; kReadPointer: the value
+    const u32* constants = nullptr; // kGraphics
+    u32 constant_count = 0;
+    u32* pointer = nullptr;        // kReadPointer
+    u32 thread = 0;                // the game's thread that left it (a call's notes are that thread's)
+};
+
+struct Reader {
+    std::mutex lock;
+    std::condition_variable wake;   // the reader: a note was left
+    std::condition_variable passed; // GameSubmitDone: the reader passed a kSubmitDone note
+    std::deque<ReaderNote> notes;
+    bool started = false;
+    u64 left = 0, walked = 0;       // notes in all (shutdown report, stall report)
+    u64 done_left = 0, done_passed = 0;
+    u64 done_queued[4]{};           // State::marks_queued when the reader passed kSubmitDone n (index n & 3)
+    bool in_compute = false;        // the reader took a compute call's start and not yet its read pointer
+    u32 compute_thread = 0;         // ... of this thread
+    const u32* kept_words = nullptr; // gpu_reader_compute_first: the call last kept in its place by a wait
+    u64 kept_made = 0;               // State::marks_made then
+    u32 kept_turns = 0;              // notes taken since it was looked through
+};
+
+Reader& GetReader() {
+    static Reader* reader = new Reader;
+    return *reader;
+}
+
+// ---- gpu_reader_compute_first ----
+// On the PS4 a compute queue's ring runs beside the graphics ring: compute work the game rings for
+// while the GPU is still busy with an earlier frame's draws starts without waiting for them. The
+// only orders the game can count on between the two are a WAIT_REG_MEM in one stream on a word the
+// other writes, or its own processor waiting for a label before it rings. Both hold here when a
+// compute call's notes are taken ahead of graphics notes still in the queue:
+//   - a label the game waited for was written after the reader walked everything before it, so the
+//     graphics the compute call can depend on that way were walked (and sent) already;
+//   - the call's words (and the indirect buffers they name) are looked through first: if a
+//     WAIT_REG_MEM on a memory word is not met now (a label of graphics not walked yet, a label held
+//     for the card, a mark another thread of the game has not written), the call keeps its place,
+//     and so does every compute call after it.
+// "Ahead" is between two notes: a graphics call hands over about 70 command buffers a frame, so
+// the next point is a fraction of a millisecond away, and between two pairs the walker is where it
+// is between two game calls (the registers stay; compute keeps its own). Never past a
+// sceGnmSubmitDone note (its count of the writes asked for stays the one of the game's order).
+constexpr u32 kMostScannedWords = 1u << 20; // a compute call this long is left in its place
+
+bool ComputeFirst() {
+    static const bool on = Config::Get().gpu_reader_compute_first;
+    return on;
+}
+
+std::atomic<u64> g_compute_ahead{0}, g_compute_kept{0}, g_compute_waits{0}; // for the overlap line
+
+// The walk of one compute call looked through ahead of time: the words it looked at, and the words
+// its own packets write before a later packet (RELEASE_MEM, EVENT_WRITE_EOS, WRITE_DATA), so that a
+// WAIT_REG_MEM on a label the same call writes just before it (the usual fence-and-wait pair) counts
+// as met, as it is when the walker gets there.
+struct WaitScan {
+    u32 budget = kMostScannedWords;
+    std::vector<std::pair<u64, u32>> written; // address of a 32-bit word, its value; later ones win
+    void Write(u64 address, u32 value) {
+        for (auto& [at, word] : written) {
+            if (at == address) {
+                word = value;
+                return;
+            }
+        }
+        written.emplace_back(address, value);
+    }
+};
+
+// Whether every WAIT_REG_MEM on a memory word in these words (and the indirect buffers they name)
+// is met now, or by what the words before it write.
+bool WaitsMet(const u32* words, u32 count, u32 depth, WaitScan& scan) {
+    u32 i = 0;
+    while (i < count) {
+        if (scan.budget == 0) {
+            return false;
+        }
+        --scan.budget;
+        const u32 header = words[i];
+        const u32 type = Pm4::PacketType(header);
+        if (type == 2) {
+            ++i;
+            continue;
+        }
+        if (type != 3) {
+            i += 1 + (((header >> 16) & 0x3FFFu) + 1);
+            continue;
+        }
+        const u32 body_words = Pm4::BodyWords(header);
+        if (i + 1 + body_words > count) {
+            return true; // the walk stops here too
+        }
+        const u32* body = words + i + 1;
+        const u32 op = Pm4::PacketOp(header);
+        if (op == Pm4::kOpWaitRegMem && body_words >= 5 && (body[0] & Pm4::kWaitMemory) != 0) {
+            g_compute_waits.fetch_add(1, std::memory_order_relaxed);
+            const u64 address = ((static_cast<u64>(body[2]) << 32) | body[1]) & ~3ull;
+            u32 word = 0;
+            bool known = false;
+            for (const auto& [at, value] : scan.written) {
+                if (at == address) {
+                    word = value;
+                    known = true;
+                }
+            }
+            if (!known) {
+                Kernel::Memory::Mapping mapping;
+                if (!Kernel::Memory::Find(address, &mapping) || mapping.reserved_only ||
+                    address + 4 > mapping.address + mapping.size) {
+                    return false;
+                }
+                word = *reinterpret_cast<const volatile u32*>(address);
+            }
+            word &= body[4];
+            const u32 wanted = body[3], compare = body[0] & 7;
+            const bool met = compare == 0   ? true
+                             : compare == 1 ? word < wanted
+                             : compare == 2 ? word <= wanted
+                             : compare == 3 ? word == wanted
+                             : compare == 4 ? word != wanted
+                             : compare == 5 ? word >= wanted
+                             : compare == 6 ? word > wanted
+                                            : true;
+            if (!met) {
+                return false;
+            }
+        } else if (op == Pm4::kOpReleaseMem && body_words >= 6) {
+            const u64 address = Address(body[2] & ~3u, body[3]);
+            const u32 selector = (body[1] >> 29) & 7;
+            if (selector == 1 || selector == 2) {
+                scan.Write(address, body[4]);
+                if (selector == 2) {
+                    scan.Write(address + 4, body[5]);
+                }
+            } else if (selector != 0) {
+                return false; // a clock: its value is not known ahead
+            }
+        } else if (op == Pm4::kOpEventWriteEos && body_words >= 4 && ((body[2] >> 29) & 7) == 2) {
+            scan.Write(Address(body[1] & ~3u, body[2], 0xFFFF), body[3]);
+        } else if (op == Pm4::kOpWriteData && body_words >= 4) {
+            const u32 destination = (body[0] >> Pm4::kWriteDataDstShift) & 0xF;
+            if (destination == Pm4::kWriteDataDstMemorySync || destination == Pm4::kWriteDataDstMemoryAsync) {
+                const u64 address = Address(body[1] & ~3u, body[2]);
+                const bool one_address = (body[0] & Pm4::kWriteDataOneAddress) != 0;
+                for (u32 k = 3; k < body_words && k < 3 + 64; ++k) {
+                    scan.Write(one_address ? address : address + 4ull * (k - 3), body[k]);
+                }
+            }
+        } else if (op == Pm4::kOpIndirectBuffer && body_words >= 3) {
+            const u64 address = Address(body[0] & ~3u, body[1], 0xFFFF);
+            const u32 nested = body[2] & 0xFFFFF;
+            if (depth < kMaxNesting && Writable(address, 4ull * nested) &&
+                !WaitsMet(reinterpret_cast<const u32*>(address), nested, depth + 1, scan)) {
+                return false;
+            }
+        }
+        i += 1 + body_words;
+    }
+    return true;
+}
+
+// Under the reader's lock: puts the first whole compute call of the queue at its front when graphics
+// notes are before it and it may go first (see above).
+void TakeComputeAhead(Reader& r) {
+    std::deque<ReaderNote>& notes = r.notes;
+    if (r.in_compute || notes.empty() || (notes.front().kind == ReaderNote::kCallStarts && notes.front().compute)) {
+        return; // the reader is inside a compute call, or one is first already
+    }
+    size_t start = 0;
+    for (size_t i = 0; i < notes.size(); ++i) {
+        if (notes[i].kind == ReaderNote::kSubmitDone) {
+            return;
+        }
+        if (notes[i].kind == ReaderNote::kCallStarts && notes[i].compute) {
+            start = i;
+            break;
+        }
+    }
+    if (start == 0) {
+        return; // none, or it is first already
+    }
+    const u32 thread = notes[start].thread;
+    std::vector<size_t> call{start};
+    bool whole = false;
+    const u32* first_words = nullptr;
+    for (size_t i = start + 1; i < notes.size() && !whole; ++i) {
+        const ReaderNote& note = notes[i];
+        if (note.kind == ReaderNote::kSubmitDone) {
+            return; // another thread's sceGnmSubmitDone inside the call: keep the order
+        }
+        if (note.thread != thread) {
+            continue;
+        }
+        if (note.kind == ReaderNote::kCompute) {
+            first_words = first_words != nullptr ? first_words : note.words;
+        } else if (note.kind == ReaderNote::kReadPointer) {
+            whole = true;
+        } else if (note.kind != ReaderNote::kCallEnds) {
+            return; // not a doorbell's notes as gnm.cpp leaves them: keep the order
+        }
+        call.push_back(i);
+    }
+    if (!whole) {
+        return; // the game is still leaving them: the next note's turn looks again
+    }
+    // A call kept in its place is looked through again only once a write the stream asked for was
+    // made since (the word it waits for may be one of them), or every 16th note (a word another
+    // thread of the game writes): looking through ~70 times a frame would hold this lock too long.
+    const u64 made = GetState().marks_made.load(std::memory_order_relaxed);
+    if (first_words == r.kept_words && made == r.kept_made && ++r.kept_turns < 16) {
+        return;
+    }
+    WaitScan scan;
+    bool met = true;
+    for (const size_t i : call) {
+        if (notes[i].kind == ReaderNote::kCompute) {
+            met = met && WaitsMet(notes[i].words, notes[i].count, 0, scan);
+        }
+    }
+    if (!met) {
+        r.kept_words = first_words;
+        r.kept_made = made;
+        r.kept_turns = 0;
+        g_compute_kept.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    r.kept_words = nullptr;
+    std::deque<ReaderNote> reordered;
+    size_t next = 0;
+    for (const size_t i : call) {
+        reordered.push_back(notes[i]);
+    }
+    for (size_t i = 0; i < notes.size(); ++i) {
+        if (next < call.size() && call[next] == i) {
+            ++next;
+            continue;
+        }
+        reordered.push_back(notes[i]);
+    }
+    notes.swap(reordered);
+    g_compute_ahead.fetch_add(1, std::memory_order_relaxed);
+}
+
+void ReaderThread() {
+    SetThreadDescription(GetCurrentThread(), L"command reader");
+    Reader& r = GetReader();
+    State& state = GetState();
+    for (;;) {
+        ReaderNote note;
+        {
+            std::unique_lock guard(r.lock);
+            r.wake.wait(guard, [&r] { return !r.notes.empty(); });
+            if (ComputeFirst()) {
+                TakeComputeAhead(r);
+            }
+            note = r.notes.front();
+            r.notes.pop_front();
+            if (note.kind == ReaderNote::kCallStarts && note.compute) {
+                r.in_compute = true;
+                r.compute_thread = note.thread;
+            } else if (note.kind == ReaderNote::kReadPointer && note.thread == r.compute_thread) {
+                r.in_compute = false;
+            }
+        }
+        if (ComputeFirst()) {
+            // The deliverer waits for the lock to make writes the game waits for: it goes first.
+            while (state.deliverer_waiting.load(std::memory_order_seq_cst)) {
+                std::this_thread::yield();
+            }
+        }
+        const s64 begin = OverlapOn() ? Ticks() : 0;
+        switch (note.kind) {
+        case ReaderNote::kCallStarts:
+            CallStartsNow(note.compute);
+            break;
+        case ReaderNote::kGraphics:
+            SubmitGraphicsNow(note.words, note.count, note.constants, note.constant_count);
+            break;
+        case ReaderNote::kCompute:
+            SubmitComputeNow(note.pipe, note.words, note.count);
+            break;
+        case ReaderNote::kCallEnds:
+            SubmitsDoneNow();
+            break;
+        case ReaderNote::kReadPointer: // everything up to here has been walked: the game may reuse it
+            *reinterpret_cast<volatile u32*>(note.pointer) = note.count;
+            break;
+        case ReaderNote::kSubmitDone: {
+            u64 queued = 0;
+            {
+                std::lock_guard guard(state.lock);
+                queued = state.marks_queued;
+            }
+            {
+                std::lock_guard guard(r.lock);
+                r.done_queued[(r.done_passed + 1) & 3] = queued;
+                ++r.done_passed;
+            }
+            r.passed.notify_all();
+            break;
+        }
+        }
+        if (begin != 0) {
+            GetOverlap().reader_ticks.fetch_add(static_cast<u64>(Ticks() - begin), std::memory_order_relaxed);
+        }
+        std::lock_guard guard(r.lock);
+        ++r.walked;
+    }
+}
+
+// Under the reader's lock.
+void LeaveNoteLocked(Reader& r, const ReaderNote& note) {
+    if (!r.started) {
+        r.started = true;
+        std::thread(&ReaderThread).detach();
+    }
+    r.notes.push_back(note);
+    ++r.left;
+    r.wake.notify_one();
+}
+
+void LeaveNote(ReaderNote note) {
+    note.thread = GetCurrentThreadId();
+    Reader& r = GetReader();
+    std::lock_guard guard(r.lock);
+    LeaveNoteLocked(r, note);
+}
+
+// When the pictures stop (Runtime::WatchProgress): how far behind the game the reader is.
+void LogReaderStall() {
+    Reader& r = GetReader();
+    std::lock_guard guard(r.lock);
+    if (!r.started) { // no reader thread (and ReaderOn is not asked here: it may start the renderer)
+        return;
+    }
+    LOG_WARN(kLog, "stall: the command reader has %zu notes to walk (%llu left, %llu walked); sceGnmSubmitDone %llu "
+                   "left, %llu passed; writes the stream asked for %llu made",
+             r.notes.size(), r.left, r.walked, r.done_left, r.done_passed, GetState().marks_made.load());
+}
+const int g_reader_stall_registered = (Runtime::AddStallReport(&LogReaderStall), 0);
+
+} // namespace
+
+static bool ReaderOn() {
+    static const bool on = [] {
+        const Config::Settings& c = Config::Get();
+        if (!c.gpu_reader_thread || !Renderer::Enabled()) {
+            return false;
+        }
+        if (!c.replay.empty()) {
+            LOG_INFO(kLog, "gpu_reader_thread: off while a replay plays (the player writes each call's pages just "
+                           "before the call)");
+            return false;
+        }
+        LOG_INFO(kLog, "gpu_reader_thread: the game's submissions and compute doorbells are walked by the command "
+                       "reader thread; the game waits only at its own polls and at sceGnmSubmitDone");
+        return true;
+    }();
+    return on;
+}
+
+void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_words, u32 constant_count) {
+    const CallTimer timer;
+    if (!ReaderOn()) {
+        SubmitGraphicsNow(draw_words, draw_count, constant_words, constant_count);
+        return;
+    }
+    ReaderNote note{ReaderNote::kGraphics};
+    note.words = draw_words;
+    note.count = draw_count;
+    note.constants = constant_words;
+    note.constant_count = constant_count;
+    LeaveNote(note);
+}
+
+void SubmitCompute(u32 pipe, const u32* words, u32 count) {
+    const CallTimer timer;
+    if (!ReaderOn()) {
+        SubmitComputeNow(pipe, words, count);
+        return;
+    }
+    ReaderNote note{ReaderNote::kCompute};
+    note.pipe = pipe;
+    note.words = words;
+    note.count = count;
+    LeaveNote(note);
+}
+
+void CallStarts(bool compute) {
+    const CallTimer timer;
+    if (!ReaderOn()) {
+        CallStartsNow(compute);
+        return;
+    }
+    ReaderNote note{ReaderNote::kCallStarts};
+    note.compute = compute;
+    LeaveNote(note);
+}
+
+void SubmitsDone() {
+    const CallTimer timer;
+    if (!ReaderOn()) {
+        SubmitsDoneNow();
+        return;
+    }
+    LeaveNote(ReaderNote{ReaderNote::kCallEnds});
+}
+
+void ReadPointerAfter(u32* pointer, u32 value) {
+    if (!ReaderOn()) {
+        *pointer = value; // everything up to here has been walked
+        return;
+    }
+    ReaderNote note{ReaderNote::kReadPointer};
+    note.pointer = pointer;
+    note.count = value;
+    LeaveNote(note);
+}
+
+// The game is never more than one sceGnmSubmitDone ahead of the reader, and never sees this call
+// return before every write the stream asked for before the previous one was made (labels the
+// game polls, held for the card by the deliverer). Other ports that let the game go on before the
+// deferred labels were written got heap corruption after minutes (local\handoff\research\
+// ports-2026-12\06-reader-off-the-game-thread.md, summary item 8). In a steady frame the game has
+// already waited for all of it (wait B, the label at +0x1f2716), so this should cost nothing.
+void GameSubmitDone() {
+    if (!Config::Get().gpu_reader_thread) {
+        return;
+    }
+    const s64 begin = OverlapOn() ? Ticks() : 0;
+    Reader& r = GetReader();
+    u64 target = 0;
+    {
+        std::unique_lock guard(r.lock);
+        if (!r.started) {
+            // No note left yet: the reader is off, or no submission came. ReaderOn is not asked here,
+            // as its first question starts the renderer, which only a submission should do.
+            return;
+        }
+        const u64 number = ++r.done_left;
+        LeaveNoteLocked(r, ReaderNote{ReaderNote::kSubmitDone});
+        if (number > 1) {
+            r.passed.wait(guard, [&] { return r.done_passed >= number - 1; });
+            target = r.done_queued[(number - 1) & 3];
+        }
+    }
+    State& state = GetState();
+    if (state.marks_made.load(std::memory_order_seq_cst) < target) {
+        state.marks_waiters.fetch_add(1, std::memory_order_seq_cst);
+        for (u64 seen = state.marks_made.load(std::memory_order_seq_cst); seen < target;
+             seen = state.marks_made.load(std::memory_order_seq_cst)) {
+            state.marks_made.wait(seen, std::memory_order_seq_cst);
+        }
+        state.marks_waiters.fetch_sub(1, std::memory_order_seq_cst);
+    }
+    if (begin != 0) {
+        NoteGameWait(GameWait::kSubmitDone, static_cast<u64>(Ticks() - begin));
+    }
+}
+
+void NoteGameWait(GameWait where, u64 ticks) {
+    GetOverlap().waits[static_cast<u32>(where)].fetch_add(ticks, std::memory_order_relaxed);
+}
+
+void SetParticleWaitsTimed(bool timed) {
+    GetOverlap().particle_timed.store(timed, std::memory_order_relaxed);
+}
+
+// gpu_overlap_log: the game's frame ends here (its thread, after a submission with a flip); one line
+// every ~5 s. "Own work" is the frame less the time blocked and the time in the Gnm calls; the
+// walker's busy time is the reader's (gpu_reader_thread) or the time in those calls. "Overlap" =
+// own work + walker busy - frame: zero or less when they run one after the other, the time saved
+// by running together when positive.
+void GameFlipSubmitted() {
+    if (!OverlapOn()) {
+        return;
+    }
+    Overlap& o = GetOverlap();
+    std::lock_guard guard(o.lock);
+    const s64 now = Ticks();
+    ++o.game_flips;
+    const u64 reader_flips = GetState().flips.load(std::memory_order_relaxed);
+    const u64 behind = o.game_flips > reader_flips ? o.game_flips - reader_flips : 0;
+    const auto take = [](std::atomic<u64>& value) { return value.exchange(0, std::memory_order_relaxed); };
+    if (o.last_flip == 0) { // the first frame: the sums so far belong to the start
+        o.last_flip = o.window_start = now;
+        for (std::atomic<u64>& wait : o.waits) {
+            take(wait);
+        }
+        take(o.call_ticks);
+        take(o.reader_ticks);
+        return;
+    }
+    o.frame_ticks += static_cast<u64>(now - o.last_flip);
+    o.last_flip = now;
+    ++o.frames;
+    o.behind_sum += behind;
+    o.behind_max = behind > o.behind_max ? behind : o.behind_max;
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
+    const double per_ms = static_cast<double>(frequency.QuadPart) / 1000.0;
+    if (static_cast<double>(now - o.window_start) / per_ms < 5000.0) {
+        return;
+    }
+    const double frames = o.frames;
+    const auto ms = [&](u64 ticks) { return static_cast<double>(ticks) / per_ms / frames; };
+    double waits[static_cast<u32>(GameWait::kCount)];
+    double blocked = 0;
+    for (u32 i = 0; i < static_cast<u32>(GameWait::kCount); ++i) {
+        waits[i] = ms(take(o.waits[i]));
+        blocked += waits[i];
+    }
+    const bool reader = ReaderOn();
+    const double frame = ms(o.frame_ticks), calls = ms(take(o.call_ticks)), walked = ms(take(o.reader_ticks));
+    const double busy = reader ? walked : calls;
+    const double own = frame - blocked - calls;
+    LOG_INFO("gpu.overlap",
+             "overlap, %u frames, reader thread %s: frame %.2f ms (the game's flip to flip); the game's thread blocked "
+             "%.2f ms (particle wait A %.2f, particle wait B %.2f%s, frame label at +0x1f2716 %.2f, flip pending "
+             "%.2f, sceGnmSubmitDone %.2f), in the Gnm calls %.2f, its own work %.2f; the walker busy %.2f ms (%s), "
+             "idle %.2f; overlap %.2f ms; the reader behind at the game's flip: %.2f flips on average, %llu at most",
+             o.frames, reader ? "on" : "off", frame, blocked, waits[0], waits[1],
+             o.particle_timed.load(std::memory_order_relaxed) ? "" : " [not timed]", waits[2], waits[3], waits[4],
+             calls, own, busy, reader ? "on the reader thread" : "inside the game's calls", frame - busy,
+             own + busy - frame, static_cast<double>(o.behind_sum) / frames, o.behind_max);
+    if (ComputeFirst()) {
+        LOG_INFO("gpu.overlap",
+                 "overlap, gpu_reader_compute_first (a frame): %.2f compute calls taken ahead of graphics notes, %.2f "
+                 "kept in their place by a wait not met, %.2f waits on memory looked at",
+                 static_cast<double>(g_compute_ahead.exchange(0, std::memory_order_relaxed)) / frames,
+                 static_cast<double>(g_compute_kept.exchange(0, std::memory_order_relaxed)) / frames,
+                 static_cast<double>(g_compute_waits.exchange(0, std::memory_order_relaxed)) / frames);
+    }
+    o.frames = 0;
+    o.frame_ticks = o.behind_sum = o.behind_max = 0;
+    o.window_start = now;
 }
 
 namespace {

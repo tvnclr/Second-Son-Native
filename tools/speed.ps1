@@ -62,6 +62,10 @@ function Show-Run([string]$Log, [string]$Label) {
         ($rows | Measure-Object walker -Average).Average, ($rows | Measure-Object game -Average).Average, $k, $Hitch, $worst
     Select-String -Path $Log -Pattern 'pace, finding written pages: (.*)' | Select-Object -Last 1 |
         ForEach-Object { '  pages: ' + $_.Matches[0].Groups[1].Value }
+    # --gpu_overlap_log=1: the game's waits for the GPU and the walker's busy time (the last line).
+    # With --gpu_reader_thread=1 the pace line's "walker" is the reader's busy time and "game" its idle time.
+    Select-String -Path $Log -Pattern 'overlap, (\d+ frames, reader thread .*)' | Select-Object -Last 1 |
+        ForEach-Object { '  overlap: ' + $_.Matches[0].Groups[1].Value }
 }
 
 $builds = @(if ($Exes.Count -gt 0) { $Exes } else { 'build\RelWithDebInfo\ssn.exe' })

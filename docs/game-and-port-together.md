@@ -97,3 +97,15 @@ Two test settings, both off by default (`src/core/linker.cpp`, `PatchParticleWai
   - Tunnel with combat (no DLSS; card 10-11 ms, the limit there): off, wait A 2.0-5.1 ms a frame, B 0; on, "B late" 5.2-6.1 ms. The wait only moved, and it is the card being slower than the game: frame 12.59 / 11.38 off against 11.54 / 11.76 on, game time 5.8 / 4.9 to 7.7 (the wait is counted in the game's time).
   - Night market (DLSS Balanced; card 7.4 ms, the walker 8.3 the limit): off, wait A 0.47-0.50 ms; on, the waits fall to ~0.1 ms, but the game's own time rises 0.3 ms (the read-back jobs no longer overlap the calls that sat between A and B) and the frame does not move: 11.66 / 11.01 off against 11.79 / 11.20 on.
   - **Conclusion: no gain in our port; particle_late_read stays off.** The other ports gained because their read-back of the results was slow (Castlesea: 8.6 to 3.7 ms of waiting in a fight); ours already reads the card's results without a slow copy. Where the wait is long (tunnel) it is the card's time, where the card is fast (market) it is small. particle_wait_log stays as a measuring tool.
+
+## The reader off the game's thread again (05/12, `gpu_reader_thread`, `gpu_reader_compute_first`, `gpu_overlap_log`)
+
+The research of other ports (`local\handoff\research\ports-2026-12\06-reader-off-the-game-thread.md`) found that they ship a reader thread TOGETHER with the particle late read; we had tried each alone. Both rebuilt behind switches (off):
+- `gpu_reader_thread=1`: the game's submit and DingDong calls leave notes in one queue and return; one reader thread walks them; `sceGnmSubmitDone` waits until the reader passed the previous one and its labels were written (the other ports' heap corruption); the compute ring's read pointer is written after the walk.
+- `gpu_reader_compute_first=1`: a DingDong's notes jump ahead of queued graphics notes unless its ring waits on a label not written yet; the deliverer writes each batch's held labels as soon as the card reached it.
+- `gpu_overlap_log=1`: per 5 s, the game's thread blocked at each place it waits (particle waits A/B, the frame label at `+0x1f2716`, flip pending, SubmitDone), its own work, the walker's busy and idle time, the overlap.
+
+**Measured in the city (DLSS Balanced, `particle_late_read=1`, 3 rounds a side):**
+- reader on: frame 8.97 -> 9.48 ms; the game blocked 7.0 ms, all in particle wait B (the compute notes waited behind the previous frame's graphics walk);
+- reader on + compute first: 8.97 -> 9.21 ms; the game blocked 3.0 ms in wait B and 3.7 at the frame label; the walker 5.4 ms busy and 3.6 idle. Both sides wait for the card: on our single Vulkan queue the particle compute runs behind the graphics batches already sent.
+**Conclusion:** the next step is a second card queue for compute (what Castlesea did: a compute-only queue for readbacks; kam0n4ik: "compute queued behind graphics on the one queue" was their limit). Switches stay off; the default path is unchanged (replays same; tunnel with combat and all checks: 0 validation messages).

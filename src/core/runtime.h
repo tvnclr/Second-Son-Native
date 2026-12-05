@@ -460,6 +460,25 @@ struct Settings {
                                       // taken at the frame's end, while the card finishes it
     bool gpu_deliver_late = true;  // the end of the game's call does not wait for the card: a helper
                                    // thread delivers the held-back writes once the card is done
+    // Test (05/12/2026, src/libs/gnm_gpu.cpp "gpu_reader_thread"): the game's submissions and compute
+    // doorbells only leave notes in one queue, in their order, and a "command reader" thread walks
+    // them with the walker, so the game goes on meanwhile. The compute ring's read pointer is written
+    // by the reader after it walked the words; sceGnmSubmitDone waits until the reader passed the
+    // previous sceGnmSubmitDone and the writes asked for before it were made. Not with replays (a
+    // recording is refused, a replay plays with the reader off).
+    bool gpu_reader_thread = false;
+    // Test, with gpu_reader_thread (05/12/2026, gnm_gpu.cpp "compute first"): a compute doorbell's
+    // notes go ahead of graphics notes still waiting in the reader's queue (as the PS4 runs its
+    // compute queues beside the graphics ring), unless its words wait (WAIT_REG_MEM) for a word not
+    // written yet; never past a sceGnmSubmitDone. The gpu deliverer then makes the held writes of
+    // each batch as soon as the card reached it, and the reader lets it take the lock between notes.
+    bool gpu_reader_compute_first = false;
+    // Test: one line every ~5 s on channel gpu.overlap: the game's frame, the time its main thread
+    // stood blocked at each place it waits for the GPU (particle waits A and B, the frame label at
+    // eboot+0x1f2716, flip pending at +0x1f27f5, sceGnmSubmitDone), the time in the Gnm calls, and
+    // the walker's busy time (on the reader thread or inside the calls). Patches the game's sleep
+    // calls at +0x1f2705 and +0x1f27f5 and the particle waits (linker.cpp PatchOverlapWaits).
+    bool gpu_overlap_log = false;
     bool gpu_flush_submits = false; // send the recorded commands to the card at the end of every
                                     // submission of the game, not only where the game can see it
     bool gpu_times = false;      // measure the card's time per pass and log the costliest ones

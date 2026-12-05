@@ -92,6 +92,11 @@ void Settle(bool call_end = false);
 // there, then takes the walker's lock and settles if nothing was sent since.
 u64 SentMark();
 void WaitMark(u64 mark);
+// Whether a batch's writes to the game's pages are there as soon as the card reached its mark
+// (the card copies compute writes back inside the batch, gpu_copy_back_on_card), so that a write
+// held back when SentCount() was n may be made once WaitMark(m) returned for an m >= n. The marks
+// count the batches as SentCount() does. Without it only Settle() makes those writes safe.
+bool WritesBackByBatch();
 // The command stream wrote these bytes of the game's memory (a label, data, a copy): they reach
 // the card's copy of the memory before the next batch runs.
 void NoteWrite(u64 address, u64 bytes);

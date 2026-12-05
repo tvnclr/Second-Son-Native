@@ -27,6 +27,30 @@ void SubmitsDone();
 void NotePictureRelease(u64 address, u64 bytes) noexcept;
 // The game's call that hands over buffers starts (before its first SubmitGraphics/SubmitCompute).
 void CallStarts(bool compute);
+// The compute ring's read pointer: `value` written to it once everything submitted before has been
+// walked (at once, or by the command reader thread with gpu_reader_thread).
+void ReadPointerAfter(u32* pointer, u32 value);
+// sceGnmSubmitDone (the game's thread). With gpu_reader_thread: waits until the command reader
+// passed the previous sceGnmSubmitDone and the writes the stream asked for before it were made, so
+// the game is never more than one SubmitDone ahead of the reader. Otherwise nothing.
+void GameSubmitDone();
+// The game's thread handed over a submission with a flip (gpu_overlap_log: the game's frame ends).
+void GameFlipSubmitted();
+
+// gpu_overlap_log: the places where the game's main thread waits for the GPU (linker.cpp patches).
+enum class GameWait : u32 {
+    kParticleA,   // 0x1695e0 inside 0x3edef0 (wait A; at the frame's start with particle_late_read)
+    kParticleB,   // 0x1695e0 at the end of 0x3ee470 (wait B; 0x29cd56, and at the start with late read)
+    kFrameLabel,  // the sleeps of the loop at eboot+0x1f2716 (the previous frame's end-of-pipe label)
+    kFlipPending, // the sleeps of the loop at eboot+0x1f27f5 (flips not shown yet)
+    kSubmitDone,  // GameSubmitDone
+    kCount
+};
+// Adds time (QueryPerformanceCounter ticks) the game's thread stood blocked at `where`.
+void NoteGameWait(GameWait where, u64 ticks);
+// Whether the particle waits are timed by the overlap patch (not with particle_wait_log, which
+// holds those call sites itself).
+void SetParticleWaitsTimed(bool timed);
 
 struct Counters {
     u64 graphics_submits;

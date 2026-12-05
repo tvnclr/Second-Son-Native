@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (morning): the reader off the game's thread, with the particle late read: still slower; the single card queue is the limit
+
+Built by an Opus helper after the research of other ports (`local\handoff\research\ports-2026-12\06-reader-off-the-game-thread.md`): `gpu_reader_thread`, `gpu_reader_compute_first`, `gpu_overlap_log` (all off; `src\libs\gnm_gpu.cpp`, `gnm.cpp`, `linker.cpp` `PatchOverlapWaits`, `renderer.cpp` `WritesBackByBatch`; `tools\speed.ps1` prints the overlap line). City, 3 rounds a side: reader alone 8.97 -> 9.48 ms (the game waits 7 ms for its particles); with compute first 8.97 -> 9.21 (3.0 ms particle wait, 3.7 at the frame label, the reader idle 3.6 ms): the particle compute runs behind the graphics on our one Vulkan queue. Next: a second card queue for compute. Details: `docs\game-and-port-together.md`.
+**Checked:** default path unchanged: `replay.ps1 -Check` same; tunnel with combat 120 s with all checks: 0 validation messages, 703 vertex programs agree, 52 compute programs differ only in rounding. **Not checked:** the 15-minute stability run with the reader on (not kept on).
 ## 05/12/2026 (morning): every system call of the game listed; network byte order and error cell
 
 Codex task 84 (`local\handoff\answers\84-every-system-call.md`, table of all 417 imports in `local\handoff\work\84-imports.md`): 27 full, 271 partial, 34 stub, 85 missing (with this change). No freeze or crash found on the normal offline path. Gaps that matter to a player: trophies are not kept (`UnlockTrophy` loses the unlock; no gameplay gate), the fatal "cannot read the disc" message never returns (by the game's design), the network services answer with zero and no outputs (startup survives; a socket failure would read the error cell).

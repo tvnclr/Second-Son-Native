@@ -350,6 +350,12 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_early_whole_look) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_deliver_late") {
         return ParseBool(value, &s.gpu_deliver_late) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_reader_thread") {
+        return ParseBool(value, &s.gpu_reader_thread) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_reader_compute_first") {
+        return ParseBool(value, &s.gpu_reader_compute_first) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_overlap_log") {
+        return ParseBool(value, &s.gpu_overlap_log) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_flush_submits") {
         return ParseBool(value, &s.gpu_flush_submits) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_pipeline_memo") {
