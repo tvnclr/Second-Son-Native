@@ -2,6 +2,16 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (morning): ThinLTO + profile-guided build: city -0.5 ms a frame, market -0.8
+
+**Idea from the research of other ports (`secondson-other-ports` #8):** iss_pc and axylpup build with link-time optimisation and a profile (iss_pc: -4.8% per draw).
+- `tools\pgo.ps1`: builds a counting copy (`build\pgo-gen`, `-fprofile-instr-generate`), plays the four recordings with it (no game) and merges the counts into `local\pgo\ssn.profdata` (not versioned). `Runtime::Shutdown` writes the counts before `TerminateProcess` in that copy only (`SSN_PGO_GENERATE`).
+- `build.ps1`: with that file, RelWithDebInfo and Release builds use `-flto=thin` and the profile; `-NoPgo` without. A stale profile only helps less (the compiler ignores functions that changed).
+- ThinLTO alone first: replays market -0.04 ms, rooftop -0.13 (noise level: the walker already inlines with `/Ob2` and is mostly one file). With the profile:
+  - replays, profile trained on two scenes: market (trained) walker -0.37, rooftop (not trained) -0.10, rooftop with DLSS (not trained) -0.64, pier (trained) -0.03;
+  - **live, DLSS Balanced, 3 rounds alternating:** city 9.91 / 9.76 / 9.30 ms against 9.79 / 8.94 / 8.73 (mean 9.66 to 9.15; walker 6.56 to 5.78); market 10.88 / 14.90 (a disturbed run) / 10.83 against 10.30 / 9.99 / 9.91 (about 10.85 to 10.07; walker 8.1 to 7.3);
+  - final profile on all four recordings: replays market -0.24, rooftop with DLSS -0.53.
+**Checked:** `replay.ps1 -Name all -Check`: same; tunnel with combat 120 s with `--gpu_sync_gap=2 --vk_validation=1 --translator_check=1 --compute_check=1`: 0 validation messages, 704 vertex programs agree, 44 compute programs differ only in rounding (37-48 is the usual). **Not checked:** the US copy; a long play session.
 ## 05/12/2026 (morning): the motion blur keeps its PS4 length above 60 FPS (on); the camera filter window in seconds (off)
 
 **Cause (Codex task 79, `local\handoff\answers\79-camera-filter-and-blur.md`):** the game uploads the blur's shutter as `exposure x 0.0166 / max(frame time, 0.0166)`: right at 30 and 60, but above 60 the streak shrinks with the frame (at 144 about 42% of the PS4's). Six camera input filters average a fixed count of samples (9, 9, 9, 9, 6, 4), so their window shrinks with the frame too (only in two camera modes; the free-look stick and our mouse camera bypass them).

@@ -11,6 +11,10 @@
 #include "base/log.h"
 #include "core/addrspace.h"
 
+#ifdef SSN_PGO_GENERATE
+extern "C" int __llvm_profile_write_file(void); // LLVM's profiling runtime
+#endif
+
 namespace Runtime {
 
 namespace {
@@ -160,6 +164,11 @@ void Shutdown(int exit_code, const char* reason_fmt, ...) {
     LOG_INFO("runtime", "memory given to the game: %llu MiB committed (limit %llu MiB)",
              stats.committed >> 20, stats.commit_limit >> 20);
     Log::Flush();
+#ifdef SSN_PGO_GENERATE
+    // A profile-generating build (-fprofile-instr-generate -DSSN_PGO_GENERATE): write the counts now,
+    // TerminateProcess skips the runtime's own write at exit.
+    __llvm_profile_write_file();
+#endif
     // No destructors: game threads are alive and would run into torn-down state.
     TerminateProcess(GetCurrentProcess(), static_cast<UINT>(exit_code));
     Sleep(INFINITE);
