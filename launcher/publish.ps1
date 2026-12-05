@@ -6,13 +6,15 @@
 #   .\launcher\publish.ps1                 # the launcher and the port
 #   .\launcher\publish.ps1 -LauncherOnly   # only the launcher; the port's copy stays as it is
 #   .\launcher\publish.ps1 -GameIcon <ico> # build the given icon in (game art: your own copy only)
-param([switch]$LauncherOnly, [string]$GameIcon = "")
+# -From <folder>: take the port from another build folder (a clean build of the committed code,
+# while the usual build folder holds work in progress).
+param([switch]$LauncherOnly, [string]$GameIcon = "", [string]$From = "")
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $PSScriptRoot "SecondSonLauncher\SecondSonLauncher.csproj"
 $play = Join-Path $root "local\play"
-$build = Join-Path $root "build\RelWithDebInfo"
+$build = if ($From -ne "") { (Resolve-Path $From).Path } else { Join-Path $root "build\RelWithDebInfo" }
 
 if (Get-Process ssn, SecondSon -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$play\*" }) {
     throw "The game or the launcher is open from local\play. Close them first."
