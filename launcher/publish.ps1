@@ -39,6 +39,12 @@ Copy-Item (Join-Path $staging "SecondSon.exe") $play -Force
 Remove-Item $staging -Recurse -Force
 Write-Host "SecondSon.exe -> $play"
 
+# The receiver of reports (tools\report-service), when this machine has one set up: the launcher
+# then offers "Send report". Only the address; the key in the same file never leaves local\.
+$service = Join-Path $root "local\report-service.json"
+$address = if (Test-Path $service) { (Get-Content $service -Raw | ConvertFrom-Json).url } else { "" }
+if ($address) { Set-Content (Join-Path $play "report-service.txt") $address -NoNewline }
+
 if (-not $LauncherOnly) {
     # AMD's signed FSR runtime goes with the FSR bridge, with AMD's licence notice (FSR SDK 2.x: AMD's
     # own licence, binary redistribution with the notice; the file of the 1.1.4 kit was MIT).
@@ -59,11 +65,6 @@ if (-not $LauncherOnly) {
             throw "No ssn.exe in ${build}: build the port first (.\build.ps1)."
         }
     }
-    # The receiver of reports (tools\report-service), when this machine has one set up: the launcher
-    # then offers "Send report". Only the address; the key in the same file never leaves local\.
-    $service = Join-Path $root "local\report-service.json"
-    $address = if (Test-Path $service) { (Get-Content $service -Raw | ConvertFrom-Json).url } else { "" }
-    if ($address) { Set-Content (Join-Path $play "report-service.txt") $address -NoNewline }
     $commit = (git -C $root rev-parse --short HEAD 2>$null)
     Set-Content (Join-Path $play "version.txt") "port copied on $(Get-Date -Format 'yyyy-MM-dd HH:mm') from commit $commit"
 }
