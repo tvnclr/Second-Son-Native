@@ -65,6 +65,73 @@ typedef struct SsnFsrApi {
 
 typedef const SsnFsrApi* (*PFN_SsnFsrGetApi)(uint32_t version);
 
+// Frame generation (FSR 3, the port's setting frame_generation=fsr): a second export, so that a
+// bridge built before it still loads for the upscaler. The kit owns the window's swapchain: a
+// stand-in of its own, made by `start`, with its own functions for the images, acquiring and
+// presenting; between two pictures the port presents, it shows one it makes itself.
+#define SSN_FSR_FG_INTERFACE_VERSION 1u
+#define SSN_FSR_FG_EXPORT_NAME "SsnFsrGetFrameGenerationApi"
+
+// The kit's swapchain and its stand-ins for the Vulkan calls on it.
+typedef struct SsnFsrSwapchain {
+    VkSwapchainKHR swapchain;
+    PFN_vkGetSwapchainImagesKHR get_images;
+    PFN_vkAcquireNextImageKHR acquire;
+    PFN_vkQueuePresentKHR present;
+} SsnFsrSwapchain;
+
+typedef struct SsnFsrFgStart {
+    VkPhysicalDevice physical;
+    VkDevice device;
+    PFN_vkGetDeviceProcAddr get_device_proc;
+    void (*log)(const char* line);
+    VkQueue game_queue;   // the port's queue: the kit uses it only inside the port's calls (present)
+    // Queues of the same family for the kit's own threads: async compute, present, image acquire; three
+    // different ones (the kit refuses one shared by the three).
+    VkQueue kit_queues[3];
+    uint32_t queue_family;
+    VkSwapchainCreateInfoKHR create_info; // the swapchain wanted (its size is the size shown); no old one
+    uint32_t max_render_width, max_render_height;
+} SsnFsrFgStart;
+
+typedef struct SsnFsrFgPrepare {
+    VkCommandBuffer commands;      // outside rendering; depth and motion in SHADER_READ_ONLY_OPTIMAL
+    uint64_t frame_id;             // one more each frame; the same number goes to `frame`
+    SsnFsrImage depth, motion;     // at the render size
+    uint32_t render_width, render_height;
+    float jitter_x, jitter_y;             // as SsnFsrFrame
+    float motion_scale_x, motion_scale_y; // as SsnFsrFrame
+    float near_plane, far_plane, vertical_fov, view_space_to_meters;
+    float frame_time_ms;
+    int reset;                     // the picture does not follow the frame before (a cut, a pause)
+} SsnFsrFgPrepare;
+
+typedef struct SsnFsrFgFrame {
+    uint64_t frame_id;
+    int generate;          // 0: no picture is made before this one (no 3D scene, the upscaler did not run)
+    SsnFsrImage hudless;   // this picture as shown, without the HUD, in SHADER_READ_ONLY_OPTIMAL (image null: none)
+    int32_t rect_x, rect_y, rect_width, rect_height; // where the game's picture is in the window's image
+} SsnFsrFgFrame;
+
+typedef struct SsnFsrFgApi {
+    uint32_t version;
+    // Makes the kit's swapchain (the window must have none now) and the frame generation context.
+    int (*start)(const SsnFsrFgStart* start, SsnFsrSwapchain* out);
+    // Waits until the kit has shown every picture it was given.
+    void (*wait)(void);
+    // A new window size: the kit's swapchain and the context made again. The port's work on the
+    // card must be finished and `wait` called; the old images may not be used any more.
+    int (*resize)(const VkSwapchainCreateInfoKHR* info, SsnFsrSwapchain* out);
+    // Records what the kit takes from this frame (before the frame's picture is presented).
+    int (*prepare)(const SsnFsrFgPrepare* prepare);
+    // Before this frame's present: whether a picture is made before it, and with what.
+    int (*frame)(const SsnFsrFgFrame* frame);
+    // Pictures presented by the kit since its swapchain was made, its own ones included.
+    uint64_t (*presents)(void);
+} SsnFsrFgApi;
+
+typedef const SsnFsrFgApi* (*PFN_SsnFsrGetFrameGenerationApi)(uint32_t version);
+
 #ifdef __cplusplus
 }
 #endif

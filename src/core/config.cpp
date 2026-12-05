@@ -401,6 +401,14 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
             return SetResult::BadValue;
         }
         mode = numeric_mode;
+    } else if (key == L"frame_generation") {
+        if (value == L"off" || value == L"0") {
+            s.frame_generation = 0;
+        } else if (value == L"fsr" || value == L"1") {
+            s.frame_generation = 1;
+        } else {
+            return SetResult::BadValue;
+        }
     } else if (key == L"dlss_preset") {
         // The kit's letters (nvsdk_ngx_defs.h, NVSDK_NGX_DLSS_Hint_Render_Preset): A to D are gone from it,
         // G, H, I, N and O mean its default; empty or "default" is the kit's own choice.

@@ -522,7 +522,7 @@ const FpsCounter::Glyphs* FpsCounter::GlyphsFor(VkDevice device, VkCommandBuffer
 }
 
 void FpsCounter::Draw(VkDevice device, VkCommandBuffer commands, VkImageView to, VkFormat format, VkExtent2D extent,
-                      u32 number) {
+                      u32 number, u32 row) {
     const VkPipeline pipeline = Pipeline(device, format);
     if (pipeline == VK_NULL_HANDLE) {
         return;
@@ -550,7 +550,8 @@ void FpsCounter::Draw(VkDevice device, VkCommandBuffer commands, VkImageView to,
     const u32 gap = std::max<u32>(2, (size * 6 + 10) / 20), margin = (size * 16 + 10) / 20;
     const u32 height = g->height + 2 * pad_y;
     const u32 width = pad_x + count * g->cell + gap + g->label_width + pad_x;
-    if (picture.extent.width < width + 2 * margin || picture.extent.height < height + 2 * margin) {
+    const u32 below = row * (height + margin / 2); // a second pill under the first
+    if (picture.extent.width < width + 2 * margin || picture.extent.height < height + 2 * margin + below) {
         return;
     }
     push.plate_width = static_cast<float>(width);
@@ -565,7 +566,7 @@ void FpsCounter::Draw(VkDevice device, VkCommandBuffer commands, VkImageView to,
     push.row_height = static_cast<float>(g->height);
     push.count = count;
     const VkRect2D plate{{picture.offset.x + static_cast<s32>(picture.extent.width - margin - width),
-                          picture.offset.y + static_cast<s32>(margin)},
+                          picture.offset.y + static_cast<s32>(margin + below)},
                          {width, height}};
     VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     attachment.imageView = to;

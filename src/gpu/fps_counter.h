@@ -23,9 +23,10 @@ public:
     FpsCounter(const FpsCounter&) = delete;
     FpsCounter& operator=(const FpsCounter&) = delete;
     // Draws `number` (0 to 9999) into `to`, an image of `format` and `extent` in the
-    // colour-attachment layout. Does nothing when the objects cannot be made (logged once).
+    // colour-attachment layout. Does nothing when the objects cannot be made (logged once). `row`:
+    // 0 in the corner, 1 just under it (frame generation: the pictures shown, then the game's own).
     void Draw(VkDevice device, VkCommandBuffer commands, VkImageView to, VkFormat format, VkExtent2D extent,
-              u32 number);
+              u32 number, u32 row = 0);
 
 private:
     // The glyphs at one size: the ten digits in cells of one width, then "FPS", in one row.

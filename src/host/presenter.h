@@ -79,7 +79,17 @@ struct Target {
 };
 // With gpu_present_wait off it does not wait (gpu_present_wait_us): no free image (the monitor
 // still shows the last ones) also gives false, and that frame is simply not shown.
-bool AcquireTarget(u64 frame, Target* out);
+// `idle`: the renderer has waited for all its work on the card (it does when FrameGenerationWantsIdle
+// says so): frame generation may start, or make its swapchain again at a new size, in this call.
+bool AcquireTarget(u64 frame, Target* out, bool idle = false);
+// frame_generation=fsr (docs/dlss.md "Frame generation"): whether the next AcquireTarget needs the
+// card idle (the kit takes the window over, or the window has a new size). False with it off.
+bool FrameGenerationWantsIdle();
+// The kit's swapchain is the window's: each frame tells it what to do (renderer thread).
+bool FrameGenerationOn();
+// The pictures shown a second with frame generation on, the kit's own ones included (0: off, or
+// not counted yet). GameFps stays the game's own frames.
+u32 ShownFps();
 // Flips whose picture was not shown because no window image was free (gpu_present_wait off).
 u64 TargetsSkipped();
 // The game's frames a second, worked out every half second (for the frame-rate counter, show_fps).

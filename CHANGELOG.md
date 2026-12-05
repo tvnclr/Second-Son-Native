@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 05/12/2026: AMD's frame generation (FSR 3) runs in the port
+
+**The owner (04/12):** "E um frame gen das suas respectivas placas de video? AMD e NVIDIA"; "Ele é um paleativo, mas ajuda".
+- `--frame_generation=fsr` (off by default): AMD's kit makes the window's swapchain and presents one picture of its own between two of the game's, from the upscaler's depth and motion (after DLSS or after FSR). Written by an Opus helper on 04/12 and reviewed here (`fsr-bridge\ssn_fsr.cpp/.h`: a second export `SsnFsrGetFrameGenerationApi`; `src\host\presenter.cpp/.h`: the kit's swapchain, resize, the shown-pictures pill; `src\host\upscaler.cpp/.h`, `src\gpu\renderer.cpp`: prepare and the picture without the HUD; `src\gpu\fps_counter.*`: two pills; `src\core\runtime.h`, `config.cpp`: the setting).
+- Why it did not start on 04/12 (code 3, `FFX_API_RETURN_ERROR_RUNTIME_ERROR`, before any swapchain, in every present mode): the kit was given one queue for its three jobs. The device now gets three more queues of the port's family when the setting is on, one per job; with fewer than four the setting says why it cannot start and the game runs without it.
+- The bridge logs every command buffer the kit allocates, so the kit's validation messages can be told from the port's.
+**Checked:** city (save 10), DLSS Balanced, `vblank_hz=240`: starts on the first try; FPS pills 120 shown / 90 game (about 108 without it); pictures right (`out\fg6-55.png`). `--vk_validation=1`: 16 messages, all from the kit's own objects (its command buffers, pipelines, pool, present queue), none from the port. `replay.ps1 -Name all -Check`: same. **Not checked:** the HUD with the kit's debug view, window resize and fullscreen, films and camera cuts, the pacing on the 240 Hz monitor, a card whose family has fewer than four queues, AMD cards; no launcher choice yet; not in his play copy.
 ## 04/12/2026 (night): the direction choice keeps the game's d-pad; a rebound direction shows its key; no spray hint on the keyboard
 
 **The owner (04/12, the stencil art choice, F8 mark 25286):** "a estética desses botões n ta legal, ta ficando pra fora o antigo desenho. Refaz essas setas pra ficar parecido com o antigo ou ficar mais a par com o original"; "troquei a seta pra baixo na ult e n ta marcando la"; "Não acho que é necessario o popup de aviso pro spray, ja ta mostrando no jogo".

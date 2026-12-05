@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "host/upscaler.h"
 
+#include <atomic>
 #include <string>
 
 #include "base/log.h"
@@ -22,7 +23,14 @@ void OnLine(const char* line) {
     LOG_INFO(kLog, "%s", line);
 }
 
-const SsnFsrApi* Load() {
+// ssn_fsr.dll, beside the program, loaded once (the upscaler and frame generation share it).
+HMODULE LoadBridge() {
+    static HMODULE module = nullptr;
+    static bool tried = false;
+    if (tried) {
+        return module;
+    }
+    tried = true;
     wchar_t program[MAX_PATH]{};
     const DWORD length = GetModuleFileNameW(nullptr, program, MAX_PATH);
     if (length == 0 || length >= MAX_PATH) {
@@ -31,10 +39,16 @@ const SsnFsrApi* Load() {
     std::wstring bridge(program, length);
     bridge.resize(bridge.find_last_of(L"\\/") + 1);
     bridge += L"ssn_fsr.dll";
-    const HMODULE module = LoadLibraryExW(bridge.c_str(), nullptr,
-                                          LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    module = LoadLibraryExW(bridge.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (module == nullptr) {
         LOG_WARN(kLog, "ssn_fsr.dll could not be loaded (Windows error %lu)", GetLastError());
+    }
+    return module;
+}
+
+const SsnFsrApi* Load() {
+    const HMODULE module = LoadBridge();
+    if (module == nullptr) {
         return nullptr;
     }
     const auto get = reinterpret_cast<PFN_SsnFsrGetApi>(
@@ -43,13 +57,54 @@ const SsnFsrApi* Load() {
     if (api == nullptr || api->version != SSN_FSR_INTERFACE_VERSION || !api->start || !api->prepare ||
         !api->evaluate || !api->stop) {
         LOG_WARN(kLog, "ssn_fsr.dll does not provide interface %u", SSN_FSR_INTERFACE_VERSION);
-        FreeLibrary(module);
-        return nullptr;
+        return nullptr; // the module stays: frame generation may still be in it
     }
     return api;
 }
 
+const SsnFsrFgApi* g_fg_api = nullptr;
+std::atomic<bool> g_fg_on{false}; // read by the presenter's thread too (presents)
+
 } // namespace
+
+const SsnFsrFgApi* FrameGenerationApi() {
+    static bool tried = false;
+    if (tried) {
+        return g_fg_api;
+    }
+    tried = true;
+    const HMODULE module = LoadBridge();
+    if (module == nullptr) {
+        return nullptr;
+    }
+    const auto get = reinterpret_cast<PFN_SsnFsrGetFrameGenerationApi>(
+        reinterpret_cast<void*>(GetProcAddress(module, SSN_FSR_FG_EXPORT_NAME)));
+    const SsnFsrFgApi* api = get == nullptr ? nullptr : get(SSN_FSR_FG_INTERFACE_VERSION);
+    if (api == nullptr || api->version != SSN_FSR_FG_INTERFACE_VERSION || !api->start || !api->wait ||
+        !api->resize || !api->prepare || !api->frame || !api->presents) {
+        LOG_WARN("fsr.fg", "ssn_fsr.dll has no frame generation (interface %u): an older bridge",
+                 SSN_FSR_FG_INTERFACE_VERSION);
+        return nullptr;
+    }
+    g_fg_api = api;
+    return api;
+}
+
+void SetFrameGenerationOn(bool on) {
+    g_fg_on = on && g_fg_api != nullptr;
+}
+
+bool PrepareFrameGeneration(const SsnFsrFgPrepare& prepare) {
+    return g_fg_on && g_fg_api->prepare(&prepare) != 0;
+}
+
+bool FrameGenerationFrame(const SsnFsrFgFrame& frame) {
+    return g_fg_on && g_fg_api->frame(&frame) != 0;
+}
+
+u64 FrameGenerationPresents() {
+    return g_fg_on ? g_fg_api->presents() : 0;
+}
 
 u32 FsrMode() {
     const auto& config = Config::Get();

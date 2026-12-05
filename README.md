@@ -10,6 +10,8 @@ The game's original code runs directly on the PC's processor. This project provi
 
 ## Current state (28/11/2026)
 
+**05/12.** AMD's frame generation (FSR 3) runs: `--frame_generation=fsr` with DLSS or FSR on shows a picture of AMD's kit between two of the game's (city: 120 shown with the game at 90). Off by default, no launcher choice yet; details and what is still unchecked in `docs\dlss.md` "Frame generation".
+
 **03/12.** With DLSS or FSR, the icons the game draws in the world (mission plates, stencil markers) are tested against the scene's depth again: they no longer show through walls (`--overlay_scene_depth=0` for the old way). An F8 mark lists every map icon with its position. The white ground of long sessions is still open.
 
 **Since 21/11 (details in the CHANGELOG):** the owner plays the game in the port (sessions of 9 to 28 minutes on 26/11, up to the market at night, about 59% of the story). DLSS is in (Quality, Balanced by default, Performance; DLAA is not done: `dlss=dlaa` logs a warning and runs without DLSS; NVIDIA's transformer model, the owner's choice), with steady pictures for the glow and the background blur and the game's anti-aliasing restored if DLSS fails; the frame no longer waits for the monitor; the depth of field keeps the PS4's size on the screen with DLSS. Fixed reports of the owner: the white minimap, the fighting leaves in the X-ray view, far lights blinking with DLSS, the small lamp of the Poem Tree, the sound of the fingerprint reader (a limiter). New: the launcher, F8 captures, sensitivity sliders in F1, button pictures in the game's graffiti style (keyboard and Xbox, coloured as on the PS4), `tools\pictures.ps1` (six scenes against kept pictures) and `tools\lights_test.ps1`.

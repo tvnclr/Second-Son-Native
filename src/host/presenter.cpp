@@ -14,6 +14,7 @@
 #include "gpu/present_blit.h"
 #include "gpu/timing_limits.h"
 #include "host/dlss.h"
+#include "host/notice.h"
 #include "host/upscaler.h"
 #include "host/progress_window.h"
 #include "host/vk.h"
@@ -89,6 +90,21 @@ struct Context {
     Gpu::Timing::PresentSkips targets_skipped; // AcquireTarget found no free image
     SRWLOCK status_lock = SRWLOCK_INIT;
     wchar_t status[96] = {};
+    // The settings of the swapchain made last (MakeSwapchain), with its size.
+    VkSwapchainCreateInfoKHR made_info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+    // frame_generation=fsr (docs/dlss.md "Frame generation"): AMD's kit makes the window's swapchain
+    // and presents, between two of the game's pictures, one it makes itself. It starts at the first
+    // AcquireTarget for which the renderer let the card finish (`idle`), and a new window size is
+    // made at such a moment too. Touched only by whoever presents (the renderer, once it took over).
+    bool fg_wanted = false;   // the setting is on
+    bool fg_on = false;       // the kit's swapchain is the window's now (fg_calls)
+    bool fg_failed = false;   // it could not start: the window works as without it for the rest of the run
+    bool fg_resize = false;   // the window has a new size: the kit's swapchain is made again at the next idle moment
+    bool fg_resize_logged = false;
+    // Queues of the family for the kit's own threads (async compute, present, image acquire): three
+    // more when the family has them, else none (the kit refuses one shared by the three).
+    VkQueue fg_queues[3] = {};
+    SsnFsrSwapchain fg_calls{};
 };
 
 // Who presents now owns the swapchain: the presenter's thread until TakeOver and while the
@@ -97,6 +113,7 @@ struct Context {
 
 std::atomic<u32> g_validation_messages{0};
 std::atomic<u32> g_game_fps{0}; // the game's frames a second, as in the window's title
+std::atomic<u32> g_shown_fps{0}; // frame generation: the pictures shown a second, the kit's own ones included
 
 Context g_context;
 
@@ -320,11 +337,28 @@ bool PickDevice(Context& c, std::string* error) {
 }
 
 bool CreateDevice(Context& c, std::string* error) {
-    const float priority = 1.0f;
+    const float priorities[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     queue.queueFamilyIndex = c.queue_family;
     queue.queueCount = 1;
-    queue.pQueuePriorities = &priority;
+    queue.pQueuePriorities = priorities;
+    // frame_generation: more queues of the same family for the kit's own threads, which present
+    // and make pictures while the renderer uses the first (the kit is told to use that one only
+    // inside the renderer's own calls): one each for its three jobs. The kit refused one queue shared
+    // by the three (card test of 05/12/2026), so a family of fewer than four means no frame generation.
+    if (Config::Get().frame_generation != 0) {
+        u32 family_count = 0;
+        Vk::vkGetPhysicalDeviceQueueFamilyProperties(c.physical, &family_count, nullptr);
+        std::vector<VkQueueFamilyProperties> families(family_count);
+        Vk::vkGetPhysicalDeviceQueueFamilyProperties(c.physical, &family_count, families.data());
+        for (u32 i = 0; i < family_count; ++i) {
+            LOG_INFO("fsr.fg", "queue family %u: %u queues, flags 0x%x%s", i, families[i].queueCount,
+                     families[i].queueFlags, i == c.queue_family ? " (the port's)" : "");
+        }
+        if (c.queue_family < family_count && families[c.queue_family].queueCount >= 4) {
+            queue.queueCount = 4;
+        }
+    }
     u32 available_count = 0;
     Vk::vkEnumerateDeviceExtensionProperties(c.physical, nullptr, &available_count, nullptr);
     std::vector<VkExtensionProperties> available(available_count);
@@ -509,6 +543,9 @@ bool CreateDevice(Context& c, std::string* error) {
         return false;
     }
     Vk::vkGetDeviceQueue(c.device, c.queue_family, 0, &c.queue);
+    for (u32 i = 0; i < 3 && queue.queueCount == 4; ++i) {
+        Vk::vkGetDeviceQueue(c.device, c.queue_family, i + 1, &c.fg_queues[i]);
+    }
     Host::Dlss::Start(c.instance, c.physical, c.device);
 
     if (host_memory) {
@@ -534,6 +571,35 @@ bool CreateDevice(Context& c, std::string* error) {
              host_memory ? "can be shared with the card" : "cannot be shared with the card",
              g.host_pointer_alignment, g.transform_feedback ? "yes" : "no",
              g.depth_clip_control ? "yes" : "no", g.clip_distance ? "yes" : "no");
+    return true;
+}
+
+// The images of c.swapchain into c.images, a view and a semaphore for each into c.views and
+// c.rendered. With frame generation on, the images are the kit's (its own stand-in function).
+bool MakeImageObjects(Context& c, std::string* error) {
+    const PFN_vkGetSwapchainImagesKHR get_images = c.fg_on ? c.fg_calls.get_images : Vk::vkGetSwapchainImagesKHR;
+    u32 actual = 0;
+    get_images(c.device, c.swapchain, &actual, nullptr);
+    c.images.resize(actual);
+    get_images(c.device, c.swapchain, &actual, c.images.data());
+    c.views.assign(actual, VK_NULL_HANDLE);
+    c.rendered.assign(actual, VK_NULL_HANDLE);
+    const VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    for (u32 i = 0; i < actual; ++i) {
+        VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        view.image = c.images[i];
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = c.format;
+        view.subresourceRange = VkImageSubresourceRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        VkResult result = Vk::vkCreateImageView(c.device, &view, nullptr, &c.views[i]);
+        if (result != VK_SUCCESS) {
+            return Fail(error, "vkCreateImageView", result);
+        }
+        result = Vk::vkCreateSemaphore(c.device, &semaphore, nullptr, &c.rendered[i]);
+        if (result != VK_SUCCESS) {
+            return Fail(error, "vkCreateSemaphore", result);
+        }
+    }
     return true;
 }
 
@@ -584,29 +650,8 @@ bool MakeSwapchain(Context& c, VkSwapchainKHR old, std::string* error, bool* old
         return Fail(error, "vkCreateSwapchainKHR", result);
     }
     c.extent = extent;
-    u32 actual = 0;
-    Vk::vkGetSwapchainImagesKHR(c.device, c.swapchain, &actual, nullptr);
-    c.images.resize(actual);
-    Vk::vkGetSwapchainImagesKHR(c.device, c.swapchain, &actual, c.images.data());
-    c.views.assign(actual, VK_NULL_HANDLE);
-    c.rendered.assign(actual, VK_NULL_HANDLE);
-    const VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    for (u32 i = 0; i < actual; ++i) {
-        VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        view.image = c.images[i];
-        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        view.format = c.format;
-        view.subresourceRange = VkImageSubresourceRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        result = Vk::vkCreateImageView(c.device, &view, nullptr, &c.views[i]);
-        if (result != VK_SUCCESS) {
-            return Fail(error, "vkCreateImageView", result);
-        }
-        result = Vk::vkCreateSemaphore(c.device, &semaphore, nullptr, &c.rendered[i]);
-        if (result != VK_SUCCESS) {
-            return Fail(error, "vkCreateSemaphore", result);
-        }
-    }
-    return true;
+    c.made_info = info;
+    return MakeImageObjects(c, error);
 }
 
 // The window changed size, or the surface said the images no longer fit: new ones at the
@@ -698,10 +743,218 @@ void ReleaseRetired(Context& c) {
 // False when there is no swapchain to draw into now.
 bool FitSwapchain(Context& c) {
     ReleaseRetired(c);
+    if (c.fg_on) {
+        // The kit's swapchain is made again only when the renderer has let the card finish
+        // (AcquireTarget with `idle`, asked for by FrameGenerationWantsIdle): here it is only noted.
+        if (Window::TakeResized()) {
+            c.fg_resize = true;
+        }
+        if (c.suboptimal) { // "may not fit": made again only when the size really changed
+            VkSurfaceCapabilitiesKHR caps{};
+            if (Vk::vkGetPhysicalDeviceSurfaceCapabilitiesKHR(c.physical, c.surface, &caps) == VK_SUCCESS &&
+                caps.currentExtent.width != 0xFFFFFFFFu &&
+                (caps.currentExtent.width != c.extent.width || caps.currentExtent.height != c.extent.height)) {
+                c.fg_resize = true;
+            }
+            c.suboptimal = false;
+        }
+        return c.swapchain != VK_NULL_HANDLE && !c.images.empty();
+    }
     if (Window::TakeResized() || c.out_of_date || c.suboptimal || c.swapchain == VK_NULL_HANDLE) {
         Rebuild(c);
     }
     return c.swapchain != VK_NULL_HANDLE;
+}
+
+// The views and semaphores of the window's images, at once (the card must be done with them).
+void DestroyImageObjects(Context& c) {
+    static const auto destroy_semaphore =
+        reinterpret_cast<PFN_vkDestroySemaphore>(Vk::vkGetDeviceProcAddr(c.device, "vkDestroySemaphore"));
+    for (const VkImageView view : c.views) {
+        Vk::vkDestroyImageView(c.device, view, nullptr);
+    }
+    for (const VkSemaphore semaphore : c.rendered) {
+        if (destroy_semaphore != nullptr && semaphore != VK_NULL_HANDLE) {
+            destroy_semaphore(c.device, semaphore, nullptr);
+        }
+    }
+    c.images.clear();
+    c.views.clear();
+    c.rendered.clear();
+}
+
+// Frame generation could not start: said once, in the log and on the screen; the window keeps (or
+// makes again) a swapchain of its own and works as with the setting off.
+void FrameGenerationCannot(Context& c, const char* why) {
+    c.fg_failed = true;
+    LOG_WARN("fsr.fg", "frame generation cannot start: %s; the game runs without it", why);
+    Host::Notice::Show(L"Frame generation could not start:\nthe game runs without it", 5000);
+}
+
+// The size the window's images get now: the surface's, or the window's when the surface leaves it
+// to the swapchain. 0x0 when minimised.
+VkExtent2D SurfaceExtent(Context& c, const VkSurfaceCapabilitiesKHR& caps) {
+    VkExtent2D extent = caps.currentExtent;
+    if (extent.width == 0xFFFFFFFFu) {
+        RECT client{};
+        GetClientRect(static_cast<HWND>(c.window.hwnd), &client);
+        extent = VkExtent2D{static_cast<u32>(client.right - client.left), static_cast<u32>(client.bottom - client.top)};
+        extent.width = std::clamp(extent.width, caps.minImageExtent.width, caps.maxImageExtent.width);
+        extent.height = std::clamp(extent.height, caps.minImageExtent.height, caps.maxImageExtent.height);
+    }
+    return extent;
+}
+
+// The kit takes the window over. Called with the card idle as far as the port is concerned (the
+// renderer waited for all its batches) and on the only thread that uses the queue now.
+void StartFrameGeneration(Context& c) {
+    const Config::Settings& config = Config::Get();
+    if (config.dlss == 0 && config.fsr == 0) {
+        FrameGenerationCannot(c, "it takes the upscaler's depth and motion: dlss or fsr must be on");
+        return;
+    }
+    if (!config.fsr_files) {
+        FrameGenerationCannot(c, "ssn_fsr.dll and amd_fidelityfx_vk.dll are not beside the program");
+        return;
+    }
+    if (!c.fsr_separate_depth_stencil) {
+        FrameGenerationCannot(c, "the graphics card lacks separateDepthStencilLayouts (the kit reads the depth)");
+        return;
+    }
+    if (c.fg_queues[0] == VK_NULL_HANDLE) {
+        FrameGenerationCannot(c, "the graphics card's queue family has fewer than four queues; the kit needs one "
+                                 "for each of its three jobs besides the port's");
+        return;
+    }
+    const SsnFsrFgApi* api = Host::Upscaler::FrameGenerationApi();
+    if (api == nullptr) {
+        FrameGenerationCannot(c, "ssn_fsr.dll has no frame generation");
+        return;
+    }
+    if (c.swapchain == VK_NULL_HANDLE || c.images.empty()) {
+        return; // minimised, or its size being made: at the next idle moment
+    }
+    // The kit makes the window's swapchain; the window may have one at a time, so the port's own
+    // goes first, with the ones replaced before (the card is done with all of them after this wait).
+    Vk::vkQueueWaitIdle(c.queue);
+    static const auto destroy_swapchain =
+        reinterpret_cast<PFN_vkDestroySwapchainKHR>(Vk::vkGetDeviceProcAddr(c.device, "vkDestroySwapchainKHR"));
+    for (Retired& old : c.retired) {
+        old.pictures_left = 0;
+    }
+    ReleaseRetired(c);
+    DestroyImageObjects(c);
+    if (destroy_swapchain != nullptr) {
+        destroy_swapchain(c.device, c.swapchain, nullptr);
+    }
+    c.swapchain = VK_NULL_HANDLE;
+    SsnFsrFgStart start{};
+    start.physical = c.physical;
+    start.device = c.device;
+    start.get_device_proc = Vk::vkGetDeviceProcAddr;
+    start.log = [](const char* line) { LOG_INFO("fsr.fg", "%s", line); };
+    start.game_queue = c.queue;
+    start.queue_family = c.queue_family;
+    start.create_info = c.made_info;
+    start.create_info.oldSwapchain = VK_NULL_HANDLE;
+    start.max_render_width = 1920; // the game's finished picture; the scene is at most that
+    start.max_render_height = 1080;
+    // The present mode: the window's own first, then the ones the kit may take instead (the port
+    // asks for MAILBOX with gpu_view, and the kit's swapchain refused it on the first card test).
+    u32 mode_count = 0;
+    Vk::vkGetPhysicalDeviceSurfacePresentModesKHR(c.physical, c.surface, &mode_count, nullptr);
+    std::vector<VkPresentModeKHR> offered(mode_count);
+    Vk::vkGetPhysicalDeviceSurfacePresentModesKHR(c.physical, c.surface, &mode_count, offered.data());
+    std::vector<VkPresentModeKHR> modes = {start.create_info.presentMode};
+    for (const VkPresentModeKHR mode : {VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_FIFO_KHR}) {
+        if (std::find(modes.begin(), modes.end(), mode) == modes.end() &&
+            std::find(offered.begin(), offered.end(), mode) != offered.end()) {
+            modes.push_back(mode);
+        }
+    }
+    for (int i = 0; i < 3; ++i) {
+        start.kit_queues[i] = c.fg_queues[i];
+    }
+    SsnFsrSwapchain made{};
+    bool started = false;
+    for (const VkPresentModeKHR mode : modes) {
+        start.create_info.presentMode = mode;
+        if (api->start(&start, &made) != 0) {
+            started = true;
+            break;
+        }
+        LOG_INFO("fsr.fg", "the kit refused a swapchain with present mode %d (0 immediate, 1 mailbox, 2 fifo)",
+                 static_cast<int>(mode));
+    }
+    if (!started) {
+        c.out_of_date = true; // the window's own swapchain is made again before the next picture
+        FrameGenerationCannot(c, "AMD's kit refused it (the lines above say why)");
+        return;
+    }
+    c.made_info.presentMode = start.create_info.presentMode;
+    c.fg_calls = made;
+    c.swapchain = made.swapchain;
+    c.fg_on = true;
+    c.out_of_date = c.suboptimal = c.fg_resize = false;
+    std::string error;
+    if (!MakeImageObjects(c, &error)) {
+        LOG_ERROR("fsr.fg", "the kit's swapchain: %s (made again at the next idle moment)", error.c_str());
+        c.fg_resize = true;
+    }
+    Host::Upscaler::SetFrameGenerationOn(true);
+    LOG_INFO("fsr.fg", "frame generation on: the kit's swapchain has %zu images of %ux%u, present mode %d; the "
+                       "kit works on queues 1 to 3 of family %u",
+             c.images.size(), c.extent.width, c.extent.height, static_cast<int>(c.made_info.presentMode),
+             c.queue_family);
+}
+
+// A new window size with frame generation on: the kit's swapchain and its context made again.
+// Called as StartFrameGeneration is.
+void ResizeFrameGeneration(Context& c) {
+    VkSurfaceCapabilitiesKHR caps{};
+    if (Vk::vkGetPhysicalDeviceSurfaceCapabilitiesKHR(c.physical, c.surface, &caps) != VK_SUCCESS) {
+        return;
+    }
+    const VkExtent2D extent = SurfaceExtent(c, caps);
+    if (extent.width == 0 || extent.height == 0) {
+        return; // minimised: when it has a size again
+    }
+    if (c.swapchain != VK_NULL_HANDLE && !c.images.empty() && !c.out_of_date && extent.width == c.extent.width &&
+        extent.height == c.extent.height) {
+        c.fg_resize = false; // the same size after all
+        return;
+    }
+    const SsnFsrFgApi* api = Host::Upscaler::FrameGenerationApi();
+    api->wait(); // the kit has shown every picture it was given
+    Vk::vkQueueWaitIdle(c.queue);
+    DestroyImageObjects(c);
+    VkSwapchainCreateInfoKHR info = c.made_info;
+    info.imageExtent = extent;
+    info.preTransform = caps.currentTransform;
+    info.oldSwapchain = VK_NULL_HANDLE;
+    SsnFsrSwapchain made{};
+    const bool ok = api->resize(&info, &made) != 0;
+    const VkExtent2D before = c.extent;
+    c.swapchain = ok ? made.swapchain : VK_NULL_HANDLE;
+    std::string error;
+    if (ok) {
+        c.fg_calls = made;
+        c.extent = extent;
+        c.made_info = info;
+    }
+    if (!ok || !MakeImageObjects(c, &error)) {
+        c.fg_resize = true; // tried again at the next idle moment; until then no picture is shown
+        if (!c.fg_resize_logged) {
+            c.fg_resize_logged = true;
+            LOG_ERROR("fsr.fg", "the kit's swapchain could not be made at %ux%u%s%s (tried again each frame)",
+                      extent.width, extent.height, error.empty() ? "" : ": ", error.c_str());
+        }
+        return;
+    }
+    c.fg_resize = c.out_of_date = c.suboptimal = false;
+    c.fg_resize_logged = false;
+    LOG_INFO("fsr.fg", "the window is %ux%u now (was %ux%u): the kit's swapchain made again, %zu images",
+             c.extent.width, c.extent.height, before.width, before.height, c.images.size());
 }
 
 bool CreateSwapchain(Context& c, std::string* error) {
@@ -919,8 +1172,8 @@ bool PresentOne(Context& c) {
         return true; // no images to draw into now (minimised, or a new size not made yet): next turn
     }
     u32 index = 0;
-    VkResult result = Vk::vkAcquireNextImageKHR(c.device, c.swapchain, UINT64_MAX, c.image_acquired,
-                                                VK_NULL_HANDLE, &index);
+    const PFN_vkAcquireNextImageKHR acquire = c.fg_on ? c.fg_calls.acquire : Vk::vkAcquireNextImageKHR;
+    VkResult result = acquire(c.device, c.swapchain, UINT64_MAX, c.image_acquired, VK_NULL_HANDLE, &index);
     if (result == VK_ERROR_OUT_OF_DATE_KHR) {
         c.out_of_date = true; // a new size: made again on the next turn
         return true;
@@ -1002,7 +1255,7 @@ bool PresentOne(Context& c) {
     present.swapchainCount = 1;
     present.pSwapchains = &c.swapchain;
     present.pImageIndices = &index;
-    result = Vk::vkQueuePresentKHR(c.queue, &present);
+    result = c.fg_on ? c.fg_calls.present(c.queue, &present) : Vk::vkQueuePresentKHR(c.queue, &present);
     if (result == VK_ERROR_OUT_OF_DATE_KHR) {
         c.out_of_date = true; // its semaphore's wait still runs (the spec): made again on the next turn
         return true;
@@ -1029,6 +1282,7 @@ DWORD WINAPI PresentThread(void*) {
     Context& c = g_context;
     u64 presented = 0;
     u64 last_flips = ~0ull;
+    u64 last_presents = 0;
     ULONGLONG last_time = 0;
     for (;;) {
         if (Window::Minimized()) {
@@ -1073,6 +1327,15 @@ DWORD WINAPI PresentThread(void*) {
                                    ? static_cast<double>(flips - last_flips) * 1000.0 / static_cast<double>(now - last_time)
                                    : 0.0;
             g_game_fps.store(static_cast<u32>(fps + 0.5), std::memory_order_relaxed);
+            if (c.fg_wanted) { // frame generation: the kit counts what it presented, its own pictures included
+                const u64 presents = Host::Upscaler::FrameGenerationPresents();
+                const double shown = presents >= last_presents && last_presents != 0 && now > last_time
+                                         ? static_cast<double>(presents - last_presents) * 1000.0 /
+                                               static_cast<double>(now - last_time)
+                                         : 0.0;
+                g_shown_fps.store(static_cast<u32>(shown + 0.5), std::memory_order_relaxed);
+                last_presents = presents;
+            }
             last_time = now;
             last_flips = flips;
         }
@@ -1091,6 +1354,7 @@ bool Start(std::string* error) {
         !CreatePictureBuffer(c, error)) {
         return false;
     }
+    c.fg_wanted = Config::Get().frame_generation != 0;
     const HANDLE thread = CreateThread(nullptr, 0, &PresentThread, nullptr, 0, nullptr);
     if (thread == nullptr) {
         if (error != nullptr) {
@@ -1142,10 +1406,36 @@ void StopProgress() {
     }
 }
 
-bool AcquireTarget(u64 frame, Target* out) {
+bool FrameGenerationWantsIdle() {
+    const Context& c = g_context;
+    if (!c.fg_wanted || Window::Minimized()) {
+        return false;
+    }
+    if (!c.fg_on) { // to start, once the renderer presents on its own (no progress screen)
+        return !c.fg_failed && c.started && c.taken_over.load(std::memory_order_acquire) && !ProgressWindow::Shown();
+    }
+    return c.fg_resize || c.out_of_date;
+}
+
+bool FrameGenerationOn() {
+    return g_context.fg_on;
+}
+
+u32 ShownFps() {
+    return g_context.fg_on ? g_shown_fps.load(std::memory_order_relaxed) : 0;
+}
+
+bool AcquireTarget(u64 frame, Target* out, bool idle) {
     Context& c = g_context;
     if (!c.started || Window::Minimized()) {
         return false;
+    }
+    if (idle && c.fg_wanted) {
+        if (!c.fg_on && !c.fg_failed) {
+            StartFrameGeneration(c);
+        } else if (c.fg_on && (c.fg_resize || c.out_of_date)) {
+            ResizeFrameGeneration(c);
+        }
     }
     u32 index = 0;
     const VkSemaphore acquired = c.acquired_ring[c.acquired_next];
@@ -1155,7 +1445,15 @@ bool AcquireTarget(u64 frame, Target* out) {
     // has no room for is not shown; the semaphore stays unsignalled and is used again by the next
     // call. The frames skipped are those made faster than the monitor shows them (the intro movie,
     // loading, a scene above the monitor's rate); at 88 frames a second on a 100 Hz screen, none.
-    const u64 wait = Config::Get().gpu_present_wait ? UINT64_MAX : 1000ull * Config::Get().gpu_present_wait_us;
+    u64 wait = Config::Get().gpu_present_wait ? UINT64_MAX : 1000ull * Config::Get().gpu_present_wait_us;
+    PFN_vkAcquireNextImageKHR acquire = Vk::vkAcquireNextImageKHR;
+    if (c.fg_on) {
+        // Frame generation: the kit paces the pictures and gives an image back when it has room; a
+        // frame left out would break its count of frames (it starts over), so this waits, up to a
+        // second (then the frame is not shown, as above).
+        wait = 1'000'000'000ull;
+        acquire = c.fg_calls.acquire;
+    }
     VkResult result = VK_ERROR_OUT_OF_DATE_KHR;
     // A window of a new size: the swapchain is made again first (FitSwapchain), and once more if
     // the surface still says it is out of date (the size changed again meanwhile).
@@ -1163,7 +1461,7 @@ bool AcquireTarget(u64 frame, Target* out) {
         if (!FitSwapchain(c)) {
             return false;
         }
-        result = Vk::vkAcquireNextImageKHR(c.device, c.swapchain, wait, acquired, VK_NULL_HANDLE, &index);
+        result = acquire(c.device, c.swapchain, wait, acquired, VK_NULL_HANDLE, &index);
         if (result == VK_ERROR_OUT_OF_DATE_KHR) {
             c.out_of_date = true;
         }
@@ -1212,7 +1510,8 @@ bool PresentTarget(const Target& target) {
     present.swapchainCount = 1;
     present.pSwapchains = &target.swapchain;
     present.pImageIndices = &target.index;
-    const VkResult result = Vk::vkQueuePresentKHR(c.queue, &present);
+    const VkResult result =
+        c.fg_on ? c.fg_calls.present(c.queue, &present) : Vk::vkQueuePresentKHR(c.queue, &present);
     if (result == VK_ERROR_OUT_OF_DATE_KHR) {
         c.out_of_date = true; // the window changed size: the next AcquireTarget makes the swapchain again
         return true;

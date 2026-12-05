@@ -598,6 +598,7 @@ struct State {
     Target blank;           // shown when a frame has no draws
     Target capture_picture; // gpu_save: the shown picture as 8-bit colours
     GammaBlit gamma_blit;
+    GammaBlit fg_blit; // frame_generation: the same copy for the HUD-less picture, with slots of its own
     FpsCounter fps_counter;
     float last_output_gamma = 0.0f; // log the first final copy, including neutral gamma
     Textures::Cache textures;
@@ -1126,6 +1127,18 @@ struct State {
     Target* fsr_native_colour = nullptr;
     u64 fsr_native_frame = ~0ull;
     u64 fsr_time_us = 0;
+    // frame_generation (docs/dlss.md "Frame generation"): the last frame whose depth and motion the
+    // kit took (FrameGenerationPrepare) and when; the HUD-less picture (the upscaler's picture before
+    // the game draws its HUD over it, two in turns) and the frame it is of; the same as the window
+    // shows it (its size, brightness and sharpening, FrameGenerationShow); the frame in which the
+    // renderer let the card finish for the kit (AcquireTarget's `idle`).
+    u64 fg_prepared_frame = ~0ull;
+    u64 fg_time_us = 0;
+    u64 fg_hudless_frame = ~0ull;
+    u64 fg_idle_frame = ~0ull;
+    std::array<std::unique_ptr<Target>, 2> fg_hudless;
+    std::array<std::unique_ptr<Target>, 2> fg_hudless_window;
+    bool fg_hudless_off = false; // the window's format cannot be such a picture: none is given
     bool upscaler_off = false;
     // DLSS tried again after it stopped (owner, 28/11/2026: "se for uma pequena falha e ele conseguir
     // ligar depois, ele tenta pelo menos?"): whether this stop may be tried again (the bridge did not
@@ -10775,6 +10788,81 @@ FsrCamera ReadFsrCamera() {
     return {};
 }
 
+// frame_generation (docs/dlss.md "Frame generation"), right after the upscaler ran in this frame:
+// the kit takes the frame's depth and motion (the upscaler's own inputs, at the scene's size, with
+// the same shift and scale), and the upscaler's picture is copied before the game draws its HUD
+// over it: the kit tells the HUD from the scene by comparing that copy with the finished picture,
+// and makes its in-between pictures from the scene only (FrameGenerationShow gives it the copy).
+// `reset`: the upscaler's history started over in this frame (a pause, a frame without it).
+void FrameGenerationPrepare(State& s, VkCommandBuffer commands, Target& depth, Target& motion, Target& output,
+                            const SsnDlssFrame& frame, bool reset) {
+    const VkImageLayout depth_layout = depth.layout, motion_layout = motion.layout;
+    MoveTo(commands, depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); // as the FSR upscaler reads them
+    MoveTo(commands, motion, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    const auto image = [](const Target& target) {
+        return SsnFsrImage{target.image, target.format, target.width, target.height, target.levels};
+    };
+    const FsrCamera camera = ReadFsrCamera();
+    const u64 now = Log::Microseconds();
+    SsnFsrFgPrepare prepare{};
+    prepare.commands = commands;
+    prepare.frame_id = s.frame;
+    prepare.depth = image(depth);
+    prepare.motion = image(motion);
+    prepare.render_width = motion.width;
+    prepare.render_height = motion.height;
+    prepare.jitter_x = frame.jitter_x;
+    prepare.jitter_y = frame.jitter_y;
+    prepare.motion_scale_x = frame.motion_scale_x;
+    prepare.motion_scale_y = frame.motion_scale_y;
+    prepare.near_plane = camera.near_plane;
+    prepare.far_plane = camera.far_plane;
+    prepare.vertical_fov = camera.vertical_fov;
+    prepare.view_space_to_meters = 0.01f; // as the FSR upscaler is told
+    // The port does not know the game's camera cuts: the kit starts over where the upscaler does,
+    // and after any frame it did not take.
+    prepare.reset = reset || s.fg_prepared_frame + 1 != s.frame ? 1 : 0;
+    prepare.frame_time_ms = prepare.reset ? 1000.0f / 60.0f : static_cast<float>(now - s.fg_time_us) / 1000.0f;
+    const bool prepared = Host::Upscaler::PrepareFrameGeneration(prepare);
+    MoveTo(commands, depth, depth_layout);
+    MoveTo(commands, motion, motion_layout);
+    // The kit binds its own programs: the caller sets the draws' state again (as after the upscaler).
+    if (!prepared) {
+        return; // this frame is shown alone (FrameGenerationShow)
+    }
+    s.fg_prepared_frame = s.frame;
+    s.fg_time_us = now;
+    // The HUD-less copy, in one of two pictures in turns (the kit may still read the other).
+    const u32 slot = static_cast<u32>(s.frame & 1);
+    std::unique_ptr<Target>& copy = s.fg_hudless[slot];
+    if (copy == nullptr || copy->width != output.width || copy->height != output.height ||
+        copy->format != output.format) {
+        auto made = std::make_unique<Target>();
+        made->width = output.width;
+        made->height = output.height;
+        made->format = output.format;
+        made->swap = output.swap;
+        if (!CreateTargetImage(s, made.get())) {
+            return;
+        }
+        copy = std::move(made); // a picture it replaces stays behind (sizes change only at the start)
+    }
+    MoveTo(commands, output, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    MoveTo(commands, *copy, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+    copy->fresh = false;
+    VkImageCopy region{};
+    region.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.dstSubresource = region.srcSubresource;
+    region.extent = VkExtent3D{output.width, output.height, 1};
+    Vk::vkCmdCopyImage(commands, output.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, copy->image,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    s.fg_hudless_frame = s.frame;
+    if (s.fg_hudless_frame % 600 == 0 || s.upscaler_frames == 0) {
+        LOG_INFO(kLog, "frame %llu: frame generation takes the depth and motion at %ux%u%s", s.frame, motion.width,
+                 motion.height, prepare.reset ? " (it starts over)" : "");
+    }
+}
+
 bool RunUpscaler(State& s, Target& colour, u32 out_width, u32 out_height) {
     if (s.upscaler_frame == s.frame && s.upscaler_output != nullptr) {
         return true;
@@ -10879,6 +10967,10 @@ bool RunUpscaler(State& s, Target& colour, u32 out_width, u32 out_height) {
         ran = Host::Upscaler::EvaluateFsr(fsr_frame);
     } else if (!fsr) {
         ran = Host::Dlss::Evaluate(&frame);
+    }
+    static const bool frame_generation = Config::Get().frame_generation != 0; // settings do not change in a run
+    if (frame_generation && ran && Host::Presenter::FrameGenerationOn()) {
+        FrameGenerationPrepare(s, commands, depth, motion, output, frame, frame.reset != 0 || new_context);
     }
     // What DLSS wrote is seen by what comes next, and the draws' state is set again: NGX's own
     // commands change the command buffer's state (NVIDIA's guide).
@@ -14999,6 +15091,99 @@ void WriteMoment(State& s) {
     s.moment_notes.clear();
 }
 
+// frame_generation (docs/dlss.md "Frame generation"), as the frame's picture goes into the window's
+// image: tells the kit whether to make a picture before this one, and gives it the HUD-less copy
+// (FrameGenerationPrepare) made the way the window's picture was (`picture`, `plain`, `gamma`,
+// `sharpness`, `slot`: as BlitPresentedFrame has them): the same size, place, brightness and
+// sharpening, so that where the two differ is the HUD (and the FPS pill). A frame the kit did not
+// take (a film, a menu without the 3D scene, the upscaler stopped) is shown alone.
+void FrameGenerationShow(State& s, VkCommandBuffer commands, const Target& picture,
+                         const Host::Presenter::Target& window, bool plain, float gamma, float sharpness, u32 slot) {
+    SsnFsrFgFrame frame{};
+    frame.frame_id = s.frame;
+    frame.generate = s.fg_prepared_frame == s.frame ? 1 : 0;
+    const VkRect2D place = FitRect(VkExtent2D{picture.width, picture.height}, window.extent);
+    frame.rect_x = place.offset.x;
+    frame.rect_y = place.offset.y;
+    frame.rect_width = static_cast<s32>(place.extent.width);
+    frame.rect_height = static_cast<s32>(place.extent.height);
+    Target* source = s.fg_hudless_frame == s.frame ? s.fg_hudless[slot].get() : nullptr;
+    if (frame.generate && source != nullptr && !s.fg_hudless_off &&
+        (source->width != picture.width || source->height != picture.height)) {
+        source = nullptr; // not the finished picture's size (it is in every scene seen so far)
+    }
+    if (frame.generate && source != nullptr && !s.fg_hudless_off) {
+        std::unique_ptr<Target>& to = s.fg_hudless_window[slot];
+        if (to != nullptr && (to->width != window.extent.width || to->height != window.extent.height ||
+                              to->format != window.format)) {
+            // A new window size: made again only right after the card was let finish for the kit's
+            // own new size (the same frame), when neither picture is in use.
+            if (s.fg_idle_frame != s.frame) {
+                source = nullptr;
+            } else {
+                for (std::unique_ptr<Target>& old : s.fg_hudless_window) {
+                    if (old != nullptr) {
+                        DestroyUnusedImage(s.g->device, old->image, old->image_memory, old->layer_views);
+                        s.target_bytes -= old->image_bytes;
+                        old.reset();
+                    }
+                }
+            }
+        }
+        if (source != nullptr && to == nullptr) {
+            VkFormatProperties properties{};
+            Vk::vkGetPhysicalDeviceFormatProperties(s.g->physical, window.format, &properties);
+            constexpr VkFormatFeatureFlags kNeeds = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
+                                                    VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+                                                    VK_FORMAT_FEATURE_BLIT_DST_BIT;
+            if ((properties.optimalTilingFeatures & kNeeds) != kNeeds) {
+                s.fg_hudless_off = true;
+                LOG_WARN(kLog, "frame generation: the window's format %d cannot be a picture of the port's; the kit "
+                               "gets no HUD-less picture (the HUD may smear in its pictures)",
+                         static_cast<int>(window.format));
+                source = nullptr;
+            } else {
+                auto made = std::make_unique<Target>();
+                made->width = window.extent.width;
+                made->height = window.extent.height;
+                made->format = window.format;
+                if (!CreateTargetImage(s, made.get())) {
+                    return;
+                }
+                to = std::move(made);
+            }
+        }
+        if (source != nullptr && to != nullptr) {
+            // The copy keeps the picture's shape only into the image marked as the window's: this
+            // one is, for the time of the copy.
+            MarkWindowImage(to->image, to->layer_views[0]);
+            if (plain) {
+                MoveTo(commands, *source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                MoveTo(commands, *to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+                Blit(commands, source->image, VkExtent2D{source->width, source->height}, to->image, window.extent);
+            } else {
+                const VkPipeline pipeline = s.fg_blit.Pipeline(s.g->device, window.format);
+                MoveTo(commands, *source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                MoveTo(commands, *to, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, false);
+                if (pipeline != VK_NULL_HANDLE) {
+                    s.fg_blit.SetSource(s.g->device, slot, source->layer_views[0], source->layout);
+                    s.fg_blit.Draw(commands, pipeline, slot, to->layer_views[0], window.extent, gamma, sharpness,
+                                   VkExtent2D{source->width, source->height});
+                } else {
+                    source = nullptr;
+                }
+            }
+            MarkWindowImage(window.image, window.view);
+            to->fresh = false;
+            MoveTo(commands, *to, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            if (source != nullptr) {
+                frame.hudless = SsnFsrImage{to->image, to->format, to->width, to->height, 1};
+            }
+        }
+    }
+    Host::Upscaler::FrameGenerationFrame(frame);
+}
+
 // Final window and screenshot copies use the same gamma sampled once per frame. Raw target
 // dumps below still use Blit directly.
 void BlitPresentedFrame(State& s, VkCommandBuffer commands, Target& picture,
@@ -15051,14 +15236,29 @@ void BlitPresentedFrame(State& s, VkCommandBuffer commands, Target& picture,
         ImageBarrier(commands, window->image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, output_layout);
         copy(window->image, window->view, window->extent, window_pipeline);
         VkImageLayout layout = output_layout;
+        static const bool frame_generation = Config::Get().frame_generation != 0; // settings do not change in a run
+        const bool generating = frame_generation && Host::Presenter::FrameGenerationOn();
+        if (generating) {
+            FrameGenerationShow(s, commands, picture, *window, plain, gamma, sharpness, slot);
+        }
         static const bool show_fps = Config::Get().show_fps; // settings do not change while the game runs
         if (show_fps) { // over the window's image only: the pictures the tools read back stay as the game drew them
             // Always: when the gamma pass has just drawn into the image (the layout is already this
             // one), its writes still have to be ordered before this second pass's (review of 26/11).
             ImageBarrier(commands, window->image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
             layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            s.fps_counter.Draw(s.g->device, commands, window->view, window->format, window->extent,
-                               Host::Presenter::GameFps());
+            if (generating) {
+                // Frame generation: the pictures shown a second (the kit's own included, as the kit
+                // counts its presents), and under it the game's own frames, as without it.
+                s.fps_counter.Draw(s.g->device, commands, window->view, window->format, window->extent,
+                                   Host::Presenter::ShownFps());
+                ImageBarrier(commands, window->image, VK_IMAGE_ASPECT_COLOR_BIT, layout, layout);
+                s.fps_counter.Draw(s.g->device, commands, window->view, window->format, window->extent,
+                                   Host::Presenter::GameFps(), 1);
+            } else {
+                s.fps_counter.Draw(s.g->device, commands, window->view, window->format, window->extent,
+                                   Host::Presenter::GameFps());
+            }
         }
         ImageBarrier(commands, window->image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
@@ -15244,6 +15444,20 @@ void LogWatch(const u8* data, u64 frame) {
              sum[1] / n, sum[2] / n, spread > 0 ? std::sqrt(spread) : 0.0);
 }
 
+// frame_generation (docs/dlss.md "Frame generation"): the kit takes the window over, or makes its
+// swapchain at a new size, only when the card is done with every batch of the port's (FinishAll):
+// the window's images are then in nobody's hands and the queue is this thread's. Once at the start
+// and once for each new window size; with the setting off, nothing.
+bool FrameGenerationIdle(State& s) {
+    static const bool frame_generation = Config::Get().frame_generation != 0; // settings do not change in a run
+    if (!frame_generation || !Host::Presenter::FrameGenerationWantsIdle()) {
+        return false;
+    }
+    FinishAll(s);
+    s.fg_idle_frame = s.frame;
+    return !s.broken;
+}
+
 // Whether this frame's end goes without waiting for the card (PresentAhead). Not when something
 // has to be read from the finished frame here (a picture saved or watched, probes, traces, the
 // checks against the interpreter), nor without the pieces the scheme rests on.
@@ -15265,7 +15479,7 @@ bool FrameAhead(const State& s) {
 // gave 12.
 void PresentAhead(State& s, Host::Presenter::Target* deferred_window) {
     Host::Presenter::Target window;
-    const bool show = !s.hide_frame && Host::Presenter::AcquireTarget(s.frame, &window);
+    const bool show = !s.hide_frame && Host::Presenter::AcquireTarget(s.frame, &window, FrameGenerationIdle(s));
     // gpu_watch_*: the watched part is read back with the frame too, into one of two buffers, and
     // looked at when the frame has run: at the next frame's end (the flicker test runs this way).
     const Config::Settings& settings = Config::Get();
@@ -15541,7 +15755,7 @@ void Present(State& s, Host::Presenter::Target* deferred_window) {
         }
     }
     Host::Presenter::Target window;
-    const bool show = !s.hide_frame && Host::Presenter::AcquireTarget(s.frame, &window);
+    const bool show = !s.hide_frame && Host::Presenter::AcquireTarget(s.frame, &window, FrameGenerationIdle(s));
     if (!show && !save) {
         return;
     }

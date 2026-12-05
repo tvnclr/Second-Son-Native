@@ -219,6 +219,11 @@ struct Settings {
                                      // full size) is not done yet: it leaves DLSS off
     u32 fsr = 0;                    // 0/off, 1/native, 2/quality, 3/balanced, 4/performance, 5/ultra_performance
     bool fsr_files = false;         // ssn_fsr.dll and amd_fidelityfx_vk.dll beside the executable
+    u32 frame_generation = 0;       // 0/off, 1/fsr: AMD's FSR 3 frame generation (through ssn_fsr.dll) shows a
+                                    // picture it makes between two of the game's. It takes the upscaler's
+                                    // inputs, so it needs dlss or fsr on, and it owns the window's swapchain
+                                    // (docs/dlss.md "Frame generation"). When it cannot start, a notice says
+                                    // so and the window works as with it off
     u32 dlss_preset = 0;             // DLSS's model ("render preset"): 0 the kit's own choice for the mode (K for
                                      // Quality and Balanced in kit 310); else the kit's letter as a number (E 5, F 6,
                                      // J 10, K 11, L 12, M 13), given as a letter: dlss_preset=E
