@@ -1,17 +1,17 @@
 # AGENTS.md — Second Son Native
 
-Instructions for any agent working in this repository. Read first: `README.md`, `CHANGELOG.md`, `docs/PROJECT.md` and `docs/m1-contract.md`. Notes about the machine and from the owner, if they exist, are in `AGENTS.local.md` (not versioned).
+Instructions for any agent working in this repository. Read first: `docs/DEVELOPMENT.md` (the state and the next step; `README.md` and `README.pt-BR.md` are the short pages for players), `CHANGELOG.md`, `docs/PROJECT.md` and `docs/m1-contract.md`. Notes about the machine and from the owner, if they exist, are in `AGENTS.local.md` (not versioned).
 
 ## Project rules
 
 1. **Authorship.** All code here is written in this project. Other projects (shadPS4, community ports) may be read to learn facts: file formats, the meaning of a PS4 function, the layout of a structure, addresses in the executable. Never copy or transliterate their code. A layout dictated by the PS4 is a fact; write it from the fact. Official system interfaces are not covered by this rule: the Windows SDK and the Vulkan and SPIR-V (Khronos) headers are dependencies, live in `third_party\` outside the repository and are downloaded by `tools\fetch-deps.ps1`. NVIDIA's DLSS kit (under its own license) also lives in `third_party\` (`tools\fetch-deps.ps1 -Dlss`), but only the optional bridge `dlss-bridge\` (MIT license, loaded by the port at run time) uses it: the port's code includes nothing from NVIDIA, and no NVIDIA file (not even `nvngx_dlss.dll`) goes into the repository. NVIDIA's Streamline kit (MIT; `tools\fetch-deps.ps1 -Streamline`, in `third_party\Streamline-sdk`) is used the same way, only by the optional bridge `dlssg-bridge\` (MIT) for DLSS Frame Generation; its DLLs, `nvngx_dlssg.dll` and `NvLowLatencyVk.dll` are copied into the build folder only. AMD's FidelityFX kit (MIT licence) is in `third_party\` as well (`tools\fetch-deps.ps1 -Fsr`), used only by the optional bridge `fsr-bridge\` (MIT); AMD's signed runtime `amd_fidelityfx_vk.dll` may be shipped next to the program with its licence notice, and never goes into the repository.
 2. **Nothing from the game in the repository.** Executables, disassemblies, data, saves and analyses that contain the game's code stay in `local\`.
 3. **Understand before measuring.** First what the game does and asks for (its files, the import census, the run log); measuring only confirms a specific change.
-4. **Documentation is part of the step.** Each step updates `README.md` (state and "Next step") and `CHANGELOG.md` (a dated entry).
+4. **Documentation is part of the step.** Each step updates `docs/DEVELOPMENT.md` (state and "Next step") and `CHANGELOG.md` (a dated entry); a change a player sees also updates `README.md` and `README.pt-BR.md`, which say the same in English and Portuguese.
 
 ## Conventions
 
-- **Language:** everything in English: code, comments, commits, docs and the port's on-screen text.
+- **Language:** everything in English: code, comments, commits, docs and the port's on-screen text. Two exceptions, both translations of an English original: the launcher's Portuguese texts and the player pages `README.pt-BR.md` and `docs/package/LEIAME.txt`.
 - **Code:** C++20, clang-cl. Types and functions in `PascalCase`, variables in `snake_case`, constants `kPascalCase`. Headers with `#pragma once` and the line `// SPDX-License-Identifier: GPL-3.0-or-later` (in `dlss-bridge\`, `MIT`).
 - **Functions called by the game** take `PS4_ABI` and are registered with `HLE_FUNCTION("library", "name", function)` (`src/hle/hle.h`). A short comment saying what the PS4 function does and what this implementation does not cover yet.
 - **Log** with `LOG_INFO("channel", ...)` (`src/base/log.h`); one channel per area: `loader`, `linker`, `kernel.mem`, `kernel.thread`, `kernel.fs`...

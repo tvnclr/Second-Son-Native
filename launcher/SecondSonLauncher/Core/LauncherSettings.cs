@@ -99,6 +99,9 @@ public sealed class LauncherSettings
     /// inside one), handed to the port after all the others, so they win.
     public string ExtraArguments { get; set; } = "";
 
+    /// The folder the saves live in (the port's --user_dir), or null: local/user beside the port.
+    public string? SavesFolder { get; set; }
+
     public bool BackupBeforePlay { get; set; } = true;
     public bool AskAfterPlay { get; set; } = true;
     /// auto (Windows' display language), en or pt.
@@ -135,6 +138,7 @@ public sealed class LauncherSettings
                 loaded.Upscaler = loaded.SelectedUpscaler;
                 loaded.UpscalerMode = loaded.SelectedMode;
                 loaded.Dlss = null;
+                AppPaths.UserDirOverride = loaded.SavesFolder;
                 return loaded;
             }
         }
@@ -146,7 +150,11 @@ public sealed class LauncherSettings
         return new LauncherSettings { SetupDone = false };
     }
 
-    public void Save() => AtomicFile.WriteAllText(AppPaths.LauncherSettings, JsonSerializer.Serialize(this, Options));
+    public void Save()
+    {
+        AppPaths.UserDirOverride = SavesFolder;
+        AtomicFile.WriteAllText(AppPaths.LauncherSettings, JsonSerializer.Serialize(this, Options));
+    }
 }
 
 /// The choices of one copy of the game. Null: not chosen (the launcher's default for that copy).

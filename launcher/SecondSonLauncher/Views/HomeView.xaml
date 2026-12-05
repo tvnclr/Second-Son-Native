@@ -119,8 +119,11 @@
             </StackPanel>
 
             <Border Grid.Row="3" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
-                <TextBlock Foreground="{StaticResource FaintTextBrush}" FontSize="12" TextWrapping="Wrap"
-                           Text="{core:T En='In the game: F1 controls and speeds  ·  F8 marks a moment for the report  ·  Alt+F4 closes the game', Pt='No jogo: F1 controles e velocidades  ·  F8 marca um momento para o relato  ·  Alt+F4 fecha o jogo'}"/>
+                <StackPanel>
+                    <TextBlock Foreground="{StaticResource FaintTextBrush}" FontSize="12" TextWrapping="Wrap" Text="{Binding KeysLine}"/>
+                    <TextBlock Foreground="{StaticResource FaintTextBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding VersionLine}"
+                               Visibility="{Binding VersionLine, Converter={StaticResource TruthyToVis}}"/>
+                </StackPanel>
             </Border>
         </Grid>
     </Grid>

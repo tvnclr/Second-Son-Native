@@ -117,3 +117,7 @@ The launcher always passes `--frame_generation` so its Off choice can override `
 The exe needs the .NET 8 Desktop Runtime on the PC that runs it. For development,
 `SECONDSON_LAUNCHER_ROOT` points the launcher at another project folder and
 `SECONDSON_LAUNCHER_AT=left,top` opens its window at that place.
+
+## Packaged copies (05/12/2026)
+
+A release unpacked anywhere has no project folder above it: the launcher's own folder is then the root, `ssn.exe` sits beside it and `local\` is made there (`AppPaths.Packaged`). `edition.txt` beside the launcher (`release` or `testers`) decides whether F8 marks, the input tape, the question after playing and **Create report** (`Core\Reports.cs`) are on; without the file (the developer's `local\play`) it is a testers' copy. The saves folder can be chosen (`SavesFolder`, `--user_dir`). The first-start setup has four steps. Packages: `tools\package.ps1`; everything else in `docselease.md`.

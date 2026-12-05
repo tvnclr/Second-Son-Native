@@ -4,7 +4,7 @@
              xmlns:ui="clr-namespace:SecondSonLauncher.Controls"
              xmlns:core="clr-namespace:SecondSonLauncher.Core"
              Background="{StaticResource BgBrush}">
-    <!-- Three steps, each skippable; every control here is the same one the settings pages use. -->
+    <!-- Four steps, each skippable; every control here is the same one the settings pages use. -->
     <!-- One column as wide as the settings pages at most, on the left as they are. -->
     <Grid Margin="52,34,52,22">
         <Grid.ColumnDefinitions>
@@ -79,8 +79,37 @@
                         </StackPanel>
                     </StackPanel>
 
-                    <!-- Step 2: the graphics card -->
+                    <!-- Step 2: where the saves go, and the game's languages -->
                     <StackPanel Visibility="{Binding SetupStep, Converter={StaticResource EqualsToVis}, ConverterParameter=2}">
+                        <TextBlock Text="{core:T En='Saves and language', Pt='Saves e idioma'}" Style="{StaticResource PageTitle}"/>
+                        <TextBlock Foreground="{StaticResource SubTextBrush}" FontSize="14" Margin="0,4,0,0" TextWrapping="Wrap"
+                                   Text="{core:T En='The folder below is ready to use: change it only if you want your saves somewhere else.', Pt='A pasta abaixo já serve: troque só se quiser os seus saves em outro lugar.'}"/>
+                        <TextBlock Text="SAVES" Style="{StaticResource GroupHeader}"/>
+                        <TextBlock Text="{core:T En='The folder your saves are kept in', Pt='A pasta onde os seus saves ficam'}"
+                                   Foreground="{StaticResource SubTextBrush}" FontSize="13" Margin="0,0,0,6"/>
+                        <DockPanel Margin="0,0,0,12">
+                            <Button DockPanel.Dock="Right" Content="{core:T En='Use the default', Pt='Usar a padrão'}" Command="{Binding ResetSavesFolderCommand}"
+                                    Margin="10,0,0,0" Width="130"/>
+                            <Button DockPanel.Dock="Right" Content="{core:T En='Choose', Pt='Escolher'}" Command="{Binding BrowseSavesCommand}"
+                                    Margin="10,0,0,0" Width="110"/>
+                            <TextBox Text="{Binding SavesFolder, Mode=OneWay}" IsReadOnly="True"/>
+                        </DockPanel>
+                        <TextBlock Text="{core:T En='LANGUAGE OF THE GAME', Pt='IDIOMA DO JOGO'}" Style="{StaticResource GroupHeader}"/>
+                        <TextBlock Foreground="{StaticResource SubTextBrush}" FontSize="13" TextWrapping="Wrap" Margin="0,0,0,6"
+                                   Visibility="{Binding HasTextLanguages, Converter={StaticResource TruthyToVis}, ConverterParameter=invert}"
+                                   Text="{core:T En='The languages show here once the game folder of step 1 is found.', Pt='Os idiomas aparecem aqui quando a pasta do jogo do passo 1 for encontrada.'}"/>
+                        <ui:SettingRow Title="{core:T En='Text language', Pt='Idioma do texto'}" IsEnabled="{Binding HasTextLanguages}"
+                                       Description="{core:T En='Menus and subtitles.', Pt='Menus e legendas.'}">
+                            <ComboBox ItemsSource="{Binding TextLanguages}" SelectedValuePath="Value" SelectedValue="{Binding TextLanguage}"/>
+                        </ui:SettingRow>
+                        <ui:SettingRow Title="{core:T En='Voice language', Pt='Idioma das vozes'}" IsEnabled="{Binding HasVoiceLanguages}"
+                                       Description="{core:T En='The voices your copy of the game has.', Pt='As vozes que a sua cópia do jogo tem.'}">
+                            <ComboBox ItemsSource="{Binding VoiceLanguages}" SelectedValuePath="Value" SelectedValue="{Binding VoiceLanguage}"/>
+                        </ui:SettingRow>
+                    </StackPanel>
+
+                    <!-- Step 3: the graphics card -->
+                    <StackPanel Visibility="{Binding SetupStep, Converter={StaticResource EqualsToVis}, ConverterParameter=3}">
                         <TextBlock Text="{core:T En='Which graphics card?', Pt='Qual placa de vídeo?'}" Style="{StaticResource PageTitle}"/>
                         <TextBlock Foreground="{StaticResource SubTextBrush}" FontSize="14" Margin="0,4,0,0" TextWrapping="Wrap"
                                    Text="{core:T En='Most computers have one card: leave it on Automatic.', Pt='A maioria dos computadores tem uma placa só: deixe em Automático.'}"/>
@@ -91,8 +120,8 @@
                         </ui:SettingRow>
                     </StackPanel>
 
-                    <!-- Step 3: the picture basics -->
-                    <StackPanel Visibility="{Binding SetupStep, Converter={StaticResource EqualsToVis}, ConverterParameter=3}">
+                    <!-- Step 4: the picture basics -->
+                    <StackPanel Visibility="{Binding SetupStep, Converter={StaticResource EqualsToVis}, ConverterParameter=4}">
                         <TextBlock Text="{core:T En='Screen and picture', Pt='Tela e imagem'}" Style="{StaticResource PageTitle}"/>
                         <TextBlock Foreground="{StaticResource SubTextBrush}" FontSize="14" Margin="0,4,0,0" TextWrapping="Wrap"
                                    Text="{core:T En='The basics. More choices are in Settings.', Pt='O básico. Há mais opções em Ajustes.'}"/>

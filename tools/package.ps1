@@ -1,0 +1,90 @@
+# Makes the two download packages of the port from what is built and tested in build\RelWithDebInfo:
+#   out\release\SecondSon-<version>-win64.zip           "release": only plays
+#   out\release\SecondSon-<version>-win64-testers.zip   "testers": F8 marks, recorded inputs, the
+#                                                       question after playing and "Create report"
+# The two hold the same programs; edition.txt beside the launcher tells them apart (AppPaths.Edition).
+# A package runs from any folder: the launcher and ssn.exe sit side by side and keep saves, logs and
+# caches in local\ next to them. Nothing of the game goes in: the player points at their own copy.
+#
+#   .\tools\package.ps1 -Version 0.1.0
+#   .\tools\package.ps1 -Version 0.1.0 -Nvidia   # also NVIDIA's own files (DLSS, frame generation):
+#                                                # only for a private share, see docs\release.md
+#   -From <folder>   take the port from another build folder
+param([Parameter(Mandatory)][string]$Version, [switch]$Nvidia, [string]$From = "")
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+$build = if ($From -ne "") { (Resolve-Path $From).Path } else { Join-Path $root "build\RelWithDebInfo" }
+$out = Join-Path $root "out\release"
+$stage = Join-Path $out "stage"
+$project = Join-Path $root "launcher\SecondSonLauncher\SecondSonLauncher.csproj"
+if (-not (Test-Path (Join-Path $build "ssn.exe"))) { throw "No ssn.exe in ${build}: build the port first (.\build.ps1)." }
+
+if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+$app = Join-Path $stage "Second Son"
+New-Item -ItemType Directory -Force $app | Out-Null
+
+# The launcher with .NET inside it: the player installs nothing.
+$launcherOut = Join-Path $stage "launcher"
+$icon = Join-Path $root "launcher\SecondSonLauncher\app.ico"
+if (Test-Path $icon) { Remove-Item $icon }   # game art never goes into a package
+dotnet publish $project -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true `
+    -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none `
+    -o $launcherOut -nologo -v q
+if ($LASTEXITCODE -ne 0) { throw "The launcher did not build." }
+Copy-Item (Join-Path $launcherOut "SecondSon.exe") $app
+Remove-Item $launcherOut -Recurse -Force
+
+# The port, its optional bridges, AMD's signed FSR runtime (MIT, with its notice) and Streamline (MIT).
+$files = "ssn.exe", "ssn_dlss.dll", "ssn_fsr.dll", "amd_fidelityfx_vk.dll", "ssn_dlssg.dll",
+         "sl.interposer.dll", "sl.common.dll", "sl.dlss_g.dll", "sl.reflex.dll", "sl.pcl.dll"
+# NVIDIA's own files, under NVIDIA's licences.
+$nvidiaFiles = "nvngx_dlssg.dll", "NvLowLatencyVk.dll"
+if ($Nvidia) { $files += $nvidiaFiles }
+foreach ($file in $files) {
+    $from = Join-Path $build $file
+    if (Test-Path $from) { Copy-Item $from $app } else { Write-Host "not in the build, left out: $file" }
+}
+if ($Nvidia) {
+    $dlss = Join-Path $root "local\dlss\nvngx_dlss.dll"
+    if (Test-Path $dlss) { Copy-Item $dlss $app } else { Write-Host "not found, left out: nvngx_dlss.dll (local\dlss)" }
+}
+
+# Microsoft's C++ runtime beside the program (app-local, as its licence allows): ssn.exe needs it and
+# a fresh Windows may not have it.
+$redist = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT" -Directory -ErrorAction SilentlyContinue |
+    Sort-Object FullName | Select-Object -Last 1
+if (-not $redist) { throw "Microsoft's C++ runtime folder (VC\Redist\MSVC\<version>\x64\Microsoft.VC143.CRT) was not found." }
+foreach ($file in "msvcp140.dll", "msvcp140_atomic_wait.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
+    Copy-Item (Join-Path $redist.FullName $file) $app
+}
+
+# The port's own pictures and lists (button icons, window icon, pipeline list).
+Copy-Item (Join-Path $root "assets") (Join-Path $app "assets") -Recurse
+
+# Licences and the two short guides.
+$licences = Join-Path $app "licenses"
+New-Item -ItemType Directory -Force $licences | Out-Null
+Copy-Item (Join-Path $root "LICENSE") (Join-Path $licences "SecondSonNative-GPL-3.0.txt")
+$amd = Join-Path $root "third_party\FidelityFX\LICENSE.txt"
+if (Test-Path $amd) { Copy-Item $amd (Join-Path $licences "AMD-FidelityFX-MIT.txt") }
+$streamline = Get-ChildItem (Join-Path $root "third_party\Streamline-sdk") -Filter "LICENSE*" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($streamline) { Copy-Item $streamline.FullName (Join-Path $licences "NVIDIA-Streamline-MIT.txt") }
+Copy-Item (Join-Path $root "docs\package\README.txt") $app
+Copy-Item (Join-Path $root "docs\package\LEIAME.txt") $app
+
+$commit = (git -C $root rev-parse --short HEAD)
+$dirty = if (git -C $root status --porcelain -- src launcher assets dlss-bridge dlssg-bridge fsr-bridge CMakeLists.txt) { "+changes" } else { "" }
+New-Item -ItemType Directory -Force $out | Out-Null
+$made = @()
+foreach ($edition in "release", "testers") {
+    Set-Content (Join-Path $app "edition.txt") $edition -NoNewline
+    Set-Content (Join-Path $app "version.txt") "Second Son Native $Version ($edition), commit $commit$dirty, $(Get-Date -Format 'yyyy-MM-dd')"
+    $suffix = if ($edition -eq "testers") { "-testers" } else { "" }
+    $zip = Join-Path $out "SecondSon-$Version-win64$suffix.zip"
+    if (Test-Path $zip) { Remove-Item $zip }
+    Compress-Archive -Path $app -DestinationPath $zip -CompressionLevel Optimal
+    $made += $zip
+}
+Remove-Item $stage -Recurse -Force
+foreach ($zip in $made) { "{0}  {1:N1} MB" -f $zip, ((Get-Item $zip).Length / 1MB) }

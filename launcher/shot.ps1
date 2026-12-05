@@ -8,10 +8,15 @@
 #       # local\launcher.json, so the player's choices are not touched), every settings section too;
 #       # a root with no local\launcher.json (or one with "SetupDone": false and no GameFolder) opens on
 #       # the first-start setup, pictured step by step.
+#   .\launcher\shot.ps1 -Exe "<unpacked release>\SecondSon.exe" -Packaged [-Finish] [-Play] [-Report]
+#       # a release unpacked outside the project (its own local\ beside it): the first-start setup step
+#       # by step; -Finish presses Finish and goes on to the home page; -Report presses "Create report"
+#       # on the Sessions page after the rest.
 #   ... -DevRoot <folder> -Press 'Start a new game','Store'   # presses buttons on the Game and saves page
 #       # of a development root only (never the player's saves) and pictures the page after each
 param([int]$Screen = 2, [string]$Out = "out\launcher", [switch]$Play, [int]$Seconds = 45,
-      [string]$Exe = "local\play\SecondSon.exe", [string]$DevRoot = "", [switch]$AllPages, [string[]]$Press = @())
+      [string]$Exe = "local\play\SecondSon.exe", [string]$DevRoot = "", [switch]$AllPages, [string[]]$Press = @(),
+      [switch]$Packaged, [switch]$Finish, [switch]$Report)
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
@@ -47,10 +52,11 @@ $env:SECONDSON_LAUNCHER_AT = "$($target.Left + 60),$($target.Top + 60)"
 if (-not [IO.Path]::IsPathRooted($Out)) { $Out = Join-Path $root $Out } # .NET saves relative to its own folder
 New-Item -ItemType Directory -Force $Out | Out-Null
 if ($DevRoot -ne "") { $env:SECONDSON_LAUNCHER_ROOT = (Resolve-Path $DevRoot).Path }
-$settings = if ($DevRoot -ne "") { Join-Path $DevRoot "local\launcher.json" } else { "" }
+$settings = if ($DevRoot -ne "") { Join-Path $DevRoot "local\launcher.json" }
+            elseif ($Packaged) { Join-Path (Split-Path -Parent (Resolve-Path $Exe).Path) "local\launcher.json" } else { "" }
 # The setup shows on a root with no launcher.json, or one saying "SetupDone": false (to choose its language).
 $setup = $settings -ne "" -and (-not (Test-Path $settings) -or (Get-Content -Raw $settings) -match '"SetupDone"\s*:\s*false')
-$launcher = Start-Process -FilePath $Exe -PassThru
+$launcher = Start-Process -FilePath $Exe -PassThru -WorkingDirectory (Split-Path -Parent (Resolve-Path $Exe).Path)
 $env:SECONDSON_LAUNCHER_AT = $null
 $env:SECONDSON_LAUNCHER_ROOT = $null
 for ($i = 0; $i -lt 50 -and $launcher.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 200; $launcher.Refresh() }
@@ -121,9 +127,12 @@ function Save-Bottom([string]$name) {
 
 if ($setup) {
     Save-Shot "0-setup-1"
-    if (Invoke-Any @("Next", "Pr$([char]0xF3)ximo")) { Save-Shot "0-setup-2" }
-    if (Invoke-Any @("Next", "Pr$([char]0xF3)ximo")) { Save-Shot "0-setup-3" }
-} else {
+    foreach ($step in 2..4) {
+        if (Invoke-Any @("Next", "Pr$([char]0xF3)ximo")) { Save-Shot "0-setup-$step" }
+    }
+    if ($Finish) { [void](Invoke-Any @("Finish", "Concluir")); Start-Sleep -Seconds 1 }
+}
+if (-not $setup -or $Finish) {
     Save-Shot "1-home"
     if (Invoke-Named "Settings") {
         Save-Shot "2-settings-picture"
@@ -174,6 +183,14 @@ if ($Play) {
         Start-Sleep -Seconds 1
         Save-Shot "5-home-after"
     }
+}
+if ($Report) {
+    [void](Invoke-Named "Settings")
+    [void](Invoke-Any @("Sessions and reports", "Sess$([char]0xF5)es e relatos"))
+    $pressed = Invoke-Any @("Create report", "Criar relat$([char]0xF3)rio")
+    "create report: $pressed"
+    Start-Sleep -Seconds 4
+    Save-Bottom "7-report"
 }
 # -Press: on the Game and saves page of a development root, press these buttons in order (by their
 # names on screen) and picture the end of the page after each: the saves rows and their questions.

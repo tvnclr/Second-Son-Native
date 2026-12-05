@@ -24,16 +24,22 @@ public static class GameRunner
             "--show_fps=" + (s.ShowFps ? 1 : 0),
             // No limit: the port's own pace of 240 blanks a second.
             "--vblank_hz=" + (s.FrameLimit > 0 ? s.FrameLimit : 240),
-            // F8 in the game saves what the port knows about that moment (a "mark" for the report).
-            "--moment_report=1",
             // The game's prompt pictures outside the glyph atlas painted for the keyboard and mouse (the hand
             // scanner's first): on for the owner to see in play; a controller keeps the game's own.
             "--prompt_pictures=1", // on again: only the real prompt pictures leave the card's path now
             "--log_file=" + AppPaths.PlayLog,
+        };
+        if (AppPaths.Testers)
+        {
+            // F8 in the game saves what the port knows about that moment (a "mark" for the report).
+            args.Add("--moment_report=1");
             // What the player does is kept (controller states and mouse turns), so that a test can walk
             // where the player walked: the file goes into the session's folder with the log.
-            "--input_record=" + Path.ChangeExtension(AppPaths.PlayLog, ".tape"),
-        };
+            args.Add("--input_record=" + Path.ChangeExtension(AppPaths.PlayLog, ".tape"));
+        }
+        // The saves in a folder of the player's own choice.
+        if (!string.IsNullOrWhiteSpace(AppPaths.UserDirOverride))
+            args.Add("--user_dir=" + AppPaths.UserDirOverride);
         if (s.Sharpness > 0)
             args.Add("--sharpness=" + s.Sharpness);
         switch (s.SelectedUpscaler)

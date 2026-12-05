@@ -48,8 +48,9 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         _dlss = DlssCheck.Check();
         _lastCard = Sessions.LastGraphicsCard();
         GraphicsCards = BuildGraphicsCards();
-        // Only on a launcher that never ran here and has no game folder yet (Settings.SetupDone).
-        _showSetup = !_settings.SetupDone && _settings.GameFolder == null;
+        // Only on a launcher that never finished or skipped it here (Settings.SetupDone): a player who
+        // chose the game folder in step 1 and closed the launcher sees the other steps the next time.
+        _showSetup = !_settings.SetupDone;
 
         PlayCommand = new RelayCommand(() => Play(), () => _game == null);
         GoSettingsCommand = new RelayCommand(key =>
@@ -109,11 +110,15 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         RefreshLogCommand = new RelayCommand(ReadLastSession);
         SetupNextCommand = new RelayCommand(() =>
         {
-            if (SetupStep < 3)
+            if (SetupStep < SetupSteps)
                 SetupStep++;
             else
                 FinishSetup();
         });
+        BrowseSavesCommand = new RelayCommand(BrowseSaves, () => !IsPlaying);
+        ResetSavesFolderCommand = new RelayCommand(() => SetSavesFolder(null), () => !IsPlaying && _settings.SavesFolder != null);
+        CreateReportCommand = new RelayCommand(CreateReport, () => !IsPlaying && Sessions.Latest() != null);
+        OpenReportsCommand = new RelayCommand(() => GameRunner.OpenFolder(AppPaths.ReportsDir));
         SetupBackCommand = new RelayCommand(() => SetupStep--, () => SetupStep > 1);
         SetupSkipCommand = new RelayCommand(FinishSetup);
         NewGameCommand = new RelayCommand(() =>
@@ -1223,6 +1228,90 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
     public ICommand OpenLastSessionCommand { get; }
     public ICommand ShortcutCommand { get; }
 
+    // ---- what a testers' copy has and a release copy does not: F8 marks, the question after
+    // playing, the report file (AppPaths.Edition)
+
+    public bool Testers => AppPaths.Testers;
+    public string VersionLine => AppPaths.VersionLine;
+    public string KeysLine => Testers
+        ? Lang.Pick("In the game: F1 controls and speeds  ·  F8 marks a moment for the report  ·  Alt+F4 closes the game",
+                    "No jogo: F1 controles e velocidades  ·  F8 marca um momento para o relato  ·  Alt+F4 fecha o jogo")
+        : Lang.Pick("In the game: F1 controls and speeds  ·  Alt+F4 closes the game",
+                    "No jogo: F1 controles e velocidades  ·  Alt+F4 fecha o jogo");
+    public string SessionsIntro => Testers
+        ? Lang.Pick("The launcher keeps the record of each session (the last 30): what the port wrote while you played, and the marks you made. Saw something wrong in the game? Press F8 right then: the port saves what it knows about that moment.",
+                    "O launcher guarda o registro de cada sessão (as 30 últimas): o que o port anotou enquanto você jogava e as marcas que você fez. Viu algo errado no jogo? Aperte F8 na hora: o port salva o que ele sabe daquele momento.")
+        : Lang.Pick("The launcher keeps the record of each session (the last 30): what the port wrote while you played.",
+                    "O launcher guarda o registro de cada sessão (as 30 últimas): o que o port anotou enquanto você jogava.");
+
+    public ICommand CreateReportCommand { get; }
+    public ICommand OpenReportsCommand { get; }
+
+    /// One zip of the last session for the developer; the folder opens with the file selected.
+    void CreateReport()
+    {
+        var latest = Sessions.Latest();
+        if (latest == null)
+            return;
+        try
+        {
+            var file = Reports.Create(latest);
+            var size = new FileInfo(file).Length / (1024.0 * 1024.0);
+            StatusMessage = Lang.Pick($"Report created ({size:0.#} MB): send this file to the developer. {file}",
+                                      $"Relatório criado ({size:0.#} MB): envie este arquivo para o desenvolvedor. {file}");
+            // Not while a tool drives the launcher (shot.ps1 places it with this variable).
+            if (Environment.GetEnvironmentVariable("SECONDSON_LAUNCHER_AT") == null)
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{file}\"") { UseShellExecute = true });
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            StatusMessage = Lang.Pick("The report could not be created: ", "O relatório não pôde ser criado: ") + e.Message;
+        }
+    }
+
+    // ---- the folder of the saves
+
+    public string SavesFolder => AppPaths.UserDir;
+    public bool SavesFolderChosen => _settings.SavesFolder != null;
+    public ICommand BrowseSavesCommand { get; }
+    public ICommand ResetSavesFolderCommand { get; }
+
+    void BrowseSaves()
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = Lang.Pick("The folder to keep your saves in", "A pasta para guardar os seus saves"),
+            InitialDirectory = Directory.Exists(AppPaths.UserDir) ? AppPaths.UserDir : "",
+        };
+        if (dialog.ShowDialog() == true)
+            SetSavesFolder(dialog.FolderName);
+    }
+
+    /// Null: back to local\user beside the port. Saves already in the old folder stay there (nothing
+    /// is moved or deleted); the message says so.
+    void SetSavesFolder(string? folder)
+    {
+        if (GameRunner.PortIsOpen())
+        {
+            StatusMessage = Lang.Pick("The port is open: close it before changing the saves folder.",
+                                      "O port está aberto: feche antes de trocar a pasta dos saves.");
+            return;
+        }
+        var old = AppPaths.UserDir;
+        if (folder != null && string.Equals(Path.GetFullPath(folder), Path.GetFullPath(AppPaths.DefaultUserDir), StringComparison.OrdinalIgnoreCase))
+            folder = null;
+        _settings.SavesFolder = folder;
+        Saved();
+        var had = Directory.Exists(Path.Combine(old, "savedata")) && !string.Equals(old, AppPaths.UserDir, StringComparison.OrdinalIgnoreCase);
+        StatusMessage = had
+            ? Lang.Pick($"Saves folder changed. The saves in {old} were left there: copy them over if you want them.",
+                        $"Pasta dos saves trocada. Os saves em {old} ficaram lá: copie para a nova se quiser usá-los.")
+            : Lang.Pick("Saves folder changed.", "Pasta dos saves trocada.");
+        RaiseAll(nameof(SavesFolder), nameof(SavesFolderChosen), nameof(GameCard));
+        RefreshSaves();
+        CommandManager.InvalidateRequerySuggested();
+    }
+
     // ---- the last session: its session.txt and the end of its log
 
     public const int LogTailLines = 200;
@@ -1273,13 +1362,16 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         set => Set(ref _showSetup, value);
     }
 
-    /// 1: the game's folders, 2: the graphics card, 3: the picture basics.
+    public const int SetupSteps = 4;
+
+    /// 1: the game's folders, 2: the saves' folder and the languages, 3: the graphics card, 4: the
+    /// picture basics.
     public int SetupStep
     {
         get => _setupStep;
         set
         {
-            if (Set(ref _setupStep, Math.Clamp(value, 1, 3)))
+            if (Set(ref _setupStep, Math.Clamp(value, 1, SetupSteps)))
             {
                 RaiseAll(nameof(SetupStepLine), nameof(SetupNextLabel));
                 CommandManager.InvalidateRequerySuggested();
@@ -1287,8 +1379,8 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         }
     }
 
-    public string SetupStepLine => Lang.Pick($"Step {SetupStep} of 3", $"Passo {SetupStep} de 3");
-    public string SetupNextLabel => SetupStep < 3 ? Lang.Pick("Next", "Próximo") : Lang.Pick("Finish", "Concluir");
+    public string SetupStepLine => Lang.Pick($"Step {SetupStep} of {SetupSteps}", $"Passo {SetupStep} de {SetupSteps}");
+    public string SetupNextLabel => SetupStep < SetupSteps ? Lang.Pick("Next", "Próximo") : Lang.Pick("Finish", "Concluir");
 
     public ICommand SetupNextCommand { get; }
     public ICommand SetupBackCommand { get; }
@@ -1367,8 +1459,7 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
             StatusMessage = Lang.Pick("The game did not start: ", "O jogo não abriu: ") + e.Message;
             return false;
         }
-        StatusMessage = Lang.Pick("In the game: F1 shows the controls and speeds. F8 marks a moment for the report. Alt+F4 closes the game.",
-                                  "No jogo: F1 mostra os controles e as velocidades. F8 marca um momento para o relato. Alt+F4 fecha o jogo.");
+        StatusMessage = KeysLine;
         PlayingChanged();
         return true;
     }
@@ -1404,12 +1495,14 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         var how = session.ClosedCleanly
             ? Lang.Pick("closed normally", "fechou normalmente")
             : Lang.Pick($"closed with a problem (code {code})", $"fechou com problema (código {code})");
-        StatusMessage = Lang.Pick($"Last session: {minutes} min, {how}, {session.Marks} mark(s) with F8.",
-                                  $"Última sessão: {minutes} min, {how}, {session.Marks} marca(s) com F8.");
+        StatusMessage = Testers
+            ? Lang.Pick($"Last session: {minutes} min, {how}, {session.Marks} mark(s) with F8.",
+                        $"Última sessão: {minutes} min, {how}, {session.Marks} marca(s) com F8.")
+            : Lang.Pick($"Last session: {minutes} min, {how}.", $"Última sessão: {minutes} min, {how}.");
         _lastCard = Sessions.LastGraphicsCard() ?? _lastCard;
         ReadLastSession();
         PlayingChanged();
-        if (_settings.AskAfterPlay && Application.Current.MainWindow is { } owner)
+        if (Testers && _settings.AskAfterPlay && Application.Current.MainWindow is { } owner)
         {
             var note = new NoteWindow(session) { Owner = owner };
             if (note.ShowDialog() == true)

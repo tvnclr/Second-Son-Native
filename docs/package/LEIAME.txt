@@ -1,0 +1,42 @@
+SECOND SON NATIVE
+inFAMOUS Second Son para PC (port não oficial, em desenvolvimento)
+In English: README.txt
+
+O QUE VOCÊ PRECISA
+- A sua própria cópia do jogo, já extraída do seu PS4 para uma pasta deste PC
+  (a europeia CUSA00004 ou a americana CUSA00223), com a atualização 1.07.
+  O port não traz o jogo e não baixa o jogo.
+- Windows 10 ou 11, 64 bits.
+- Placa de vídeo com Vulkan 1.3 e drivers atualizados.
+
+COMO COMEÇAR
+1. Descompacte esta pasta em qualquer lugar (por exemplo C:\Jogos\Second Son).
+2. Abra o SecondSon.exe.
+3. Siga os primeiros passos: aponte a pasta do jogo, mantenha ou troque a pasta
+   dos saves, escolha o idioma, a placa de vídeo e o básico da imagem.
+4. Aperte Jogar. A primeira vez prepara o jogo para a sua placa de vídeo e leva
+   alguns minutos; as próximas são rápidas.
+
+NO JOGO
+- F1: controles do teclado e mouse, e velocidades.
+- Alt+F4: fecha o jogo.
+- Controles: os de estilo Xbox, o DualSense e o DualShock 4 funcionam direto.
+
+OS SEUS ARQUIVOS
+Tudo que o port grava fica na pasta "local" ao lado do SecondSon.exe (os saves em
+local\user, a não ser que você tenha escolhido outra pasta). Apagar esta pasta
+inteira remove o port; a sua cópia do jogo nunca é alterada.
+
+EDIÇÃO DE TESTADORES (o version.txt diz "testers")
+- Viu algo errado? Aperte F8 na hora. O port guarda aquele momento.
+- Quando você fechar o jogo, o launcher pergunta o que você viu: escreva.
+- Ajustes > Sessões e relatos > Criar relatório: cria UM arquivo zip.
+  Envie esse arquivo para quem te passou esta cópia.
+O arquivo leva o registro do port daquela sessão, as suas marcas com F8 (imagens
+do jogo, o save e os botões que você apertou naquele momento), o que você
+escreveu, e a versão do Windows e a placa de vídeo. Nada mais do seu computador.
+
+LICENÇAS
+O port é software livre (GPL 3.0): veja a pasta "licenses".
+inFAMOUS Second Son pertence à Sony Interactive Entertainment e à Sucker Punch
+Productions. Este projeto não tem ligação com elas.

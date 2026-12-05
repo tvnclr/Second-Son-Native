@@ -228,6 +228,15 @@
                     </Border>
 
                     <TextBlock Text="SAVES" Style="{StaticResource GroupHeader}"/>
+                    <TextBlock Text="{core:T En='The folder your saves are kept in', Pt='A pasta onde os seus saves ficam'}"
+                               Foreground="{StaticResource SubTextBrush}" FontSize="13" Margin="0,0,0,6"/>
+                    <DockPanel Margin="0,0,0,12">
+                        <Button DockPanel.Dock="Right" Content="{core:T En='Use the default', Pt='Usar a padrão'}" Command="{Binding ResetSavesFolderCommand}"
+                                Margin="10,0,0,0" Width="130"/>
+                        <Button DockPanel.Dock="Right" Content="{core:T En='Choose', Pt='Escolher'}" Command="{Binding BrowseSavesCommand}"
+                                Margin="10,0,0,0" Width="110"/>
+                        <TextBox Text="{Binding SavesFolder, Mode=OneWay}" IsReadOnly="True"/>
+                    </DockPanel>
                     <ui:SettingRow Title="{core:T En='Back up before playing', Pt='Guardar cópia antes de jogar'}"
                                    Description="{core:T En='Keeps a zip of your saves each time you press Play (the last 10).', Pt='Guarda um zip dos seus saves cada vez que você aperta Jogar (os 10 últimos).'}">
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding BackupBeforePlay}"/>
@@ -365,16 +374,31 @@
                 <StackPanel Visibility="{Binding SectionKey, Converter={StaticResource EqualsToVis}, ConverterParameter=Sessions}">
                     <TextBlock Text="{core:T En='EACH TIME YOU PLAY', Pt='CADA VEZ QUE VOCÊ JOGA'}" Style="{StaticResource GroupHeader}"/>
                     <Border Style="{StaticResource InfoBox}">
-                        <TextBlock FontSize="13" TextWrapping="Wrap"
-                                   Text="{core:T En='The launcher keeps the record of each session (the last 30): what the port wrote while you played, and the marks you made. Saw something wrong in the game? Press F8 right then: the port saves what it knows about that moment.', Pt='O launcher guarda o registro de cada sessão (as 30 últimas): o que o port anotou enquanto você jogava e as marcas que você fez. Viu algo errado no jogo? Aperte F8 na hora: o port salva o que ele sabe daquele momento.'}"/>
+                        <TextBlock FontSize="13" TextWrapping="Wrap" Text="{Binding SessionsIntro}"/>
                     </Border>
                     <ui:SettingRow Title="{core:T En='Ask what I saw when the game closes', Pt='Perguntar o que eu vi quando o jogo fechar'}"
+                                   Visibility="{Binding Testers, Converter={StaticResource TruthyToVis}}"
                                    Description="{core:T En='A box to write what went wrong, kept with that session.', Pt='Uma caixa para escrever o que deu errado, guardada junto daquela sessão.'}">
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding AskAfterPlay}"/>
                     </ui:SettingRow>
                     <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                         <Button Content="{core:T En='Open last session', Pt='Abrir última sessão'}" Command="{Binding OpenLastSessionCommand}" Margin="0,0,8,0"/>
                         <Button Content="{core:T En='Open all sessions', Pt='Abrir todas as sessões'}" Command="{Binding OpenSessionsCommand}"/>
+                    </StackPanel>
+
+                    <!-- A testers' copy: the last session as one file for the developer. -->
+                    <StackPanel Visibility="{Binding Testers, Converter={StaticResource TruthyToVis}}">
+                        <TextBlock Text="{core:T En='REPORT A PROBLEM', Pt='RELATAR UM PROBLEMA'}" Style="{StaticResource GroupHeader}"/>
+                        <Border Style="{StaticResource InfoBox}">
+                            <TextBlock FontSize="13" TextWrapping="Wrap"
+                                       Text="{core:T En='Makes one zip file of your last session to send to the developer. It holds: the record of what the port did, your F8 marks (pictures of the game, the save and your button presses at that moment), what you wrote, and your Windows version and graphics card. Nothing of the game itself and no other file of your computer.', Pt='Cria um único arquivo zip da sua última sessão para enviar ao desenvolvedor. Ele leva: o registro do que o port fez, as suas marcas com F8 (imagens do jogo, o save e os botões que você apertou naquele momento), o que você escreveu, e a versão do Windows e a placa de vídeo. Nada do jogo em si e nenhum outro arquivo do seu computador.'}"/>
+                        </Border>
+                        <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                            <Button Style="{StaticResource AccentButton}" Content="{core:T En='Create report', Pt='Criar relatório'}" Command="{Binding CreateReportCommand}" Margin="0,0,8,0" Width="160"/>
+                            <Button Content="{core:T En='Open reports folder', Pt='Abrir pasta dos relatórios'}" Command="{Binding OpenReportsCommand}"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding StatusMessage}" Foreground="{StaticResource SubTextBrush}" FontSize="13" Margin="0,10,0,0"
+                                   TextWrapping="Wrap" Visibility="{Binding StatusMessage, Converter={StaticResource TruthyToVis}}"/>
                     </StackPanel>
 
                     <!-- The last session: its session.txt and the end of its log, errors and warnings in their colours. -->

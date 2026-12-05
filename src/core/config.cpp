@@ -61,7 +61,9 @@ std::wstring FindRoot() {
         }
         folder = std::move(parent);
     }
-    return {};
+    // A packaged copy (a release unpacked anywhere) has no project above it: the program's own
+    // folder is the root, and its saves, logs and caches go into local\ beside the program.
+    return ParentOf(buffer);
 }
 
 std::wstring Join(const std::wstring& folder, const wchar_t* rest) {
