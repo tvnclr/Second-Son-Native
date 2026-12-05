@@ -29,7 +29,7 @@ $launcherOut = Join-Path $stage "launcher"
 $icon = Join-Path $root "launcher\SecondSonLauncher\app.ico"
 if (Test-Path $icon) { Remove-Item $icon }   # game art never goes into a package
 dotnet publish $project -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true `
-    -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none `
+    -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none "-p:Version=$Version" `
     -o $launcherOut -nologo -v q
 if ($LASTEXITCODE -ne 0) { throw "The launcher did not build." }
 Copy-Item (Join-Path $launcherOut "SecondSon.exe") $app
