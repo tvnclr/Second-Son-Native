@@ -2,6 +2,15 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (late night): with frame generation the counter is one pill, "FPS | FG"
+
+The owner, on two pills one above the other ("144 FPS", "72 FPS"): "em vez de FPS, coloca FG, pra ficar mais fácil de distinguir o que é o que. E talvez não um em cima do outro, assim, tudo num quadro só". Of four mock-ups he chose "C": the game's own frames first.
+
+- `src\gpu\fps_counter.cpp`: `DrawPair` draws one pill, `<game's frames> FPS | <pictures shown> FG`, with a thin line between; the glyph row has "FG" after "FPS"; the counter's program can leave the pill out and draw a line (two push-constant fields). Without frame generation the counter is the same single pill as before.
+- `src\gpu\renderer.cpp`: frame generation calls `DrawPair` instead of two pills.
+
+**Checked:** the city with FSR Balanced and FSR frame generation, the game window's own rectangle on monitor 2 at 48 s: one pill "88 FPS | 120 FG". **Not checked:** with NVIDIA's frame generation (the same call); window sizes other than 1280x720.
+
 ## 05/12/2026 (late night): every document brought up to date; trophies said to be planned and last
 
 The owner: "reveja TODOS os seus arquivos que vc ja fez desse projeto e os atualize. Se a gente n colocou trofeus, não vai ter trofeus até isso estar no projeto, logo, coloca que os trofeus estão nos planos, mas como não são integrados a nada estão no fim da lista de prioridades".

@@ -27,6 +27,10 @@ public:
     // 0 in the corner, 1 just under it (frame generation: the pictures shown, then the game's own).
     void Draw(VkDevice device, VkCommandBuffer commands, VkImageView to, VkFormat format, VkExtent2D extent,
               u32 number, u32 row = 0);
+    // Frame generation: one pill "<game> FPS | <shown> FG" (the owner's choice of 05/12/2026): the
+    // game's own frames a second, a thin line, then the pictures shown with the generated ones.
+    void DrawPair(VkDevice device, VkCommandBuffer commands, VkImageView to, VkFormat format, VkExtent2D extent,
+                  u32 game, u32 shown);
 
 private:
     // The glyphs at one size: the ten digits in cells of one width, then "FPS", in one row.
@@ -34,6 +38,7 @@ private:
         u32 width = 0, height = 0; // of the row, in pixels
         u32 cell = 0;              // a digit's cell
         u32 label_x = 0, label_width = 0;
+        u32 fg_x = 0, fg_width = 0; // "FG"
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;

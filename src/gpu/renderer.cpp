@@ -15339,13 +15339,10 @@ void BlitPresentedFrame(State& s, VkCommandBuffer commands, Target& picture,
             ImageBarrier(commands, window->image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
             layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             if (generating) {
-                // Frame generation: the pictures shown a second (the kit's own included, as the kit
-                // counts its presents), and under it the game's own frames, as without it.
-                s.fps_counter.Draw(s.g->device, commands, window->view, window->format, window->extent,
-                                   Host::Presenter::ShownFps());
-                ImageBarrier(commands, window->image, VK_IMAGE_ASPECT_COLOR_BIT, layout, layout);
-                s.fps_counter.Draw(s.g->device, commands, window->view, window->format, window->extent,
-                                   Host::Presenter::GameFps(), 1);
+                // Frame generation: one pill, "<game's own> FPS | <shown> FG" (the shown ones count
+                // the kit's own pictures, as the kit counts its presents). The owner's choice, 05/12/2026.
+                s.fps_counter.DrawPair(s.g->device, commands, window->view, window->format, window->extent,
+                                       Host::Presenter::GameFps(), Host::Presenter::ShownFps());
             } else {
                 s.fps_counter.Draw(s.g->device, commands, window->view, window->format, window->extent,
                                    Host::Presenter::GameFps());

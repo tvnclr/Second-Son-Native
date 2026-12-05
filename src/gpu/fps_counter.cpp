@@ -24,6 +24,7 @@ constexpr float kFillAlpha = 0.86f;
 constexpr float kBorder[3] = {0x2B / 255.0f, 0x30 / 255.0f, 0x38 / 255.0f}; // BorderBrush
 constexpr float kText[3] = {0xEC / 255.0f, 0xED / 255.0f, 0xEF / 255.0f};   // TextBrush
 constexpr float kLabel[3] = {0x95 / 255.0f, 0x9B / 255.0f, 0xA4 / 255.0f};  // SubTextBrush
+constexpr float kDivider[3] = {0x4A / 255.0f, 0x50 / 255.0f, 0x5A / 255.0f}; // the line between two numbers
 constexpr const wchar_t* kFace = L"Bahnschrift SemiBold";                   // the launcher's display font
 constexpr u32 kMostSizes = 16; // glyph rows kept (one per size the window has asked for)
 
@@ -35,6 +36,8 @@ struct Push {
     float row_width, row_height;     // the glyph row
     u32 count;                       // digits shown
     u32 digits[4];                   // left to right
+    u32 plate;                       // 1: the pill is drawn; 0: only the glyphs (a second number in it)
+    float divider_x;                 // a thin vertical line at this x in the pill; below 0: none
 };
 
 std::vector<u32> Triangle() {
@@ -83,9 +86,9 @@ std::vector<u32> Fragment() {
     const Id output = m.Global(t_vec4, spv::StorageClassOutput);
     m.Decorate(output, spv::DecorationLocation, {0});
     const Id t_push = m.Struct({t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float,
-                                t_float, t_uint, t_uint, t_uint, t_uint, t_uint});
+                                t_float, t_uint, t_uint, t_uint, t_uint, t_uint, t_uint, t_float});
     m.Decorate(t_push, spv::DecorationBlock);
-    for (u32 member = 0; member < 15; ++member) {
+    for (u32 member = 0; member < 17; ++member) {
         m.MemberDecorate(t_push, member, spv::DecorationOffset, {4 * member});
     }
     const Id push = m.Global(t_push, spv::StorageClassPushConstant);
@@ -114,7 +117,9 @@ std::vector<u32> Fragment() {
     const Id outer = clamp01(f(spv::OpFSub, m.ConstF(0.5f), distance));
     const Id inner = clamp01(f(spv::OpFSub, m.ConstF(-0.5f), distance)); // one pixel in: the outline
     const Id plate_rgb = m.Ext(GLSLstd450FMix, t_vec3, {vec3(kBorder), vec3(kFill), splat(inner)});
-    const Id plate_alpha = f(spv::OpFMul, outer, m.Ext(GLSLstd450FMix, t_float, {m.ConstF(1.0f), m.ConstF(kFillAlpha), inner}));
+    const Id plate_on = m.Op(spv::OpConvertUToF, t_float, {pushed(15, t_uint)}); // 0: a second number, no pill
+    const Id plate_alpha = f(spv::OpFMul, plate_on,
+                             f(spv::OpFMul, outer, m.Ext(GLSLstd450FMix, t_float, {m.ConstF(1.0f), m.ConstF(kFillAlpha), inner})));
 
     // The glyphs.
     const Id tx = f(spv::OpFSub, px, pushed(2, t_float)), ty = f(spv::OpFSub, py, pushed(3, t_float));
@@ -145,9 +150,20 @@ std::vector<u32> Fragment() {
     const Id at = m.Op(spv::OpCompositeConstruct, t_vec2, {f(spv::OpFDiv, row_x, row_width), f(spv::OpFDiv, ty, row_height)});
     const Id read = m.Op(spv::OpImageSampleImplicitLod, t_vec4, {m.Load(t_sampler, glyphs), at});
     const Id shown = m.Op(spv::OpLogicalAnd, t_bool, {in_row, m.Op(spv::OpLogicalOr, t_bool, {in_digits, in_label})});
-    const Id ink = m.Op(spv::OpSelect, t_float, {shown, m.Op(spv::OpCompositeExtract, t_float, {read, 0}), zero});
-    const Id ink_rgb = m.Ext(GLSLstd450FMix, t_vec3, {vec3(kLabel), vec3(kText),
-                                                     splat(m.Op(spv::OpSelect, t_float, {in_digits, m.ConstF(1.0f), zero}))});
+    const Id glyph_ink = m.Op(spv::OpSelect, t_float, {shown, m.Op(spv::OpCompositeExtract, t_float, {read, 0}), zero});
+    const Id glyph_rgb = m.Ext(GLSLstd450FMix, t_vec3, {vec3(kLabel), vec3(kText),
+                                                       splat(m.Op(spv::OpSelect, t_float, {in_digits, m.ConstF(1.0f), zero}))});
+    // The line between two numbers in one pill: a pixel wide, as tall as the glyphs.
+    const Id divider_x = pushed(16, t_float);
+    const Id line = f(spv::OpFMul,
+                      clamp01(f(spv::OpFSub, m.ConstF(1.0f), m.Ext(GLSLstd450FAbs, t_float, {f(spv::OpFSub, px, divider_x)}))),
+                      m.Op(spv::OpSelect, t_float,
+                           {m.Op(spv::OpLogicalAnd, t_bool, {in_row, m.Op(spv::OpFOrdGreaterThanEqual, t_bool, {divider_x, zero})}),
+                            m.ConstF(1.0f), zero}));
+    const Id line_wins = m.Op(spv::OpFOrdGreaterThan, t_bool, {line, glyph_ink});
+    const Id ink = m.Ext(GLSLstd450NMax, t_float, {glyph_ink, line});
+    const Id ink_rgb = m.Ext(GLSLstd450FMix, t_vec3, {glyph_rgb, vec3(kDivider),
+                                                     splat(m.Op(spv::OpSelect, t_float, {line_wins, m.ConstF(1.0f), zero}))});
     // Premultiplied: the plate under the glyph, the glyph over it.
     const Id under = f(spv::OpFMul, plate_alpha, f(spv::OpFSub, m.ConstF(1.0f), ink));
     const Id alpha = f(spv::OpFAdd, under, ink);
@@ -209,6 +225,7 @@ bool Allocate(VkDevice device, const VkMemoryRequirements& needs, VkMemoryProper
 struct Row {
     std::vector<u8> coverage;
     u32 width = 0, height = 0, cell = 0, label_x = 0, label_width = 0;
+    u32 fg_x = 0, fg_width = 0; // "FG" (frame generation: the pictures shown), after "FPS"
 };
 
 bool DrawRow(u32 size, Row* row) {
@@ -237,8 +254,11 @@ bool DrawRow(u32 size, Row* row) {
     SelectObject(dc, label);
     SIZE label_size{};
     GetTextExtentPoint32W(dc, L"FPS", 3, &label_size);
+    SIZE fg_size{};
+    GetTextExtentPoint32W(dc, L"FG", 2, &fg_size);
     constexpr LONG kPad = 2;
-    const LONG width = 10 * cell + kPad + label_size.cx + kPad, height = metrics.tmHeight + 2 * kPad;
+    const LONG fg_x = 10 * cell + kPad + label_size.cx + 2 * kPad;
+    const LONG width = fg_x + fg_size.cx + kPad, height = metrics.tmHeight + 2 * kPad;
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(info.bmiHeader);
     info.bmiHeader.biWidth = width;
@@ -262,6 +282,7 @@ bool DrawRow(u32 size, Row* row) {
         }
         SelectObject(dc, label);
         TextOutW(dc, 10 * cell + kPad, baseline, L"FPS", 3);
+        TextOutW(dc, fg_x, baseline, L"FG", 2);
         GdiFlush();
         const u32* pixels = static_cast<const u32*>(bits);
         LONG top = height, bottom = -1;
@@ -280,6 +301,8 @@ bool DrawRow(u32 size, Row* row) {
             row->cell = static_cast<u32>(cell);
             row->label_x = static_cast<u32>(10 * cell + kPad);
             row->label_width = static_cast<u32>(label_size.cx);
+            row->fg_x = static_cast<u32>(fg_x);
+            row->fg_width = static_cast<u32>(fg_size.cx);
             row->coverage.resize(static_cast<size_t>(row->width) * row->height);
             for (u32 y = 0; y < row->height; ++y) {
                 for (u32 x = 0; x < row->width; ++x) {
@@ -516,6 +539,8 @@ const FpsCounter::Glyphs* FpsCounter::GlyphsFor(VkDevice device, VkCommandBuffer
     g.cell = row.cell;
     g.label_x = row.label_x;
     g.label_width = row.label_width;
+    g.fg_x = row.fg_x;
+    g.fg_width = row.fg_width;
     g.set = set;
     LOG_INFO("gpu.render", "frame-rate counter: digits drawn at %u pixels (%ux%u)", size, row.width, row.height);
     return &g;
@@ -565,6 +590,8 @@ void FpsCounter::Draw(VkDevice device, VkCommandBuffer commands, VkImageView to,
     push.row_width = static_cast<float>(g->width);
     push.row_height = static_cast<float>(g->height);
     push.count = count;
+    push.plate = 1;
+    push.divider_x = -1.0f;
     const VkRect2D plate{{picture.offset.x + static_cast<s32>(picture.extent.width - margin - width),
                           picture.offset.y + static_cast<s32>(margin + below)},
                          {width, height}};
@@ -586,6 +613,94 @@ void FpsCounter::Draw(VkDevice device, VkCommandBuffer commands, VkImageView to,
     Vk::vkCmdPushConstants(commands, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
     Vk::vkCmdSetViewport(commands, 0, 1, &viewport);
     Vk::vkCmdSetScissor(commands, 0, 1, &plate);
+    Vk::vkCmdDraw(commands, 3, 1, 0, 0);
+    Vk::vkCmdEndRendering(commands);
+}
+
+void FpsCounter::DrawPair(VkDevice device, VkCommandBuffer commands, VkImageView to, VkFormat format,
+                          VkExtent2D extent, u32 game, u32 shown) {
+    const VkPipeline pipeline = Pipeline(device, format);
+    if (pipeline == VK_NULL_HANDLE) {
+        return;
+    }
+    // Sizes as in Draw: one pill in the top right corner of the game's picture.
+    const VkRect2D picture = FitRect(VkExtent2D{16, 9}, extent);
+    const u32 size = std::clamp<u32>((picture.extent.height * 20 + 540) / 1080, 12, 48);
+    const Glyphs* g = GlyphsFor(device, commands, size);
+    if (g == nullptr || g->fg_width == 0) {
+        return;
+    }
+    const auto split = [](u32 number, Push* push) {
+        number = std::min<u32>(number, 9999);
+        u32 digits[4] = {};
+        u32 count = 0;
+        do {
+            digits[count++] = number % 10;
+            number /= 10;
+        } while (number != 0 && count < 4);
+        for (u32 i = 0; i < count; ++i) {
+            push->digits[i] = digits[count - 1 - i];
+        }
+        push->count = count;
+    };
+    Push first{}, second{};
+    split(game, &first);
+    split(shown, &second);
+    const u32 pad_x = std::max<u32>(4, (size * 11 + 10) / 20), pad_y = std::max<u32>(3, (size * 7 + 10) / 20);
+    const u32 gap = std::max<u32>(2, (size * 6 + 10) / 20), margin = (size * 16 + 10) / 20;
+    const u32 around = std::max<u32>(4, (size * 9 + 10) / 20); // room on each side of the line
+    const u32 height = g->height + 2 * pad_y;
+    const u32 left = first.count * g->cell + gap + g->label_width;
+    const u32 right = second.count * g->cell + gap + g->fg_width;
+    const u32 width = pad_x + left + around + 1 + around + right + pad_x;
+    if (picture.extent.width < width + 2 * margin || picture.extent.height < height + 2 * margin) {
+        return;
+    }
+    for (Push* push : {&first, &second}) {
+        push->plate_width = static_cast<float>(width);
+        push->plate_height = static_cast<float>(height);
+        push->text_y = static_cast<float>(pad_y);
+        push->cell = static_cast<float>(g->cell);
+        push->gap = static_cast<float>(gap);
+        push->row_width = static_cast<float>(g->width);
+        push->row_height = static_cast<float>(g->height);
+    }
+    // First the pill, the game's frames and "FPS", and the line; then the pictures shown and "FG".
+    first.text_x = static_cast<float>(pad_x);
+    first.label_x = static_cast<float>(g->label_x);
+    first.label_width = static_cast<float>(g->label_width);
+    first.plate = 1;
+    first.divider_x = static_cast<float>(pad_x + left + around) + 0.5f;
+    second.text_x = static_cast<float>(pad_x + left + around + 1 + around);
+    second.label_x = static_cast<float>(g->fg_x);
+    second.label_width = static_cast<float>(g->fg_width);
+    second.plate = 0;
+    second.divider_x = -1.0f;
+    const VkRect2D plate{{picture.offset.x + static_cast<s32>(picture.extent.width - margin - width),
+                          picture.offset.y + static_cast<s32>(margin)},
+                         {width, height}};
+    VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    attachment.imageView = to;
+    attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    rendering.renderArea = plate;
+    rendering.layerCount = 1;
+    rendering.colorAttachmentCount = 1;
+    rendering.pColorAttachments = &attachment;
+    const VkViewport viewport{static_cast<float>(plate.offset.x), static_cast<float>(plate.offset.y),
+                              static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
+    Vk::vkCmdBeginRendering(commands, &rendering);
+    Vk::vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &g->set, 0, nullptr);
+    Vk::vkCmdSetViewport(commands, 0, 1, &viewport);
+    Vk::vkCmdSetScissor(commands, 0, 1, &plate);
+    Vk::vkCmdPushConstants(commands, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(first), &first);
+    Vk::vkCmdDraw(commands, 3, 1, 0, 0);
+    // The second draw blends over the first inside the same pass: the pixels it writes are glyphs
+    // only (the pill's alpha is 0 there), so the order of the two in the pass is all that matters.
+    Vk::vkCmdPushConstants(commands, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(second), &second);
     Vk::vkCmdDraw(commands, 3, 1, 0, 0);
     Vk::vkCmdEndRendering(commands);
 }
