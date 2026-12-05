@@ -7,6 +7,7 @@
 #include "base/log.h"
 #include "core/runtime.h"
 #include "host/dlss.h"
+#include "host/dlssg.h"
 #include "host/notice.h"
 
 namespace Host::Upscaler {
@@ -73,6 +74,10 @@ const SsnFsrFgApi* FrameGenerationApi() {
         return g_fg_api;
     }
     tried = true;
+    if (Host::Dlssg::Wanted()) { // frame_generation=dlss: NVIDIA's kit fills the same table
+        g_fg_api = Host::Dlssg::Api();
+        return g_fg_api;
+    }
     const HMODULE module = LoadBridge();
     if (module == nullptr) {
         return nullptr;

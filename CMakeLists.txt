@@ -39,7 +39,8 @@ target_include_directories(ssn SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/V
                                               "${CMAKE_SOURCE_DIR}/third_party/SPIRV-Headers/include")
 target_compile_definitions(ssn PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 # The interfaces of the optional upscaler bridges (plain C, see the end of this file).
-target_include_directories(ssn PRIVATE "${CMAKE_SOURCE_DIR}/dlss-bridge" "${CMAKE_SOURCE_DIR}/fsr-bridge")
+target_include_directories(ssn PRIVATE "${CMAKE_SOURCE_DIR}/dlss-bridge" "${CMAKE_SOURCE_DIR}/fsr-bridge"
+                                       "${CMAKE_SOURCE_DIR}/dlssg-bridge")
 # The shader translator's own source files: translations kept between runs are named after their
 # hash (src/gpu/renderer.cpp, TranslatorStamp), so a build that leaves them alone keeps them.
 set(SSN_TRANSLATOR_FILES src/gpu/gcn_spirv.cpp src/gpu/gcn_spirv.h src/gpu/gcn_opcodes.h src/gpu/spirv.cpp src/gpu/spirv.h)
@@ -108,4 +109,29 @@ if(EXISTS "${SSN_FSR_SDK}/ffx-api/include/ffx_api/vk/ffx_api_vk.h" AND EXISTS "$
     add_dependencies(ssn ssn_fsr ssn_fsr_runtime)
 else()
     message(STATUS "AMD's FidelityFX SDK is not in third_party (tools/fetch-deps.ps1 -Fsr): the FSR bridge is not built")
+endif()
+
+# ssn_dlssg.dll, the optional DLSS Frame Generation bridge (dlssg-bridge/, MIT): the only target that
+# uses NVIDIA's Streamline headers. It links nothing of NVIDIA's: it loads the signed sl.interposer.dll
+# from its own folder at run time. Streamline's signed runtime files are copied beside the program
+# (the build folder, never the repository), as AMD's runtime is above.
+set(SSN_SL_SDK "${CMAKE_SOURCE_DIR}/third_party/Streamline-sdk")
+set(SSN_SL_RUNTIME sl.interposer.dll sl.common.dll sl.dlss_g.dll sl.reflex.dll sl.pcl.dll nvngx_dlssg.dll
+                   NvLowLatencyVk.dll)
+if(EXISTS "${SSN_SL_SDK}/include/sl_dlss_g.h" AND EXISTS "${SSN_SL_SDK}/bin/x64/sl.interposer.dll")
+    add_library(ssn_dlssg SHARED "${CMAKE_SOURCE_DIR}/dlssg-bridge/ssn_dlssg.cpp")
+    target_include_directories(ssn_dlssg PRIVATE "${CMAKE_SOURCE_DIR}/fsr-bridge")
+    target_include_directories(ssn_dlssg SYSTEM PRIVATE "${SSN_SL_SDK}/include"
+                                                        "${CMAKE_SOURCE_DIR}/third_party/Vulkan-Headers/include")
+    target_compile_definitions(ssn_dlssg PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_compile_options(ssn_dlssg PRIVATE /W3 /EHsc /Zi /utf-8)
+    target_link_options(ssn_dlssg PRIVATE /DEBUG)
+    list(TRANSFORM SSN_SL_RUNTIME PREPEND "${SSN_SL_SDK}/bin/x64/" OUTPUT_VARIABLE SSN_SL_RUNTIME_PATHS)
+    add_custom_target(ssn_dlssg_runtime
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${SSN_SL_RUNTIME_PATHS} "$<TARGET_FILE_DIR:ssn_dlssg>"
+        VERBATIM)
+    add_dependencies(ssn ssn_dlssg ssn_dlssg_runtime)
+else()
+    message(STATUS "NVIDIA's Streamline kit is not in third_party (tools/fetch-deps.ps1 -Streamline): the DLSS Frame "
+                   "Generation bridge is not built")
 endif()

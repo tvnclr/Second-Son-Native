@@ -14,6 +14,7 @@
 #include "gpu/present_blit.h"
 #include "gpu/timing_limits.h"
 #include "host/dlss.h"
+#include "host/dlssg.h"
 #include "host/notice.h"
 #include "host/upscaler.h"
 #include "host/progress_window.h"
@@ -196,6 +197,8 @@ bool CreateInstance(Context& c, std::string* error) {
         validate = false;
     }
     Host::Dlss::AddInstanceExtensions(&extensions); // when the setting dlss is on
+    // frame_generation=dlss: NVIDIA's Streamline starts here, before the instance (its guide asks it).
+    Host::Dlssg::AddInstanceExtensions(&extensions);
     VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     info.pApplicationInfo = &app;
     if (validate) {
@@ -337,15 +340,16 @@ bool PickDevice(Context& c, std::string* error) {
 }
 
 bool CreateDevice(Context& c, std::string* error) {
-    const float priorities[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    VkDeviceQueueCreateInfo queue{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    const std::vector<float> priorities(64, 1.0f);
+    VkDeviceQueueCreateInfo queues[2] = {{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO},
+                                         {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}};
+    u32 queue_infos = 1;
+    VkDeviceQueueCreateInfo& queue = queues[0];
     queue.queueFamilyIndex = c.queue_family;
     queue.queueCount = 1;
-    queue.pQueuePriorities = priorities;
-    // frame_generation: more queues of the same family for the kit's own threads, which present
-    // and make pictures while the renderer uses the first (the kit is told to use that one only
-    // inside the renderer's own calls): one each for its three jobs. The kit refused one queue shared
-    // by the three (card test of 05/12/2026), so a family of fewer than four means no frame generation.
+    queue.pQueuePriorities = priorities.data();
+    // frame_generation: more queues for the kit's own threads, which present and make pictures while
+    // the renderer uses the first.
     if (Config::Get().frame_generation != 0) {
         u32 family_count = 0;
         Vk::vkGetPhysicalDeviceQueueFamilyProperties(c.physical, &family_count, nullptr);
@@ -355,7 +359,37 @@ bool CreateDevice(Context& c, std::string* error) {
             LOG_INFO("fsr.fg", "queue family %u: %u queues, flags 0x%x%s", i, families[i].queueCount,
                      families[i].queueFlags, i == c.queue_family ? " (the port's)" : "");
         }
-        if (c.queue_family < family_count && families[c.queue_family].queueCount >= 4) {
+        if (Host::Dlssg::Wanted()) {
+            // NVIDIA's: the graphics queues Streamline asks for right after the port's, and its compute
+            // queues in a family of their own when the card has one without graphics (else after those).
+            const Host::Dlssg::Queues needs = Host::Dlssg::DeviceQueues(c.physical);
+            u32 compute_family = c.queue_family;
+            u32 compute_first = 1 + needs.graphics;
+            for (u32 i = 0; i < family_count && needs.compute != 0; ++i) {
+                if ((families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0 &&
+                    (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) == 0 && families[i].queueCount >= needs.compute) {
+                    compute_family = i;
+                    compute_first = 0;
+                    break;
+                }
+            }
+            const u32 graphics_count = 1 + needs.graphics + (compute_family == c.queue_family ? needs.compute : 0);
+            const bool placed = c.queue_family < family_count && graphics_count <= families[c.queue_family].queueCount &&
+                                graphics_count <= priorities.size() && needs.compute <= priorities.size();
+            if (placed) {
+                queue.queueCount = graphics_count;
+                if (compute_family != c.queue_family) {
+                    queues[1].queueFamilyIndex = compute_family;
+                    queues[1].queueCount = needs.compute;
+                    queues[1].pQueuePriorities = priorities.data();
+                    queue_infos = 2;
+                }
+            }
+            Host::Dlssg::PlaceQueues(placed, compute_family, compute_first);
+        } else if (c.queue_family < family_count && families[c.queue_family].queueCount >= 4) {
+            // AMD's: one each for its three jobs, of the same family (the kit is told to use the port's
+            // only inside the renderer's own calls). The kit refused one queue shared by the three (card
+            // test of 05/12/2026), so a family of fewer than four means no frame generation.
             queue.queueCount = 4;
         }
     }
@@ -396,7 +430,7 @@ bool CreateDevice(Context& c, std::string* error) {
         offered12.pNext = &offered_loop;
         offered_loop.pNext = &offered_loop_state;
     }
-    if (Config::Get().fsr_files) {
+    if (Config::Get().fsr_files || Host::Dlssg::Wanted()) {
         offered13.pNext = offered12.pNext;
         offered12.pNext = &offered13;
     }
@@ -470,7 +504,7 @@ bool CreateDevice(Context& c, std::string* error) {
     VkPhysicalDeviceVulkan13Features features13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     features13.dynamicRendering = VK_TRUE;
     features13.synchronization2 = VK_TRUE;
-    if (Config::Get().fsr_files) {
+    if (Config::Get().fsr_files || Host::Dlssg::Wanted()) { // DLSS-G tags the depth in a shader-read layout too
         features12.separateDepthStencilLayouts = offered12.separateDepthStencilLayouts;
         c.fsr_separate_depth_stencil = features12.separateDepthStencilLayouts == VK_TRUE;
         features12.shaderFloat16 = offered12.shaderFloat16;
@@ -529,10 +563,40 @@ bool CreateDevice(Context& c, std::string* error) {
     if (Host::Dlss::AddDeviceExtensions(c.instance, c.physical, available, &extensions)) {
         features12.bufferDeviceAddress = offered12.bufferDeviceAddress;
     }
+    // DLSS Frame Generation (frame_generation=dlss): what Streamline asked for, when the card offers it.
+    Host::Dlssg::AddDeviceNeeds(available, &extensions, &features12, offered12, &features13, offered13);
+    // VK_NV_low_latency2 (Reflex, which Streamline asks for) requires VK_KHR_present_id with its feature
+    // on (validation, card test of 05/12/2026): both when offered, else low_latency2 is left out.
+    VkPhysicalDevicePresentIdFeaturesKHR present_id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
+    const auto low_latency2 = std::find_if(extensions.begin(), extensions.end(), [](const char* name) {
+        return std::strcmp(name, VK_NV_LOW_LATENCY_2_EXTENSION_NAME) == 0;
+    });
+    if (low_latency2 != extensions.end()) {
+        VkPhysicalDevicePresentIdFeaturesKHR offered_id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
+        VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        query.pNext = &offered_id;
+        if (has(VK_KHR_PRESENT_ID_EXTENSION_NAME)) {
+            Vk::vkGetPhysicalDeviceFeatures2(c.physical, &query);
+        }
+        if (offered_id.presentId == VK_TRUE) {
+            if (std::none_of(extensions.begin(), extensions.end(), [](const char* name) {
+                    return std::strcmp(name, VK_KHR_PRESENT_ID_EXTENSION_NAME) == 0;
+                })) {
+                extensions.push_back(VK_KHR_PRESENT_ID_EXTENSION_NAME);
+            }
+            present_id.presentId = VK_TRUE;
+            *chain = &present_id;
+            chain = &present_id.pNext;
+        } else {
+            extensions.erase(low_latency2);
+            LOG_WARN("dlss.fg", "the card offers no VK_KHR_present_id, which VK_NV_low_latency2 requires: that "
+                                "extension is left out (Reflex may not run, and DLSS Frame Generation with it)");
+        }
+    }
     VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     info.pNext = &features;
-    info.queueCreateInfoCount = 1;
-    info.pQueueCreateInfos = &queue;
+    info.queueCreateInfoCount = queue_infos;
+    info.pQueueCreateInfos = queues;
     info.enabledExtensionCount = static_cast<u32>(extensions.size());
     info.ppEnabledExtensionNames = extensions.data();
     const VkResult result = Vk::vkCreateDevice(c.physical, &info, nullptr, &c.device);
@@ -543,10 +607,11 @@ bool CreateDevice(Context& c, std::string* error) {
         return false;
     }
     Vk::vkGetDeviceQueue(c.device, c.queue_family, 0, &c.queue);
-    for (u32 i = 0; i < 3 && queue.queueCount == 4; ++i) {
+    for (u32 i = 0; i < 3 && queue.queueCount == 4 && !Host::Dlssg::Wanted(); ++i) {
         Vk::vkGetDeviceQueue(c.device, c.queue_family, i + 1, &c.fg_queues[i]);
     }
     Host::Dlss::Start(c.instance, c.physical, c.device);
+    Host::Dlssg::Start(c.instance, c.physical, c.device, c.queue_family);
 
     if (host_memory) {
         VkPhysicalDeviceExternalMemoryHostPropertiesEXT host{
@@ -813,7 +878,8 @@ void StartFrameGeneration(Context& c) {
         FrameGenerationCannot(c, "it takes the upscaler's depth and motion: dlss or fsr must be on");
         return;
     }
-    if (!config.fsr_files) {
+    const bool nvidia = Host::Dlssg::Wanted(); // frame_generation=dlss, else AMD's
+    if (!nvidia && !config.fsr_files) {
         FrameGenerationCannot(c, "ssn_fsr.dll and amd_fidelityfx_vk.dll are not beside the program");
         return;
     }
@@ -821,14 +887,14 @@ void StartFrameGeneration(Context& c) {
         FrameGenerationCannot(c, "the graphics card lacks separateDepthStencilLayouts (the kit reads the depth)");
         return;
     }
-    if (c.fg_queues[0] == VK_NULL_HANDLE) {
+    if (!nvidia && c.fg_queues[0] == VK_NULL_HANDLE) {
         FrameGenerationCannot(c, "the graphics card's queue family has fewer than four queues; the kit needs one "
                                  "for each of its three jobs besides the port's");
         return;
     }
     const SsnFsrFgApi* api = Host::Upscaler::FrameGenerationApi();
     if (api == nullptr) {
-        FrameGenerationCannot(c, "ssn_fsr.dll has no frame generation");
+        FrameGenerationCannot(c, nvidia ? Host::Dlssg::Why() : "ssn_fsr.dll has no frame generation");
         return;
     }
     if (c.swapchain == VK_NULL_HANDLE || c.images.empty()) {
@@ -859,6 +925,8 @@ void StartFrameGeneration(Context& c) {
     start.create_info.oldSwapchain = VK_NULL_HANDLE;
     start.max_render_width = 1920; // the game's finished picture; the scene is at most that
     start.max_render_height = 1080;
+    start.instance = c.instance;
+    start.window = c.window.hwnd;
     // The present mode: the window's own first, then the ones the kit may take instead (the port
     // asks for MAILBOX with gpu_view, and the kit's swapchain refused it on the first card test).
     u32 mode_count = 0;
@@ -888,8 +956,15 @@ void StartFrameGeneration(Context& c) {
     }
     if (!started) {
         c.out_of_date = true; // the window's own swapchain is made again before the next picture
-        FrameGenerationCannot(c, "AMD's kit refused it (the lines above say why)");
+        FrameGenerationCannot(c, nvidia ? "NVIDIA's kit refused it (the lines above say why)"
+                                        : "AMD's kit refused it (the lines above say why)");
         return;
+    }
+    if (made.surface != VK_NULL_HANDLE && made.surface != c.surface) {
+        // NVIDIA's kit made its own surface for the window (it learns the window from it): the kit's
+        // is the window's from here on (the port's stays, without a swapchain, until the program ends).
+        c.surface = made.surface;
+        c.made_info.surface = made.surface;
     }
     c.made_info.presentMode = start.create_info.presentMode;
     c.fg_calls = made;

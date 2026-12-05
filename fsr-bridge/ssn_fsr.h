@@ -72,12 +72,18 @@ typedef const SsnFsrApi* (*PFN_SsnFsrGetApi)(uint32_t version);
 #define SSN_FSR_FG_INTERFACE_VERSION 1u
 #define SSN_FSR_FG_EXPORT_NAME "SsnFsrGetFrameGenerationApi"
 
+// The same table serves NVIDIA's DLSS Frame Generation (dlssg-bridge\ssn_dlssg.h, the setting
+// frame_generation=dlss): the fields marked "DLSS-G" below are read only by that bridge.
+
 // The kit's swapchain and its stand-ins for the Vulkan calls on it.
 typedef struct SsnFsrSwapchain {
     VkSwapchainKHR swapchain;
     PFN_vkGetSwapchainImagesKHR get_images;
     PFN_vkAcquireNextImageKHR acquire;
     PFN_vkQueuePresentKHR present;
+    // DLSS-G: the kit's own surface for the window, which the port uses from now on in place of its
+    // own (null: the port's surface stays).
+    VkSurfaceKHR surface;
 } SsnFsrSwapchain;
 
 typedef struct SsnFsrFgStart {
@@ -92,6 +98,8 @@ typedef struct SsnFsrFgStart {
     uint32_t queue_family;
     VkSwapchainCreateInfoKHR create_info; // the swapchain wanted (its size is the size shown); no old one
     uint32_t max_render_width, max_render_height;
+    VkInstance instance; // DLSS-G: the kit makes its own surface for the window
+    void* window;        // DLSS-G: the window (HWND)
 } SsnFsrFgStart;
 
 typedef struct SsnFsrFgPrepare {
@@ -104,6 +112,9 @@ typedef struct SsnFsrFgPrepare {
     float near_plane, far_plane, vertical_fov, view_space_to_meters;
     float frame_time_ms;
     int reset;                     // the picture does not follow the frame before (a cut, a pause)
+    VkImageView depth_view, motion_view;            // DLSS-G: views of the whole images
+    VkImageUsageFlags depth_usage, motion_usage;    // DLSS-G: the images' usage flags
+    int motion_jittered;                            // DLSS-G: the motion includes the jitter
 } SsnFsrFgPrepare;
 
 typedef struct SsnFsrFgFrame {
@@ -111,6 +122,8 @@ typedef struct SsnFsrFgFrame {
     int generate;          // 0: no picture is made before this one (no 3D scene, the upscaler did not run)
     SsnFsrImage hudless;   // this picture as shown, without the HUD, in SHADER_READ_ONLY_OPTIMAL (image null: none)
     int32_t rect_x, rect_y, rect_width, rect_height; // where the game's picture is in the window's image
+    VkImageView hudless_view;        // DLSS-G: a view of the whole HUD-less picture
+    VkImageUsageFlags hudless_usage; // DLSS-G: its usage flags
 } SsnFsrFgFrame;
 
 typedef struct SsnFsrFgApi {

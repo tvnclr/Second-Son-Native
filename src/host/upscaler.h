@@ -26,8 +26,9 @@ bool PrepareFsr(const SsnFsrContext& context);
 bool EvaluateFsr(const SsnFsrFrame& frame);
 bool ResetFsr();
 
-// Frame generation (setting frame_generation=fsr; docs/dlss.md "Frame generation"). The bridge's
-// table, loaded once; null (logged) when ssn_fsr.dll is missing or older than frame generation.
+// Frame generation (setting frame_generation=fsr or dlss; docs/dlss.md "Frame generation"). The
+// bridge's table, loaded once: ssn_fsr.dll's, or with dlss ssn_dlssg.dll's (host/dlssg.h); null
+// (logged) when the bridge is missing, older than frame generation, or (dlss) cannot run here.
 const SsnFsrFgApi* FrameGenerationApi();
 // The presenter says whether the kit's swapchain is the window's now; until then the three below
 // do nothing and return false or 0.

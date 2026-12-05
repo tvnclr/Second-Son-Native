@@ -223,7 +223,12 @@ struct Settings {
                                     // picture it makes between two of the game's. It takes the upscaler's
                                     // inputs, so it needs dlss or fsr on, and it owns the window's swapchain
                                     // (docs/dlss.md "Frame generation"). When it cannot start, a notice says
-                                    // so and the window works as with it off
+                                    // so and the window works as with it off. 2/dlss: NVIDIA's DLSS Frame
+                                    // Generation through Streamline (ssn_dlssg.dll and NVIDIA's sl.*.dll,
+                                    // nvngx_dlssg.dll, NvLowLatencyVk.dll beside the program; GeForce RTX 40
+                                    // or newer), the same way
+    u32 frame_generation_reflex = 0; // frame_generation=dlss: NVIDIA Reflex is always on with it (the kit stops
+                                     // without it, card test of 05/12/2026); 2/boost adds its boost (0/off and 1/on: on)
     u32 dlss_preset = 0;             // DLSS's model ("render preset"): 0 the kit's own choice for the mode (K for
                                      // Quality and Balanced in kit 310); else the kit's letter as a number (E 5, F 6,
                                      // J 10, K 11, L 12, M 13), given as a letter: dlss_preset=E

@@ -406,6 +406,18 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
             s.frame_generation = 0;
         } else if (value == L"fsr" || value == L"1") {
             s.frame_generation = 1;
+        } else if (value == L"dlss" || value == L"2") {
+            s.frame_generation = 2;
+        } else {
+            return SetResult::BadValue;
+        }
+    } else if (key == L"frame_generation_reflex") {
+        if (value == L"off" || value == L"0") {
+            s.frame_generation_reflex = 0;
+        } else if (value == L"on" || value == L"1") {
+            s.frame_generation_reflex = 1;
+        } else if (value == L"boost" || value == L"2") {
+            s.frame_generation_reflex = 2;
         } else {
             return SetResult::BadValue;
         }

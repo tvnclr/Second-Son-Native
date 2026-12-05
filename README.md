@@ -10,7 +10,7 @@ The game's original code runs directly on the PC's processor. This project provi
 
 ## Current state (28/11/2026)
 
-**05/12.** AMD's frame generation (FSR 3) runs: `--frame_generation=fsr` with DLSS or FSR on shows a picture of AMD's kit between two of the game's (city: 120 shown with the game at 90). Off by default, no launcher choice yet; details and what is still unchecked in `docs\dlss.md` "Frame generation".
+**05/12.** AMD's frame generation (FSR 3) runs: `--frame_generation=fsr` with DLSS or FSR on shows a picture of AMD's kit between two of the game's (city: 120 shown with the game at 90); NVIDIA's (DLSS-G) too: `--frame_generation=dlss` (city: 148 shown with the game at 72; it generates only while the window has the keyboard focus). Off by default, no launcher choice yet; details and what is still unchecked in `docs\dlss.md` "Frame generation".
 
 **03/12.** With DLSS or FSR, the icons the game draws in the world (mission plates, stencil markers) are tested against the scene's depth again: they no longer show through walls (`--overlay_scene_depth=0` for the old way). An F8 mark lists every map icon with its position. The white ground of long sessions is still open.
 

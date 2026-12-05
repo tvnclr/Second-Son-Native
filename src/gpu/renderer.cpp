@@ -1264,6 +1264,18 @@ void DestroyUnusedImage(VkDevice device, VkImage image, VkDeviceMemory memory,
     Vk::vkFreeMemory(device, memory, nullptr);
 }
 
+// The usage flags CreateTargetImage gives a picture's image (also told to DLSS Frame Generation).
+VkImageUsageFlags TargetUsage(const Graphics& g, const Target& target) {
+    VkImageUsageFlags usage = (target.depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                                            : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT) |
+                              VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                              VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!target.depth && g.feedback_loop) {
+        usage |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT; // read by a draw that draws into it
+    }
+    return usage;
+}
+
 // The image, and a view of each layer, of a picture whose shape is filled in.
 bool CreateTargetImage(State& s, Target* target, bool required = true) {
     const Graphics& g = *s.g;
@@ -1284,13 +1296,7 @@ bool CreateTargetImage(State& s, Target* target, bool required = true) {
     info.arrayLayers = target->layers;
     info.samples = VK_SAMPLE_COUNT_1_BIT;
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
-    info.usage = (target->depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
-                                : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT) |
-                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                 VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    if (!target->depth && g.feedback_loop) {
-        info.usage |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT; // read by a draw that draws into it
-    }
+    info.usage = TargetUsage(g, *target);
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     std::vector<VkImageView> views;
     views.reserve(target->layers);
@@ -10823,6 +10829,12 @@ void FrameGenerationPrepare(State& s, VkCommandBuffer commands, Target& depth, T
     // and after any frame it did not take.
     prepare.reset = reset || s.fg_prepared_frame + 1 != s.frame ? 1 : 0;
     prepare.frame_time_ms = prepare.reset ? 1000.0f / 60.0f : static_cast<float>(now - s.fg_time_us) / 1000.0f;
+    // What DLSS Frame Generation also needs to read them (frame_generation=dlss; AMD's kit ignores it).
+    prepare.depth_view = depth.layer_views.empty() ? VK_NULL_HANDLE : depth.layer_views[0];
+    prepare.motion_view = motion.layer_views.empty() ? VK_NULL_HANDLE : motion.layer_views[0];
+    prepare.depth_usage = TargetUsage(*s.g, depth);
+    prepare.motion_usage = TargetUsage(*s.g, motion);
+    prepare.motion_jittered = frame.motion_jittered;
     const bool prepared = Host::Upscaler::PrepareFrameGeneration(prepare);
     MoveTo(commands, depth, depth_layout);
     MoveTo(commands, motion, motion_layout);
@@ -15178,6 +15190,8 @@ void FrameGenerationShow(State& s, VkCommandBuffer commands, const Target& pictu
             MoveTo(commands, *to, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             if (source != nullptr) {
                 frame.hudless = SsnFsrImage{to->image, to->format, to->width, to->height, 1};
+                frame.hudless_view = to->layer_views[0];
+                frame.hudless_usage = TargetUsage(*s.g, *to);
             }
         }
     }

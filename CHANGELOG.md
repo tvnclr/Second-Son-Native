@@ -2,6 +2,15 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (morning): NVIDIA's frame generation (DLSS-G) runs in the port
+
+**The owner (04/12):** "E um frame gen das suas respectivas placas de video? AMD e NVIDIA".
+- `--frame_generation=dlss` (off by default; `fsr` unchanged): NVIDIA's Streamline in its manual-hooking mode makes the window's swapchain and presents one picture of its own between two of the game's. Written by an Opus helper and reviewed here: the new optional bridge `dlssg-bridge\ssn_dlssg.cpp/.h` (MIT; checks NVIDIA's signature on `sl.interposer.dll`, loads it at run time, no updates over the net), `src\host\dlssg.cpp/.h` (Streamline before the instance; the extensions, features and queues it asks for, only when the card offers them), `presenter.cpp` (queues, NVIDIA's own surface for the window), `renderer.cpp` (image views and usage handed over), CMake target `ssn_dlssg` (copies Streamline's DLLs, `nvngx_dlssg.dll`, `NvLowLatencyVk.dll` into the build folder only). Same inputs as the FSR path (depth, motion, picture without the HUD).
+- Reflex is always on with it (NVIDIA refuses to generate otherwise: `eDLSSGStatusFailReflexNotDetectedAtRuntime`); `frame_generation_reflex=boost` adds boost.
+- **DLSS-G makes pictures only while the game window has the keyboard focus** ("DLSS-G disabled: window not focused" in Streamline's log; not in NVIDIA's documents). Test runs on monitor 2 have no focus: a test must give the window the focus (`SetForegroundWindow` after an Alt press, from a job started before `shots.ps1`).
+- A `dlss.fg` report every 5 s: presents, pictures, frames generated, status, whether the window has the focus.
+- The NVIDIA App's model override (`SL_DLSS_OVERRIDE=1`) loads NVIDIA's own copies of the Streamline plugins from `C:\ProgramData\NVIDIA\NGX\models` in place of the ones beside the program.
+**Checked:** city (save 10), DLSS Balanced, `vblank_hz=240`, window given the focus: from 22.8 s every 5 s "360 presents, 720 pictures (360 with 2 or more)"; pills 148 shown / 72 game; picture right (`out\dg4-60.png`). `--vk_validation=1`: 11 messages, all Streamline's own (its pacer command buffers and fake swapchain buffers, its pacer semaphore); the port's two (`VK_NV_low_latency2` without `VK_KHR_present_id`, `privateData` not enabled) fixed. `frame_generation=fsr` still starts. `replay.ps1 -Name all -Check`: same. **Not checked:** why the game holds at exactly 72 with it (likely the card's cost of making pictures, or a frame limit of 144 in the NVIDIA App: one run with `--dlss=performance` settles it); window resize, fullscreen, films, cut-scene cuts; no launcher choice yet; not in his play copy; shipping `nvngx_dlssg.dll` is allowed only inside the program (RTX SDK licence), `NvLowLatencyVk.dll` is not named in the Reflex licence's list.
 ## 05/12/2026: AMD's frame generation (FSR 3) runs in the port
 
 **The owner (04/12):** "E um frame gen das suas respectivas placas de video? AMD e NVIDIA"; "Ele é um paleativo, mas ajuda".
