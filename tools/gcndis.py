@@ -69,6 +69,30 @@ def operand(value, literal):
     return SPECIAL.get(value, f'?{value}')
 
 
+SDWA_SEL = ('byte0', 'byte1', 'byte2', 'byte3', 'word0', 'word1', 'dword', 'sel7')
+
+
+def sdwa(word, s1, kind):
+    """Operand 249 of VOP1/VOP2/VOPC: the next word holds the real first source and how the
+    sources (and the result) are cut down to a byte or a half (fields as in the later GCN
+    generations' SDWA word, with the S0/S1 bits that let a source be a scalar or a constant)."""
+    s0 = (word & 0xFF) | (0 if (word >> 23) & 1 else 256)
+    src1 = s1 if (word >> 31) & 1 else s1 + 256
+    sel0, sel1 = SDWA_SEL[(word >> 16) & 7], SDWA_SEL[(word >> 24) & 7]
+    mods = [f'src0_sel:{sel0}'] + (['sext0'] if (word >> 19) & 1 else []) + (['neg0'] if (word >> 20) & 1 else []) + \
+           (['abs0'] if (word >> 21) & 1 else [])
+    if kind != 'vop1':
+        mods += [f'src1_sel:{sel1}'] + (['sext1'] if (word >> 27) & 1 else []) + \
+                (['neg1'] if (word >> 28) & 1 else []) + (['abs1'] if (word >> 29) & 1 else [])
+    if kind == 'vopc':
+        sdst = f's{(word >> 8) & 0x7F}' if (word >> 15) & 1 else 'vcc'
+    else:
+        sdst = None
+        mods += [f'dst_sel:{SDWA_SEL[(word >> 8) & 7]}', f'dst_unused:{("pad", "sext", "preserve", "3")[(word >> 11) & 3]}'] + \
+                (['clamp'] if (word >> 13) & 1 else []) + ([f'omod{(word >> 14) & 3}'] if (word >> 14) & 3 else [])
+    return operand(s0, None), operand(src1, None), sdst, ' [sdwa ' + ' '.join(mods) + ']'
+
+
 def decode(words, i):
     """One instruction at words[i]: (mnemonic, text of the operands, length in words)."""
     w = words[i]
@@ -145,10 +169,16 @@ def decode(words, i):
         return 'exp', f'{EXPORT.get(target, target)}, en 0x{w & 0xF:x}, {regs}{" compr" if (w >> 10) & 1 else ""}{" done" if (w >> 11) & 1 else ""}', 2
     if w >> 25 == 0b0111111:
         d, op, s0 = (w >> 17) & 0xFF, (w >> 9) & 0xFF, w & 0x1FF
+        if s0 == 249 and nxt is not None:
+            a, _, _, mods = sdwa(nxt, 0, 'vop1')
+            return T.VOP1.get(op, f'vop1_{op}'), f'v{d}, {a}{mods}', 2
         l = lit(s0)
         return T.VOP1.get(op, f'vop1_{op}'), f'v{d}, {operand(s0, l)}', 2 if l is not None else 1
     if w >> 25 == 0b0111110:
         op, s1, s0 = (w >> 17) & 0xFF, (w >> 9) & 0xFF, w & 0x1FF
+        if s0 == 249 and nxt is not None:
+            a, b, sdst, mods = sdwa(nxt, s1, 'vopc')
+            return T.VOPC.get(op, f'vopc_{op}'), f'{sdst}, {a}, {b}{mods}', 2
         l = lit(s0)
         return T.VOPC.get(op, f'vopc_{op}'), f'{operand(s0, l)}, v{s1}', 2 if l is not None else 1
     if w >> 31 == 0:
@@ -156,6 +186,9 @@ def decode(words, i):
         if op in (32, 33):  # v_madmk_f32, v_madak_f32: the constant K always follows
             k = f'#0x{nxt:08x}' if nxt is not None else '#?'
             return T.VOP2.get(op, f'vop2_{op}'), f'v{d}, {operand(s0, None)}, v{s1}, K {k}', 2
+        if s0 == 249 and nxt is not None:
+            a, b, _, mods = sdwa(nxt, s1, 'vop2')
+            return T.VOP2.get(op, f'vop2_{op}'), f'v{d}, {a}, {b}{mods}', 2
         l = lit(s0)
         return T.VOP2.get(op, f'vop2_{op}'), f'v{d}, {operand(s0, l)}, v{s1}', 2 if l is not None else 1
     return f'unknown_{w:08x}', '', 1

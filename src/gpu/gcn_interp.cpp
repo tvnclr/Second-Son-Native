@@ -227,6 +227,9 @@ struct Machine {
     const PixelRun* pixel = nullptr;
     u32 writer = 0;
     u32 step_limit = kStepLimit;
+    // A vertex run without a ComputeMemory: the words its buffer stores wrote, by address. They
+    // never reach the game; the run's own later reads see them (ReadData).
+    std::map<u64, u32> own_writes;
     // How each register's value depends on float rounding (followed in compute runs), and that of
     // what the instruction being run writes: Run() works it out from the instruction's sources
     // (SourceRounding), a float result raises it (SetF), and every register write takes it.
@@ -411,6 +414,14 @@ bool ReadData(Machine& m, u64 address, void* out, u32 bytes) {
             return false;
         }
         std::memcpy(out, reinterpret_cast<const void*>(address), bytes);
+        for (auto at = m.own_writes.lower_bound(address & ~3ull); at != m.own_writes.end() && at->first < address + bytes;
+             ++at) {
+            for (u32 k = 0; k < 4; ++k) { // the bytes of the written word that fall in the read
+                if (at->first + k >= address && at->first + k < address + bytes) {
+                    static_cast<u8*>(out)[at->first + k - address] = static_cast<u8>(at->second >> (8 * k));
+                }
+            }
+        }
         return true;
     }
     u8* to = static_cast<u8*>(out);
@@ -557,6 +568,28 @@ Rounding SourceRounding(const Machine& m, u32 w) {
     }
     if (top6 == 0b111110 || top6 == 0b111100 || top6 == 0b110010 || top6 == 0b110110) {
         return Exact; // exports, textures, interpolation, local data share: not in compute runs
+    }
+    if ((w >> 31) == 0 && (w & 0x1FF) == 249) { // VOP1, VOPC, VOP2 with an SDWA word (RunSdwa)
+        const u32 word = *m.pc;
+        const u32 a = (word & 0xFF) + (((word >> 23) & 1) != 0 ? 0 : 256);
+        const u32 b = ((w >> 9) & 0xFF) + (((word >> 31) & 1) != 0 ? 0 : 256);
+        const u32 d = 256 + ((w >> 17) & 0xFF);
+        // A result written to part of the destination keeps the rest of it (DST_UNUSED 2).
+        const Rounding kept = ((word >> 8) & 7) != 6 && ((word >> 11) & 3) == 2 ? of(d) : Exact;
+        if ((w >> 25) == 0b0111111) {
+            const u32 op = (w >> 9) & 0xFF;
+            return op == Vop1::kVMovB32 ? passed(std::max(of(a), kept), exec) : computed({of(a), kept, exec});
+        }
+        if ((w >> 25) == 0b0111110) {
+            return computed({of(a), of(b), exec});
+        }
+        switch ((w >> 25) & 0x3F) {
+        case Vop2::kVCndmaskB32: return passed(std::max({of(a), of(b), kept}), std::max(of(kVcc), exec));
+        case Vop2::kVAddcU32:
+        case Vop2::kVSubbU32:
+        case Vop2::kVSubbrevU32: return computed({of(a), of(b), of(kVcc), kept, exec});
+        default: return computed({of(a), of(b), kept, exec});
+        }
     }
     if ((w >> 25) == 0b0111111) { // VOP1
         const u32 op = (w >> 9) & 0xFF, a = w & 0x1FF;
@@ -929,6 +962,106 @@ bool RunVop3(Machine& m, u32 w0, u32 w1) {
     case kVMadU32U24: m.SetV(d, (a_raw & 0xFFFFFF) * (b_raw & 0xFFFFFF) + c_raw); return true;
     default: return false;
     }
+}
+
+// A VOP1 (kind 1), VOPC (2) or VOP2 (3) instruction whose first operand is 249: the word after it
+// is its SDWA word (the translator lists its fields: gcn_spirv.cpp, EmitSdwa). The sources: the
+// register (S0, S1: a scalar register or constant code instead of a vector register), then the
+// part SRC_SEL names (bytes 0..3, halves 4..5, 6 all), zero- or sign-extended (SEXT), then |x| and
+// -x of the float (ABS, NEG). A compare writes VCC or the pair the word names (SD). The others'
+// result, for float results, is scaled (OMOD) and clamped to [0, 1] (CLAMP), and its low bits go to
+// the part of the destination DST_SEL names, the rest zero, the part's sign above it, or kept
+// (DST_UNUSED 0, 1, 2).
+bool RunSdwa(Machine& m, u32 w, u32 word, u32 kind) {
+    const auto source = [&](u32 code, bool scalar, u32 shift, u32* out) {
+        const u32 sel = (word >> shift) & 7;
+        if (sel == 7 || (scalar && (code == 249 || code == 250 || code >= 254))) {
+            return false;
+        }
+        u32 value = scalar ? m.Scalar(code) : m.v[code & 255];
+        if (sel != 6) {
+            const u32 offset = sel < 4 ? 8 * sel : 16 * (sel - 4), bits = sel < 4 ? 8 : 16;
+            value = (value >> offset) & ((1u << bits) - 1);
+            if (((word >> (shift + 3)) & 1) != 0) {
+                value = static_cast<u32>(static_cast<s32>(value << (32 - bits)) >> (32 - bits));
+            }
+        }
+        const bool negate = ((word >> (shift + 4)) & 1) != 0, absolute = ((word >> (shift + 5)) & 1) != 0;
+        *out = absolute || negate ? U(Modify(F(value), absolute, negate)) : value;
+        return true;
+    };
+    u32 a = 0, b = 0;
+    if (!source(word & 0xFF, ((word >> 23) & 1) != 0, 16, &a) ||
+        (kind != 1 && !source((w >> 9) & 0xFF, ((word >> 31) & 1) != 0, 24, &b))) {
+        return false;
+    }
+    if (kind == 2) {
+        return RunCompare(m, (w >> 17) & 0xFF, a, b, ((word >> 15) & 1) != 0 ? (word >> 8) & 0x7F : kVcc);
+    }
+    const u32 d = (w >> 17) & 0xFF;
+    const u32 dst_sel = (word >> 8) & 7, unused = (word >> 11) & 3, omod = (word >> 14) & 3;
+    const bool clamp = ((word >> 13) & 1) != 0;
+    if (dst_sel == 7 || unused == 3) {
+        return false;
+    }
+    const u32 old = m.v[d];
+    bool float_result = false;
+    if (kind == 1) {
+        using namespace Vop1;
+        const u32 op = (w >> 9) & 0xFF;
+        if (op == kVReadfirstlaneB32 || op == kVNop) {
+            return false;
+        }
+        float_result = op == kVCvtF32I32 || op == kVCvtF32U32 || op == kVFractF32 || op == kVTruncF32 ||
+                       op == kVCeilF32 || op == kVRndneF32 || op == kVFloorF32 || op == kVExpF32 || op == kVLogF32 ||
+                       op == kVLogClampF32 || op == kVRcpF32 || op == kVRcpClampF32 || op == kVRcpLegacyF32 ||
+                       op == kVRcpIflagF32 || op == kVRsqF32 || op == kVRsqClampF32 || op == kVRsqLegacyF32 ||
+                       op == kVSqrtF32 || op == kVSinF32 || op == kVCosF32;
+        if (!RunVop1(m, op, d, a)) {
+            return false;
+        }
+    } else {
+        using namespace Vop2;
+        const u32 op = (w >> 25) & 0x3F;
+        if (op == kVReadlaneB32 || op == kVWritelaneB32 || op == kVMadmkF32 || op == kVMadakF32 || op == kVMacF32) {
+            return false;
+        }
+        float_result = op == kVAddF32 || op == kVSubF32 || op == kVSubrevF32 || op == kVMulF32 ||
+                       op == kVMulLegacyF32 || op == kVMinF32 || op == kVMaxF32 || op == kVMinLegacyF32 ||
+                       op == kVMaxLegacyF32;
+        m.source0 = (word & 0xFF) + (((word >> 23) & 1) != 0 ? 0 : 256);
+        if (!RunVop2(m, op, d, a, b)) {
+            return false;
+        }
+    }
+    if ((omod != 0 || clamp) && !float_result) {
+        return false; // an integer result's saturation (the translator refuses it too)
+    }
+    if (!m.Active() || (omod == 0 && !clamp && dst_sel == 6)) {
+        return true;
+    }
+    u32 result = m.v[d];
+    if (omod != 0 || clamp) {
+        float f = F(result) * (omod == 1 ? 2.0f : omod == 2 ? 4.0f : omod == 3 ? 0.5f : 1.0f);
+        if (clamp) {
+            f = std::fmin(std::fmax(f, 0.0f), 1.0f);
+        }
+        result = U(f);
+    }
+    if (dst_sel != 6) {
+        const u32 offset = dst_sel < 4 ? 8 * dst_sel : 16 * (dst_sel - 4), bits = dst_sel < 4 ? 8 : 16;
+        const u32 mask = ((1u << bits) - 1) << offset;
+        const u32 field = (result << offset) & mask;
+        if (unused == 2) {
+            result = (old & ~mask) | field;
+        } else if (unused == 1 && offset + bits < 32 && ((result >> (bits - 1)) & 1) != 0) {
+            result = field | (0xFFFFFFFFu << (offset + bits));
+        } else {
+            result = field;
+        }
+    }
+    m.v[d] = result;
+    return true;
 }
 
 bool RunSop2(Machine& m, u32 op, u32 d, u32 a_n, u32 b_n) {
@@ -1309,10 +1442,22 @@ u32 StoreWords(u32 op) {
 // is off or outside the descriptor's range writes nothing. `offset` is the store's place in the
 // program, in bytes.
 bool RunBufferStore(Machine& m, u32 w0, u32 w1, u32 words, u32 offset) {
-    if (m.memory == nullptr) {
-        return false; // vertex runs do not have a write overlay
-    }
     const BufferAccess access = Access(m, w0, w1);
+    if (m.memory == nullptr) {
+        // A vertex run without a ComputeMemory (the vertex program 63DC0A0C writes a number per
+        // vertex): the words go to the run's own overlay, as the translator's vertex stores go to
+        // the card's copy (gcn_spirv.cpp, EmitBufferStore). Only the whole words of the stores.
+        if (m.compute || m.pixel != nullptr) {
+            return false;
+        }
+        if (m.Active() && access.in_range) {
+            const u32 vdata = (w1 >> 8) & 0xFF;
+            for (u32 i = 0; i < words; ++i) {
+                m.own_writes.insert_or_assign((access.address & ~3ull) + 4ull * i, m.v[(vdata + i) & 255]);
+            }
+        }
+        return true;
+    }
     if (!m.Active()) {
         return true;
     }
@@ -1988,6 +2133,9 @@ RunReport Run(Machine& m) {
             known = ((w >> 17) & 1) != 0 ? RunGlobalCounter(m, w, w1) : RunShared(m, w, w1);
         } else if (top6 == 0b110010 || top6 == 0b110110) {
             known = false; // interpolation and local data share: not in vertex programs
+        } else if ((w >> 31) == 0 && (w & 0x1FF) == 249) { // VOP1, VOPC or VOP2 with an SDWA word
+            const u32 word = *m.pc++;
+            known = RunSdwa(m, w, word, (w >> 25) == 0b0111111 ? 1 : (w >> 25) == 0b0111110 ? 2 : 3);
         } else if ((w >> 25) == 0b0111111) {
             known = RunVop1(m, (w >> 9) & 0xFF, (w >> 17) & 0xFF, m.Operand(w & 0x1FF));
         } else if ((w >> 25) == 0b0111110) {

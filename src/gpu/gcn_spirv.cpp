@@ -52,6 +52,7 @@ constexpr u32 kMostLoopTurns = 65536; // turns all loops of a program may make t
 bool g_structured_flow = true;        // SetStructuredFlow
 bool g_line_flags = false;            // SetLineFlags
 bool g_clip_distance = true;          // SetClipDistance
+bool g_vertex_stores = true;          // SetVertexStores
 u32 g_salt = 0;                       // SetSalt
 
 enum class Format : u8 {
@@ -67,6 +68,7 @@ struct Inst {
     u32 words = 1;
     Format format = Format::Unknown;
     bool fetch = false;
+    bool sdwa = false; // VOP1/VOP2/VOPC with operand 249: w1 is its SDWA word (Decode)
 };
 
 // The code being translated on this thread, when it is a copy (SetCodeImage).
@@ -194,6 +196,18 @@ Inst Decode(u64 address, CodeSnapshot* snapshot) {
         const u32 op = (w >> 25) & 0x3F;
         literal = (w & 0x1FF) == 255 || op == Vop2::kVMadmkF32 || op == Vop2::kVMadakF32;
     }
+    // Operand 249 of VOP1, VOP2 and VOPC is not a register or a constant: a second word follows,
+    // the SDWA word ("sub-dword addressing", the encoding of AMD's later GCN generations, with the
+    // S0/S1 bits of the fifth): it names the real first source and how each source and the result
+    // are cut down to a byte or a half (Sdwa). The base PS4's GPU has no such operand; the game's
+    // shader packs hold four compute programs that use it (AA2BB7C0, 3CB121FC, 5C5DF01A, 0F8A8FED),
+    // PS4 Pro programs the regular console never runs (sceKernelIsNeoMode is 0 here).
+    if ((in.format == Format::Vop1 || in.format == Format::Vopc || in.format == Format::Vop2) && (w & 0x1FF) == 249) {
+        in.sdwa = true;
+        in.w1 = p[1];
+        in.words = 2;
+        literal = false;
+    }
     if (literal) {
         in.literal = p[in.words];
         in.words += 1;
@@ -234,6 +248,7 @@ struct Program {
     bool writes_exec = false;
     bool reads_memory_words = false;   // needs the word-reading helper
     bool reads_elements = false;       // needs the element-decoding helper
+    bool sdwa_encoding = false;        // an instruction has operand 249 (Decode): a PS4 Pro program
     std::string error;
 };
 
@@ -265,6 +280,7 @@ u32 LowScalarWrites(const Inst& in) {
     case Format::Sopk: return range((in.w0 >> 16) & 0x7F, 2);
     case Format::Smrd: return range((in.w0 >> 15) & 0x7F, 16);
     case Format::Vop3: return range(in.w0 & 0xFF, 2); // compares write a register pair
+    case Format::Vopc: return in.sdwa && ((in.w1 >> 15) & 1) != 0 ? range((in.w1 >> 8) & 0x7F, 2) : 0;
     default: return 0;
     }
 }
@@ -432,7 +448,9 @@ void FindResources(Program* out) {
                 }
                 break;
             }
-            case Format::Vopc: forget(106, 2); break; // compares write VCC
+            case Format::Vopc: // compares write VCC, or with SDWA the pair its word names
+                forget(in.sdwa && ((in.w1 >> 15) & 1) != 0 ? (in.w1 >> 8) & 0x7F : 106, 2);
+                break;
             case Format::Vop3: {
                 const u32 op = (in.w0 >> 17) & 0x1FF;
                 if (op < 256) { // compares: a pair of scalar registers
@@ -741,6 +759,7 @@ bool Discover(u64 entry, const u32 user_data[16], Program* out, bool bounded = f
             (out->stage == Stage::Compute && ((in.w0 >> 16) & 0x7F) == Sopp::kSBarrier)) {
             block.insts.push_back(in);
         }
+        out->sdwa_encoding = out->sdwa_encoding || in.sdwa;
         previous = instruction;
     }
     out->instructions = static_cast<u32>(insts.size());
@@ -885,7 +904,12 @@ bool FetchLinkIsRead(const Program& program) {
             case Format::Vop1:
             case Format::Vop2:
             case Format::Vopc:
-                read = operand(w & 511, 2);
+                if (in.sdwa) { // the sources a scalar may hold: the SDWA word's S0 and S1 bits
+                    read = (((second >> 23) & 1) != 0 ? operand(second & 0xFF, 2) : 0) |
+                           (in.format != Format::Vop1 && ((second >> 31) & 1) != 0 ? operand((w >> 9) & 0xFF, 2) : 0);
+                } else {
+                    read = operand(w & 511, 2);
+                }
                 break;
             case Format::Vop3: {
                 const u32 op = (w >> 17) & 511;
@@ -1048,7 +1072,11 @@ private:
         const Id memory_type = m.Struct({words});
         m.Decorate(memory_type, spv::DecorationBlock);
         m.MemberDecorate(memory_type, 0, spv::DecorationOffset, {0});
-        if (stage_ != Stage::Compute) {
+        // A vertex program that writes memory (EmitBufferStore) needs it writable: without the
+        // card's vertexPipelineStoresAndAtomics, Vulkan wants every storage buffer a vertex program
+        // uses marked as not written.
+        const bool vertex_writes = stage_ == Stage::Vertex && p_.writes_memory && g_vertex_stores && !capture_;
+        if (stage_ != Stage::Compute && !vertex_writes) {
             m.MemberDecorate(memory_type, 0, spv::DecorationNonWritable);
         }
         memory_type_ = memory_type;
@@ -1852,6 +1880,19 @@ private:
         const bool clamp = ((w0 >> 11) & 1) != 0;
         const u32 neg_bits = w1 >> 29;
         const u32 omod = (w1 >> 27) & 3;
+        // In the PS4 Pro programs (operand 249 somewhere: Program::sdwa_encoding) three of these
+        // numbers cannot mean what they mean on the base GPU: AA2BB7C0 and 3CB121FC use 365
+        // (v_div_scale_f32 here) 14 times on whole numbers, thread number plus group number and 1
+        // ((v1, s15, 1) and (v1, s15, s14), each then ANDed with 1), with bits 8..14 naming s[0:1],
+        // which hold the descriptor their image_load reads later; 326 (v_cubetc_f32) on a thread
+        // number, 1 and a 0/1 flag, then shifted right as an integer; 369 (v_msad_u8) on three 0/1
+        // flags, then ORed and compared with zero. What the Pro's GPU does for them is not written
+        // anywhere this project has read: translated with their base meaning, the programs would
+        // compute nonsense and overwrite their own descriptor. Refused, by name.
+        if (p_.sdwa_encoding && (op == kVDivScaleF32 || op == kVCubetcF32 || op == kVMsadU8)) {
+            Fail("a PS4 Pro program (operand 249) uses this VOP3 number, whose meaning on the Pro differs", in);
+            return true;
+        }
         if (op == kVMulF64 || op == kVAddF64 || op == kVFmaF64 || op == kVMinF64 || op == kVMaxF64) {
             const Id x = DoubleOperand(w1 & 0x1FF, in), y = DoubleOperand((w1 >> 9) & 0x1FF, in);
             const Id t = DoubleType();
@@ -3407,9 +3448,20 @@ private:
     // is the descriptor's fourth word, for the writes through the buffer's format.
     bool EmitBufferStore(const Inst& in, u32 op, Id offset, Id format_word) {
         using namespace Mubuf;
-        if (stage_ != Stage::Compute &&
-            !(stage_ == Stage::Pixel && setup_->pixel_stores &&
-              op >= kBufferStoreDword && op <= kBufferStoreDwordx3)) {
+        // Vertex programs: whole words (buffer_store_dword to dwordx4), when the card lets vertex
+        // programs write (SetVertexStores). The game's 63DC0A0C (the mission Heaven's Hellfire)
+        // keeps a number per vertex in a buffer it reads, changes and writes back each time it
+        // draws (buffer_store_dword v8, v0 idxen, under v_cmpx_gt_u32 s18 > v0: the vertex's
+        // number below the buffer's record count). A translation for the translator check
+        // (capture_) leaves the store out: the check draws the program once more, and that draw
+        // must not change the game's memory (in 63DC0A0C only the exports follow the store; a
+        // program that read back what it stored would show as a difference in the check).
+        const bool whole_words = op >= kBufferStoreDword && op <= kBufferStoreDwordx3;
+        if (stage_ == Stage::Vertex && whole_words && g_vertex_stores && capture_) {
+            return true;
+        }
+        if (stage_ != Stage::Compute && !(stage_ == Stage::Pixel && setup_->pixel_stores && whole_words) &&
+            !(stage_ == Stage::Vertex && g_vertex_stores && whole_words)) {
             return false;
         }
         const u32 vdata = (in.w1 >> 8) & 0xFF;
@@ -3486,10 +3538,141 @@ private:
         return true;
     }
 
+    // A VOP1, VOP2 or VOPC instruction with an SDWA word (Decode). The word, in bits:
+    //   [7:0] the first source's register; [23] S0: it is a scalar register or constant code
+    //         (else a vector register); [31] S1: the same for the second source, whose number is
+    //         the instruction's own vsrc1 field (bits 9..16)
+    //   [18:16] / [26:24] SRC0_SEL / SRC1_SEL: which part of the source is used: 0..3 byte 0..3,
+    //         4 the low half, 5 the high half, 6 all 32 bits; [19] / [27] SEXT: the part is
+    //         sign-extended (else zero-extended); [20] / [28] NEG and [21] / [29] ABS: -x and |x|
+    //         of the float, as VOP3's source modifiers (|x| first)
+    //   VOP1, VOP2: [10:8] DST_SEL, the part of the destination written (numbered as the sources),
+    //         from the low bits of the result; [12:11] DST_UNUSED, the rest of it: 0 zero, 1 zero
+    //         below the part and its sign above it, 2 kept; [13] CLAMP and [15:14] OMOD as VOP3's
+    //         (float results only: scaled by 2, 4 or 0.5, then clamped to [0, 1])
+    //   VOPC: [15] SD: the result goes to the scalar pair [14:8] names instead of VCC
+    // The game's programs that use it (all PS4 Pro programs) select whole words, take |x| and -x,
+    // a constant or scalar as the second source (v_cndmask_b32 v22, 0, 1), the high half of a
+    // register (v_mov_b32 v11, v42 [word1]) and doubled results (OMOD 1).
+    bool EmitSdwa(const Inst& in) {
+        const u32 w = in.w0, word = in.w1;
+        const auto source = [&](u32 code, bool scalar, u32 shift) -> Id {
+            const u32 sel = (word >> shift) & 7;
+            const bool sext = ((word >> (shift + 3)) & 1) != 0, negate = ((word >> (shift + 4)) & 1) != 0,
+                       absolute = ((word >> (shift + 5)) & 1) != 0;
+            if (sel == 7 || (scalar && (code == 249 || code == 250 || code >= 254))) {
+                return 0;
+            }
+            Id value = scalar ? Operand(code, in) : V(code);
+            if (sel != 6) {
+                const u32 offset = sel < 4 ? 8 * sel : 16 * (sel - 4), bits = sel < 4 ? 8 : 16;
+                value = m.Op(sext ? spv::OpBitFieldSExtract : spv::OpBitFieldUExtract, t_uint_,
+                             {value, Cu(offset), Cu(bits)});
+            }
+            if (absolute || negate) {
+                Id f = AsF(value);
+                if (absolute) {
+                    f = FloatExt(GLSLstd450FAbs, f);
+                }
+                if (negate) {
+                    f = m.Op(spv::OpFNegate, t_float_, {f});
+                }
+                value = AsU(f);
+            }
+            return value;
+        };
+        const Id a = source(word & 0xFF, ((word >> 23) & 1) != 0, 16);
+        const Id b = in.format == Format::Vop1 ? Cu(0) : source((w >> 9) & 0xFF, ((word >> 31) & 1) != 0, 24);
+        if (a == 0 || b == 0) {
+            return false;
+        }
+        if (in.format == Format::Vopc) {
+            return EmitCompare((w >> 17) & 0xFF, a, b, ((word >> 15) & 1) != 0 ? (word >> 8) & 0x7F : kVcc);
+        }
+        const u32 d = (w >> 17) & 0xFF;
+        const u32 dst_sel = (word >> 8) & 7, unused = (word >> 11) & 3, omod = (word >> 14) & 3;
+        const bool clamp = ((word >> 13) & 1) != 0;
+        if (dst_sel == 7 || unused == 3) {
+            return false;
+        }
+        const Id old = V(d);
+        bool float_result = false;
+        if (in.format == Format::Vop1) {
+            using namespace Vop1;
+            const u32 op = (w >> 9) & 0xFF;
+            if (op == kVReadfirstlaneB32 || op == kVNop) {
+                return false;
+            }
+            // The ones whose result is a float (FloatVop1's, and the conversions to float).
+            float_result = op == kVCvtF32I32 || op == kVCvtF32U32 || op == kVFractF32 || op == kVTruncF32 ||
+                           op == kVCeilF32 || op == kVRndneF32 || op == kVFloorF32 || op == kVExpF32 ||
+                           op == kVLogF32 || op == kVLogClampF32 || op == kVRcpF32 || op == kVRcpClampF32 ||
+                           op == kVRcpLegacyF32 || op == kVRcpIflagF32 || op == kVRsqF32 || op == kVRsqClampF32 ||
+                           op == kVRsqLegacyF32 || op == kVSqrtF32 || op == kVSinF32 || op == kVCosF32;
+            const u32 code = word & 0xFF;
+            conversion_source_ = ((word >> 23) & 1) == 0 && ((word >> 16) & 7) == 6 ? code : ~0u;
+            const bool known = EmitVop1(op, d, a);
+            conversion_source_ = ~0u;
+            if (!known) {
+                return false;
+            }
+        } else {
+            using namespace Vop2;
+            const u32 op = (w >> 25) & 0x3F;
+            // Not with SDWA: the lane moves, the forms with a constant word, and v_mac_f32 (its
+            // third value is the whole destination).
+            if (op == kVReadlaneB32 || op == kVWritelaneB32 || op == kVMadmkF32 || op == kVMadakF32 ||
+                op == kVMacF32) {
+                return false;
+            }
+            float_result = op == kVAddF32 || op == kVSubF32 || op == kVSubrevF32 || op == kVMulF32 ||
+                           op == kVMulLegacyF32 || op == kVMinF32 || op == kVMaxF32 || op == kVMinLegacyF32 ||
+                           op == kVMaxLegacyF32;
+            if (!EmitVop2(op, d, a, b, in)) {
+                return false;
+            }
+        }
+        if ((omod != 0 || clamp) && !float_result) {
+            return false; // an integer result's saturation: not used by the game's programs
+        }
+        if (omod == 0 && !clamp && dst_sel == 6) {
+            return true;
+        }
+        Id result = V(d);
+        if (omod != 0 || clamp) {
+            Id f = AsF(result);
+            if (omod != 0) {
+                f = FBin(spv::OpFMul, f, Cf(omod == 1 ? 2.0f : omod == 2 ? 4.0f : 0.5f));
+            }
+            if (clamp) {
+                f = m.Ext(GLSLstd450NClamp, t_float_, {f, Cf(0.0f), Cf(1.0f)});
+            }
+            result = AsU(f);
+        }
+        if (dst_sel != 6) {
+            const u32 offset = dst_sel < 4 ? 8 * dst_sel : 16 * (dst_sel - 4), bits = dst_sel < 4 ? 8 : 16;
+            const Id field = m.Op(spv::OpBitFieldInsert, t_uint_, {Cu(0), result, Cu(offset), Cu(bits)});
+            if (unused == 2) {
+                result = m.Op(spv::OpBitFieldInsert, t_uint_, {old, result, Cu(offset), Cu(bits)});
+            } else if (unused == 1 && offset + bits < 32) {
+                // The field's top bit copied into every bit above it.
+                const Id sign = m.Op(spv::OpBitFieldSExtract, t_uint_, {result, Cu(bits - 1), Cu(1)});
+                result = Or(field, Shl(sign, Cu(offset + bits)));
+            } else {
+                result = field;
+            }
+        }
+        SetV(d, result);
+        return true;
+    }
+
     void EmitInst(const Inst& in) {
         const u32 w = in.w0;
         bool known = true;
-        switch (in.format) {
+        if (in.sdwa && !EmitSdwa(in)) {
+            Fail("instruction with an SDWA word (operand 249) not translated", in);
+        }
+        switch (in.sdwa ? Format::Unknown : in.format) {
         case Format::Sopp: // only the barrier of compute programs gets here
             m.Do(spv::OpControlBarrier, {Cu(2), Cu(2), Cu(0x108)});
             break;
@@ -3528,7 +3711,7 @@ private:
             known = EmitVop2((w >> 25) & 0x3F, (w >> 17) & 0xFF, Operand(w & 0x1FF, in),
                              V((w >> 9) & 0xFF), in);
             break;
-        default: known = false; break;
+        default: known = in.sdwa; break; // EmitSdwa above
         }
         if (!known) {
             Fail("instruction not translated", in);
@@ -4609,6 +4792,14 @@ void SetClipDistance(bool on) {
 
 bool ClipDistance() {
     return g_clip_distance;
+}
+
+void SetVertexStores(bool on) {
+    g_vertex_stores = on;
+}
+
+bool VertexStores() {
+    return g_vertex_stores;
 }
 
 void CodeSnapshot::Remember(u64 address, const void* data, size_t size) {

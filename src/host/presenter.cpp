@@ -487,6 +487,10 @@ bool CreateDevice(Context& c, std::string* error) {
     features.features.depthBiasClamp = offered.features.depthBiasClamp;
     // Pixel and compute programs that write to memory and to textures.
     features.features.fragmentStoresAndAtomics = offered.features.fragmentStoresAndAtomics;
+    // A vertex program that writes memory (the game's 63DC0A0C keeps a number per vertex in a
+    // buffer it writes back; Gcn::SetVertexStores).
+    features.features.vertexPipelineStoresAndAtomics = offered.features.vertexPipelineStoresAndAtomics;
+    g.vertex_stores = offered.features.vertexPipelineStoresAndAtomics == VK_TRUE;
     features.features.shaderStorageImageWriteWithoutFormat =
         offered.features.shaderStorageImageWriteWithoutFormat;
     if (Config::Get().pixel_stores && features.features.fragmentStoresAndAtomics &&

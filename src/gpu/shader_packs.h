@@ -63,6 +63,16 @@ struct FetchRoutine {
     u32 words = 0;            // includes the s_setpc_b64 return
 };
 
+// Optional provenance and draw inputs for offline analysis. Pointers borrow the mapped pack.
+struct PackAudit {
+    std::function<void(const std::wstring&, u64, const OtherProgram&)> block;
+    std::function<void(const std::wstring&, u64, const ComputeProgram&)> compute;
+    std::function<void(const std::wstring&, u64, const FetchRoutine&)> vertex_binding;
+    std::function<void(const std::wstring&, u64, u32, u32, u32)> pixel_binding;
+    std::function<void(const std::wstring&)> unreadable;
+    std::function<void(const std::wstring&, u64, u32)> unresolved_description;
+};
+
 // Reads every pack under `game_folder`, with the files of `update_folder` (may be empty) in the
 // place of the game's own of the same path, as the game sees them, on a few threads. `found` is
 // called for every compute program, one call at a time (not on the caller's thread). `progress`,
@@ -74,6 +84,6 @@ Totals Scan(const std::wstring& game_folder, const std::wstring& update_folder,
             const std::function<void(const ComputeProgram&)>& found,
             const std::function<void(u32, u32)>& progress = {},
             const std::function<void(const OtherProgram&)>& other = {},
-            const std::function<void(const FetchRoutine&)>& fetch = {});
+            const std::function<void(const FetchRoutine&)>& fetch = {}, const PackAudit* audit = nullptr);
 
 } // namespace Gpu::ShaderPacks

@@ -125,6 +125,11 @@ void SetLineFlags(bool on);
 // needs the card's shaderClipDistance; true until told otherwise). For all later translations.
 void SetClipDistance(bool on);
 bool ClipDistance();
+// Vertex programs may write memory through buffer descriptors (whole words; needs the card's
+// vertexPipelineStoresAndAtomics; true until told otherwise): the game's 63DC0A0C does. Without
+// it such a program is not translated. For all later translations.
+void SetVertexStores(bool on);
+bool VertexStores();
 // Test runs: a number that changes nothing but the SPIR-V's bytes (an unused constant), so that
 // the driver has to make every pipeline as if it had never seen it, as after a change of the
 // translator. 0: none. For all later translations.

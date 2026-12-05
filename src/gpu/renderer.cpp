@@ -2925,6 +2925,11 @@ bool EnsureMemory(State& s) {
     }
     Gcn::SetLineFlags(s.copy_back_pipeline != VK_NULL_HANDLE);
     Gcn::SetClipDistance(s.g->clip_distance);
+    Gcn::SetVertexStores(s.g->vertex_stores);
+    if (!s.g->vertex_stores) {
+        LOG_WARN(kLog, "this card does not let vertex programs write memory: the one of the game that does "
+                       "(63DC0A0C, the mission Heaven's Hellfire) is not translated");
+    }
     if (!s.g->clip_distance) {
         LOG_WARN(kLog, "this card cannot cut at a user clip plane: the water's reflections show what is under it");
     }
@@ -6267,7 +6272,8 @@ bool KeepPackProgramsNow() {
 //
 // Version 1.07 of the game, 18/11/2026: 8049 compute programs, 6 refused (v_div_scale_f32 in 2,
 // ds_write2_b64 in 1, s_addc_u32 in 1, and 2 with an operand numbered 249 that takes a second
-// word and that no table read so far names); 1986 pixel programs, 12 refused (ds_swizzle_b32 in
+// word: since 05/12/2026 known as the SDWA word of PS4 Pro programs, gcn_spirv.cpp EmitSdwa);
+// 1986 pixel programs, 12 refused (ds_swizzle_b32 in
 // 10, ds_append in 1, v_bfrev_b32 in 1); 339 vertex programs, 309 of them stop at the call of
 // their fetch routine and the other 30 translate. 10374 programs in all, as counted on 16/11.
 // The code of the refused ones goes to local\captures\refused-packs (tools/gcndis.py reads it).
@@ -8111,6 +8117,7 @@ u64 TranslatorStamp() {
             u64 hash = Mix(Mix(0xCBF29CE484222325ull ^ 0x7357, SSN_TRANSLATOR_SOURCE_HASH),
                            Config::Get().gpu_structured_flow ? 1 : 0);
             hash = Gcn::ClipDistance() ? hash : Mix(hash, 0xC11B); // translations without the clip distance
+            hash = Gcn::VertexStores() ? hash : Mix(hash, 0x57E5); // and without vertex stores
             LOG_INFO(kLog, "translations kept between runs belong to the translator's source %#llx",
                      static_cast<unsigned long long>(SSN_TRANSLATOR_SOURCE_HASH));
             return hash;
@@ -10309,6 +10316,7 @@ struct PixelStoreDraw {
 
 bool PreparePixelStores(State& s, const PixelVariant& pixel, Gcn::ShaderConstants& constants,
                         PixelStoreDraw& store);
+std::vector<std::pair<u64, u64>> WrittenRanges(const State& s, const std::vector<std::array<u32, 4>>& written_buffers);
 
 
 // gpu_probe: copies one pixel of every picture the pass draws into to the probe buffer, to be
@@ -12832,6 +12840,32 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
         }
         store.picture->written = s.draw_counter;
         store.picture->written_in_frame = s.frame;
+    }
+    // A vertex program that writes memory (Gcn::SetVertexStores; the game's 63DC0A0C keeps a
+    // number per vertex that each draw reads, changes and writes back): what it wrote into the
+    // card's copy goes back to the game's pages after the batch, as a dispatch's does (Dispatch),
+    // through the pieces it flagged; without that, the next look at those pages (SyncMemory) would
+    // put the game's older words back over it.
+    if (s.vertex_resources != nullptr &&
+        (!s.vertex_resources->written_buffers.empty() || s.vertex_resources->written_unknown)) {
+        s.batch_writes = true; // the game may read what it wrote once it is told the batch has run
+        s.batch_unknown = s.batch_unknown || s.vertex_resources->written_unknown;
+        if (s.memory != s.host_memory && !s.vertex_resources->written_unknown) {
+            std::vector<std::array<u32, 4>> buffers;
+            std::vector<Gcn::TextureWords> unused_textures; // ReadResources clears both lists: they must exist
+            std::vector<Gcn::SamplerWords> unused_samplers;
+            if (Gcn::ReadResources(*s.vertex_resources, draw.user_data, &unused_textures, &unused_samplers, &buffers)) {
+                const std::vector<std::pair<u64, u64>> back = WrittenRanges(s, buffers);
+                s.copy_back.insert(s.copy_back.end(), back.begin(), back.end());
+            } else {
+                static bool noted = false;
+                if (!noted) {
+                    noted = true;
+                    LOG_WARN(kLog, "vertex program %#llx writes memory through a buffer whose descriptor could "
+                                   "not be read: what it writes stays on the card", draw.program);
+                }
+            }
+        }
     }
     if (tracing) {
         s.textures.DrawResult(s.traced_draw, false);

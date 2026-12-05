@@ -984,6 +984,79 @@ int main(int argc, char** argv) {
         Expect(RunThreads(run, memory, 2) == RunStatus::Ok && memory.cross_thread == 1,
                "a thread reading another's word of the shared memory is counted");
     }
+
+    // ---- Operand 249: the SDWA word after a VOP1, VOP2 or VOPC instruction ----
+    { // Word: [7:0] src0, [10:8] dst_sel (VOPC: [14:8] sdst, [15] sd), [12:11] dst_unused,
+      // [15:14] omod, [18:16] src0_sel, [19] sext, [20] neg, [21] abs, [23] s0, [26:24] src1_sel,
+      // [31] s1. Selects: 0..3 bytes, 4 low half, 5 high half, 6 the whole word.
+        constexpr u32 kSdwa = 249, kVcc = 106, kWhole = 6u << 8;
+        const u64 out = block + 0x7000;
+        Gcn::ComputeRun run;
+        Describe(run, out, 0, 64);
+        const Code code = Join({{Vop1(Gcn::Vop1::kVMovB32, 1, kLiteral), 0x8081FF7Fu,
+                                 Vop1(Gcn::Vop1::kVMovB32, 6, kLiteral), 0x00008081u,
+                                 Vop1(Gcn::Vop1::kVMovB32, 10, kLiteral), 0x000000F0u,
+                                 Vop1(Gcn::Vop1::kVMovB32, 12, kLiteral), 0xC0000000u, // -2.0
+                                 Vop1(Gcn::Vop1::kVMovB32, 13, kOneFloat),
+                                 Vop1(Gcn::Vop1::kVMovB32, 24, kLiteral), 0x11223344u,
+                                 Sop1(Gcn::Sop1::kSMovB64, kVcc, kMinusOne),
+                                 // v20: byte 1 of v1 (0xFF), sign-extended
+                                 Vop1(Gcn::Vop1::kVMovB32, 20, kSdwa), 1u | kWhole | (1u << 16) | (1u << 19),
+                                 // v21: the high half of v1, zero-extended
+                                 Vop1(Gcn::Vop1::kVMovB32, 21, kSdwa), 1u | kWhole | (5u << 16),
+                                 // v22: v_cndmask_b32 v22, 0, 1 with VCC on, as the game's 0x86860680
+                                 Vop2(Gcn::Vop2::kVCndmaskB32, 22, kSdwa, Int(1)), 0x86860680u,
+                                 // s[10:11]: v21 == v6 (v_cmp_eq_u32, result to the pair the word names)
+                                 Vopc(0xC2, kSdwa, 6), 21u | (1u << 15) | (10u << 8) | (6u << 16) | (6u << 24),
+                                 Vop1(Gcn::Vop1::kVMovB32, 23, 10),
+                                 // v24: v1's low byte into byte 2 of v24, the rest kept
+                                 Vop1(Gcn::Vop1::kVMovB32, 24, kSdwa), 1u | (2u << 8) | (2u << 11) | (6u << 16),
+                                 // v25: v10's low byte into byte 1, its sign above it, zero below
+                                 Vop1(Gcn::Vop1::kVMovB32, 25, kSdwa), 10u | (1u << 8) | (1u << 11) | (6u << 16),
+                                 // v26: (|v12| + v13) * 2 (abs on src0, OMOD 1)
+                                 Vop2(Gcn::Vop2::kVAddF32, 26, kSdwa, 13),
+                                 12u | kWhole | (1u << 14) | (6u << 16) | (1u << 21) | (6u << 24)},
+                                Mubuf(Mubufs::kBufferStoreDwordx4, 20, 0), Mubuf(Mubufs::kBufferStoreDwordx3, 24, 16),
+                                {kEnd}});
+        run.program = Place(code);
+        Gcn::ComputeMemory memory = MemoryOfBlock();
+        const RunStatus status = RunThreads(run, memory, 1);
+        const auto value = [&](u32 at) {
+            const Gcn::ComputeMemory::Word* word = Written(memory, out + at);
+            return word != nullptr ? word->value : 0xDEADBEEFu;
+        };
+        Expect(status == RunStatus::Ok, "instructions with an SDWA word run, each taking its two words");
+        Expect(value(0) == 0xFFFFFFFFu, "SDWA: a byte of the source, sign-extended");
+        Expect(value(4) == 0x8081u, "SDWA: the high half of the source, zero-extended");
+        Expect(value(8) == 1u, "SDWA: v_cndmask_b32 with constants 0 and 1 (S0, S1) as the game writes it");
+        Expect(value(12) == 1u, "SDWA: a compare writes the scalar pair its word names");
+        Expect(value(16) == 0x117F3344u, "SDWA: a result into byte 2, the rest of the register kept");
+        Expect(value(20) == 0xFFFFF000u, "SDWA: a result into byte 1, its sign above, zero below");
+        Expect(value(24) == 0x40C00000u, "SDWA: |x| on a source and the doubling OMOD on a float result");
+    }
+    { // A vertex run without a ComputeMemory: its buffer store goes to its own overlay (a later
+      // read of the run sees it), never to the game's memory; a vertex past the buffer's count
+      // writes nothing. As the vertex program 63DC0A0C: load, change, store back by vertex index.
+        const u64 buffer = block + 0x8000;
+        u32* words = reinterpret_cast<u32*>(buffer);
+        words[2] = 10;
+        u32 user_data[16] = {};
+        user_data[4] = static_cast<u32>(buffer);
+        user_data[5] = static_cast<u32>((buffer >> 32) & 0xFFF) | (4u << 16); // stride 4
+        user_data[6] = 4;                                                      // four records
+        constexpr u32 kExportX = (0b111110u << 26) | (12u << 4) | 1u;
+        const u64 program = Place(Join({Mubuf(Mubufs::kBufferLoadDword, 1, 0, 0, true),
+                                        {Vop2(Gcn::Vop2::kVAddI32, 1, Int(5), 1)},
+                                        Mubuf(Mubufs::kBufferStoreDword, 1, 0, 0, true),
+                                        Mubuf(Mubufs::kBufferLoadDword, 2, 0, 0, true),
+                                        {Vop1(Gcn::Vop1::kVCvtF32U32, 3, V(2)), kExportX, 3u, kEnd}}));
+        float position[4] = {};
+        const Gcn::RunReport inside = Gcn::RunVertexProgram(program, user_data, 2, 0, position);
+        Expect(inside.status == RunStatus::Ok && position[0] == 15.0f && words[2] == 10,
+               "a vertex run's store is read back by the run and does not reach the game");
+        const Gcn::RunReport past = Gcn::RunVertexProgram(program, user_data, 5, 0, position);
+        Expect(past.status == RunStatus::Ok && position[0] == 0.0f, "a vertex past the buffer's count stores nothing");
+    }
     if (argc > 1) {
         CheckBokeh(argv[1]);
     }
