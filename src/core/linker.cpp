@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -1105,6 +1106,287 @@ void PatchGraphicsRelease(Modules::Module* module) {
     LOG_INFO("linker", "forget_freed_pictures: graphics block release hook installed at %#llx", site);
 }
 
+// ---- The game's mid-frame wait for its particle compute (particle_wait_log, particle_late_read) ----
+// Main loop (eboot.bin+0x29c8d0), on both its paths (a positive time step or paused, they join at
+// +0x29cc03 and nothing branches around the three calls below):
+//   +0x29cc9e call 0x3ee7d0  particle update: fills the compute arena, kicks the chain on the particle
+//                            compute queue (0x1691e0 at +0x3ef10d), flips the arena half ([obj+0x28])
+//   +0x29cd1e call 0x3edef0  waits (call 0x1695e0 at +0x3edf1a: "wait A"), then reads the results of
+//                            every emitter (0x3f3ed0; may submit the particle-light copies, +0x3f4036)
+//                            and hands the rest to job workers ([obj+0x2f8])
+//   +0x29cd56 call 0x3ee470  joins the jobs at [obj+0x140], [obj+0x100] and [obj+0x2f8], then jumps
+//                            to 0x1695e0 at +0x3ee4e7 ("wait B")
+// 0x1695e0 snapshots the queue's generation ([Q+0x1b88], Q = 0x807d3cf10) and spins in 50 us rounds
+// until the queue's label reaches it: it waits for everything submitted to that queue so far.
+// These are the only callers of 0x3edef0, 0x3ee470 and 0x1695e0 (local disassembly), all on the
+// game's main thread, so the counters below need no lock.
+// particle_late_read is the fact shipped by other ports ("the particle results are consumed at the
+// start of the next frame", local\handoff\research\ports-2026-12\04-particle-late-read-check.md),
+// written here as our own call hook: 0x3edef0 and 0x3ee470 run just before the next 0x3ee7d0
+// (still before it flips the arena half), the mid-frame 0x3edef0 call goes, the 0x3ee470 at
+// +0x29cd56 stays.
+constexpr u64 kParticleUpdate = 0x3ee7d0;
+constexpr u64 kParticleReadA = 0x3edef0;
+constexpr u64 kParticleJoinB = 0x3ee470;
+constexpr u64 kParticleWait = 0x1695e0;
+
+enum ParticlePart : int { kPartA, kPartB, kPartALate, kPartBLate, kParticleParts };
+
+struct ParticleSum {
+    double total = 0, max = 0;
+    u32 frames = 0; // frames in which this part ran
+    void Add(double ms) {
+        total += ms;
+        max = std::max(max, ms);
+        ++frames;
+    }
+};
+
+// Only the game's main thread reads or writes this (see above).
+struct ParticleWaits {
+    bool log = false;
+    bool late = false;
+    bool updated_once = false; // 0x3ee7d0 has run once (particle_late_read)
+    double ms_per_tick = 0;
+    int part = -1; // the part whose call is running, -1: none
+    double frame_whole[kParticleParts]{}, frame_wait[kParticleParts]{}, frame_other = 0;
+    bool frame_seen[kParticleParts]{};
+    ParticleSum whole[kParticleParts], wait[kParticleParts], other;
+    u32 frames = 0;
+    s64 window_start = 0;
+} g_particles;
+
+s64 ParticleNow() {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return now.QuadPart;
+}
+
+double ParticleMs(s64 begin) {
+    return static_cast<double>(ParticleNow() - begin) * g_particles.ms_per_tick;
+}
+
+void CallGame(u64 offset, u64 object) {
+    reinterpret_cast<void(PS4_ABI*)(u64)>(AddrSpace::kImageBase + offset)(object);
+}
+
+// Times a whole call of 0x3edef0 or 0x3ee470: the wait inside plus the read-back work around it.
+void TimedParticleCall(ParticlePart part, u64 offset, u64 object) {
+    auto& p = g_particles;
+    const int outer = p.part;
+    p.part = part;
+    const s64 begin = ParticleNow();
+    CallGame(offset, object);
+    p.frame_whole[part] += ParticleMs(begin);
+    p.frame_seen[part] = true;
+    p.part = outer;
+}
+
+void CloseParticleFrame() {
+    auto& p = g_particles;
+    for (int i = 0; i < kParticleParts; ++i) {
+        if (p.frame_seen[i]) {
+            p.whole[i].Add(p.frame_whole[i]);
+            p.wait[i].Add(p.frame_wait[i]);
+        }
+        p.frame_whole[i] = p.frame_wait[i] = 0;
+        p.frame_seen[i] = false;
+    }
+    if (p.frame_other > 0) {
+        p.other.Add(p.frame_other);
+        p.frame_other = 0;
+    }
+    ++p.frames;
+    const s64 now = ParticleNow();
+    if (p.window_start == 0) {
+        p.window_start = now;
+        return;
+    }
+    if (static_cast<double>(now - p.window_start) * p.ms_per_tick < 5000.0) {
+        return;
+    }
+    // Means are per counted frame (a part that did not run in a frame counts 0 there).
+    static const char* const kNames[kParticleParts] = {"A", "B", "A late", "B late"};
+    std::string line;
+    char text[160];
+    for (int i = 0; i < kParticleParts; ++i) {
+        if (p.whole[i].frames == 0) {
+            continue;
+        }
+        std::snprintf(text, sizeof(text), "; %s %.3f/%.3f ms (wait %.3f/%.3f)", kNames[i],
+                      p.whole[i].total / p.frames, p.whole[i].max, p.wait[i].total / p.frames, p.wait[i].max);
+        line += text;
+    }
+    std::snprintf(text, sizeof(text), "; other wait %.3f/%.3f ms", p.other.total / p.frames, p.other.max);
+    line += text;
+    LOG_INFO("game.particles", "particle waits, mean/max per frame over %u frames (late read %s)%s", p.frames,
+             p.late ? "on" : "off", line.c_str());
+    for (int i = 0; i < kParticleParts; ++i) {
+        p.whole[i] = p.wait[i] = {};
+    }
+    p.other = {};
+    p.frames = 0;
+    p.window_start = now;
+}
+
+// Called in place of 0x1695e0 at +0x3edf1a (call) and +0x3ee4e7 (tail jump: returns to the caller
+// of 0x3ee470, whose frame is already gone; the stack is as at a function's entry).
+PS4_ABI void TimedParticleWait(u64 queue) {
+    auto& p = g_particles;
+    const s64 begin = ParticleNow();
+    CallGame(kParticleWait, queue);
+    const double ms = ParticleMs(begin);
+    if (p.part >= 0) {
+        p.frame_wait[p.part] += ms;
+    } else {
+        p.frame_other += ms;
+    }
+}
+
+// In place of `call 0x3edef0` at +0x29cd1e (particle_wait_log without particle_late_read).
+PS4_ABI void TimedParticleReadA(u64 object) {
+    TimedParticleCall(kPartA, kParticleReadA, object);
+}
+
+// In place of `call 0x3ee470` at +0x29cd56. The last particle call of a loop pass: closes the frame.
+PS4_ABI void TimedParticleJoinB(u64 object) {
+    TimedParticleCall(kPartB, kParticleJoinB, object);
+    CloseParticleFrame();
+}
+
+// In place of `call 0x3ee7d0` at +0x29cc9e (particle_late_read). The main loop passes the particle
+// object in rdi and [0x800f1bcd0+0x1dca0] in rsi (0x3ee7d0 overwrites rsi before reading it, but
+// rsi, rdx and rcx are passed on as they came). The call sequence before the first 0x3ee7d0 is
+// skipped: 0x3edef0 would then read emitter results that no chain has written (see the docs,
+// docs/game-and-port-together.md "The particle wait").
+PS4_ABI void ParticleLateRead(u64 object, u64 rsi, u64 rdx, u64 rcx) {
+    auto& p = g_particles;
+    if (p.updated_once) {
+        if (p.log) {
+            TimedParticleCall(kPartALate, kParticleReadA, object);
+            TimedParticleCall(kPartBLate, kParticleJoinB, object);
+        } else {
+            CallGame(kParticleReadA, object);
+            CallGame(kParticleJoinB, object);
+        }
+    }
+    reinterpret_cast<void(PS4_ABI*)(u64, u64, u64, u64)>(AddrSpace::kImageBase + kParticleUpdate)(object, rsi, rdx,
+                                                                                                 rcx);
+    p.updated_once = true;
+}
+
+void PatchParticleWaits(Modules::Module* module) {
+    const auto& config = Config::Get();
+    const bool log = config.particle_wait_log;
+    const bool late = config.particle_late_read;
+    if (module->name != "eboot.bin" || (!log && !late)) {
+        return;
+    }
+    const char* const name = late ? "particle_late_read" : "particle_wait_log";
+    struct Check {
+        u64 offset;
+        std::vector<u8> bytes;
+    };
+    // Update 1.07 (EU and US). Each call site with the instructions that set up its arguments, and
+    // the entries of the four functions called by address from the port.
+    const Check checks[] = {
+        // lea rax,[rip+..] (0x800f1bcd0); lea rdi,[rip+..] (0x807d3eb10); mov rsi,[rax+0x1dca0]; call 0x3ee7d0
+        {0x29cc89, {0x48, 0x8D, 0x05, 0x40, 0xF0, 0xC7, 0x00, 0x48, 0x8D, 0x3D, 0x79, 0x1E, 0xAA, 0x07, 0x48,
+                    0x8B, 0xB0, 0xA0, 0xDC, 0x01, 0x00, 0xE8, 0x2D, 0x1B, 0x15, 0x00}},
+        // lea rbx,[rip+..] (0x807d3eb10); mov rdi,rbx; call 0x3edef0
+        {0x29cd14, {0x48, 0x8D, 0x1D, 0xF5, 0x1D, 0xAA, 0x07, 0x48, 0x89, 0xDF, 0xE8, 0xCD, 0x11, 0x15, 0x00}},
+        // mov rdi,rbx; call 0x3ee470
+        {0x29cd53, {0x48, 0x89, 0xDF, 0xE8, 0x15, 0x17, 0x15, 0x00}},
+        // mov r14,rdi; lea rdi,[rip+..] (0x807d3cf10); mov rax,[r12]; mov [rbp-0x30],rax; call 0x1695e0
+        {0x3edf08, {0x49, 0x89, 0xFE, 0x48, 0x8D, 0x3D, 0xFE, 0xEF, 0x94, 0x07, 0x49, 0x8B, 0x04, 0x24, 0x48, 0x89,
+                    0x45, 0xD0, 0xE8, 0xC1, 0xB6, 0xD7, 0xFF}},
+        // lea rdi,[rip+..] (0x807d3cf10); add rsp,8; pop rbx; pop rbp; jmp 0x1695e0
+        {0x3ee4da, {0x48, 0x8D, 0x3D, 0x2F, 0xEA, 0x94, 0x07, 0x48, 0x83, 0xC4, 0x08, 0x5B, 0x5D, 0xE9, 0xF4, 0xB0,
+                    0xD7, 0xFF}},
+        {kParticleUpdate, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56}},
+        {kParticleReadA, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56}},
+        {kParticleJoinB, {0x55, 0x48, 0x89, 0xE5, 0x53, 0x50, 0x48, 0x89}},
+        {kParticleWait, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56}},
+    };
+    if (module->base != AddrSpace::kImageBase) {
+        LOG_WARN("linker", "%s: the program is not at its usual address: the particle calls stay as they are", name);
+        return;
+    }
+    for (const Check& check : checks) {
+        if (check.offset + check.bytes.size() > module->size ||
+            std::memcmp(reinterpret_cast<const void*>(module->base + check.offset), check.bytes.data(),
+                        check.bytes.size()) != 0) {
+            LOG_WARN("linker", "%s: eboot.bin+%#llx is not what update 1.07 has there: the particle calls stay as "
+                               "they are", name, check.offset);
+            return;
+        }
+    }
+    // Sites whose call (E8) or jump (E9) is pointed at a port function; the opcode stays.
+    struct Hook {
+        u64 offset;
+        u64 entry;
+    };
+    std::vector<Hook> hooks;
+    if (late) {
+        hooks.push_back({0x29cc9e, reinterpret_cast<u64>(&ParticleLateRead)});
+    } else {
+        hooks.push_back({0x29cd1e, reinterpret_cast<u64>(&TimedParticleReadA)});
+    }
+    if (log) {
+        hooks.push_back({0x29cd56, reinterpret_cast<u64>(&TimedParticleJoinB)});
+        hooks.push_back({0x3edf1a, reinterpret_cast<u64>(&TimedParticleWait)});
+        hooks.push_back({0x3ee4e7, reinterpret_cast<u64>(&TimedParticleWait)});
+    }
+    constexpr u64 kEntryBytes = 16; // jmp qword ptr [rip]; the address; 2 bytes of padding
+    const u64 stub = AddrSpace::Reserve(module->base + module->size + 64_MB, AddrSpace::kPageSize,
+                                        AddrSpace::kPageSize, false);
+    bool reachable = stub != 0;
+    for (const Hook& hook : hooks) {
+        const s64 span = static_cast<s64>(stub + kEntryBytes * (&hook - hooks.data())) -
+                         static_cast<s64>(module->base + hook.offset + 5);
+        reachable = reachable && span >= std::numeric_limits<s32>::min() && span <= std::numeric_limits<s32>::max();
+    }
+    if (!reachable || !AddrSpace::Commit(stub, AddrSpace::kPageSize, AddrSpace::kRead | AddrSpace::kWrite)) {
+        if (stub) {
+            AddrSpace::Release(stub, AddrSpace::kPageSize);
+        }
+        LOG_WARN("linker", "%s: could not allocate the particle call stubs", name);
+        return;
+    }
+    for (size_t i = 0; i < hooks.size(); ++i) {
+        u8 code[kEntryBytes] = {0xFF, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xCC, 0xCC};
+        std::memcpy(code + 6, &hooks[i].entry, sizeof(u64));
+        std::memcpy(reinterpret_cast<void*>(stub + kEntryBytes * i), code, sizeof(code));
+    }
+    if (!AddrSpace::Protect(stub, AddrSpace::kPageSize, AddrSpace::kRead | AddrSpace::kExec)) {
+        AddrSpace::Release(stub, AddrSpace::kPageSize);
+        LOG_WARN("linker", "%s: could not seal the particle call stubs", name);
+        return;
+    }
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(stub), kEntryBytes * hooks.size());
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
+    g_particles.ms_per_tick = 1000.0 / static_cast<double>(frequency.QuadPart);
+    g_particles.log = log;
+    g_particles.late = late;
+    for (size_t i = 0; i < hooks.size(); ++i) {
+        const u64 site = module->base + hooks[i].offset;
+        const auto displacement = static_cast<s32>(static_cast<s64>(stub + kEntryBytes * i) -
+                                                   static_cast<s64>(site + 5));
+        std::memcpy(reinterpret_cast<void*>(site + 1), &displacement, sizeof(displacement));
+    }
+    if (late) {
+        const u8 nop5[] = {0x0F, 0x1F, 0x44, 0x00, 0x00}; // the mid-frame `call 0x3edef0` goes
+        std::memcpy(reinterpret_cast<void*>(module->base + 0x29cd1e), nop5, sizeof(nop5));
+        LOG_INFO("linker", "particle_late_read: the particle results are read at the start of the next frame "
+                           "(0x3edef0 and 0x3ee470 before 0x3ee7d0; the mid-frame wait at +0x29cd1e is gone)");
+    }
+    if (log) {
+        LOG_INFO("game.particles", "particle_wait_log: timing the particle calls of the main loop (A: 0x3edef0, "
+                                   "B: 0x3ee470, and the wait 0x1695e0 inside each), one line every 5 s");
+    }
+}
+
 // Rewrites the thread-pointer loads in the code and gives every segment its final access rights.
 bool Seal(Modules::Module* module, Counters& counters, std::string* error) {
     for (const Loader::Segment& segment : module->image.segments) {
@@ -1115,6 +1397,7 @@ bool Seal(Modules::Module* module, Counters& counters, std::string* error) {
     }
     PatchRenderSize(module);
     PatchGraphicsRelease(module);
+    PatchParticleWaits(module);
     if (!PatchClothFixedStep(module)) {
         PatchClothTimeScale(module);
     }

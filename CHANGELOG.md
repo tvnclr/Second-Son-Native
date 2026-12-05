@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (early morning): the particle wait measured; the "particle late read" of other ports does not pay here
+
+**Idea from the research of other ports (`local\handoff\research\ports-2026-12\04-particle-late-read-check.md`):** axylpup, Castlesea and Liondarkz move the game's read of its particle results to the start of the next frame, so its main loop does not spin mid-frame; kam0n4ik measured those waits at 75-79% of its game thread.
+- `particle_wait_log=1`: times the game's two particle calls (`0x3edef0` with wait A, `0x3ee470` with wait B) and the wait `0x1695e0` inside each; a `game.particles` line every 5 s. `particle_late_read=1`: the same fact as our own call hook (`src\core\linker.cpp` `PatchParticleWaits`, every site byte-checked; the call at `+0x29cc9e` runs both calls before the particle update, the call at `+0x29cd1e` becomes a no-op). Both off. Written by an Opus helper, reviewed here.
+- **Result (2 rounds a side, alternating):** tunnel with combat: wait A 2.0-5.1 ms becomes "B late" 5.2-6.1 ms (the wait moves; it is the card, which limits the tunnel); frame 12.59 / 11.38 off, 11.54 / 11.76 on. Market with DLSS: wait 0.5 ms falls to 0.1 ms but the game's own work rises 0.3 ms; frame 11.66 / 11.01 off, 11.79 / 11.20 on. **No gain**: the other ports' gain came from a slow read-back of the results, which ours does not have. Details: `docs\game-and-port-together.md` "The particle wait".
+**Checked:** both settings start (linker line), the byte checks pass on the EU copy. **Not checked:** the picture with the late read (not kept); the US copy (its eboot is the same bytes).
 ## 05/12/2026 (morning): the launcher's "Frame generation" choice
 
 - Settings > Screen and picture > Performance: **Frame generation** / **Geração de quadros**: Off, AMD FSR 3, NVIDIA DLSS (each offered only when its files are beside `ssn.exe`: `ssn_fsr.dll` + `amd_fidelityfx_vk.dll`; `ssn_dlssg.dll` + `sl.interposer.dll` + `nvngx_dlssg.dll`), greyed with a reason when the upscaler is Off; passes `--frame_generation=off|fsr|dlss`; the Frame limit row says that 72 game frames make 144 on screen. NVIDIA's line adds that it makes pictures only while the game window is in front. Written by Codex (task 80, `launcher\SecondSonLauncher`: `AppPaths.cs`, `GameRunner.cs`, `LauncherSettings.cs`, `MainViewModel.cs`, `SettingsView.xaml`); the NVIDIA choice and its files added here (commit 89edc85).

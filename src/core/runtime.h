@@ -372,6 +372,12 @@ struct Settings {
     u32 video_flip_rate_override = ~0u; // ~0u uses the game's VideoOut flip rate
     bool cloth_time_scale = true; // use a time-scaled cloth link correction above 60 FPS
     bool forget_freed_pictures = false; // diagnose reuse of guest graphics blocks previously drawn into
+    bool particle_wait_log = false;  // test: every ~5 s, channel game.particles, the ms per frame the game's
+                                     // thread spends in its particle read (0x3edef0, "A") and join (0x3ee470,
+                                     // "B") calls, whole call and the compute wait 0x1695e0 inside (linker.cpp)
+    bool particle_late_read = false; // test: the game reads its particle results at the start of the next
+                                     // frame instead of waiting for them mid-frame (other ports' fact;
+                                     // linker.cpp PatchParticleWaits; particles one frame late)
     bool picture_reuse_check = true; // a block-compressed texture is not the picture once drawn at its address (0, tests: any texture of a drawn picture's address and size reads that picture, as before 03/12/2026)
     bool overlay_scene_depth = true; // with DLSS or FSR: draws the game makes over the finished scene (world icons) test the scene's depth, copied to full size (0, tests: a cleared depth, as before 03/12/2026: the icons show through walls)
     bool snorm_no_zero = true; // buffer number format 6 read as (2x + 1) / (2^bits - 1), as the PS4 does (0, tests: as plain signed normalised, the reading before 02/12/2026)
