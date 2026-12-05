@@ -158,6 +158,8 @@ bool Export(const char* name, T** out) {
     return *out != nullptr;
 }
 
+bool Done(sl::Result result, const char* what); // a call done, Streamline's warnings included (below)
+
 template <typename T>
 bool FeatureFunction(sl::Feature feature, const char* name, T** out) {
     void* function = nullptr;
@@ -455,7 +457,7 @@ const char* Why() {
 sl::FrameToken* Token(uint64_t frame_id) {
     sl::FrameToken* token = nullptr;
     const uint32_t index = static_cast<uint32_t>(frame_id);
-    if (g_sl.GetNewFrameToken(token, &index) != sl::Result::eOk) {
+    if (!Done(g_sl.GetNewFrameToken(token, &index), "a new frame")) {
         return nullptr;
     }
     return token;
@@ -465,6 +467,26 @@ void Marker(sl::PCLMarker marker, sl::FrameToken* token) {
     if (token != nullptr) {
         g_sl.PCLSetMarker(marker, *token);
     }
+}
+
+// Streamline adds a warning to a call that worked when the card's memory budget is used up
+// (sl::Result::eWarnOutOfVRAM, "not stomping the error", sl.common): the call was done. The owner's
+// session of 05/12/2026 lost frame generation for good at a cut-scene because SetOptions answered this
+// warning every frame and the bridge took it for a refusal. Said once in the log.
+bool Done(sl::Result result, const char* what) {
+    if (result == sl::Result::eOk) {
+        return true;
+    }
+    if (result == sl::Result::eWarnOutOfVRAM) {
+        static bool said = false;
+        if (!said) {
+            said = true;
+            Log("Streamline warns that the card's memory budget is used up (at %s): it goes on, with possible stutter",
+                what);
+        }
+        return true;
+    }
+    return false;
 }
 
 bool SetMode(sl::DLSSGMode mode) {
@@ -479,7 +501,7 @@ bool SetMode(sl::DLSSGMode mode) {
     options.numBackBuffers = g_images;
     options.onErrorCallback = &OnApiError;
     const sl::Result set = g_sl.DLSSGSetOptions(kViewport, options);
-    if (set != sl::Result::eOk) {
+    if (!Done(set, "the options")) {
         Log("DLSS Frame Generation did not take its options (result %d)", static_cast<int>(set));
         return false;
     }
@@ -528,7 +550,7 @@ VKAPI_ATTR VkResult VKAPI_CALL Present(VkQueue queue, const VkPresentInfoKHR* in
     Marker(sl::PCLMarker::ePresentEnd, token);
     // The pictures presented for this frame (2 with a generated one), for the FPS pill (13.0).
     sl::DLSSGState state{};
-    if (g_sl.DLSSGGetState(kViewport, state, nullptr) == sl::Result::eOk) {
+    if (Done(g_sl.DLSSGGetState(kViewport, state, nullptr), "its state")) {
         g_presents.fetch_add(state.numFramesActuallyPresented != 0 ? state.numFramesActuallyPresented : 1,
                              std::memory_order_relaxed);
         Report& r = g_report;
@@ -691,7 +713,7 @@ int FgPrepare(const SsnFsrFgPrepare* p) {
     Marker(sl::PCLMarker::eSimulationEnd, token);
     Marker(sl::PCLMarker::eRenderSubmitStart, token);
     const sl::Constants constants = Constants(*p);
-    if (g_sl.SetConstants(constants, *token, kViewport) != sl::Result::eOk) {
+    if (!Done(g_sl.SetConstants(constants, *token, kViewport), "the constants")) {
         return 0;
     }
     g_last_constants = constants;
@@ -711,7 +733,7 @@ int FgPrepare(const SsnFsrFgPrepare* p) {
     sl::CommandBuffer* commands = reinterpret_cast<sl::CommandBuffer*>(p->commands);
     const sl::Result tagged = g_sl.SetTagForFrame(*token, kViewport, tags, static_cast<uint32_t>(std::size(tags)),
                                                   commands);
-    if (tagged != sl::Result::eOk) {
+    if (!Done(tagged, "the tags")) {
         Log("DLSS Frame Generation did not take the frame's depth and motion (result %d)", static_cast<int>(tagged));
         return 0;
     }
@@ -769,8 +791,8 @@ int FgFrame(const SsnFsrFgFrame* frame) {
     // "invalid backbuffer resource extent (0 x 0)".
     tags.emplace_back(nullptr, sl::kBufferTypeBackbuffer, sl::ResourceLifecycle::eValidUntilPresent,
                       rect ? &rect : &window);
-    if (!tags.empty() && g_sl.SetTagForFrame(*token, kViewport, tags.data(), static_cast<uint32_t>(tags.size()),
-                                             nullptr) != sl::Result::eOk) {
+    if (!tags.empty() && !Done(g_sl.SetTagForFrame(*token, kViewport, tags.data(), static_cast<uint32_t>(tags.size()),
+                                                   nullptr), "the frame's HUD-less picture")) {
         Log("DLSS Frame Generation did not take the frame's HUD-less picture or where it is in the window");
     }
     return 1;

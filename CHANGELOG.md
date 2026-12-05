@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (night): NVIDIA's frame generation no longer switches off for good when the card's memory is full
+
+The owner: frame generation "parou de funcionar" after the car cut-scene, when Delsin absorbs a power for the first time (session 2026-12-05 19.20.16, two F8 marks). His log: at 495.8 s, a camera cut with no scene turned DLSS-G off for one frame, and every try to turn it back on was answered `sl::Result` 39, `eWarnOutOfVRAM` (the card's memory budget used up: 8125 MiB of textures sent by then on his 8 GB card). Streamline adds that warning to calls that worked ("not stomping the error", its sl.common); the bridge took it for a refusal and never generated again: from then on the pictures shown equal the game's own (80/80, 60/60 a second), where before they were double (72/144).
+
+- `dlssg-bridge\ssn_dlssg.cpp`: `Done()` counts `eWarnOutOfVRAM` as done (said once in the log) for the options, the frame token, the state, the constants and the tags.
+
+**Checked:** the build. **Not checked:** the same moment again (the memory budget running out cannot be made to happen on demand); his next play past that cut-scene is the test.
+
 ## 05/12/2026 (night, last): frame generation behaves like NVIDIA's: the limit counts the pictures, the game runs at half
 
 The owner: AMD's should do what NVIDIA's does on his PC (his NVIDIA App cap of 144: the game renders 72, DLSS-G the other 72, the card works for 72), "é só estar trocando o modelo de FrameGen". The research session (`local\handoff\research\amd-fg-like-nvidia.md`): AMD's kit has no target-output setting on an NVIDIA card; on NVIDIA the driver (Reflex) is the limiter; AMD's own docs ask the application to keep the game slightly under half the wanted output. So the launcher does it:
