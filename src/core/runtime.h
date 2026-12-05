@@ -406,6 +406,8 @@ struct Settings {
                                         // pixels a side, not only 512x512 (other prompt pictures: touch pad, d-pad)
     bool save_dialog_window = true; // the system's save dialogs ask the player in a window (0: they end at once
                                     // with the usual answer, for test runs without hands)
+    bool spray_hint = false;        // the line at the bottom left that names the spray can's keys on the keyboard (off:
+                                    // the game's own pictures show them since the sprayed key blocks)
     u32 pad_rebind_at = 0;          // tests: at this second Circle's first binding becomes the B key (as a change in F1)
     bool xinput_log = false;        // tests: every read of an Xbox-style controller goes to the log (raw sticks, packet number, what the game gets)
     std::wstring pad_script;        // test runs: buttons pressed at given moments, "second:button[:ms]" separated

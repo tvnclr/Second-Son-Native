@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 04/12/2026 (night): the direction choice keeps the game's d-pad; a rebound direction shows its key; no spray hint on the keyboard
+
+**The owner (04/12, the stencil art choice, F8 mark 25286):** "a estética desses botões n ta legal, ta ficando pra fora o antigo desenho. Refaz essas setas pra ficar parecido com o antigo ou ficar mais a par com o original"; "troquei a seta pra baixo na ult e n ta marcando la"; "Não acho que é necessario o popup de aviso pro spray, ja ta mostrando no jogo".
+- The direction pictures (core_common 2906, 2907, 2910, 2919) no longer get key caps pasted over the arms: the game's painted arms stay and each gets only the key's symbol in a light sprayed look (`Prompts::PaintArmSymbol`): an arrow drawn in code for an arrow key, the key's stencil glyph otherwise; dark on a grey arm, white on a coloured one.
+- `Gamepad::IconName` of a d-pad direction now takes the key the controls window shows on that row (the d-pad's four keys) before the direction's extra keys: his down, bound to V, showed the arrow that had become its extra key.
+- The keyboard's spray can line at the bottom left is off (`spray_hint=1` brings it back); the Xbox line (L3 + R3 for the motion sensor) stays: nothing in the game says it.
+**Checked:** his mark replayed without the game (`replay.ps1 -Name moment-20261204-210051-f25286 -Picture`, his own bindings): before / after / the game's own in `out\radial-before-after.png`: arrows on up, left, right, V on down. **Not checked:** in a run; the small "up" pictures (2910, 2919).
+
 ## 04/12/2026 (evening): the vest no longer sinks into the hero's torso above 30 FPS (cloth output collided with the body)
 
 **The owner (04/12, a 60 FPS limit, save at 59%):** "A roupa ta ignorando a fisica ... do torso do Delsin, entrando pra dentro do peito intermitentemente, especialmente quando eu pulo"; three F8 marks in mid-jump (session `2026-12-04 19.02.13`: the vest is eaten by the hoodie under it).

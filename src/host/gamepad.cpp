@@ -1261,12 +1261,9 @@ bool SaveBindings(const Bindings& bindings) {
 
 std::string IconName(Control control) {
     const Bindings bindings = CurrentBindings();
-    for (const Binding& binding : bindings[static_cast<u32>(control)]) {
-        std::string name = BindingIcon(binding);
-        if (!name.empty()) {
-            return name;
-        }
-    }
+    // A direction of the d-pad: the key the controls window shows on its row comes first (the
+    // d-pad's own four keys), then the direction's extra keys. The other order showed the arrow
+    // for a down the owner had bound to V (04/12/2026: "troquei a seta pra baixo ... n ta marcando").
     static constexpr Control kWays[4] = {Control::kUp, Control::kLeft, Control::kDown, Control::kRight};
     for (u32 way = 0; way < 4; ++way) {
         if (kWays[way] != control) {
@@ -1277,6 +1274,12 @@ std::string IconName(Control control) {
             if (!name.empty()) {
                 return name;
             }
+        }
+    }
+    for (const Binding& binding : bindings[static_cast<u32>(control)]) {
+        std::string name = BindingIcon(binding);
+        if (!name.empty()) {
+            return name;
         }
     }
     return {};
@@ -1505,7 +1508,10 @@ void Read(State* out) {
         static std::atomic<u8> hint_kind{0}; // 0 none, 1 F1, 2 spray (keyboard), 3 spray (Xbox)
         const Family family = IconFamily();
         const u8 kind = options_page && KeyboardMouseLast()               ? 1
-                        : spray && family == Family::kKeyboardMouse      ? 2
+                        // The keyboard's line is off unless spray_hint asks for it: the game's own
+                        // pictures show the keys now (owner, 04/12/2026: "Não acho que é necessario
+                        // o popup de aviso pro spray, ja ta mostrando no jogo").
+                        : spray && family == Family::kKeyboardMouse && Config::Get().spray_hint ? 2
                         : spray && family == Family::kXbox && !GetPose().pad_mode ? 3
                                                                           : 0;
         if (kind != hint_kind.load(std::memory_order_relaxed)) {

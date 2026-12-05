@@ -54,4 +54,12 @@ bool RepaintSymbol(std::vector<u8>& picture, u32 width, u32 height, SymbolKind k
 // scaled by the mean of the pixels it covers and laid on by its alpha.
 void PaintBadge(std::vector<u8>& picture, u32 width, u32 height, const Image& badge, u32 left, u32 top, u32 size);
 
+// A key's symbol painted on one arm of the game's d-pad drawing (the direction choices of the
+// stencil art and of the karma moments): the arm stays as the game painted it and gets `glyph`
+// (white on transparent) in a sprayed look, within size x size about the given middle, dark on a
+// grey arm and white on a coloured one. `picture`: rows as the game keeps them (upside down).
+// `arrow` 0..3 (up, right, down, left) draws an arrow instead of `glyph` (an arrow key).
+void PaintArmSymbol(std::vector<u8>& picture, u32 width, u32 height, const Image& glyph, u32 centre_x, u32 centre_y,
+                    u32 size, int arrow = -1);
+
 } // namespace Gpu::Prompts

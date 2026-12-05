@@ -1552,12 +1552,16 @@ std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const 
             const bool radial = p.paint == PromptPaint::kDpadRadial;
             const std::span<const Direction> directions =
                 radial ? std::span<const Direction>(kRadial) : std::span<const Direction>(kUp);
-            const u32 size = radial ? 42 : 23;
+            // Only the key's symbol, sprayed on the arm the game painted: a key cap pasted over it
+            // let the game's arm show around it (owner, 04/12/2026: "ta ficando pra fora o antigo
+            // desenho. Refaz essas setas pra ficar ... mais a par com o original").
+            const u32 size = radial ? 24 : 14;
             for (const Direction& direction : directions) {
-                const IconPicture* icon = IconOf(Host::Gamepad::IconName(direction.control));
-                if (icon != nullptr) {
-                    Prompts::PaintBadge(rgba, d.width, d.height, *icon, direction.x - size / 2,
-                                        direction.y - size / 2, size);
+                const std::string name = Host::Gamepad::IconName(direction.control);
+                const int arrow = name == "key_Up" ? 0 : name == "key_Right" ? 1 : name == "key_Down" ? 2 : name == "key_Left" ? 3 : -1;
+                const Prompts::Image& glyph = arrow >= 0 ? Prompts::Image{} : StencilGlyph(name);
+                if (arrow >= 0 || glyph.width != 0) {
+                    Prompts::PaintArmSymbol(rgba, d.width, d.height, glyph, direction.x, direction.y, size, arrow);
                     paint = true;
                 }
             }

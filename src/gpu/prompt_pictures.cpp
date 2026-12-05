@@ -313,7 +313,7 @@ double Cloud(double x, double y, double cell, u32 salt) {
 // square are (owner, 04/12/2026: "deixa eles meio tortinhos e pichados igual ao quadrado, pra
 // manter a estetica"): uneven edges, thin places where the paint did not cover, pinholes, and a
 // colour that is not quite even.
-void SprayLook(Image& symbol) {
+void SprayLook(Image& symbol, double strength = 1.0) {
     const int w = static_cast<int>(symbol.width), h = static_cast<int>(symbol.height);
     if (w < 4 || h < 4) {
         return;
@@ -337,11 +337,11 @@ void SprayLook(Image& symbol) {
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             u8* p = symbol.rgba.data() + 4ull * (static_cast<size_t>(y) * w + x);
-            const double edge = cover[static_cast<size_t>(y) * w + x] + (Cloud(x, y, grain, 1) - 0.5) * 0.55;
+            const double edge = cover[static_cast<size_t>(y) * w + x] + (Cloud(x, y, grain, 1) - 0.5) * 0.55 * strength;
             double alpha = std::clamp((edge - 0.38) / 0.24, 0.0, 1.0);
             const double thin = Cloud(x, y, grain * 1.7, 2); // patches the can passed over quickly
-            alpha *= thin < 0.3 ? 0.62 + thin : 1.0;
-            alpha *= Speck(x, y, 3) < 0.045 ? 0.25 : 1.0;   // pinholes
+            alpha *= thin < 0.3 * strength ? 0.62 + thin : 1.0;
+            alpha *= Speck(x, y, 3) < 0.045 * strength ? 0.25 : 1.0; // pinholes
             const double shade = 0.86 + 0.24 * Cloud(x, y, grain * 0.8, 4);
             for (int c = 0; c < 3; ++c) {
                 p[c] = static_cast<u8>(std::clamp(p[c] * shade, 0.0, 255.0));
@@ -578,6 +578,101 @@ bool RepaintSymbol(std::vector<u8>& picture, u32 width, u32 height, SymbolKind k
         std::memcpy(picture.data() + 4ull * (h - 1 - y) * w, filled.data() + 4ull * y * w, 4ull * w);
     }
     return true;
+}
+
+// An arrow as a glyph (white on transparent): a shaft and a head, pointing up, turned by quarter
+// turns (0 up, 1 right, 2 down, 3 left).
+Image ArrowGlyph(u32 quarter_turns) {
+    constexpr int kSide = 64;
+    Image arrow{kSide, kSide, std::vector<u8>(4ull * kSide * kSide, 0)};
+    for (int y = 0; y < kSide; ++y) {
+        for (int x = 0; x < kSide; ++x) {
+            int ux = x, uy = y; // the place in the arrow pointing up
+            for (u32 t = 0; t < (quarter_turns & 3); ++t) {
+                const int was_x = ux;
+                ux = uy;
+                uy = kSide - 1 - was_x;
+            }
+            const double dx = std::abs(ux + 0.5 - kSide / 2.0);
+            const bool head = uy >= 6 && uy < 32 && dx <= (uy - 6) * 0.92 + 1.0;
+            const bool shaft = uy >= 30 && uy < 58 && dx <= 7.0;
+            if (head || shaft) {
+                u8* p = arrow.rgba.data() + 4ull * (static_cast<u64>(y) * kSide + x);
+                p[0] = p[1] = p[2] = p[3] = 0xFF;
+            }
+        }
+    }
+    return arrow;
+}
+
+void PaintArmSymbol(std::vector<u8>& picture, u32 width, u32 height, const Image& glyph_given, u32 centre_x,
+                    u32 centre_y, u32 size, int arrow) {
+    const Image drawn = arrow >= 0 ? ArrowGlyph(static_cast<u32>(arrow)) : Image{};
+    const Image& glyph = arrow >= 0 ? drawn : glyph_given;
+    if (glyph.width == 0 || glyph.height == 0 || size == 0 || picture.size() < 4ull * width * height) {
+        return;
+    }
+    // The glyph's own box (its picture may have a margin), fitted in size x size.
+    u32 x0 = glyph.width, y0 = glyph.height, x1 = 0, y1 = 0;
+    for (u32 y = 0; y < glyph.height; ++y) {
+        for (u32 x = 0; x < glyph.width; ++x) {
+            if (glyph.rgba[4ull * (static_cast<u64>(y) * glyph.width + x) + 3] > 40) {
+                x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x), y1 = std::max(y1, y);
+            }
+        }
+    }
+    if (x1 < x0 || y1 < y0) {
+        return;
+    }
+    Image cut{x1 - x0 + 1, y1 - y0 + 1, {}};
+    cut.rgba.resize(4ull * cut.width * cut.height);
+    for (u32 y = 0; y < cut.height; ++y) {
+        std::memcpy(cut.rgba.data() + 4ull * y * cut.width,
+                    glyph.rgba.data() + 4ull * (static_cast<u64>(y0 + y) * glyph.width + x0), 4ull * cut.width);
+    }
+    const double scale = static_cast<double>(size) / std::max(cut.width, cut.height);
+    Image symbol = ScaleTo(cut, std::max(1u, static_cast<u32>(std::lround(cut.width * scale))),
+                           std::max(1u, static_cast<u32>(std::lround(cut.height * scale))));
+    const int left = static_cast<int>(centre_x) - static_cast<int>(symbol.width / 2);
+    const int top = static_cast<int>(centre_y) - static_cast<int>(symbol.height / 2);
+    const auto pixel = [&](int x, int y) -> u8* { // rows as the game keeps them: upside down
+        return x < 0 || y < 0 || x >= static_cast<int>(width) || y >= static_cast<int>(height)
+                   ? nullptr
+                   : picture.data() + 4ull * ((static_cast<u64>(height) - 1 - y) * width + x);
+    };
+    // The arm under it: light (the grey ones) takes dark ink, a coloured one white.
+    double light = 0, spread = 0;
+    u32 count = 0;
+    for (u32 y = 0; y < symbol.height; ++y) {
+        for (u32 x = 0; x < symbol.width; ++x) {
+            const u8* p = pixel(left + static_cast<int>(x), top + static_cast<int>(y));
+            if (p != nullptr && p[3] > 200) {
+                light += 0.3 * p[0] + 0.59 * p[1] + 0.11 * p[2];
+                spread += std::max({p[0], p[1], p[2]}) - std::min({p[0], p[1], p[2]});
+                ++count;
+            }
+        }
+    }
+    const bool coloured = count != 0 && spread / count > 60;
+    (void)light;
+    const bool dark_ink = !coloured; // a grey arm, lit or dim
+    const u8 ink = dark_ink ? 0x12 : 0xFA;
+    for (size_t i = 0; i < symbol.rgba.size(); i += 4) {
+        symbol.rgba[i] = symbol.rgba[i + 1] = symbol.rgba[i + 2] = ink;
+    }
+    SprayLook(symbol, 0.45); // small: the edges uneven, hardly a hole
+    for (u32 y = 0; y < symbol.height; ++y) {
+        for (u32 x = 0; x < symbol.width; ++x) {
+            u8* to = pixel(left + static_cast<int>(x), top + static_cast<int>(y));
+            const u8* from = symbol.rgba.data() + 4ull * (static_cast<u64>(y) * symbol.width + x);
+            if (to == nullptr || from[3] == 0) {
+                continue;
+            }
+            for (u32 c = 0; c < 3; ++c) { // the colour only: the arm's own shape stays
+                to[c] = static_cast<u8>((to[c] * (255 - from[3]) + from[c] * from[3]) / 255);
+            }
+        }
+    }
 }
 
 void PaintBadge(std::vector<u8>& picture, u32 width, u32 height, const Image& badge, u32 left, u32 top, u32 size) {
