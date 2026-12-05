@@ -25,9 +25,24 @@ A copy inside the project finds the project folder by going up to `AGENTS.md` an
 
 The player may keep the saves elsewhere (first-start step 2 or Settings > Game and saves): `LauncherSettings.SavesFolder`, handed to the port as `--user_dir`. Saves already in the old folder are left there, never moved or deleted.
 
-## NVIDIA's files
+## NVIDIA's files: not in the packages, fetched by the launcher
 
-`-Nvidia` adds `nvngx_dlss.dll` (from `local\dlss`), `nvngx_dlssg.dll` and `NvLowLatencyVk.dll`, which are under NVIDIA's own licences. Used on 05/12/2026 for a private release among the owner's friends. **Before the repository or a release becomes public, read NVIDIA's redistribution terms for these three files** and either meet them (notices, attribution) or build without `-Nvidia`: the port then runs with FSR, and a player with an RTX card can add the files by hand.
+The owner, 05/12/2026: "essas dependecias da amd e nvidia e qualquer outro programa de terceiros que a gente usou precisa ser baixado separadamente". The licences were read that day:
+
+| Files | Licence | In the packages? |
+|---|---|---|
+| AMD FSR SDK 2.4.0 (`amd_fidelityfx_*_vk.dll`) | AMD's: binary redistribution with the notice | Yes, with `licenses\AMD-FSR-SDK-license.md` |
+| Streamline (`sl.*.dll`) | MIT | Yes, with its notice |
+| Microsoft C++ runtime (`msvcp140*.dll`, `vcruntime140*.dll`) | Visual Studio's redistributable files, app-local | Yes |
+| .NET (inside `SecondSon.exe`) | MIT | Yes |
+| **NVIDIA `nvngx_dlss.dll`, `nvngx_dlssg.dll`** | NVIDIA RTX SDKs licence: forbids use that would put the SDK under an open-source licence (4e) and asks for NVIDIA's marks on splash and credits screens, with NVIDIA's approval (supplement 7.1) | **No** |
+| **NVIDIA `NvLowLatencyVk.dll`** (Reflex) | NVIDIA's SDK licence | **No** |
+
+The launcher fetches the last three on the player's click (`Core\NvidiaFiles.cs`): the offer shows on an NVIDIA card when they are missing, in the first-start step 4 and in Settings > Screen and picture, with a button to NVIDIA's licence. They come from NVIDIA's own GitHub, at the versions the port was built with (`NVIDIA/DLSS` tag v310.9.16 `lib/Windows_x86_64/rel/`, `NVIDIA-RTX/Streamline` tag v2.14.16 `external/reflex-sdk-vk/lib/`, the last through GitHub's large-file address), and each is kept only if its SHA-256 is the known one. Without them the port runs with FSR.
+
+`tools\package.ps1 -Nvidia` still adds them, for a private share only. The releases v0.1.0 to v0.3.0 carried them and were deleted from GitHub on 05/12/2026 at the owner's word; their tags stay.
+
+Checked on 05/12/2026: a 0.4.0 testers' zip in an empty folder, first-start step 4 shows the offer, **Download from NVIDIA** fetched the three files (hashes as above), and a play with DLSS Balanced started DLSS ("DLSS is ready on the port's device"), exit code 0. Not checked: DLSS Frame Generation with the fetched files (it needs the window to have the focus), a PC without an NVIDIA card (the offer must not show).
 
 ## A tester's report
 

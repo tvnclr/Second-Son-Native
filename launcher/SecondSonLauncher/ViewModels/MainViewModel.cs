@@ -47,6 +47,10 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         _addOns = CountAddOns();
         _dlss = DlssCheck.Check();
         _lastCard = Sessions.LastGraphicsCard();
+        _nvidiaCard = NvidiaFiles.NvidiaCard();
+        DownloadNvidiaCommand = new RelayCommand(DownloadNvidia, () => !_downloadingNvidia && !IsPlaying);
+        OpenNvidiaLicenseCommand = new RelayCommand(() =>
+            Process.Start(new ProcessStartInfo(NvidiaFiles.LicenseUrl) { UseShellExecute = true }));
         GraphicsCards = BuildGraphicsCards();
         // Only on a launcher that never finished or skipped it here (Settings.SetupDone): a player who
         // chose the game folder in step 1 and closed the launcher sees the other steps the next time.
@@ -415,6 +419,51 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         : Lang.Pick(_dlss.Text, "O DLSS não está disponível nesta cópia; o jogo roda sem ele.");
 
     public Brush DlssStatusBrush => _dlss.Ready ? Good : Warn;
+
+    // ---- NVIDIA's own files (NvidiaFiles): not in the packages; fetched from NVIDIA on a click
+
+    readonly bool _nvidiaCard;
+    bool _downloadingNvidia;
+    string _nvidiaMessage = "";
+
+    /// An NVIDIA card and some of NVIDIA's files missing beside ssn.exe: the offer shows.
+    public bool OfferNvidiaFiles => _nvidiaCard && NvidiaFiles.Missing().Count > 0;
+    public string NvidiaOffer => Lang.Pick(
+        $"Your card can use NVIDIA DLSS and DLSS Frame Generation. Their files come from NVIDIA, not with this port: the button fetches them from NVIDIA's own GitHub ({NvidiaFiles.MissingBytes / (1024 * 1024)} MB). By downloading you accept NVIDIA's licence. Without them the game uses FSR.",
+        $"A sua placa pode usar o NVIDIA DLSS e a geração de quadros DLSS. Os arquivos deles vêm da NVIDIA, não junto com este port: o botão baixa direto do GitHub oficial da NVIDIA ({NvidiaFiles.MissingBytes / (1024 * 1024)} MB). Ao baixar você aceita a licença da NVIDIA. Sem eles o jogo usa o FSR.");
+    public string NvidiaMessage
+    {
+        get => _nvidiaMessage;
+        set => Set(ref _nvidiaMessage, value);
+    }
+    public ICommand DownloadNvidiaCommand { get; }
+    public ICommand OpenNvidiaLicenseCommand { get; }
+
+    async void DownloadNvidia()
+    {
+        if (_downloadingNvidia)
+            return;
+        _downloadingNvidia = true;
+        CommandManager.InvalidateRequerySuggested();
+        NvidiaMessage = Lang.Pick("Downloading from NVIDIA...", "Baixando da NVIDIA...");
+        string? problem;
+        try
+        {
+            var dispatcher = Application.Current.Dispatcher;
+            problem = await Task.Run(() => NvidiaFiles.Download((name, share) => dispatcher.BeginInvoke(() =>
+                NvidiaMessage = Lang.Pick($"Downloading from NVIDIA: {name}, {share:P0}", $"Baixando da NVIDIA: {name}, {share:P0}"))));
+        }
+        finally
+        {
+            _downloadingNvidia = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+        NvidiaMessage = problem == null
+            ? Lang.Pick("NVIDIA's files are in place: DLSS is ready.", "Os arquivos da NVIDIA estão no lugar: o DLSS está pronto.")
+            : Lang.Pick("NVIDIA's files could not be downloaded: ", "Os arquivos da NVIDIA não puderam ser baixados: ") + problem;
+        Recheck();
+        RaiseAll(nameof(OfferNvidiaFiles), nameof(NvidiaOffer));
+    }
 
     readonly Option[] _frameGenerationModes =
     [
@@ -1199,6 +1248,7 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
                  nameof(DlcFolder), nameof(HasDlcFolder), nameof(DlcStatus), nameof(DlcStatusBrush),
                  nameof(ShowSaveCopy), nameof(SaveCopyText), nameof(GameCard),
                  nameof(StatusText), nameof(StatusBrush), nameof(BackgroundImage), nameof(DlssStatus), nameof(DlssStatusBrush),
+                 nameof(OfferNvidiaFiles), nameof(NvidiaOffer),
                  nameof(FrameGeneration), nameof(CanChangeFrameGeneration), nameof(FrameGenerationDescription),
                  nameof(HomeSummary), nameof(Chips));
         RefreshSaves();

@@ -2,6 +2,17 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (night): NVIDIA's files out of the packages; the launcher fetches them from NVIDIA
+
+The owner: "essas dependecias da amd e nvidia e qualquer outro programa de terceiros que a gente usou precisa ser baixado separadamente", then "Apaga os outros releases, ja que eles estão comprometidos".
+
+- Every third-party licence in the packages was read (`docs\release.md`, the table). AMD's, Streamline's, Microsoft's runtime and .NET allow the files beside the program with their notices. NVIDIA's RTX SDK licence does not suit an open-source port (no use that puts the SDK under an open-source licence; NVIDIA's marks on splash and credits, with NVIDIA's approval), so `nvngx_dlss.dll`, `nvngx_dlssg.dll` and `NvLowLatencyVk.dll` no longer go in the packages.
+- **The launcher fetches them** on the player's click (`Core\NvidiaFiles.cs`; first-start step 4 and Settings > Screen and picture, only on an NVIDIA card with them missing): from NVIDIA's own GitHub at the exact versions the port was built with, each checked against its SHA-256; the button beside it opens NVIDIA's licence. Without them the port uses FSR.
+- The GitHub releases v0.1.0, v0.2.0 and v0.3.0 (they carried NVIDIA's files) were deleted; their tags stay. The packages shrink from 153 to 120 MB.
+- README: trophies are said plainly not to exist yet (the owner: "a gente nem colocou troféus dentro do jogo").
+
+**Checked:** a 0.4.0 testers' zip in an empty folder: the offer in step 4, the download (three files, hashes right), a play with DLSS Balanced (DLSS started, exit code 0). **Not checked:** DLSS Frame Generation with the fetched files; a PC without an NVIDIA card; a slow or broken connection during the download.
+
 ## 05/12/2026 (night): Send report: a tester's report goes to the developer with one button
 
 The owner: "Não tem uma forma de ele me mandar diretamente para algum lugar do meu computador? ... Um jeito de fazer um bug reporting"; of the options, "sem cartão, melhor e mais comodo"; of the waiting room filling up, "é só vc lembrar disso".

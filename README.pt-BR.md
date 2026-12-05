@@ -55,7 +55,7 @@ O Second Son Native roda o código original do **inFAMOUS Second Son** (PS4, atu
 
 - **Um launcher que deixa tudo pronto.** Na primeira vez ele pergunta, um passo por vez, onde está o jogo, onde guardar os seus saves, o idioma, a placa de vídeo e o básico da imagem. Ele confere a sua cópia e diz em palavras simples o que está faltando.
 - **Acima de 60 quadros por segundo.** No PS4 o jogo é limitado a 30 ou 60. Aqui ele roda sem limite, ou com o limite que você escolher. No PC testado (abaixo): uns 109 na cidade e 99 no mercado noturno, em 1080p com DLSS Equilibrado e sem geração de quadros.
-- **DLSS e FSR.** NVIDIA DLSS (o kit atual, 310.9) nas placas RTX, AMD FSR em todas as outras (FSR 4 nas Radeon que rodam ele, FSR 3.1 em todo o resto, ou o que você escolher), e geração de quadros dos dois.
+- **DLSS e FSR.** NVIDIA DLSS (o kit atual, 310.9) nas placas RTX (o launcher baixa os arquivos da NVIDIA direto da NVIDIA com um clique), AMD FSR em todas as outras (FSR 4 nas Radeon que rodam ele, FSR 3.1 em todo o resto, ou o que você escolher), e geração de quadros dos dois.
 - **Teclado e mouse feitos para o jogo.** Câmera de mouse de verdade, os avisos de botão repintados no estilo de pichação do próprio jogo, e todas as teclas podem ser trocadas dentro do jogo com F1.
 - **Controles.** Os de estilo Xbox, o DualSense e o DualShock 4 (com touchpad, sensor de movimento, luz e vibração).
 - **As duas cópias do jogo.** A europeia (CUSA00004) e a americana (CUSA00223, com dublagem e texto em português do Brasil), cada uma com os seus idiomas, vozes, extras e saves.
@@ -93,6 +93,8 @@ O launcher pede duas pastas e confere as duas para você:
 2. Descompacte em qualquer lugar, por exemplo `C:\Jogos\Second Son`. Não abra direto de dentro do zip.
 3. Abra o `SecondSon.exe` e siga os primeiros passos. O Windows pode mostrar "O Windows protegeu o computador", porque o programa não é assinado: clique em **Mais informações** e depois em **Executar assim mesmo**.
 4. Aperte **Jogar**. A primeira vez prepara o jogo para a sua placa de vídeo (menos de um minuto no PC testado); as próximas são rápidas.
+
+Com placa NVIDIA, o launcher oferece baixar os arquivos do DLSS direto do GitHub oficial da NVIDIA (63 MB; eles não vêm no zip por causa da licença da NVIDIA). Sem eles o jogo usa o FSR.
 
 Nada é instalado no Windows. Tudo que o port grava fica na pasta `local` ao lado do `SecondSon.exe`; a sua cópia do jogo nunca é alterada.
 
@@ -134,7 +136,7 @@ Num controle de estilo Xbox o touchpad é o botão View (segure e mova o analóg
 ## Problemas conhecidos
 
 - Só uns 60% da história foram jogados no port. O resto roda, mas não foi conferido.
-- Os troféus não ficam guardados entre as sessões.
+- Ainda não há troféus: o jogo pede e o port só responde que sim. Nada aparece quando você ganha um, e nada fica guardado.
 - O FSR 4 já entrou, mas não pôde ser testado: não há placa AMD no PC de desenvolvimento. Se ele der problema na sua, escolha FSR 3.1 no launcher (Ajustes → Tela e imagem → Versão do FSR) e nos avise.
 - A geração de quadros da NVIDIA só gera enquanto a janela do jogo está com o foco do teclado.
 - Depois de uma sessão longa o chão pode ficar branco em alguns lugares (ainda em investigação).
@@ -166,7 +168,7 @@ O arquivo leva o registro do port daquela sessão, as suas marcas com F8, o que 
 - [ ] A segunda metade da história conferida do começo ao fim
 - [ ] 144 quadros por segundo sem geração de quadros
 - [ ] FSR 4 confirmado numa placa AMD de verdade
-- [ ] Troféus guardados entre as sessões
+- [ ] Troféus: aviso ao ganhar, a lista, e guardados entre as sessões
 
 <details>
 <summary><b>Compilar</b></summary>

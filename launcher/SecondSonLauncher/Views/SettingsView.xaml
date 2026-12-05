@@ -77,6 +77,19 @@
                                    Description="{core:T En='Quality keeps more detail. Native AA renders at full size and smooths edges.', Pt='Qualidade preserva mais detalhes. O antisserrilhado nativo suaviza as bordas em resolução cheia.'}">
                         <ComboBox ItemsSource="{Binding UpscalerModes}" SelectedValuePath="Value" SelectedValue="{Binding UpscalerMode}"/>
                     </ui:SettingRow>
+                    <Border Style="{StaticResource InfoBox}" BorderBrush="{StaticResource AccentBrush}"
+                            Visibility="{Binding OfferNvidiaFiles, Converter={StaticResource TruthyToVis}}">
+                        <StackPanel>
+                            <TextBlock Text="{Binding NvidiaOffer}" FontSize="13" TextWrapping="Wrap"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                <Button Style="{StaticResource AccentButton}" Content="{core:T En='Download from NVIDIA', Pt='Baixar da NVIDIA'}"
+                                        Command="{Binding DownloadNvidiaCommand}" Margin="0,0,8,0"/>
+                                <Button Content="{core:T En='NVIDIA licence', Pt='Licença da NVIDIA'}" Command="{Binding OpenNvidiaLicenseCommand}"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                    <TextBlock Text="{Binding NvidiaMessage}" Foreground="{StaticResource SubTextBrush}" FontSize="13" Margin="0,6,0,6"
+                               TextWrapping="Wrap" Visibility="{Binding NvidiaMessage, Converter={StaticResource TruthyToVis}}"/>
                     <Border Style="{StaticResource InfoBox}" IsEnabled="{Binding DlssChosen}">
                         <DockPanel>
                             <TextBlock Style="{StaticResource Icon}" Text="&#xE946;" Foreground="{Binding DlssStatusBrush}" Margin="0,0,12,0"

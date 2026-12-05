@@ -55,7 +55,7 @@ Second Son Native runs the original game code of **inFAMOUS Second Son** (PS4, u
 
 - **A launcher that sets everything up.** The first start asks, one step at a time, where the game is, where to keep your saves, the language, the graphics card and the picture basics. It checks your copy and says in plain words what is missing.
 - **Above 60 frames a second.** The PS4 game is limited to 30 or 60. Here it runs with no limit, or with the limit you choose. On the tested PC (below): about 109 in the city and 99 in the night market, at 1080p with DLSS Balanced and no frame generation.
-- **DLSS and FSR.** NVIDIA DLSS (the current 310.9 kit) on RTX cards, AMD FSR on every other card (FSR 4 on the Radeon cards that run it, FSR 3.1 on all the rest, or the one you choose), and frame generation from both.
+- **DLSS and FSR.** NVIDIA DLSS (the current 310.9 kit) on RTX cards (the launcher downloads NVIDIA's files from NVIDIA with one click), AMD FSR on every other card (FSR 4 on the Radeon cards that run it, FSR 3.1 on all the rest, or the one you choose), and frame generation from both.
 - **Keyboard and mouse made for the game.** A real mouse camera, button prompts repainted in the game's own graffiti style, and every key can be changed in the game with F1.
 - **Controllers.** Xbox-style controllers, DualSense and DualShock 4 (touch pad, motion sensor, light bar and vibration included).
 - **Both copies of the game.** European (CUSA00004) and American (CUSA00223), each with its own languages, voices, add-ons and saves.
@@ -93,6 +93,8 @@ The launcher asks for two folders and checks them for you:
 2. Unzip it anywhere, for example `C:\Games\Second Son`. Do not run it from inside the zip.
 3. Open `SecondSon.exe` and follow the first-start steps. Windows may show "Windows protected your PC" because the program is not signed: choose **More info**, then **Run anyway**.
 4. Press **Play**. The first start prepares the game for your graphics card (under a minute on the tested PC); later starts are fast.
+
+With an NVIDIA card, the launcher offers to download NVIDIA's DLSS files from NVIDIA's own GitHub (63 MB; they are not in the zip because of NVIDIA's licence). Without them the game uses FSR.
 
 Nothing is installed on Windows. Everything the port writes stays in the `local` folder next to `SecondSon.exe`; your copy of the game is never changed.
 
@@ -134,7 +136,7 @@ On an Xbox-style controller the touch pad is the View button (hold it and move t
 ## Known problems
 
 - Only about 60% of the story has been played in the port. The rest runs but has not been checked.
-- Trophies are not kept between sessions.
+- No trophies yet: the game asks for them and the port only says yes. Nothing shows when you earn one, and nothing is kept.
 - FSR 4 is in but could not be tried: there is no AMD card on the development PC. If it misbehaves on yours, choose FSR 3.1 in the launcher (Settings → Screen and picture → FSR version) and tell us.
 - NVIDIA's frame generation only generates while the game window has the keyboard focus.
 - After a long session the ground can turn white in places (still being investigated).
@@ -166,7 +168,7 @@ The file holds the port's record of that session, your F8 marks, what you wrote,
 - [ ] The second half of the story checked from start to end
 - [ ] 144 frames a second without frame generation
 - [ ] FSR 4 confirmed on a real AMD card
-- [ ] Trophies kept between sessions
+- [ ] Trophies: a notice when you earn one, the list, kept between sessions
 
 <details>
 <summary><b>Build from source</b></summary>

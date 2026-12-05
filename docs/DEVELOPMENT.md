@@ -10,6 +10,8 @@ The game's original code runs directly on the PC's processor. This project provi
 
 ## Current state (28/11/2026)
 
+**05/12 (night, later).** NVIDIA's DLSS files are not in the packages any more (their licence); the launcher fetches them from NVIDIA's GitHub on a click. Releases v0.1.0 to v0.3.0 were deleted for carrying them. See [release.md](release.md).
+
 **05/12 (night).** A testers' package sends its report with one button (**Send report**) to a receiver of the owner's (a Cloudflare Worker, free plan); `tools\reports.ps1` fetches the reports into `local\logs\friends`. Details in [release.md](release.md).
 
 **05/12 (evening).** AMD's kit is FSR SDK 2.4.0 now: FSR 4.1 on the AMD cards that run it and FSR 3.1.6 on every card, chosen by `fsr_version` (auto, 3, 4; the launcher's "FSR version" row), for the upscaler and for frame generation. FSR 4 itself has not run anywhere yet (no AMD card here). Details in [fsr.md](fsr.md).

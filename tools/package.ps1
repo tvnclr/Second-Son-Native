@@ -8,7 +8,9 @@
 #
 #   .\tools\package.ps1 -Version 0.1.0
 #   .\tools\package.ps1 -Version 0.1.0 -Nvidia   # also NVIDIA's own files (DLSS, frame generation):
-#                                                # only for a private share, see docs\release.md
+#                                                # only for a private share, never for a public release
+#                                                # (their licence: docs\release.md). Without them the
+#                                                # launcher offers to fetch them from NVIDIA.
 #   -From <folder>   take the port from another build folder
 param([Parameter(Mandatory)][string]$Version, [switch]$Nvidia, [string]$From = "")
 
