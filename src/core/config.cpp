@@ -640,6 +640,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_scan_programs) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_copy_trace") {
         return ParseU32(value, &s.gpu_copy_trace) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"camera_filter_time_window") {
+        return ParseBool(value, &s.camera_filter_time_window) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"motion_blur_time_scale") {
+        return ParseBool(value, &s.motion_blur_time_scale) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"cloth_time_scale") {
         return ParseBool(value, &s.cloth_time_scale) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"forget_freed_pictures") {

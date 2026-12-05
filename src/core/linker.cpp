@@ -22,6 +22,7 @@
 #include "base/log.h"
 #include "base/utf8.h"
 #include "core/addrspace.h"
+#include "core/camera_timing.h"
 #include "core/debug_moment.h"
 #include "core/modules.h"
 #include "core/tls.h"
@@ -1398,6 +1399,7 @@ bool Seal(Modules::Module* module, Counters& counters, std::string* error) {
     PatchRenderSize(module);
     PatchGraphicsRelease(module);
     PatchParticleWaits(module);
+    CameraTiming::Install(*module);
     if (!PatchClothFixedStep(module)) {
         PatchClothTimeScale(module);
     }

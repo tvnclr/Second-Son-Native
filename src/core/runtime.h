@@ -370,6 +370,12 @@ struct Settings {
                                     // make the walker wait for the card, one log line each
     float video_gamma_override = 0.0f; // 0 uses the game's VideoOut gamma
     u32 video_flip_rate_override = ~0u; // ~0u uses the game's VideoOut flip rate
+    bool camera_filter_time_window = false; // keep the camera input filters' 30 Hz window in seconds
+    // Above 60 game frames a second the game's blur shutter shrinks with the frame (at 144 about 42%
+    // of its streak at 30 or 60; Codex task 79): the two blur uploads are scaled back to the PS4's
+    // look. No change at 60 or below. On since 05/12/2026 (fast turn at the pier: 60, uncapped off,
+    // uncapped on; 0: the game's own shrinking blur).
+    bool motion_blur_time_scale = true;
     bool cloth_time_scale = true; // use a time-scaled cloth link correction above 60 FPS
     bool forget_freed_pictures = false; // diagnose reuse of guest graphics blocks previously drawn into
     bool particle_wait_log = false;  // test: every ~5 s, channel game.particles, the ms per frame the game's

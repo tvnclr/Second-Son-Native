@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (morning): the motion blur keeps its PS4 length above 60 FPS (on); the camera filter window in seconds (off)
+
+**Cause (Codex task 79, `local\handoff\answers\79-camera-filter-and-blur.md`):** the game uploads the blur's shutter as `exposure x 0.0166 / max(frame time, 0.0166)`: right at 30 and 60, but above 60 the streak shrinks with the frame (at 144 about 42% of the PS4's). Six camera input filters average a fixed count of samples (9, 9, 9, 9, 6, 4), so their window shrinks with the frame too (only in two camera modes; the free-look stick and our mouse camera bypass them).
+- `motion_blur_time_scale` (`src\core\camera_timing.cpp`, hooked in `linker.cpp`): the two blur uploads are scaled by `0.0166 / frame time` between 0.1 and 16.6 ms (at most x3.98, 240 FPS). **On by default** (written by Codex, default turned on here): no change at 60 or below; velocity for DLSS, FSR and frame generation untouched.
+- `camera_filter_time_window` (same file): the six filters average over N/30 seconds instead of N frames. **Off**: no scene with those camera modes was found and checked yet.
+**Checked:** fast turn at the pier (save `03-comeco-do-jogo`, `--pad_turn=24 --pad_turn_ms=1500`, picture at 25 s): at 60 the blur is the game's; uncapped with the setting off the crane and nets stay sharp; uncapped with it on, the streaks match the 60 picture (`out\blur60-25.png`, `blur240off-25.png`, `blur240on-25.png`); at 60 with the default on, the same picture as before (`out\blur60default-25.png`). `replay.ps1 -Name all -Check`: same. **Not checked:** a sprint; the camera filter in a scene that uses it; the US copy.
 ## 05/12/2026 (early morning): the particle wait measured; the "particle late read" of other ports does not pay here
 
 **Idea from the research of other ports (`local\handoff\research\ports-2026-12\04-particle-late-read-check.md`):** axylpup, Castlesea and Liondarkz move the game's read of its particle results to the start of the next frame, so its main loop does not spin mid-frame; kam0n4ik measured those waits at 75-79% of its game thread.
