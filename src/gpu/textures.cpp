@@ -1439,6 +1439,11 @@ const Prompts::Image* SprayKeyOr(const std::string& key) {
     return IconOf(key);
 }
 
+// The prompt on the screen wants both halves of the touch pad (the game draws two fingerprints
+// on its plate: "move the car" at the start of the game): the plate then shows the left half's
+// key and the right half's (Cache::NewFrame decides, from the fingerprints drawn in a frame).
+std::atomic<bool> g_two_fingers{false};
+
 const Prompts::Image* ScannerKeyIcon(bool xbox) {
     if (xbox) {
         return &SpraySymbol(L"white\\xbox_view.png");
@@ -1609,9 +1614,27 @@ std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const 
             key = Host::Gamepad::IconName(Control::kTouchPad);
         }
         const Prompts::Image* block = key == "xbox_view" ? &SpraySymbol(L"white\\xbox_view.png") : SprayKeyOr(key);
+        // Both halves at once (two fingerprints on the game's plate): the left half's key and the
+        // right half's side by side; on an Xbox-style controller the d-pad's up and View, which
+        // together are its two fingers (owner, 04/12/2026, at the car: "R n faz nada").
+        const Prompts::Image* second = nullptr;
+        if (g_two_fingers.load(std::memory_order_relaxed)) {
+            if (xbox) {
+                block = IconOf(Host::Gamepad::XboxIconName(Control::kUp));
+                second = &SpraySymbol(L"white\\xbox_view.png");
+            } else {
+                block = SprayKeyOr(Host::Gamepad::IconName(Control::kTouchPadLeft));
+                second = SprayKeyOr(Host::Gamepad::IconName(Control::kTouchPadRight));
+            }
+            if (block == nullptr || block->width == 0 || second == nullptr || second->width == 0) {
+                block = key == "xbox_view" ? &SpraySymbol(L"white\\xbox_view.png") : SprayKeyOr(key);
+                second = nullptr;
+            }
+        }
         paint = block != nullptr && block->width != 0 && d.width == d.height;
         if (paint) {
-            Prompts::ComposeScannerPlate(rgba, d.width, *block, Prompts::Image{}, mask);
+            Prompts::ComposeScannerPlate(rgba, d.width, *block, second != nullptr ? *second : Prompts::Image{}, mask,
+                                         second != nullptr);
         }
     } else if (paint) {
         const Prompts::Image* block = ScannerKeyIcon(xbox);
@@ -1672,7 +1695,9 @@ std::vector<LevelPixels> PromptLevelsKept(u64 key, const PromptPicture& p, u8 fa
     static std::mutex mutex;
     static std::map<std::tuple<u64, u8, u32, bool>, Kept> kept_levels;
     // (the format too: 16-bit float or 8-bit levels: ninth review, R3)
-    const auto id = std::make_tuple(key, family, family == kKeyboardFamily ? bindings : 0u, half);
+    // (bindings: prompt_state_, the keyboard's bindings and, in its lowest bit, whether the prompt
+    // wants both halves of the touch pad: that bit counts for every family)
+    const auto id = std::make_tuple(key, family, family == kKeyboardFamily ? bindings : bindings & 1u, half);
     {
         std::lock_guard guard(mutex);
         if (const auto found = kept_levels.find(id); found != kept_levels.end()) {
@@ -1884,6 +1909,17 @@ void Cache::NewFrame() {
     frame_us_ = Log::Microseconds();
     new_this_frame_ = 0;
     options_this_frame_ = 0;
+    // Two fingerprints drawn in the last frame: a prompt for both halves of the touch pad; one: a
+    // plain press. None drawn: no prompt on the screen, the last answer stays (no picture is sent
+    // again for nothing).
+    if (fingers_this_frame_ >= 2 || fingers_this_frame_ == 1) {
+        const bool two = fingers_this_frame_ >= 2;
+        if (two != g_two_fingers.load(std::memory_order_relaxed)) {
+            g_two_fingers.store(two, std::memory_order_relaxed);
+            LOG_INFO(kLog, "prompt pictures: the touch pad prompt wants %s", two ? "both halves (two fingerprints drawn)" : "one press");
+        }
+    }
+    fingers_this_frame_ = 0;
     // button_icons_find_all: F10 (looked at once a frame, so a short press counts) arms the picture
     // search for 15 s (Send). Not F9: saving every texture of 3 frames takes a minute or more, and
     // F9 is the quick frame signature (renderer.cpp).
@@ -1919,6 +1955,7 @@ void Cache::NewFrame() {
     }
     icons_family_ = family;
     icons_bindings_ = bindings;
+    prompt_state_ = bindings * 2 + (g_two_fingers.load(std::memory_order_relaxed) ? 1 : 0);
     for (Flight& flight : flights_) {
         Land(flight, false);
     }
@@ -2247,7 +2284,8 @@ bool Cache::Changed(Entry& entry) {
     // a short reload is fine, a wrong picture staying is not).
     if (entry.prompt_picture) {
         const u8 family = PromptFamily(icons_family_);
-        if (entry.prompt_family != family || (family == kKeyboardFamily && entry.icons_bindings != icons_bindings_)) {
+        if (entry.prompt_family != family || (family == kKeyboardFamily && entry.icons_bindings != icons_bindings_) ||
+            (entry.prompt_plate && entry.prompt_state != prompt_state_)) {
             return true;
         }
     }
@@ -2426,7 +2464,7 @@ bool Cache::SteadySlot(const Gcn::TextureWords& texture, u32* slot) {
     // pending (Finish), no room (tried again), changed (sent again), the OPTIONS page's and the spray
     // can's notes.
     if (entry == nullptr || entry->pending != nullptr || entry->no_room || entry->upload_failed ||
-        entry->options_page || entry->prompt_spray != 0 || Changed(*entry)) {
+        entry->options_page || entry->prompt_spray != 0 || entry->prompt_finger || Changed(*entry)) {
         return false;
     }
     *slot = entry->slot != 0 && four_times_seen_ && entry->four_times ? entry->slot | Gcn::kSlotFourTimes : entry->slot;
@@ -2534,6 +2572,10 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
         // (Host::Gamepad::NoteSprayPrompt; owner, 28/11/2026).
         if (entry.prompt_spray != 0) {
             Host::Gamepad::NoteSprayPrompt(entry.prompt_spray == 1);
+        }
+        if (entry.prompt_finger) {
+            // The game draws both fingerprints in one draw (12 indices: two quads): counted by quads.
+            fingers_this_frame_ += std::max(1u, draw_indices_ / 6);
         }
         return entry.slot;
     }
@@ -2971,7 +3013,7 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
         QueryPerformanceCounter(&paint_from);
         bool painted = false, kept = false;
         const bool srgb_game = layout.format == VK_FORMAT_BC3_SRGB_BLOCK || layout.format == VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
-        pixels = PromptLevelsKept(work.prompt_key, *prompt, prompt_family, icons_bindings_, d, pixels, &painted, &kept,
+        pixels = PromptLevelsKept(work.prompt_key, *prompt, prompt_family, prompt_state_, d, pixels, &painted, &kept,
                                   !srgb_game);
         QueryPerformanceCounter(&paint_to);
         const bool srgb = layout.format == VK_FORMAT_BC3_SRGB_BLOCK || layout.format == VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
@@ -3100,6 +3142,11 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     entry->prompt_family = prompt_family;
     entry->icons_family = icons_family;
     entry->icons_bindings = icons_bindings_;
+    entry->prompt_state = prompt_state_;
+    entry->prompt_finger = work.prompt_key == 0xb07dfb8be256189cull; // the fingerprint (core_common 1605)
+    if (const PromptPicture* p = entry->prompt_picture ? PromptByKey(work.prompt_key) : nullptr) {
+        entry->prompt_plate = p->paint == PromptPaint::kTouchPlate;
+    }
     four_times_seen_ = four_times_seen_ || four_times;
     if (Config::Get().gpu_dump_texture != 0 && Config::Get().gpu_dump_texture == d.address) {
         // Test runs: the texture's bytes as the game keeps them, each time it is sent.

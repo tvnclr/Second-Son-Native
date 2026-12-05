@@ -26,8 +26,9 @@ struct Image {
 // the block (key_T or xbox_view), `mouse` the bare symbol (mouse or stick).
 // `mask`, when given, gets the symbols' coverage (0..255 a pixel, the plate's row order): the game
 // draws the plate dimmed, and the symbols are sent brighter than white there (textures.cpp).
+// `two_blocks`: `mouse` is a second key block, laid as large as the first (both halves of the pad).
 u32 ComposeScannerPlate(std::vector<u8>& plate, u32 size, const Image& key, const Image& mouse,
-                        std::vector<u8>* mask = nullptr);
+                        std::vector<u8>* mask = nullptr, bool two_blocks = false);
 
 // The game's coloured prompt pictures (stage 6, 26/11/2026): a symbol on a sprayed shape whose
 // colour belongs to the game (the owner: red stays red, blue stays blue, orange stays orange).

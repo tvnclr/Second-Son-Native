@@ -11568,6 +11568,7 @@ void Draw(State& s, u64 index_address, u32 index_count) {
         return;
     }
     MarkTime(s, false);
+    s.textures.NoteDrawIndices(index_count); // the touch pad prompt: one fingerprint quad or two
     s.moment_shifted = false;
     if (s.frame == s.moment_frame) {
         s.pixel_textures.clear(); // the draw list prints them: a draw that never reaches PixelFor has none

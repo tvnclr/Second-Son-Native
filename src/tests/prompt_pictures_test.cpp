@@ -51,10 +51,23 @@ int main(int argc, char** argv) {
         std::printf("FAIL: the symbols could not be read (%s)\n", error.c_str());
         return 1;
     }
+    // "two": a prompt that wants both halves of the touch pad (two thumbs): the left half's key and
+    // the right half's side by side (key_R and key_G; "two-xbox": the d-pad's up and View).
+    const bool two = argc > 4 && std::strncmp(argv[4], "two", 3) == 0;
+    if (two) {
+        const bool pad = std::strcmp(argv[4], "two-xbox") == 0;
+        if (!Png::Read(wfolder + (pad ? L"\\..\\xbox\\xbox_up.png" : L"\\white\\key_R.png"), &key.rgba, &key.width,
+                       &key.height, &error) ||
+            !Png::Read(wfolder + (pad ? L"\\white\\xbox_view.png" : L"\\white\\key_G.png"), &mouse.rgba, &mouse.width,
+                       &mouse.height, &error)) {
+            std::printf("FAIL: the two blocks could not be read (%s)\n", error.c_str());
+            return 1;
+        }
+    }
     std::vector<u8> plate = Gpu::Bc::DecodeLevel(blocks.data(), 512, 512, true);
     const std::vector<u8> before = plate;
     const auto start = std::chrono::steady_clock::now();
-    const u32 dots = Gpu::Prompts::ComposeScannerPlate(plate, 512, key, mouse);
+    const u32 dots = Gpu::Prompts::ComposeScannerPlate(plate, 512, key, mouse, nullptr, two);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     // The key block's middle (upright 0.33, 0.435 of the plate; the game's rows upside down) is
     // the block's light grey now, where the plate was dark.

@@ -141,7 +141,7 @@ void Lay(std::vector<u8>& layer, u32 side, const Image& symbol, int left, int to
 } // namespace
 
 u32 ComposeScannerPlate(std::vector<u8>& plate, u32 size, const Image& key, const Image& mouse,
-                        std::vector<u8>* mask) {
+                        std::vector<u8>* mask, bool two_blocks) {
     const bool pair = mouse.width != 0; // no bare symbol: the key block alone, centred (a press of the touch pad)
     if (key.width == 0 || plate.size() != 4ull * size * size) {
         return 0;
@@ -157,14 +157,22 @@ u32 ComposeScannerPlate(std::vector<u8>& plate, u32 size, const Image& key, cons
     if (pair) {
         Painted(mouse, mbox);
     }
-    const double mq = kMouseHeight * body_h / std::max(mbox[3] - mbox[1], 0.01);
-    const double mouse_w = pair ? (mbox[2] - mbox[0]) * mq : 0.0, gap = pair ? kGap * size : 0.0;
+    // two_blocks: the second picture is a key block too (a prompt for both halves of the touch
+    // pad: the left half's key and the right half's), as large as the first, a wider gap between.
+    const bool two = pair && two_blocks;
+    const double mq = two ? kq : kMouseHeight * body_h / std::max(mbox[3] - mbox[1], 0.01);
+    const double mouse_w = two ? body_w : pair ? (mbox[2] - mbox[0]) * mq : 0.0;
+    const double gap = two ? 2.2 * kGap * size : pair ? kGap * size : 0.0;
     const double left = kCentreX * size - (body_w + gap + mouse_w) / 2;
     std::vector<u8> layer(px.size(), 0);
     const Image key_scaled = Scale(key, static_cast<u32>(std::lround(kq)));
     Lay(layer, size, key_scaled, static_cast<int>(std::lround(left - kBodyLeft * kq)),
         static_cast<int>(std::lround(kCentreY * size - kBodyMiddle * kq)));
-    if (pair) {
+    if (two) {
+        const Image second = Scale(mouse, static_cast<u32>(std::lround(kq)));
+        Lay(layer, size, second, static_cast<int>(std::lround(left + body_w + gap - kBodyLeft * kq)),
+            static_cast<int>(std::lround(kCentreY * size - kBodyMiddle * kq)));
+    } else if (pair) {
         const Image mouse_scaled = Scale(mouse, static_cast<u32>(std::lround(mq)));
         Lay(layer, size, mouse_scaled, static_cast<int>(std::lround(left + body_w + gap - mbox[0] * mq)),
             static_cast<int>(std::lround(kCentreY * size - (mbox[1] + mbox[3]) / 2 * mq)));

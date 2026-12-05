@@ -129,6 +129,9 @@ public:
     // A new frame of the game begins: each texture is compared with the game's memory again
     // the next time it is asked for. The staging memory of copies the card has done is freed.
     void NewFrame();
+    // The index count of the draw whose textures are asked for next (the touch pad's fingerprints:
+    // one quad or two in a draw say whether the prompt wants one press or both halves).
+    void NoteDrawIndices(u32 indices) { draw_indices_ = indices; }
     // Whether Slot() can answer without sending the texture to the card (which uses the queue,
     // and replaces pixels that recorded commands may still read): false for a texture not seen
     // yet and for one whose bytes in the game's memory have changed.
@@ -243,6 +246,9 @@ private:
         bool prompt_picture = false;    // prompt_pictures: one of the listed pictures (painted or not)
         u8 prompt_spray = 0;            // and one of the spray can's: 1 a motion prompt (sideways, shake),
                                         // 2 an R2 block; told to Host::Gamepad each time it is drawn
+        bool prompt_finger = false;     // the touch pad's fingerprint: counted each time it is drawn with
+        bool prompt_plate = false;      // the HUD's touch pad plate: painted again when prompt_state_ changes
+        u32 prompt_state = 0;           // prompt_state_ when it was sent
         u8 prompt_family = 1;           // and the hands it was sent for (Host::Gamepad::Family; 1 = Sony)
         bool options_page = false;      // one of the pictures only the game's OPTIONS page draws with
         u64 options_frame = 0;          // the frame it was last drawn with (options_this_frame_)
@@ -283,6 +289,9 @@ private:
                                                                          // they found, marks spared
     u32 dumped_ = 0; // gpu_dump_textures: textures read back so far
     u8 icons_family_ = 1;         // button icons: the hands used last (Host::Gamepad::Family, taken in NewFrame)
+    u32 draw_indices_ = 0;        // NoteDrawIndices
+    u32 fingers_this_frame_ = 0;  // fingerprints drawn with in this frame (two: a prompt for both halves)
+    u32 prompt_state_ = 0;        // the bindings' version and whether the prompt wants both halves
     u32 icons_bindings_ = 0;      // and the bindings' version (Host::Gamepad::BindingsVersion)
     bool four_times_seen_ = false; // a glyph atlas was sent at four times its size (Slot looks then)
     bool Changed(Entry& entry);
