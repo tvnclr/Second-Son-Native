@@ -15191,6 +15191,21 @@ void FrameGenerationShow(State& s, VkCommandBuffer commands, const Target& pictu
     SsnFsrFgFrame frame{};
     frame.frame_id = s.frame;
     frame.generate = s.fg_prepared_frame == s.frame ? 1 : 0;
+    // How many frames the kit is asked to make a picture before, every ten seconds: tells the port's
+    // own "no" (no depth and motion taken this frame) from the kit's choice not to show one.
+    {
+        static u64 asked = 0, frames = 0, since = 0;
+        ++frames;
+        asked += frame.generate;
+        const u64 now = Log::Microseconds();
+        if (since == 0) {
+            since = now;
+        } else if (now - since >= 10'000'000) {
+            LOG_INFO("frame.gen", "the kit was asked for a picture before %llu of the last %llu frames", asked, frames);
+            asked = frames = 0;
+            since = now;
+        }
+    }
     const VkRect2D place = FitRect(VkExtent2D{picture.width, picture.height}, window.extent);
     frame.rect_x = place.offset.x;
     frame.rect_y = place.offset.y;

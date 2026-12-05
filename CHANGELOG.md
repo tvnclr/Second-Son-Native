@@ -2,6 +2,18 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (late night): why AMD's frame generation showed 120 with the game at 90: the monitor
+
+The owner: "como q ta 90 fps e 120 no fg? n faz sentido essa conta". Measured on monitor 2 (119 Hz), city, FSR Balanced with FSR frame generation, 58 s each, with a new log line (`frame.gen`: how many frames the kit was asked to make a picture before, every ten seconds):
+
+| Frame limit | Game's frames | Pictures shown | Asked |
+|---|---|---|---|
+| none | 92-96 | 120 | every frame (929 of 929) |
+| 60 | 60 | 120-122 | every frame |
+| 50 | 49-50 | 97-102 | every frame |
+
+The port asks for a picture before every frame, and the kit doubles exactly while the game is under half the screen's rate; above that it fills the screen's 120 and no more. AMD's notes say the same ("the rendered frame rate is slightly below half the desired output frame rate"): its swapchain paces the pictures to the display, and a picture beyond the display's rate could not be seen anyway. NVIDIA's showed 72 -> 144 on the owner's screen with his 144 limit. Not a fault of the port; nothing changed but the log line (`src\gpu\renderer.cpp` `FrameGenerationShow`). Not checked: the owner's 240 Hz monitor (expected: up to double the game's frames, under 240).
+
 ## 05/12/2026 (late night): with frame generation the counter is one pill, "FPS | FG"
 
 The owner, on two pills one above the other ("144 FPS", "72 FPS"): "em vez de FPS, coloca FG, pra ficar mais fácil de distinguir o que é o que. E talvez não um em cima do outro, assim, tudo num quadro só". Of four mock-ups he chose "C": the game's own frames first.
