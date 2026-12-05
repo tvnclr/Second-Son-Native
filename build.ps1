@@ -21,7 +21,9 @@ $linkFlags = ""
 $note = ""
 if (-not $NoPgo -and $Config -ne "Debug" -and (Test-Path $profile)) {
     $p = $profile -replace '\\', '/'
-    $flags = "-flto=thin \`"-fprofile-instr-use=$p\`" -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled"
+    # The stamp makes a new profile rebuild everything (Ninja does not watch the profile file).
+    $stamp = (Get-Item $profile).LastWriteTimeUtc.Ticks
+    $flags = "-flto=thin \`"-fprofile-instr-use=$p\`" -DSSN_PGO_STAMP=$stamp -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled"
     $linkFlags = "/opt:lldltojobs=8"
     $note = " (ThinLTO + profile)"
 }
