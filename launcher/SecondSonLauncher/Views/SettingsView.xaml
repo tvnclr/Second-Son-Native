@@ -134,7 +134,7 @@
                                   SelectedValue="{Binding FrameGeneration}" IsEnabled="{Binding CanChangeFrameGeneration}"/>
                     </ui:SettingRow>
                     <ui:SettingRow Title="{core:T En='Frame limit', Pt='Limite de quadros'}"
-                                   Description="{core:T En='Limits the frames rendered by the game. With frame generation, choose 72 to target 144 displayed frames per second.', Pt='Limita os quadros que o jogo renderiza. Com a geração de quadros, escolha 72 para tentar exibir 144 quadros por segundo.'}">
+                                   Description="{core:T En='Without frame generation: the frames the game makes a second. With frame generation: the pictures on screen; the game makes half (144 = the game at 72, as NVIDIA does). No limit with frame generation: the rate of the screen. Leave the limit of the NVIDIA App off with AMD.', Pt='Sem geração de quadros: os quadros por segundo do jogo. Com geração de quadros: os quadros na tela; o jogo faz a metade (144 = jogo a 72, como na NVIDIA). Sem limite com geração: a taxa do próprio monitor. Com a AMD, deixe o limite do app da NVIDIA desligado.'}">
                         <ComboBox ItemsSource="{Binding FrameLimits}" SelectedValuePath="Value" SelectedValue="{Binding FrameLimit}"/>
                     </ui:SettingRow>
                     <ui:SettingRow Title="{core:T En='Wait for the monitor', Pt='Esperar o monitor'}"

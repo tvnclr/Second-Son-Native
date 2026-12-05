@@ -22,8 +22,9 @@ public static class GameRunner
             "--fullscreen=" + (s.Fullscreen ? 1 : 0),
             "--sound=" + (s.Sound ? 1 : 0),
             "--show_fps=" + (s.ShowFps ? 1 : 0),
-            // No limit: the port's own pace of 240 blanks a second.
-            "--vblank_hz=" + (s.FrameLimit > 0 ? s.FrameLimit : 240),
+            // No limit: the port's own pace of 240 blanks a second. With frame generation the limit
+            // counts the pictures on screen and the game runs at half (GamePace).
+            "--vblank_hz=" + GamePace(s),
             // The game's prompt pictures outside the glyph atlas painted for the keyboard and mouse (the hand
             // scanner's first): on for the owner to see in play; a controller keeps the game's own.
             "--prompt_pictures=1", // on again: only the real prompt pictures leave the card's path now
@@ -75,6 +76,22 @@ public static class GameRunner
         // these win over the launcher's.
         args.AddRange(SplitArguments(s.ExtraArguments));
         return args;
+    }
+
+    /// The game's frames a second the port is paced at (--vblank_hz). Without frame generation: the
+    /// frame limit, or 240 (no limit). With it (the owner, 05/12/2026: the same behaviour as NVIDIA's,
+    /// whose driver holds the game at half its cap): the limit counts the pictures on screen, never more
+    /// than the screen's refresh, and the game runs at half of it; no limit = the screen's refresh. AMD's
+    /// kit then makes one picture between each two of the game's (measured: game 60 -> 120 shown).
+    public static int GamePace(LauncherSettings s)
+    {
+        if (s.SelectedFrameGeneration == "off")
+            return s.FrameLimit > 0 ? s.FrameLimit : 240;
+        var refresh = DisplayRate.Of(s.Display);
+        var shown = s.FrameLimit > 0 ? s.FrameLimit : refresh;
+        if (refresh > 0)
+            shown = Math.Min(shown, refresh);
+        return shown > 0 ? Math.Max(30, shown / 2) : 240;
     }
 
     /// "--a=1 --b="two words"" -> ["--a=1", "--b=two words"]: split at spaces, except inside double

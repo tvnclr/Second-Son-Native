@@ -2,6 +2,15 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (night, last): frame generation behaves like NVIDIA's: the limit counts the pictures, the game runs at half
+
+The owner: AMD's should do what NVIDIA's does on his PC (his NVIDIA App cap of 144: the game renders 72, DLSS-G the other 72, the card works for 72), "é só estar trocando o modelo de FrameGen". The research session (`local\handoff\research\amd-fg-like-nvidia.md`): AMD's kit has no target-output setting on an NVIDIA card; on NVIDIA the driver (Reflex) is the limiter; AMD's own docs ask the application to keep the game slightly under half the wanted output. So the launcher does it:
+
+- `GameRunner.GamePace` (`launcher\SecondSonLauncher\Core\GameRunner.cs`): without frame generation, unchanged (the limit, or 240). With it, the frame limit counts the pictures on screen, at most the screen's refresh, and the game is paced at half (`--vblank_hz`): limit 144 on his 240 Hz screen = game 72; no limit = half the screen's refresh (120 on 240 Hz). `Core\DisplayRate.cs` reads the chosen screen's refresh (the port's numbering: 0 main, N-th from the left).
+- The frame limit row explains it, and says to leave the NVIDIA App's limit off with AMD's (the driver's cap does not see AMD's pictures).
+
+**Checked:** the rule for seven cases on this PC (screens 240 and 119 Hz): FG off 240 / limit 144 -> 144; FSR FG no limit on 119 Hz -> 59, on 240 Hz -> 120; limit 144 on 240 Hz -> 72 (also with NVIDIA's); limit 72 -> 36. The launcher harness: 26 checks pass (its old "72 maps to 72 with frame generation" check now expects 36). Earlier tonight: game held at 60 -> AMD showed 120, at 50 -> 100. **Not checked:** a live run through the launcher on his 240 Hz screen (expected about 72 FPS | 144 FG); the research's finer points not done: aiming slightly under half (71.7) and the wait before the game reads input.
+
 ## 05/12/2026 (late night): why AMD's frame generation showed 120 with the game at 90: the monitor
 
 The owner: "como q ta 90 fps e 120 no fg? n faz sentido essa conta". Measured on monitor 2 (119 Hz), city, FSR Balanced with FSR frame generation, 58 s each, with a new log line (`frame.gen`: how many frames the kit was asked to make a picture before, every ten seconds):
