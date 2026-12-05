@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (morning): the launcher's "Frame generation" choice
+
+- Settings > Screen and picture > Performance: **Frame generation** / **Geração de quadros**: Off, AMD FSR 3, NVIDIA DLSS (each offered only when its files are beside `ssn.exe`: `ssn_fsr.dll` + `amd_fidelityfx_vk.dll`; `ssn_dlssg.dll` + `sl.interposer.dll` + `nvngx_dlssg.dll`), greyed with a reason when the upscaler is Off; passes `--frame_generation=off|fsr|dlss`; the Frame limit row says that 72 game frames make 144 on screen. NVIDIA's line adds that it makes pictures only while the game window is in front. Written by Codex (task 80, `launcher\SecondSonLauncher`: `AppPaths.cs`, `GameRunner.cs`, `LauncherSettings.cs`, `MainViewModel.cs`, `SettingsView.xaml`); the NVIDIA choice and its files added here (commit 89edc85).
+- `launcher\publish.ps1` copies NVIDIA's frame generation files from the build folder (`ssn_dlssg.dll`, Streamline's `sl.*.dll`, `nvngx_dlssg.dll`, `NvLowLatencyVk.dll`).
+**Checked:** `dotnet build` 0 errors; Codex's offline check (`local\handoff\work\80-launcher-check`, both languages, the real settings view): 26 checks pass, NVIDIA with and without its files included. **Not checked:** the row's look in a picture (`shot.ps1` pictures the top and the end of the page, not the middle); a play session started from the launcher with each choice.
 ## 05/12/2026 (morning): NVIDIA's frame generation (DLSS-G) runs in the port
 
 **The owner (04/12):** "E um frame gen das suas respectivas placas de video? AMD e NVIDIA".
