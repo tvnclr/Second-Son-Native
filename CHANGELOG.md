@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (morning): DLSS, FSR and frame generation start over at camera cuts (on)
+
+**Why:** the upscalers and frame generation blend each picture with the ones before; at a cut in a cut-scene the first pictures of the new shot can carry the old one, and a generated picture between two shots mixes them. The port did not know the game's cuts (`docs\dlss.md`). Codex task 81 (`local\handoff\answers\81-camera-cuts-and-position.md`) found them in the game: the Polycut manager's accepted shot (`0x807D3B730`), the camera's own history-reset mode (`+0x694`, set by warps and cut-scene ends), the return from a pause menu or a film, and a camera jump of 2,000 units as a fallback.
+- `upscaler_camera_cuts` (`src\host\upscaler.cpp`, `renderer.cpp`, both bridges): **on by default** (Codex wrote it off; turned on here after the check below). `upscaler.camera` log lines name each cut and the reset.
+- `fsr_fg_camera_info` (off): hands AMD's frame generation the camera's world position and axes (read from the camera the motion pass uses; 1 unit = 0.01 m). Starts and is accepted by the kit; whether it improves the picture was not measured.
+**Checked:** Betty's cut-scene (US save `cloth-betty-us-2026-11-28` with its tape), DLSS Balanced and FSR frame generation: cuts logged at 31.2, 34.8, 38.5 s; a burst of pictures every 155 ms: the cut of the PS4 video (Betty's close-up to the door with Delsin) falls on the 34.8 s cut, no cut is logged during the continuous pan from her feet to her face, one visible cut (can to floor, ~30 s) is not found (it stays as before). With cuts off no line. `--vk_validation=1` with cuts on: 0 messages; `replay.ps1 -Name all -Check`: same. **Not checked:** other cut-scenes, warps and respawns in play, the NVIDIA frame generation path.
 ## 05/12/2026 (morning): every GPU program of the game checked offline; the Heaven's Hellfire vertex program translates
 
 **The owner (05/12):** "O ponto era saber tudo antes pra evitar erros acontecerem". Codex task 83 (`local\handoff\answers\83-every-gpu-program-offline.md`) put every GPU program in the game's packs through our translator without the game: update 1.07 has 339 vertex, 1,986 pixel and 8,049 compute programs; **five were refused**, one of them in a mission the owner has not reached.

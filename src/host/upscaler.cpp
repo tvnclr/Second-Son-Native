@@ -2,9 +2,11 @@
 #include "host/upscaler.h"
 
 #include <atomic>
+#include <cmath>
 #include <string>
 
 #include "base/log.h"
+#include "core/addrspace.h"
 #include "core/runtime.h"
 #include "host/dlss.h"
 #include "host/dlssg.h"
@@ -65,8 +67,144 @@ const SsnFsrApi* Load() {
 
 const SsnFsrFgApi* g_fg_api = nullptr;
 std::atomic<bool> g_fg_on{false}; // read by the presenter's thread too (presents)
+std::atomic<bool> g_camera_image_supported{false}; // set by the linker before guest entry
+
+template <typename T>
+bool ReadGuest(u64 address, T& value) {
+    return address >= AddrSpace::kImageBase &&
+           address <= AddrSpace::kArenaBase + AddrSpace::kArenaSize - sizeof(value) &&
+           ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), &value,
+                             sizeof(value), nullptr);
+}
+
+float Dot(const float* a, const float* b) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+std::optional<SsnFsrFgCameraInfo> CameraPoseFromProjection(const float (&rendered)[5][4],
+                                                          const float (&projection)[4][4]) {
+    // At camera +0x420 the game stores the final eye, then the camera-relative view-projection.
+    // In the perspective projection at +0x1c0, clip W comes from forward, while clip X and Y
+    // contain the right and up scale plus any off-centre projection shift.
+    const float x = projection[0][0];
+    const float y = projection[1][1];
+    const float w = projection[2][3];
+    if (!(std::abs(x) > 1e-6f && std::abs(y) > 1e-6f && std::abs(w) > 1e-6f) ||
+        projection[0][1] != 0.0f || projection[0][3] != 0.0f ||
+        projection[1][0] != 0.0f || projection[1][3] != 0.0f) {
+        return std::nullopt;
+    }
+    SsnFsrFgCameraInfo pose{};
+    for (u32 row = 0; row < 3; ++row) {
+        if (!std::isfinite(rendered[0][row])) {
+            return std::nullopt;
+        }
+        pose.position[row] = rendered[0][row];
+        pose.forward[row] = rendered[row + 1][3] / w;
+        pose.right[row] = (rendered[row + 1][0] - projection[2][0] * pose.forward[row]) / x;
+        pose.up[row] = (rendered[row + 1][1] - projection[2][1] * pose.forward[row]) / y;
+    }
+    for (float* axis : {pose.right, pose.up, pose.forward}) {
+        const float length_squared = Dot(axis, axis);
+        if (!(std::abs(length_squared - 1.0f) < 0.02f)) {
+            return std::nullopt;
+        }
+        const float length = std::sqrt(length_squared);
+        for (u32 i = 0; i < 3; ++i) {
+            axis[i] /= length;
+        }
+    }
+    if (std::abs(Dot(pose.right, pose.up)) >= 0.02f || std::abs(Dot(pose.right, pose.forward)) >= 0.02f ||
+        std::abs(Dot(pose.up, pose.forward)) >= 0.02f) {
+        return std::nullopt;
+    }
+    return pose;
+}
 
 } // namespace
+
+void SetCameraImageSupported(bool supported) {
+    g_camera_image_supported = supported;
+    const auto& config = Config::Get();
+    if (!supported && (config.upscaler_camera_cuts || config.fsr_fg_camera_info)) {
+        LOG_WARN("upscaler.camera", "camera options require the supported 1.07 executable");
+    }
+}
+
+bool CameraImageSupported() {
+    return g_camera_image_supported;
+}
+
+CameraSample ReadCameraSample(bool cuts) {
+    constexpr u64 kRenderCamera = 0x807f2d2b8;
+    constexpr u64 kActiveSequence = 0x807d3b738;
+    constexpr u64 kPauseCount = 0x801d1f7fc;
+    constexpr u64 kForegroundMovie = 0x801d1fb0a;
+    CameraSample sample{};
+    if (ReadGuest(kRenderCamera, sample.camera) && sample.camera >= AddrSpace::kImageBase &&
+        sample.camera <= AddrSpace::kArenaBase + AddrSpace::kArenaSize - 0x698) {
+        float rendered[5][4]{};
+        float projection[4][4]{};
+        if (ReadGuest(sample.camera + 0x420, rendered) && ReadGuest(sample.camera + 0x1c0, projection)) {
+            sample.pose = CameraPoseFromProjection(rendered, projection);
+        }
+        // The game's motion pass skips its normal history setup while this mode is nonzero.
+        s32 history = 0;
+        if (cuts && ReadGuest(sample.camera + 0x694, history)) {
+            sample.history = history;
+        }
+    }
+    if (!cuts) {
+        return sample;
+    }
+    u64 sequence = 0;
+    if (ReadGuest(kActiveSequence, sequence)) {
+        // State 3 plays the sequence. Its chunk and shot indices update after the readiness gate.
+        s32 state = 0;
+        s32 fields[3]{}; // accepted chunk, local time (unused), accepted shot
+        if (sequence == 0) {
+            sample.shot = CameraShot{};
+        } else if (sequence >= AddrSpace::kImageBase &&
+                   sequence <= AddrSpace::kArenaBase + AddrSpace::kArenaSize - 0x114 &&
+                   ReadGuest(sequence + 0x34, state)) {
+            if (state != 3) {
+                sample.shot = CameraShot{};
+            } else if (ReadGuest(sequence + 0x108, fields) && fields[0] >= 0 && fields[2] >= 0) {
+                sample.shot = CameraShot{sequence, fields[0], fields[2]};
+            }
+        }
+    }
+    s32 pause_count = 0;
+    u8 movie = 0;
+    if (ReadGuest(kPauseCount, pause_count) && ReadGuest(kForegroundMovie, movie)) {
+        sample.blocked = pause_count > 0 || movie != 0;
+    }
+    return sample;
+}
+
+const char* CameraCutReason(const CameraSample& previous, const CameraSample& current) {
+    if (current.history.value_or(0) != 0 &&
+        (previous.camera != current.camera || previous.history != current.history)) {
+        return "native camera history";
+    }
+    if (previous.shot && current.shot && previous.shot != current.shot) {
+        return "Polycut shot";
+    }
+    if (previous.blocked == true && current.blocked == false) {
+        return "return from pause menu or movie";
+    }
+    if (previous.pose && current.pose) {
+        constexpr float kJump = 2000.0f; // 20 m between adjacent submitted frames
+        float delta[3]{};
+        for (u32 i = 0; i < 3; ++i) {
+            delta[i] = current.pose->position[i] - previous.pose->position[i];
+        }
+        if (Dot(delta, delta) >= kJump * kJump) {
+            return "camera position jump";
+        }
+    }
+    return nullptr;
+}
 
 const SsnFsrFgApi* FrameGenerationApi() {
     static bool tried = false;
@@ -84,12 +222,23 @@ const SsnFsrFgApi* FrameGenerationApi() {
     }
     const auto get = reinterpret_cast<PFN_SsnFsrGetFrameGenerationApi>(
         reinterpret_cast<void*>(GetProcAddress(module, SSN_FSR_FG_EXPORT_NAME)));
-    const SsnFsrFgApi* api = get == nullptr ? nullptr : get(SSN_FSR_FG_INTERFACE_VERSION);
-    if (api == nullptr || api->version != SSN_FSR_FG_INTERFACE_VERSION || !api->start || !api->wait ||
-        !api->resize || !api->prepare || !api->frame || !api->presents) {
+    const bool camera_info = Config::Get().fsr_fg_camera_info;
+    const SsnFsrFgApi* api = nullptr;
+    if (get != nullptr) {
+        api = camera_info ? get(SSN_FSR_FG_CAMERA_INTERFACE_VERSION) : nullptr;
+        if (api == nullptr) {
+            api = get(SSN_FSR_FG_INTERFACE_VERSION);
+        }
+    }
+    if (api == nullptr ||
+        (api->version != SSN_FSR_FG_INTERFACE_VERSION && api->version != SSN_FSR_FG_CAMERA_INTERFACE_VERSION) ||
+        !api->start || !api->wait || !api->resize || !api->prepare || !api->frame || !api->presents) {
         LOG_WARN("fsr.fg", "ssn_fsr.dll has no frame generation (interface %u): an older bridge",
                  SSN_FSR_FG_INTERFACE_VERSION);
         return nullptr;
+    }
+    if (camera_info && (api->version != SSN_FSR_FG_CAMERA_INTERFACE_VERSION || !api->prepare_with_camera)) {
+        LOG_WARN("fsr.fg", "camera info requires frame generation interface %u", SSN_FSR_FG_CAMERA_INTERFACE_VERSION);
     }
     g_fg_api = api;
     return api;
@@ -99,8 +248,18 @@ void SetFrameGenerationOn(bool on) {
     g_fg_on = on && g_fg_api != nullptr;
 }
 
-bool PrepareFrameGeneration(const SsnFsrFgPrepare& prepare) {
-    return g_fg_on && g_fg_api->prepare(&prepare) != 0;
+bool FrameGenerationCameraInfoAvailable() {
+    return g_fg_on && g_fg_api->version == SSN_FSR_FG_CAMERA_INTERFACE_VERSION && g_fg_api->prepare_with_camera;
+}
+
+bool PrepareFrameGeneration(const SsnFsrFgPrepare& prepare, const SsnFsrFgCameraInfo* camera) {
+    if (!g_fg_on) {
+        return false;
+    }
+    if (camera != nullptr && FrameGenerationCameraInfoAvailable()) {
+        return g_fg_api->prepare_with_camera(&prepare, camera) != 0;
+    }
+    return g_fg_api->prepare(&prepare) != 0;
 }
 
 bool FrameGenerationFrame(const SsnFsrFgFrame& frame) {

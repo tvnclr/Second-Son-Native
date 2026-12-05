@@ -70,6 +70,7 @@ typedef const SsnFsrApi* (*PFN_SsnFsrGetApi)(uint32_t version);
 // stand-in of its own, made by `start`, with its own functions for the images, acquiring and
 // presenting; between two pictures the port presents, it shows one it makes itself.
 #define SSN_FSR_FG_INTERFACE_VERSION 1u
+#define SSN_FSR_FG_CAMERA_INTERFACE_VERSION 2u
 #define SSN_FSR_FG_EXPORT_NAME "SsnFsrGetFrameGenerationApi"
 
 // The same table serves NVIDIA's DLSS Frame Generation (dlssg-bridge\ssn_dlssg.h, the setting
@@ -117,6 +118,11 @@ typedef struct SsnFsrFgPrepare {
     int motion_jittered;                            // DLSS-G: the motion includes the jitter
 } SsnFsrFgPrepare;
 
+typedef struct SsnFsrFgCameraInfo {
+    float position[3]; // in the game's world units, as are the view-space distances
+    float up[3], right[3], forward[3]; // normalized world-space directions
+} SsnFsrFgCameraInfo;
+
 typedef struct SsnFsrFgFrame {
     uint64_t frame_id;
     int generate;          // 0: no picture is made before this one (no 3D scene, the upscaler did not run)
@@ -141,6 +147,8 @@ typedef struct SsnFsrFgApi {
     int (*frame)(const SsnFsrFgFrame* frame);
     // Pictures presented by the kit since its swapchain was made, its own ones included.
     uint64_t (*presents)(void);
+    // Interface 2. As prepare, with the world-space camera for this frame.
+    int (*prepare_with_camera)(const SsnFsrFgPrepare* prepare, const SsnFsrFgCameraInfo* camera);
 } SsnFsrFgApi;
 
 typedef const SsnFsrFgApi* (*PFN_SsnFsrGetFrameGenerationApi)(uint32_t version);

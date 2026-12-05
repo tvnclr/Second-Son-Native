@@ -239,6 +239,12 @@ struct Settings {
                                      // this many frames, where the picture stands still, so that a light smaller
                                      // than a pixel keeps its glow in every frame (gpu/steady_blend.h; 0: off, the
                                      // bloom reads each frame as it is, as before 26/11/2026: far lights blink)
+    // Start DLSS's, FSR's and frame generation's history over at a camera cut (the game's cut-scene
+    // shot changes, its own camera history reset, a jump of the camera, the return from a menu or a
+    // film; Codex task 81). On since 05/12/2026: Betty's cut-scene, the PS4 video's cut found on its
+    // frame, none during a continuous pan; one visible cut missed (it stays as before). 0: off.
+    bool upscaler_camera_cuts = true;
+    bool fsr_fg_camera_info = false;  // pass the world-space camera to FSR frame generation
     bool dlss_motion_flip = false;   // test: the game's motion values taken with the other sign
     bool dlss_skip_fxaa = true;      // with DLSS the game's anti-aliasing pass only tone-maps, so DLSS gets the scene
                                      // before the FXAA softens it (linker.cpp, PatchGameFxaa; 0: the FXAA runs first,

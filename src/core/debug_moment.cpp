@@ -1309,7 +1309,8 @@ void CaptureClothMotion(u32 solves, float step, bool fixed, const void* targets,
 bool IsSupportedImage(const u8* file, size_t bytes) {
     const auto& config = Config::Get();
     return (config.stream_log || config.texture_timeline || config.moment_report || config.cloth_step_log_at ||
-            !config.hero_put.empty() || StencilTestRequested()) &&
+            config.upscaler_camera_cuts || config.fsr_fg_camera_info || !config.hero_put.empty() ||
+            StencilTestRequested()) &&
            Sha1::ToHex(Sha1::Compute(file, bytes)) == "d0fce0094e27a31e866cce6e400b373144035770";
 }
 

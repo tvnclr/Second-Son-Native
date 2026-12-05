@@ -442,6 +442,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.dlss_skip_fxaa) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_steady_bloom") { // frames of the mean, 0 (off) to 128 (fifth review, N4)
         return ParseU32(value, &s.dlss_steady_bloom) && s.dlss_steady_bloom <= 128 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"upscaler_camera_cuts") {
+        return ParseBool(value, &s.upscaler_camera_cuts) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"fsr_fg_camera_info") {
+        return ParseBool(value, &s.fsr_fg_camera_info) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_motion_flip") {
         return ParseBool(value, &s.dlss_motion_flip) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_verbose") {

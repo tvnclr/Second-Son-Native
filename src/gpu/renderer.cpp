@@ -1121,6 +1121,10 @@ struct State {
     u64 upscaler_failed_frame = ~0ull; // the frame in which RunUpscaler last failed
     u64 upscaler_frames = 0;
     u64 upscaler_time = 0; // GetTickCount64 at the last frame DLSS ran
+    Host::Upscaler::CameraSample upscaler_camera{};
+    u64 upscaler_camera_frame = 0;
+    u64 upscaler_camera_cut = 0; // retained until a successful temporal evaluation
+    bool fg_camera_info_logged = false;
     Timing::DlssFailures upscaler_failures;
     u32 upscaler_returns = 0;  // times DLSS ran again after frames without it (logged, the first 100)
     Host::Upscaler::Kind upscaler = Host::Upscaler::Kind::Dlss;
@@ -10807,7 +10811,7 @@ FsrCamera ReadFsrCamera() {
 // the same shift and scale), and the upscaler's picture is copied before the game draws its HUD
 // over it: the kit tells the HUD from the scene by comparing that copy with the finished picture,
 // and makes its in-between pictures from the scene only (FrameGenerationShow gives it the copy).
-// `reset`: the upscaler's history started over in this frame (a pause, a frame without it).
+// `reset`: the upscaler's history started over in this frame.
 void FrameGenerationPrepare(State& s, VkCommandBuffer commands, Target& depth, Target& motion, Target& output,
                             const SsnDlssFrame& frame, bool reset) {
     const VkImageLayout depth_layout = depth.layout, motion_layout = motion.layout;
@@ -10833,8 +10837,7 @@ void FrameGenerationPrepare(State& s, VkCommandBuffer commands, Target& depth, T
     prepare.far_plane = camera.far_plane;
     prepare.vertical_fov = camera.vertical_fov;
     prepare.view_space_to_meters = 0.01f; // as the FSR upscaler is told
-    // The port does not know the game's camera cuts: the kit starts over where the upscaler does,
-    // and after any frame it did not take.
+    // The kit starts over where the upscaler does and after any frame it did not take.
     prepare.reset = reset || s.fg_prepared_frame + 1 != s.frame ? 1 : 0;
     prepare.frame_time_ms = prepare.reset ? 1000.0f / 60.0f : static_cast<float>(now - s.fg_time_us) / 1000.0f;
     // What DLSS Frame Generation also needs to read them (frame_generation=dlss; AMD's kit ignores it).
@@ -10843,12 +10846,23 @@ void FrameGenerationPrepare(State& s, VkCommandBuffer commands, Target& depth, T
     prepare.depth_usage = TargetUsage(*s.g, depth);
     prepare.motion_usage = TargetUsage(*s.g, motion);
     prepare.motion_jittered = frame.motion_jittered;
-    const bool prepared = Host::Upscaler::PrepareFrameGeneration(prepare);
+    const auto* pose = Config::Get().fsr_fg_camera_info && s.upscaler_camera_frame == s.frame &&
+                               s.upscaler_camera.pose && Host::Upscaler::FrameGenerationCameraInfoAvailable()
+                           ? &*s.upscaler_camera.pose : nullptr;
+    const bool prepared = Host::Upscaler::PrepareFrameGeneration(prepare, pose);
     MoveTo(commands, depth, depth_layout);
     MoveTo(commands, motion, motion_layout);
     // The kit binds its own programs: the caller sets the draws' state again (as after the upscaler).
     if (!prepared) {
         return; // this frame is shown alone (FrameGenerationShow)
+    }
+    if (pose && !s.fg_camera_info_logged) {
+        s.fg_camera_info_logged = true;
+        LOG_INFO("upscaler.camera", "frame %llu: FSR frame generation accepted world camera at (%.4f, %.4f, %.4f), "
+                 "right (%.4f, %.4f, %.4f), up (%.4f, %.4f, %.4f), forward (%.4f, %.4f, %.4f)",
+                 s.frame, pose->position[0], pose->position[1], pose->position[2],
+                 pose->right[0], pose->right[1], pose->right[2], pose->up[0], pose->up[1], pose->up[2],
+                 pose->forward[0], pose->forward[1], pose->forward[2]);
     }
     s.fg_prepared_frame = s.frame;
     s.fg_time_us = now;
@@ -10881,6 +10895,24 @@ void FrameGenerationPrepare(State& s, VkCommandBuffer commands, Target& depth, T
         LOG_INFO(kLog, "frame %llu: frame generation takes the depth and motion at %ux%u%s", s.frame, motion.width,
                  motion.height, prepare.reset ? " (it starts over)" : "");
     }
+}
+
+void SampleUpscalerCamera(State& s, bool cuts) {
+    if (s.upscaler_camera_frame == s.frame || !Host::Upscaler::CameraImageSupported() || Replay::Playing()) {
+        return;
+    }
+    auto camera = Host::Upscaler::ReadCameraSample(cuts);
+    if (cuts && s.upscaler_camera_frame + 1 == s.frame && s.upscaler_camera_frame != 0) {
+        if (const char* reason = Host::Upscaler::CameraCutReason(s.upscaler_camera, camera)) {
+            s.upscaler_camera_cut = s.frame;
+            const auto shot = camera.shot.value_or(Host::Upscaler::CameraShot{});
+            LOG_INFO("upscaler.camera", "frame %llu: camera cut (%s), camera %#llx, history %d, "
+                     "sequence %#llx chunk %d shot %d", s.frame, reason, camera.camera, camera.history.value_or(0),
+                     shot.sequence, shot.chunk, shot.shot);
+        }
+    }
+    s.upscaler_camera = camera;
+    s.upscaler_camera_frame = s.frame;
 }
 
 bool RunUpscaler(State& s, Target& colour, u32 out_width, u32 out_height) {
@@ -10955,7 +10987,13 @@ bool RunUpscaler(State& s, Target& colour, u32 out_width, u32 out_height) {
     // pause rule would start the history again every frame there, and the replay would not.
     const u64 now = GetTickCount64();
     const bool paused = now - s.upscaler_time > 250 && !Replay::Recording() && !Replay::Playing(); // review N9
-    frame.reset = s.upscaler_frame + 1 != s.frame || paused ? 1 : 0;
+    const auto& config = Config::Get();
+    const bool frame_generation = config.frame_generation != 0 && Host::Presenter::FrameGenerationOn();
+    if (config.upscaler_camera_cuts ||
+        (config.fsr_fg_camera_info && frame_generation && Host::Upscaler::FrameGenerationCameraInfoAvailable())) {
+        SampleUpscalerCamera(s, config.upscaler_camera_cuts);
+    }
+    frame.reset = s.upscaler_frame + 1 != s.frame || paused || s.upscaler_camera_cut != 0 ? 1 : 0;
     const u64 fsr_now = fsr ? Log::Microseconds() : 0;
     bool ran = false;
     if (fsr && prepared) {
@@ -10988,9 +11026,14 @@ bool RunUpscaler(State& s, Target& colour, u32 out_width, u32 out_height) {
     } else if (!fsr) {
         ran = Host::Dlss::Evaluate(&frame);
     }
-    static const bool frame_generation = Config::Get().frame_generation != 0; // settings do not change in a run
-    if (frame_generation && ran && Host::Presenter::FrameGenerationOn()) {
+    if (frame_generation && ran) {
         FrameGenerationPrepare(s, commands, depth, motion, output, frame, frame.reset != 0 || new_context);
+    }
+    if (ran && s.upscaler_camera_cut != 0) {
+        LOG_INFO("upscaler.camera", "frame %llu: %s history reset for camera cut at frame %llu; frame "
+                 "generation prepare %s", s.frame, fsr ? "FSR" : "DLSS", s.upscaler_camera_cut,
+                 s.fg_prepared_frame == s.frame ? "reset" : "unavailable");
+        s.upscaler_camera_cut = 0;
     }
     // What DLSS wrote is seen by what comes next, and the draws' state is set again: NGX's own
     // commands change the command buffer's state (NVIDIA's guide).
@@ -16991,6 +17034,10 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
     }
     EndPass(s);
     s.pass_number = 0;
+    if (Config::Get().upscaler_camera_cuts && Host::Upscaler::Ready(s.upscaler)) {
+        // The guest can omit the motion pass on a cut. Keep its event for the next eligible frame.
+        SampleUpscalerCamera(s, true);
+    }
     Present(s, deferred_window);
     if (Config::Get().moment_report) {
         AcquireSRWLockShared(&s.pipeline_content_lock);

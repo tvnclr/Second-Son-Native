@@ -1522,6 +1522,7 @@ bool LoadGame(std::string* error) {
         }
     }
     DebugMoment::Install(debug_image);
+    Host::Upscaler::SetCameraImageSupported(debug_image && loaded.front()->base == AddrSpace::kImageBase);
 
     const bool list = Config::Get().load_only;
     LOG_INFO("linker", "%zu game modules loaded, %u system libraries named, %zu imports got stubs",

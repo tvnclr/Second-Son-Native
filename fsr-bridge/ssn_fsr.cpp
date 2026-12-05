@@ -6,6 +6,7 @@
 #include <cwchar>
 #include <windows.h>
 
+#include <array>
 #include <atomic>
 #include <cstdarg>
 #include <iterator>
@@ -393,13 +394,15 @@ ffxContext g_swapchain_context = nullptr;
 ffxContext g_fg_context = nullptr;
 VkSwapchainKHR g_swapchain = VK_NULL_HANDLE;
 ffxQueryDescSwapchainReplacementFunctionsVK g_replacements{};
-// The frame whose picture does not follow the one before: the kit's callback asks it to start over.
-std::atomic<uint64_t> g_reset_frame{~0ull};
+// Keep recent resets by frame ID. The kit's callback can read one while the port prepares another.
+// Store ID + 1 so an untouched slot is distinct from frame zero.
+std::array<std::atomic<uint64_t>, 64> g_reset_frames{};
 
 // Called by the kit (on its thread) when it makes a picture: the frame's own dispatch, told to start
 // over on a frame the port marked.
 ffxReturnCode_t Generate(ffxDispatchDescFrameGeneration* params, void*) {
-    if (params->frameID == g_reset_frame.load(std::memory_order_acquire)) {
+    const auto& slot = g_reset_frames[params->frameID % g_reset_frames.size()];
+    if (params->frameID + 1 == slot.load(std::memory_order_acquire)) {
         params->reset = true;
     }
     return g_functions.Dispatch(&g_fg_context, &params->header);
@@ -560,12 +563,23 @@ int FgResize(const VkSwapchainCreateInfoKHR* info, SsnFsrSwapchain* out) {
     return Describe(out) && CreateFgContext(made) ? 1 : 0;
 }
 
-int FgPrepare(const SsnFsrFgPrepare* prepare) {
+int FgPrepareWithCamera(const SsnFsrFgPrepare* prepare, const SsnFsrFgCameraInfo* camera) {
     if (g_fg_context == nullptr) {
         return 0;
     }
     ffxDispatchDescFrameGenerationPrepare desc{};
     desc.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE;
+    ffxDispatchDescFrameGenerationPrepareCameraInfo camera_info{};
+    if (camera != nullptr) {
+        camera_info.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_CAMERAINFO;
+        for (unsigned i = 0; i < 3; ++i) {
+            camera_info.cameraPosition[i] = camera->position[i];
+            camera_info.cameraUp[i] = camera->up[i];
+            camera_info.cameraRight[i] = camera->right[i];
+            camera_info.cameraForward[i] = camera->forward[i];
+        }
+        desc.header.pNext = &camera_info.header;
+    }
     desc.frameID = prepare->frame_id;
     desc.flags = 0;
     desc.commandList = prepare->commands;
@@ -582,16 +596,21 @@ int FgPrepare(const SsnFsrFgPrepare* prepare) {
     if (!desc.depth.description.format || !desc.motionVectors.description.format) {
         return 0;
     }
-    if (prepare->reset) {
-        g_reset_frame.store(prepare->frame_id, std::memory_order_release);
-    }
     const auto result = g_functions.Dispatch(&g_fg_context, &desc.header);
+    if (result == FFX_API_RETURN_OK) {
+        auto& slot = g_reset_frames[prepare->frame_id % g_reset_frames.size()];
+        slot.store(prepare->reset ? prepare->frame_id + 1 : 0, std::memory_order_release);
+    }
     static bool reported = false;
     if (result != FFX_API_RETURN_OK && !reported) {
         Report("preparing frame generation", result);
     }
     reported = result != FFX_API_RETURN_OK;
     return !reported;
+}
+
+int FgPrepare(const SsnFsrFgPrepare* prepare) {
+    return FgPrepareWithCamera(prepare, nullptr);
 }
 
 int FgFrame(const SsnFsrFgFrame* frame) {
@@ -630,6 +649,8 @@ uint64_t FgPresents() {
 }
 
 const SsnFsrFgApi kFgApi{SSN_FSR_FG_INTERFACE_VERSION, FgStart, FgWait, FgResize, FgPrepare, FgFrame, FgPresents};
+const SsnFsrFgApi kCameraFgApi{SSN_FSR_FG_CAMERA_INTERFACE_VERSION, FgStart, FgWait, FgResize, FgPrepare, FgFrame,
+                             FgPresents, FgPrepareWithCamera};
 
 } // namespace
 
@@ -638,5 +659,8 @@ extern "C" __declspec(dllexport) const SsnFsrApi* SsnFsrGetApi(uint32_t version)
 }
 
 extern "C" __declspec(dllexport) const SsnFsrFgApi* SsnFsrGetFrameGenerationApi(uint32_t version) {
+    if (version == SSN_FSR_FG_CAMERA_INTERFACE_VERSION) {
+        return &kCameraFgApi;
+    }
     return version == SSN_FSR_FG_INTERFACE_VERSION ? &kFgApi : nullptr;
 }
