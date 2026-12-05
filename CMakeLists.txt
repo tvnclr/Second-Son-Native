@@ -95,16 +95,24 @@ endif()
 
 # The only target that uses AMD's API. The bridge loads the signed runtime from its own folder.
 set(SSN_FSR_SDK "${CMAKE_SOURCE_DIR}/third_party/FidelityFX")
-set(SSN_FSR_RUNTIME "${SSN_FSR_SDK}/PrebuiltSignedDLL/amd_fidelityfx_vk.dll")
-if(EXISTS "${SSN_FSR_SDK}/ffx-api/include/ffx_api/vk/ffx_api_vk.h" AND EXISTS "${SSN_FSR_RUNTIME}")
+# FSR SDK 2.4.0: a small loader and one signed DLL per kind of effect (FSR Upscaling 4.1 and 3.1.6,
+# frame generation 4.0 and 3.1.6).
+set(SSN_FSR_KIT "${SSN_FSR_SDK}/Kits/FidelityFX")
+set(SSN_FSR_RUNTIME "${SSN_FSR_KIT}/signedbin/amd_fidelityfx_loader_vk.dll")
+if(EXISTS "${SSN_FSR_KIT}/api/include/vk/ffx_api_vk.h" AND EXISTS "${SSN_FSR_RUNTIME}")
     add_library(ssn_fsr SHARED "${CMAKE_SOURCE_DIR}/fsr-bridge/ssn_fsr.cpp")
-    target_include_directories(ssn_fsr SYSTEM PRIVATE "${SSN_FSR_SDK}/ffx-api/include"
+    target_include_directories(ssn_fsr SYSTEM PRIVATE "${SSN_FSR_KIT}/api/include"
+                                                      "${SSN_FSR_KIT}/upscalers/include"
+                                                      "${SSN_FSR_KIT}/framegeneration/include"
                                                       "${CMAKE_SOURCE_DIR}/third_party/Vulkan-Headers/include")
-    target_compile_definitions(ssn_fsr PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    # _WINDOWS: ffx_api_loader.h (SDK 2.x) looks the DLL's functions up only with it defined.
+    target_compile_definitions(ssn_fsr PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WINDOWS)
     target_compile_options(ssn_fsr PRIVATE /W3 /EHsc /Zi /utf-8)
     target_link_options(ssn_fsr PRIVATE /DEBUG)
     add_custom_target(ssn_fsr_runtime
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${SSN_FSR_RUNTIME}" "$<TARGET_FILE_DIR:ssn_fsr>"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${SSN_FSR_RUNTIME}"
+                "${SSN_FSR_KIT}/signedbin/amd_fidelityfx_upscaler_vk.dll"
+                "${SSN_FSR_KIT}/signedbin/amd_fidelityfx_framegeneration_vk.dll" "$<TARGET_FILE_DIR:ssn_fsr>"
         VERBATIM)
     add_dependencies(ssn ssn_fsr ssn_fsr_runtime)
 else()

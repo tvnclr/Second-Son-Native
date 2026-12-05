@@ -10,6 +10,8 @@ The game's original code runs directly on the PC's processor. This project provi
 
 ## Current state (28/11/2026)
 
+**05/12 (evening).** AMD's kit is FSR SDK 2.4.0 now: FSR 4.1 on the AMD cards that run it and FSR 3.1.6 on every card, chosen by `fsr_version` (auto, 3, 4; the launcher's "FSR version" row), for the upscaler and for frame generation. FSR 4 itself has not run anywhere yet (no AMD card here). Details in [fsr.md](fsr.md).
+
 **05/12 (afternoon).** The port can be downloaded and played: `tools\package.ps1` makes two zips that run from any folder (a "release" edition that only plays and a "testers" edition with F8 marks and a Create report button), the launcher's first-start setup has four steps (game, saves folder and languages, card, picture), and `README.md` / `README.pt-BR.md` are the pages for players. Details in [release.md](release.md). This file is the developer's page (it was the README until 05/12).
 
 **05/12.** AMD's frame generation (FSR 3) runs: `--frame_generation=fsr` with DLSS or FSR on shows a picture of AMD's kit between two of the game's (city: 120 shown with the game at 90); NVIDIA's (DLSS-G) too: `--frame_generation=dlss` (city: 148 shown with the game at 72; it generates only while the window has the keyboard focus). Off by default, no launcher choice yet; details and what is still unchecked in `docs\dlss.md` "Frame generation".

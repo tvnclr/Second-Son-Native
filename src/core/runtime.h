@@ -218,7 +218,16 @@ struct Settings {
                                      // drawn smaller and DLSS completes it at the game's last pass. DLAA (the scene at
                                      // full size) is not done yet: it leaves DLSS off
     u32 fsr = 0;                    // 0/off, 1/native, 2/quality, 3/balanced, 4/performance, 5/ultra_performance
-    bool fsr_files = false;         // ssn_fsr.dll and amd_fidelityfx_vk.dll beside the executable
+    bool fsr_files = false;         // ssn_fsr.dll and AMD's loader and upscaler DLLs beside the executable
+    u32 fsr_version = 0;            // which FSR the kit runs (FSR SDK 2.4.0, 05/12/2026): 0 or auto = the newest
+                                    // the kit offers for this card (FSR 4 on the AMD cards that run it, FSR 3.1
+                                    // on every other card), 3 = FSR 3.1 always, 4 = FSR 4 asked for (the kit
+                                    // chooses when the card cannot). It holds for FSR frame generation too
+    bool fsr_non_linear = true;     // tell AMD's kit that the scene's colours are display (sRGB) values, which they
+                                    // are after the game's tone mapping (AMD's rule for FSR 3.1 and FSR 4 alike).
+                                    // On since 05/12/2026: with FSR 3.1.6 the city's picture measured the same
+                                    // with and without it; with FSR 4 it could not be tried (no such card here).
+                                    // 0: as from 29/11 to 05/12, the kit takes the colours for linear
     u32 frame_generation = 0;       // 0/off, 1/fsr: AMD's FSR 3 frame generation (through ssn_fsr.dll) shows a
                                     // picture it makes between two of the game's. It takes the upscaler's
                                     // inputs, so it needs dlss or fsr on, and it owns the window's swapchain

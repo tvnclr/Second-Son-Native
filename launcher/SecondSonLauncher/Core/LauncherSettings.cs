@@ -46,7 +46,7 @@ public sealed class LauncherSettings
     internal static bool CanSelectFrameGeneration(string? mode) => mode switch
     {
         "off" => true,
-        "fsr" => AppPaths.FsrFilesPresent,
+        "fsr" => AppPaths.FsrFrameGenerationFilesPresent,
         "dlss" => SupportsDlssFrameGeneration && AppPaths.DlssgFilesPresent,
         _ => false,
     };
@@ -71,6 +71,9 @@ public sealed class LauncherSettings
     public double Gamma { get; set; }
     /// DLSS's model (--dlss_preset): a letter of the kit (E, F, J, K, L, M); empty: the kit's choice for the mode.
     public string DlssPreset { get; set; } = "";
+    /// Which FSR AMD's kit runs (--fsr_version): "3" FSR 3.1 always, "4" FSR 4 asked for; empty: the newest
+    /// the kit offers for the card (FSR 4 on the AMD cards that run it, FSR 3.1 on every other card).
+    public string FsrVersion { get; set; } = "";
     /// Without DLSS, the height the 3D scene is drawn at (--render_scene_height); 0: the game's own 1080.
     public int SceneHeight { get; set; }
     /// With a scene smaller than 1080 lines, the depth of field's blur reaches as far as on the PS4 (--dof_ps4_step).

@@ -10,13 +10,13 @@
 #include <atomic>
 #include <cstdarg>
 #include <iterator>
-#include <tuple>
-#include <type_traits>
 
-#include <ffx_api/ffx_api_loader.h>
-#include <ffx_api/ffx_framegeneration.h>
-#include <ffx_api/ffx_upscale.h>
-#include <ffx_api/vk/ffx_api_vk.h>
+// AMD's FSR SDK 2.4.0 (include folders api, upscalers and framegeneration of Kits\FidelityFX).
+#include <ffx_api_loader.h>
+#include <ffx_framegeneration.h>
+#include <ffx_upscale.h>
+#include <vk/ffx_api_framegeneration_vk.h>
+#include <vk/ffx_api_vk.h>
 
 namespace {
 
@@ -25,8 +25,13 @@ SsnFsrDevice g_device{};
 ffxFunctions g_functions{};
 ffxContext g_context = nullptr;
 SsnFsrContext g_sizes{};
+SsnFsrFgStart g_fg{}; // frame generation's start (its device, when the upscaler is not AMD's)
 void (*g_log)(const char* line) = nullptr; // the upscaler's or frame generation's, whichever started last
 PFN_vkGetDeviceProcAddr g_get_device_proc = nullptr; // the same device for both
+// The port's fsr_version (SsnFsrSetOptions): 0 the newest the kit offers for this card, 3 or 4 that
+// generation. And whether the scene's colours are told to be non-linear (fsr_non_linear).
+int g_wanted_version = 0;
+int g_non_linear = 0;
 
 void Report(const char* operation, unsigned long result) {
     if (g_log != nullptr) {
@@ -54,47 +59,6 @@ void OnKitMessage(uint32_t type, const wchar_t* message) {
     g_log(line);
 }
 
-// Which Vulkan call of the kit's failed. The kit's swapchain calls Vulkan through vulkan-1.dll's
-// exports (not the device functions it is given) and says only "runtime error" when it refuses,
-// with no message. Every import of the kit's from vulkan-1.dll is pointed at a stand-in of the same
-// type: it logs a failed result always, and every call (with the answers that matter) while the kit
-// makes its swapchain (g_trace).
-std::atomic<bool> g_trace{false};
-
-#define SSN_KIT_IMPORTS(X)                                                                                         \
-    X(vkCreateDescriptorSetLayout) X(vkDestroyPipelineLayout) X(vkCreatePipelineLayout) X(vkCreateRenderPass)      \
-    X(vkCreateShaderModule) X(vkCreateGraphicsPipelines) X(vkDestroyShaderModule) X(vkDestroyImageView)            \
-    X(vkCreateImageView) X(vkDestroyRenderPass) X(vkCmdBindPipeline) X(vkCreateCommandPool)                        \
-    X(vkDestroyFramebuffer) X(vkDestroyCommandPool) X(vkDestroyDescriptorSetLayout) X(vkResetCommandPool)          \
-    X(vkAllocateCommandBuffers) X(vkCreateDescriptorPool) X(vkBeginCommandBuffer) X(vkEndCommandBuffer)            \
-    X(vkResetCommandBuffer) X(vkCmdCopyImage) X(vkDestroyDescriptorPool) X(vkCmdPipelineBarrier)                   \
-    X(vkAllocateDescriptorSets) X(vkGetSemaphoreCounterValue) X(vkFreeDescriptorSets) X(vkUpdateDescriptorSets)    \
-    X(vkWaitSemaphores) X(vkGetPhysicalDeviceSurfaceSupportKHR) X(vkCreateSwapchainKHR)                           \
-    X(vkGetSwapchainImagesKHR) X(vkAcquireNextImageKHR) X(vkQueuePresentKHR) X(vkQueueSubmit)                      \
-    X(vkGetPhysicalDeviceFeatures) X(vkCmdPushConstants) X(vkCmdEndRenderPass) X(vkCmdBeginRenderPass)             \
-    X(vkCmdDraw) X(vkCmdBindDescriptorSets) X(vkCmdSetScissor) X(vkFreeCommandBuffers) X(vkCreateFramebuffer)      \
-    X(vkDestroyPipeline) X(vkCmdSetViewport) X(vkDestroyImage) X(vkCreateImage) X(vkDestroySemaphore)              \
-    X(vkCreateSemaphore) X(vkGetImageMemoryRequirements) X(vkBindImageMemory) X(vkFreeMemory) X(vkAllocateMemory)  \
-    X(vkDeviceWaitIdle) X(vkQueueWaitIdle) X(vkGetPhysicalDeviceQueueFamilyProperties)                             \
-    X(vkGetPhysicalDeviceProperties2) X(vkGetPhysicalDeviceFeatures2) X(vkCreateBuffer)                            \
-    X(vkEnumerateDeviceExtensionProperties) X(vkGetDeviceProcAddr) X(vkGetPhysicalDeviceMemoryProperties)          \
-    X(vkGetPhysicalDeviceProperties) X(vkDestroySwapchainKHR)
-
-enum class KitImport : size_t {
-#define SSN_KIT_ENUM(name) name,
-    SSN_KIT_IMPORTS(SSN_KIT_ENUM)
-#undef SSN_KIT_ENUM
-        count
-};
-
-constexpr const char* kKitImportNames[] = {
-#define SSN_KIT_NAME(name) #name,
-    SSN_KIT_IMPORTS(SSN_KIT_NAME)
-#undef SSN_KIT_NAME
-};
-
-void* g_kit_real[static_cast<size_t>(KitImport::count)] = {};
-
 void KitLine(const char* format, ...) {
     if (g_log == nullptr) {
         return;
@@ -107,175 +71,55 @@ void KitLine(const char* format, ...) {
     g_log(line);
 }
 
-// The structures the kit chains on a query: what it asks the card about.
-void KitChain(const char* what, const void* next) {
-    for (auto* link = static_cast<const VkBaseOutStructure*>(next); link != nullptr; link = link->pNext) {
-        KitLine("AMD's kit: %s asks about structure type %d", what, static_cast<int>(link->sType));
+// One of AMD's DLLs from this bridge's own folder.
+HMODULE LoadBeside(const wchar_t* file) {
+    HMODULE bridge = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&g_module), &bridge)) {
+        return nullptr;
     }
+    wchar_t path[MAX_PATH]{};
+    const DWORD length = GetModuleFileNameW(bridge, path, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        return nullptr;
+    }
+    wchar_t* name = wcsrchr(path, L'\\');
+    if (name == nullptr || wcscpy_s(name + 1, MAX_PATH - (name + 1 - path), file) != 0) {
+        return nullptr;
+    }
+    return LoadLibraryExW(path, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
 }
 
-// The answers that matter, for the calls that give them.
-template <KitImport I, typename... A>
-void KitDetails(A... values) {
-    const auto args = std::forward_as_tuple(values...);
-    if constexpr (I == KitImport::vkGetPhysicalDeviceProperties) {
-        const VkPhysicalDeviceProperties* p = std::get<1>(args);
-        KitLine("AMD's kit: the card is %s, vendor 0x%x, Vulkan %u.%u.%u, driver 0x%x", p->deviceName, p->vendorID,
-                VK_API_VERSION_MAJOR(p->apiVersion), VK_API_VERSION_MINOR(p->apiVersion),
-                VK_API_VERSION_PATCH(p->apiVersion), p->driverVersion);
-    } else if constexpr (I == KitImport::vkGetPhysicalDeviceProperties2) {
-        const VkPhysicalDeviceProperties2* p = std::get<1>(args);
-        KitLine("AMD's kit: the card is %s, vendor 0x%x, Vulkan %u.%u.%u", p->properties.deviceName,
-                p->properties.vendorID, VK_API_VERSION_MAJOR(p->properties.apiVersion),
-                VK_API_VERSION_MINOR(p->properties.apiVersion), VK_API_VERSION_PATCH(p->properties.apiVersion));
-        KitChain("vkGetPhysicalDeviceProperties2", p->pNext);
-    } else if constexpr (I == KitImport::vkGetPhysicalDeviceFeatures2) {
-        KitChain("vkGetPhysicalDeviceFeatures2", std::get<1>(args)->pNext);
-    } else if constexpr (I == KitImport::vkGetPhysicalDeviceQueueFamilyProperties) {
-        const uint32_t* count = std::get<1>(args);
-        const VkQueueFamilyProperties* families = std::get<2>(args);
-        for (uint32_t i = 0; families != nullptr && i < *count; ++i) {
-            KitLine("AMD's kit: queue family %u has %u queues, flags 0x%x", i, families[i].queueCount,
-                    families[i].queueFlags);
+// Since SDK 2.0 the runtime is a small loader and one DLL per kind of effect, which the loader opens
+// when a context of that kind is first asked for; it takes a DLL of that name already in the
+// process. The bridge opens the effect's DLL itself first: it then comes from the bridge's folder,
+// and a missing file is said by name. (The bridge of the 1.1.4 kit also pointed the DLL's Vulkan
+// imports at logging stand-ins, to find which call the kit's swapchain refused; that is gone with
+// SDK 2.x, whose licence allows the DLLs as they are, in binary form only.)
+HMODULE g_upscaler_module = nullptr;
+HMODULE g_fg_module = nullptr;
+
+bool LoadEffect(HMODULE* module, const wchar_t* file) {
+    if (*module == nullptr) {
+        *module = LoadBeside(file);
+        if (*module == nullptr) {
+            char line[160];
+            std::snprintf(line, sizeof(line), "loading %ls", file);
+            Report(line, GetLastError());
+            return false;
         }
-    } else if constexpr (I == KitImport::vkGetPhysicalDeviceSurfaceSupportKHR) {
-        KitLine("AMD's kit: family %u %s", std::get<1>(args), *std::get<3>(args) ? "can present" : "cannot present");
-    } else if constexpr (I == KitImport::vkEnumerateDeviceExtensionProperties) {
-        KitLine("AMD's kit: %u device extensions", *std::get<2>(args));
-    } else if constexpr (I == KitImport::vkCreateSwapchainKHR) {
-        const VkSwapchainCreateInfoKHR* c = std::get<1>(args);
-        KitLine("AMD's kit asks for a swapchain of %u images of %ux%u, format %d, usage 0x%x, present mode %d, "
-                "sharing %d, next %p",
-                c->minImageCount, c->imageExtent.width, c->imageExtent.height, static_cast<int>(c->imageFormat),
-                c->imageUsage, static_cast<int>(c->presentMode), static_cast<int>(c->imageSharingMode), c->pNext);
     }
+    return true;
 }
 
-template <KitImport I, typename Pfn>
-struct KitStandIn;
-
-template <KitImport I, typename R, typename... A>
-struct KitStandIn<I, R(VKAPI_PTR*)(A...)> {
-    static R VKAPI_CALL Call(A... args) {
-        const auto real = reinterpret_cast<R(VKAPI_PTR*)(A...)>(g_kit_real[static_cast<size_t>(I)]);
-        const char* name = kKitImportNames[static_cast<size_t>(I)];
-        const bool trace = g_trace.load(std::memory_order_relaxed);
-        if constexpr (std::is_void_v<R>) {
-            real(args...);
-            if (trace) {
-                KitLine("AMD's kit called %s", name);
-                KitDetails<I>(args...);
-            }
-        } else if constexpr (std::is_same_v<R, VkResult>) {
-            const VkResult result = real(args...);
-            if (trace || result < 0) {
-                KitLine("AMD's kit called %s: result %d", name, static_cast<int>(result));
-            }
-            if constexpr (I == KitImport::vkAllocateCommandBuffers) {
-                // Always (the kit makes few): tells the kit's command buffers in validation messages
-                // from the port's.
-                const auto all = std::forward_as_tuple(args...);
-                const VkCommandBufferAllocateInfo* info = std::get<1>(all);
-                for (uint32_t i = 0; result == VK_SUCCESS && i < info->commandBufferCount; ++i) {
-                    KitLine("AMD's kit made command buffer %p", static_cast<void*>(std::get<2>(all)[i]));
-                }
-            }
-            if (trace) {
-                KitDetails<I>(args...);
-            }
-            return result;
-        } else { // vkGetDeviceProcAddr
-            const R result = real(args...);
-            if (trace) {
-                KitLine("AMD's kit called %s for %s: %s", name, std::get<1>(std::forward_as_tuple(args...)),
-                        result != nullptr ? "found" : "MISSING");
-            }
-            return result;
-        }
-    }
-};
-
-struct KitHook {
-    const char* name;
-    void* stand_in;
-};
-
-const KitHook kKitHooks[] = {
-#define SSN_KIT_HOOK(name) {#name, reinterpret_cast<void*>(&KitStandIn<KitImport::name, PFN_##name>::Call)},
-    SSN_KIT_IMPORTS(SSN_KIT_HOOK)
-#undef SSN_KIT_HOOK
-};
-
-// Points the kit's imports from vulkan-1.dll at the stand-ins above (once, right after loading it).
-void HookKitImports(HMODULE kit) {
-    auto* base = reinterpret_cast<BYTE*>(kit);
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-    const IMAGE_DATA_DIRECTORY& imports = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (imports.VirtualAddress == 0) {
-        return;
-    }
-    size_t hooked = 0;
-    for (auto* module = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + imports.VirtualAddress);
-         module->Name != 0; ++module) {
-        if (_stricmp(reinterpret_cast<const char*>(base + module->Name), "vulkan-1.dll") != 0) {
-            continue;
-        }
-        const auto* names = reinterpret_cast<const IMAGE_THUNK_DATA*>(
-            base + (module->OriginalFirstThunk != 0 ? module->OriginalFirstThunk : module->FirstThunk));
-        auto* slots = reinterpret_cast<IMAGE_THUNK_DATA*>(base + module->FirstThunk);
-        for (; names->u1.AddressOfData != 0; ++names, ++slots) {
-            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) {
-                continue;
-            }
-            const char* name = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData)->Name;
-            bool known = false;
-            for (size_t i = 0; i < std::size(kKitHooks); ++i) {
-                if (std::strcmp(name, kKitHooks[i].name) != 0) {
-                    continue;
-                }
-                known = true;
-                DWORD protection = 0;
-                if (VirtualProtect(&slots->u1.Function, sizeof(slots->u1.Function), PAGE_READWRITE, &protection)) {
-                    g_kit_real[i] = reinterpret_cast<void*>(slots->u1.Function);
-                    slots->u1.Function = reinterpret_cast<ULONG_PTR>(kKitHooks[i].stand_in);
-                    VirtualProtect(&slots->u1.Function, sizeof(slots->u1.Function), protection, &protection);
-                    ++hooked;
-                }
-                break;
-            }
-            if (!known) {
-                KitLine("AMD's kit imports %s, which is not watched", name);
-            }
-        }
-    }
-    KitLine("AMD's kit: %zu of its Vulkan imports watched", hooked);
-}
-
-// AMD's runtime, beside this bridge, loaded once.
+// AMD's loader, beside this bridge, loaded once.
 bool LoadRuntime() {
     if (g_module == nullptr) {
-        HMODULE bridge = nullptr;
-        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                               reinterpret_cast<LPCWSTR>(&g_module), &bridge)) {
-            return false;
-        }
-        wchar_t path[MAX_PATH]{};
-        const DWORD length = GetModuleFileNameW(bridge, path, MAX_PATH);
-        if (length == 0 || length >= MAX_PATH) {
-            return false;
-        }
-        wchar_t* name = wcsrchr(path, L'\\');
-        if (name == nullptr || wcscpy_s(name + 1, MAX_PATH - (name + 1 - path), L"amd_fidelityfx_vk.dll") != 0) {
-            return false;
-        }
-        g_module = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        g_module = LoadBeside(L"amd_fidelityfx_loader_vk.dll");
         if (g_module == nullptr) {
-            Report("loading amd_fidelityfx_vk.dll", GetLastError());
+            Report("loading amd_fidelityfx_loader_vk.dll", GetLastError());
             return false;
         }
-        HookKitImports(g_module);
         ffxLoadFunctions(&g_functions, g_module);
         // The kit's own messages (why it refuses something) go to the port's log.
         if (g_functions.Configure != nullptr) {
@@ -286,15 +130,19 @@ bool LoadRuntime() {
             g_functions.Configure(nullptr, &debug.header);
         }
     }
-    return g_functions.CreateContext != nullptr && g_functions.DestroyContext != nullptr &&
-           g_functions.Dispatch != nullptr;
+    const bool found = g_functions.CreateContext != nullptr && g_functions.DestroyContext != nullptr &&
+                       g_functions.Dispatch != nullptr;
+    if (!found) {
+        Report("finding the functions of amd_fidelityfx_loader_vk.dll", 0);
+    }
+    return found;
 }
 
 int Start(const SsnFsrDevice* device) {
     g_device = *device;
     g_log = device->log;
     g_get_device_proc = device->get_device_proc;
-    return LoadRuntime() ? 1 : 0;
+    return LoadRuntime() && LoadEffect(&g_upscaler_module, L"amd_fidelityfx_upscaler_vk.dll") ? 1 : 0;
 }
 
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProc(VkDevice device, const char* name) {
@@ -306,17 +154,87 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProc(VkDevice device, const ch
     return g_get_device_proc(device, name);
 }
 
+// The versions of one kind of context the kit offers for this card, as it lists them (the names are
+// copied: the kit may overwrite its own on a later question).
+struct KitVersion {
+    uint64_t id;
+    char name[48];
+    int major; // the first number in the name: 4 for "4.1.2" or "FSR 4.1.2 *", 0 when there is none
+};
+
+size_t KitVersions(uint64_t create_type, const char* what, KitVersion* out, size_t capacity) {
+    if (g_functions.Query == nullptr) {
+        return 0;
+    }
+    VkDeviceContext device{g_device.device != VK_NULL_HANDLE ? g_device.device : g_fg.device,
+                           g_device.physical != VK_NULL_HANDLE ? g_device.physical : g_fg.physical, &GetDeviceProc};
+    uint64_t ids[16]{};
+    const char* names[16]{};
+    uint64_t count = std::size(ids);
+    ffxQueryDescGetVersions query{};
+    query.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
+    query.createDescType = create_type;
+    query.device = &device;
+    query.outputCount = &count;
+    query.versionIds = ids;
+    query.versionNames = names;
+    const auto result = g_functions.Query(nullptr, &query.header);
+    if (result != FFX_API_RETURN_OK) {
+        Report("asking the kit for its versions", result);
+        return 0;
+    }
+    size_t made = 0;
+    for (uint64_t i = 0; i < count && i < std::size(ids) && made < capacity; ++i) {
+        KitVersion& version = out[made++];
+        version.id = ids[i];
+        std::snprintf(version.name, sizeof(version.name), "%s", names[i] != nullptr ? names[i] : "?");
+        version.major = 0;
+        for (const char* at = version.name; *at != 0; ++at) {
+            if (*at >= '0' && *at <= '9') {
+                version.major = *at - '0';
+                break;
+            }
+        }
+        KitLine("AMD's kit offers %s version %s (id 0x%llx)", what, version.name,
+                static_cast<unsigned long long>(version.id));
+    }
+    return made;
+}
+
+// The first (the kit lists the newest first) version of a generation, or null.
+const KitVersion* VersionOf(const KitVersion* versions, size_t count, int major) {
+    for (size_t i = 0; i < count; ++i) {
+        if (versions[i].major == major) {
+            return &versions[i];
+        }
+    }
+    return nullptr;
+}
+
+// What a context turned out to be ("4.1.2", "3.1.6").
+void ReportProvider(ffxContext* context, const char* what) {
+    ffxQueryGetProviderVersion provider{};
+    provider.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
+    if (g_functions.Query != nullptr && g_functions.Query(context, &provider.header) == FFX_API_RETURN_OK &&
+        provider.versionName != nullptr) {
+        KitLine("%s in use: FSR %s", what, provider.versionName);
+    }
+}
+
 int Prepare(const SsnFsrContext* context) {
     DestroyContext();
     g_sizes = *context;
     ffxCreateBackendVKDesc backend{};
     backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
-    backend.vkDevice = g_device.device;
-    backend.vkPhysicalDevice = g_device.physical;
-    backend.vkDeviceProcAddr = &GetDeviceProc;
+    backend.deviceContext = {g_device.device, g_device.physical, &GetDeviceProc};
+
+    // Required since SDK 2.1: the version of the interface this bridge was built against.
+    ffxCreateContextDescUpscaleVersion built{};
+    built.header = {FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION, &backend.header};
+    built.version = FFX_UPSCALER_VERSION;
 
     ffxCreateContextDescUpscale desc{};
-    desc.header = {FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, &backend.header};
+    desc.header = {FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, &built.header};
     desc.maxRenderSize = {context->render_width, context->render_height};
     desc.maxUpscaleSize = {context->output_width, context->output_height};
     desc.flags = FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
@@ -326,13 +244,47 @@ int Prepare(const SsnFsrContext* context) {
     if (context->depth_infinite) {
         desc.flags |= FFX_UPSCALE_ENABLE_DEPTH_INFINITE;
     }
-    ffxContext created = nullptr;
-    const auto result = g_functions.CreateContext(&created, &desc.header, nullptr);
-    if (result != FFX_API_RETURN_OK) {
-        Report("creating the FSR upscaler", result);
-        return 0;
+    if (g_non_linear) {
+        desc.flags |= FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
     }
-    g_context = created;
+
+    // Which generation: none named leaves the choice to the kit (the newest this card can run, a
+    // newer one from AMD's driver included); 3 or 4 names the newest of that generation. A named
+    // generation the kit does not offer here, or a choice of the kit's that fails, falls back to
+    // FSR 3, which runs on every card.
+    KitVersion versions[16];
+    const size_t count = KitVersions(FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, "upscaler", versions, std::size(versions));
+    const KitVersion* named = g_wanted_version != 0 ? VersionOf(versions, count, g_wanted_version) : nullptr;
+    if (g_wanted_version != 0 && named == nullptr) {
+        KitLine("FSR %d was asked for and the kit does not offer it for this card: the kit chooses", g_wanted_version);
+    }
+    ffxOverrideVersion pinned{};
+    pinned.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
+    const auto create = [&](const KitVersion* version) {
+        built.header.pNext = &backend.header;
+        if (version != nullptr) {
+            pinned.versionId = version->id;
+            pinned.header.pNext = &backend.header;
+            built.header.pNext = &pinned.header;
+        }
+        ffxContext created = nullptr;
+        const auto result = g_functions.CreateContext(&created, &desc.header, nullptr);
+        if (result != FFX_API_RETURN_OK) {
+            char line[120];
+            std::snprintf(line, sizeof(line), "creating the FSR upscaler (%s)", version != nullptr ? version->name : "the kit's choice");
+            Report(line, result);
+            return false;
+        }
+        g_context = created;
+        return true;
+    };
+    if (!create(named)) {
+        const KitVersion* three = VersionOf(versions, count, 3);
+        if (three == nullptr || three == named || !create(three)) {
+            return 0;
+        }
+    }
+    ReportProvider(&g_context, "FSR upscaler");
     return 1;
 }
 
@@ -375,6 +327,9 @@ int Evaluate(const SsnFsrFrame* frame) {
     desc.cameraFar = frame->far_plane;
     desc.cameraFovAngleVertical = frame->vertical_fov;
     desc.viewSpaceToMetersFactor = frame->view_space_to_meters;
+    if (g_non_linear) {
+        desc.flags |= FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
+    }
     const auto result = g_functions.Dispatch(&g_context, &desc.header);
     static bool reported = false;
     if (result != FFX_API_RETURN_OK && !reported) {
@@ -389,7 +344,6 @@ const SsnFsrApi kApi{SSN_FSR_INTERFACE_VERSION, Start, Prepare, Evaluate, Destro
 // Frame generation. Two contexts: the kit's swapchain (it presents the port's pictures and the ones
 // it makes, from threads of its own) and frame generation itself (it reads each frame's depth and
 // motion, and makes the picture between two of the port's).
-SsnFsrFgStart g_fg{};
 ffxContext g_swapchain_context = nullptr;
 ffxContext g_fg_context = nullptr;
 VkSwapchainKHR g_swapchain = VK_NULL_HANDLE;
@@ -419,21 +373,48 @@ void DestroyFgContext() {
 bool CreateFgContext(const VkSwapchainCreateInfoKHR& info) {
     ffxCreateBackendVKDesc backend{};
     backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
-    backend.vkDevice = g_fg.device;
-    backend.vkPhysicalDevice = g_fg.physical;
-    backend.vkDeviceProcAddr = &GetDeviceProc;
+    backend.deviceContext = {g_fg.device, g_fg.physical, &GetDeviceProc};
+    ffxCreateContextDescFrameGenerationVersion built{};
+    built.header = {FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION, &backend.header};
+    built.version = FFX_FRAMEGENERATION_VERSION;
     ffxCreateContextDescFrameGeneration desc{};
-    desc.header = {FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION, &backend.header};
+    desc.header = {FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION, &built.header};
     desc.flags = FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED; // the game's depth: the sky is 0
     desc.displaySize = {info.imageExtent.width, info.imageExtent.height};
     desc.maxRenderSize = {g_fg.max_render_width, g_fg.max_render_height};
     desc.backBufferFormat = ffxApiGetSurfaceFormatVK(info.imageFormat);
-    const auto result = g_functions.CreateContext(&g_fg_context, &desc.header, nullptr);
-    if (result != FFX_API_RETURN_OK) {
-        g_fg_context = nullptr;
-        Report("creating the frame generation context", result);
-        return false;
+    // The generation, by the same rule as the upscaler's (Prepare).
+    KitVersion versions[16];
+    const size_t count = KitVersions(FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION, "frame generation", versions,
+                                     std::size(versions));
+    const KitVersion* named = g_wanted_version != 0 ? VersionOf(versions, count, g_wanted_version) : nullptr;
+    ffxOverrideVersion pinned{};
+    pinned.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
+    const auto create = [&](const KitVersion* version) {
+        built.header.pNext = &backend.header;
+        if (version != nullptr) {
+            pinned.versionId = version->id;
+            pinned.header.pNext = &backend.header;
+            built.header.pNext = &pinned.header;
+        }
+        const auto result = g_functions.CreateContext(&g_fg_context, &desc.header, nullptr);
+        if (result != FFX_API_RETURN_OK) {
+            g_fg_context = nullptr;
+            char line[120];
+            std::snprintf(line, sizeof(line), "creating the frame generation context (%s)",
+                          version != nullptr ? version->name : "the kit's choice");
+            Report(line, result);
+            return false;
+        }
+        return true;
+    };
+    if (!create(named)) {
+        const KitVersion* three = VersionOf(versions, count, 3);
+        if (three == nullptr || three == named || !create(three)) {
+            return false;
+        }
     }
+    ReportProvider(&g_fg_context, "FSR frame generation");
     return true;
 }
 
@@ -459,15 +440,19 @@ int FgStart(const SsnFsrFgStart* start, SsnFsrSwapchain* out) {
     g_fg = *start;
     g_log = start->log;
     g_get_device_proc = start->get_device_proc;
-    if (!LoadRuntime() || g_functions.Configure == nullptr || g_functions.Query == nullptr) {
+    if (!LoadRuntime() || g_functions.Configure == nullptr || g_functions.Query == nullptr ||
+        !LoadEffect(&g_fg_module, L"amd_fidelityfx_framegeneration_vk.dll")) {
         return 0;
     }
     const VkQueue* kit = start->kit_queues;
     if (g_swapchain_context != nullptr || kit[0] == kit[1] || kit[1] == kit[2] || kit[0] == kit[2]) {
         return 0;
     }
+    ffxCreateContextDescFrameGenerationSwapChainVersionVK built{};
+    built.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_VERSION_VK;
+    built.version = FFX_FRAMEGENERATION_SWAPCHAIN_VK_VERSION;
     ffxCreateContextDescFrameGenerationSwapChainVK desc{};
-    desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FGSWAPCHAIN_VK;
+    desc.header = {FFX_API_CREATE_CONTEXT_DESC_TYPE_FGSWAPCHAIN_VK, &built.header};
     desc.physicalDevice = start->physical;
     desc.device = start->device;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE; // the window has none now: the port destroyed its own
@@ -486,27 +471,11 @@ int FgStart(const SsnFsrFgStart* start, SsnFsrSwapchain* out) {
             static_cast<void*>(desc.gameQueue.queue), static_cast<void*>(desc.asyncComputeQueue.queue),
             static_cast<void*>(desc.presentQueue.queue), static_cast<void*>(desc.imageAcquireQueue.queue),
             start->queue_family);
-    // The versions of the swapchain the runtime offers (the newest is taken when none is named).
-    uint64_t version_count = 8;
-    uint64_t version_ids[8]{};
-    const char* version_names[8]{};
-    ffxQueryDescGetVersions versions{};
-    versions.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
-    versions.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_FGSWAPCHAIN_VK;
-    versions.outputCount = &version_count;
-    versions.versionIds = version_ids;
-    versions.versionNames = version_names;
-    const auto queried = g_functions.Query(nullptr, &versions.header);
-    for (uint64_t i = 0; queried == FFX_API_RETURN_OK && i < version_count && i < 8; ++i) {
-        KitLine("AMD's kit offers frame generation swapchain version 0x%llx (%s)",
-                static_cast<unsigned long long>(version_ids[i]), version_names[i] != nullptr ? version_names[i] : "?");
-    }
-    if (queried != FFX_API_RETURN_OK) {
-        Report("asking for the frame generation swapchain's versions", queried);
-    }
-    g_trace.store(true, std::memory_order_relaxed);
+    // The versions of the swapchain the runtime offers (the newest is taken: none is named).
+    KitVersion swapchain_versions[16];
+    KitVersions(FFX_API_CREATE_CONTEXT_DESC_TYPE_FGSWAPCHAIN_VK, "frame generation swapchain", swapchain_versions,
+                std::size(swapchain_versions));
     auto result = g_functions.CreateContext(&g_swapchain_context, &desc.header, nullptr);
-    g_trace.store(false, std::memory_order_relaxed);
     if (result != FFX_API_RETURN_OK || swapchain == VK_NULL_HANDLE) {
         Report("creating the frame generation swapchain", result);
         if (g_swapchain_context != nullptr) {
@@ -653,6 +622,11 @@ const SsnFsrFgApi kCameraFgApi{SSN_FSR_FG_CAMERA_INTERFACE_VERSION, FgStart, FgW
                              FgPresents, FgPrepareWithCamera};
 
 } // namespace
+
+extern "C" __declspec(dllexport) void SsnFsrSetOptions(int version, int non_linear) {
+    g_wanted_version = version == 3 || version == 4 ? version : 0;
+    g_non_linear = non_linear != 0;
+}
 
 extern "C" __declspec(dllexport) const SsnFsrApi* SsnFsrGetApi(uint32_t version) {
     return version == SSN_FSR_INTERFACE_VERSION ? &kApi : nullptr;

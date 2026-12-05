@@ -35,8 +35,10 @@ if ($LASTEXITCODE -ne 0) { throw "The launcher did not build." }
 Copy-Item (Join-Path $launcherOut "SecondSon.exe") $app
 Remove-Item $launcherOut -Recurse -Force
 
-# The port, its optional bridges, AMD's signed FSR runtime (MIT, with its notice) and Streamline (MIT).
-$files = "ssn.exe", "ssn_dlss.dll", "ssn_fsr.dll", "amd_fidelityfx_vk.dll", "ssn_dlssg.dll",
+# The port, its optional bridges, AMD's signed FSR runtime (AMD's licence: binary form, with its notice)
+# and Streamline (MIT).
+$files = "ssn.exe", "ssn_dlss.dll", "ssn_fsr.dll", "amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll",
+         "amd_fidelityfx_framegeneration_vk.dll", "ssn_dlssg.dll",
          "sl.interposer.dll", "sl.common.dll", "sl.dlss_g.dll", "sl.reflex.dll", "sl.pcl.dll"
 # NVIDIA's own files, under NVIDIA's licences.
 $nvidiaFiles = "nvngx_dlssg.dll", "NvLowLatencyVk.dll"
@@ -66,8 +68,8 @@ Copy-Item (Join-Path $root "assets") (Join-Path $app "assets") -Recurse
 $licences = Join-Path $app "licenses"
 New-Item -ItemType Directory -Force $licences | Out-Null
 Copy-Item (Join-Path $root "LICENSE") (Join-Path $licences "SecondSonNative-GPL-3.0.txt")
-$amd = Join-Path $root "third_party\FidelityFX\LICENSE.txt"
-if (Test-Path $amd) { Copy-Item $amd (Join-Path $licences "AMD-FidelityFX-MIT.txt") }
+$amd = Join-Path $root "third_party\FidelityFX\Kits\FidelityFX\docs\license.md"
+if (Test-Path $amd) { Copy-Item $amd (Join-Path $licences "AMD-FSR-SDK-license.md") }
 $streamline = Get-ChildItem (Join-Path $root "third_party\Streamline-sdk") -Filter "LICENSE*" -File -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($streamline) { Copy-Item $streamline.FullName (Join-Path $licences "NVIDIA-Streamline-MIT.txt") }
 Copy-Item (Join-Path $root "docs\package\README.txt") $app

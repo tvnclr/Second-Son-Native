@@ -123,6 +123,9 @@ public static class GameRunner
             yield return "--video_gamma_override=" + s.Gamma.ToString("0.0#", CultureInfo.InvariantCulture);
         if (dlss && s.DlssPreset is "E" or "F" or "J" or "K" or "L" or "M")
             yield return "--dlss_preset=" + s.DlssPreset;
+        // AMD's kit is in use for the picture, for the generated frames, or for both.
+        if ((s.SelectedUpscaler == "fsr" || s.SelectedFrameGeneration == "fsr") && s.FsrVersion is "3" or "4")
+            yield return "--fsr_version=" + s.FsrVersion;
         // With an upscaler the scene size follows its mode.
         if (!upscaling && s.SceneHeight is >= 360 and < 1080)
             yield return "--render_scene_height=" + s.SceneHeight;

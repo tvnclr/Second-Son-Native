@@ -409,6 +409,16 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
             return SetResult::BadValue;
         }
         mode = numeric_mode;
+    } else if (key == L"fsr_version") {
+        if (value == L"auto" || value == L"0") {
+            s.fsr_version = 0;
+        } else if (value == L"3" || value == L"4") {
+            s.fsr_version = value == L"3" ? 3 : 4;
+        } else {
+            return SetResult::BadValue;
+        }
+    } else if (key == L"fsr_non_linear") {
+        return ParseBool(value, &s.fsr_non_linear) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"frame_generation") {
         if (value == L"off" || value == L"0") {
             s.frame_generation = 0;
@@ -971,7 +981,8 @@ bool Load(int argc, wchar_t** argv, std::string* error) {
         g_settings.dlss_files = g_settings.dlss >= 2 && there(folder + L"\\ssn_dlss.dll") &&
                                 ((!g_settings.dlss_dir.empty() && there(g_settings.dlss_dir + L"\\nvngx_dlss.dll")) ||
                                  there(folder + L"\\nvngx_dlss.dll"));
-        g_settings.fsr_files = there(folder + L"\\ssn_fsr.dll") && there(folder + L"\\amd_fidelityfx_vk.dll");
+        g_settings.fsr_files = there(folder + L"\\ssn_fsr.dll") && there(folder + L"\\amd_fidelityfx_loader_vk.dll") &&
+                               there(folder + L"\\amd_fidelityfx_upscaler_vk.dll");
     }
     return true;
 }

@@ -65,6 +65,13 @@ typedef struct SsnFsrApi {
 
 typedef const SsnFsrApi* (*PFN_SsnFsrGetApi)(uint32_t version);
 
+// Optional (a bridge built before FSR SDK 2.4 has none): called once after loading, before `start`.
+// version: 0 = the newest FSR the kit offers for this card (FSR 4 on the AMD cards that run it,
+// FSR 3.1 elsewhere), 3 = FSR 3.1 named (runs on every card), 4 = FSR 4 named. It holds for the
+// upscaler and for frame generation. non_linear: the colour picture holds display (sRGB) values.
+#define SSN_FSR_OPTIONS_EXPORT_NAME "SsnFsrSetOptions"
+typedef void (*PFN_SsnFsrSetOptions)(int version, int non_linear);
+
 // Frame generation (FSR 3, the port's setting frame_generation=fsr): a second export, so that a
 // bridge built before it still loads for the upscaler. The kit owns the window's swapchain: a
 // stand-in of its own, made by `start`, with its own functions for the images, acquiring and

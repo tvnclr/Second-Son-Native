@@ -20,8 +20,14 @@ public static class AppPaths
     public static string PlayDir => Packaged ? BaseDir : Path.Combine(Local, "play");
     public static string PortExe => Path.Combine(PlayDir, "ssn.exe");
     public static string DlssBridge => Path.Combine(PlayDir, "ssn_dlss.dll");
+    /// AMD's FSR (SDK 2.4.0): the port's bridge, AMD's loader and its upscaler DLL beside ssn.exe.
     public static bool FsrFilesPresent => File.Exists(Path.Combine(PlayDir, "ssn_fsr.dll")) &&
-                                          File.Exists(Path.Combine(PlayDir, "amd_fidelityfx_vk.dll"));
+                                          File.Exists(Path.Combine(PlayDir, "amd_fidelityfx_loader_vk.dll")) &&
+                                          File.Exists(Path.Combine(PlayDir, "amd_fidelityfx_upscaler_vk.dll"));
+    /// AMD's frame generation: the same bridge and loader, and the frame generation DLL.
+    public static bool FsrFrameGenerationFilesPresent => File.Exists(Path.Combine(PlayDir, "ssn_fsr.dll")) &&
+                                          File.Exists(Path.Combine(PlayDir, "amd_fidelityfx_loader_vk.dll")) &&
+                                          File.Exists(Path.Combine(PlayDir, "amd_fidelityfx_framegeneration_vk.dll"));
     /// NVIDIA's frame generation: the port's bridge, Streamline's loader and NVIDIA's model beside ssn.exe.
     public static bool DlssgFilesPresent => File.Exists(Path.Combine(PlayDir, "ssn_dlssg.dll")) &&
                                             File.Exists(Path.Combine(PlayDir, "sl.interposer.dll")) &&

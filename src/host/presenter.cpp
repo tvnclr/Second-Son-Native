@@ -562,6 +562,29 @@ bool CreateDevice(Context& c, std::string* error) {
         *chain = &executable;
         chain = &executable.pNext;
     }
+    // AMD's FSR kit (SDK 2.4.0): some of its compute programs declare derivatives in a compute
+    // shader (ComputeDerivativeGroupLinearKHR), which needs VK_KHR_compute_shader_derivatives and its
+    // feature (validation, card test of 05/12/2026). Asked for only when the card offers both.
+    VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR derivatives{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR};
+    if (Config::Get().fsr_files && has(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)) {
+        VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR offered_derivatives{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR};
+        VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        query.pNext = &offered_derivatives;
+        Vk::vkGetPhysicalDeviceFeatures2(c.physical, &query);
+        if (offered_derivatives.computeDerivativeGroupLinear == VK_TRUE) {
+            extensions.push_back(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME);
+            derivatives.computeDerivativeGroupLinear = VK_TRUE;
+            derivatives.computeDerivativeGroupQuads = offered_derivatives.computeDerivativeGroupQuads;
+            *chain = &derivatives;
+            chain = &derivatives.pNext;
+        } else {
+            LOG_INFO("fsr", "the card offers VK_KHR_compute_shader_derivatives without linear groups");
+        }
+    } else if (Config::Get().fsr_files) {
+        LOG_INFO("fsr", "the card offers no VK_KHR_compute_shader_derivatives, which some of AMD's programs declare");
+    }
     // DLSS (when the setting is on and the card can run it): NVIDIA's extensions, and buffer
     // addresses, which its programs use.
     if (Host::Dlss::AddDeviceExtensions(c.instance, c.physical, available, &extensions)) {
@@ -884,7 +907,7 @@ void StartFrameGeneration(Context& c) {
     }
     const bool nvidia = Host::Dlssg::Wanted(); // frame_generation=dlss, else AMD's
     if (!nvidia && !config.fsr_files) {
-        FrameGenerationCannot(c, "ssn_fsr.dll and amd_fidelityfx_vk.dll are not beside the program");
+        FrameGenerationCannot(c, "ssn_fsr.dll and AMD's FSR DLLs are not beside the program");
         return;
     }
     if (!c.fsr_separate_depth_stencil) {
@@ -1362,6 +1385,7 @@ DWORD WINAPI PresentThread(void*) {
     u64 presented = 0;
     u64 last_flips = ~0ull;
     u64 last_presents = 0;
+    ULONGLONG last_fg_log = 0; // when the shown rate was last written to the log
     ULONGLONG last_time = 0;
     for (;;) {
         if (Window::Minimized()) {
@@ -1414,6 +1438,11 @@ DWORD WINAPI PresentThread(void*) {
                                          : 0.0;
                 g_shown_fps.store(static_cast<u32>(shown + 0.5), std::memory_order_relaxed);
                 last_presents = presents;
+                // Every ten seconds in the log too: a report then says whether the kit made pictures.
+                if (c.fg_on && shown > 0.0 && now - last_fg_log >= 10000) {
+                    LOG_INFO("frame.gen", "%.0f pictures shown a second, %.0f of them the game's own", shown, fps);
+                    last_fg_log = now;
+                }
             }
             last_time = now;
             last_flips = flips;

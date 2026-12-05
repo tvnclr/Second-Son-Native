@@ -448,8 +448,8 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
                 return Lang.Pick("Turn on DLSS or FSR to use frame generation.",
                                  "Ative DLSS ou FSR para usar a geração de quadros.") + "\n" + help;
             if (!CanChangeFrameGeneration)
-                return Lang.Pick("Frame generation needs its files beside ssn.exe (AMD: ssn_fsr.dll, amd_fidelityfx_vk.dll; NVIDIA: ssn_dlssg.dll, sl.interposer.dll, nvngx_dlssg.dll).",
-                                 "A geração de quadros precisa dos arquivos dela na pasta do ssn.exe (AMD: ssn_fsr.dll, amd_fidelityfx_vk.dll; NVIDIA: ssn_dlssg.dll, sl.interposer.dll, nvngx_dlssg.dll).") + "\n" + help;
+                return Lang.Pick("Frame generation needs its files beside ssn.exe (AMD: ssn_fsr.dll, amd_fidelityfx_loader_vk.dll, amd_fidelityfx_framegeneration_vk.dll; NVIDIA: ssn_dlssg.dll, sl.interposer.dll, nvngx_dlssg.dll).",
+                                 "A geração de quadros precisa dos arquivos dela na pasta do ssn.exe (AMD: ssn_fsr.dll, amd_fidelityfx_loader_vk.dll, amd_fidelityfx_framegeneration_vk.dll; NVIDIA: ssn_dlssg.dll, sl.interposer.dll, nvngx_dlssg.dll).") + "\n" + help;
             if (FrameGeneration == "dlss")
                 return help + "\n" + Lang.Pick("NVIDIA's makes pictures only while the game window is in front (has the keyboard).",
                                                 "A da NVIDIA só gera quadros com a janela do jogo na frente (com o teclado).");
@@ -577,6 +577,22 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         get => _settings.DlssPreset;
         set => Change(_settings.DlssPreset, value, v => _settings.DlssPreset = v);
     }
+
+    public IReadOnlyList<Option> FsrVersions { get; } = new[]
+    {
+        new Option("", Lang.Pick("Automatic: the newest your card runs (recommended)", "Automático: o mais novo que a sua placa roda (recomendado)")),
+        new Option("4", Lang.Pick("FSR 4: AMD Radeon RX 6000 or newer", "FSR 4: AMD Radeon RX 6000 ou mais nova")),
+        new Option("3", Lang.Pick("FSR 3.1: works on every card", "FSR 3.1: funciona em qualquer placa")),
+    };
+
+    public string FsrVersion
+    {
+        get => _settings.FsrVersion;
+        set => Change(_settings.FsrVersion, value, v => _settings.FsrVersion = v);
+    }
+
+    /// AMD's kit makes the picture or the generated frames.
+    public bool FsrInUse => Upscaler == "fsr" || FrameGeneration == "fsr";
 
     public IReadOnlyList<Option> SceneHeights { get; } = new[]
     {
@@ -1403,7 +1419,7 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         RaiseAll(nameof(Display), nameof(Fullscreen), nameof(Upscaler), nameof(Sharpness), nameof(FrameLimit), nameof(Sound), nameof(ShowFps),
                  nameof(UpscalerModes), nameof(UpscalerMode), nameof(Upscaling), nameof(UpscalingOff),
                  nameof(FrameGeneration), nameof(CanChangeFrameGeneration), nameof(FrameGenerationDescription),
-                 nameof(DlssChosen), nameof(Gamma), nameof(DlssPreset), nameof(SceneHeight),
+                 nameof(DlssChosen), nameof(Gamma), nameof(DlssPreset), nameof(FsrVersion), nameof(FsrInUse), nameof(SceneHeight),
                  nameof(DofPs4Step), nameof(DlssKeepFxaa), nameof(SteadyLights), nameof(WaitForMonitor), nameof(PrepareAtStart),
                  nameof(ButtonPictures), nameof(WindowTheme), nameof(InvertMouseY), nameof(InvertMouseX), nameof(ControllerSpeakerVolume),
                  nameof(BackupBeforePlay), nameof(TextLanguage), nameof(VoiceLanguage),

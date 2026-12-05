@@ -89,6 +89,10 @@
                                    Description="{core:T En='How DLSS rebuilds the picture. Automatic: the one NVIDIA picks for each mode.', Pt='Como o DLSS refaz a imagem. Automático: o que a NVIDIA escolhe para cada modo.'}">
                         <ComboBox ItemsSource="{Binding DlssPresets}" SelectedValuePath="Value" SelectedValue="{Binding DlssPreset}"/>
                     </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='FSR version', Pt='Versão do FSR'}" IsEnabled="{Binding FsrInUse}"
+                                   Description="{core:T En='FSR 4 is sharper and needs an AMD Radeon RX 6000 or newer. FSR 3.1 works on every card. Automatic uses FSR 4 where the card runs it.', Pt='O FSR 4 é mais nítido e precisa de uma AMD Radeon RX 6000 ou mais nova. O FSR 3.1 funciona em qualquer placa. Automático usa o FSR 4 onde a placa roda.'}">
+                        <ComboBox ItemsSource="{Binding FsrVersions}" SelectedValuePath="Value" SelectedValue="{Binding FsrVersion}"/>
+                    </ui:SettingRow>
                     <ui:SettingRow Title="{core:T En='Steady far lights', Pt='Luzes distantes estáveis'}" IsEnabled="{Binding Upscaling}"
                                    Description="{core:T En='With an upscaler, small far lights keep their glow in every frame.', Pt='Com a reconstrução de imagem, luzes pequenas e distantes mantêm o brilho em todos os quadros.'}">
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding SteadyLights}"/>

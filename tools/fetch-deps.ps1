@@ -63,26 +63,39 @@ if ($Dlss) {
 }
 
 if ($Fsr) {
+    # FSR SDK 2.4.0 (28/10/2026): FSR Upscaling 4.1 and 3.1.6 and both frame generations on Vulkan.
+    # Only the headers, the docs and the signed Vulkan runtime (a small loader, the upscaler and the
+    # frame generation DLLs, about 73 MB) are fetched. The kit of before (v1.1.4, FSR 3.1 only, one
+    # amd_fidelityfx_vk.dll) had another layout: a folder holding it is moved aside, not deleted.
     $fidelityfx = Join-Path $dir 'FidelityFX'
-    $tag = 'v1.1.4'
-    $files = @('ffx-api\include\ffx_api\vk\ffx_api_vk.h', 'PrebuiltSignedDLL\amd_fidelityfx_vk.dll',
-               'PrebuiltSignedDLL\amd_fidelityfx_vk.lib')
+    $tag = 'v2.4.0'
+    $kit = 'Kits\FidelityFX'
+    $files = @("$kit\api\include\vk\ffx_api_vk.h", "$kit\upscalers\include\ffx_upscale.h",
+               "$kit\framegeneration\include\ffx_framegeneration.h",
+               "$kit\signedbin\amd_fidelityfx_loader_vk.dll", "$kit\signedbin\amd_fidelityfx_loader_vk.lib",
+               "$kit\signedbin\amd_fidelityfx_upscaler_vk.dll", "$kit\signedbin\amd_fidelityfx_framegeneration_vk.dll")
     $missing = @($files | Where-Object { -not (Test-Path (Join-Path $fidelityfx $_)) })
     if ($missing.Count -eq 0) {
-        Write-Host "FidelityFX SDK already present: $fidelityfx"
+        Write-Host "FSR SDK already present: $fidelityfx"
     } else {
+        if ((Test-Path (Join-Path $fidelityfx 'PrebuiltSignedDLL')) -or (Test-Path (Join-Path $fidelityfx 'ffx-api'))) {
+            $old = Join-Path $dir 'FidelityFX-1.1.4'
+            if (Test-Path $old) { throw "an older FidelityFX kit is in $fidelityfx and $old exists already: move one away by hand" }
+            Rename-Item -LiteralPath $fidelityfx -NewName 'FidelityFX-1.1.4'
+            Write-Host "the kit of before was moved to $old"
+        }
         if (-not (Test-Path (Join-Path $fidelityfx '.git'))) {
             git clone --quiet --depth 1 --branch $tag --filter=blob:none --no-checkout https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git $fidelityfx
-            if ($LASTEXITCODE -ne 0) { throw "git clone of FidelityFX SDK $tag failed" }
+            if ($LASTEXITCODE -ne 0) { throw "git clone of FSR SDK $tag failed" }
         }
-        git -C $fidelityfx sparse-checkout set --no-cone '/ffx-api/include/' '/PrebuiltSignedDLL/amd_fidelityfx_vk.dll' '/PrebuiltSignedDLL/amd_fidelityfx_vk.lib'
-        if ($LASTEXITCODE -ne 0) { throw "sparse checkout setup for FidelityFX SDK $tag failed" }
+        git -C $fidelityfx sparse-checkout set --no-cone '/LICENSE.txt' '/Kits/FidelityFX/api/include/' '/Kits/FidelityFX/upscalers/include/' '/Kits/FidelityFX/framegeneration/include/' '/Kits/FidelityFX/docs/' '/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_vk.dll' '/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_vk.lib' '/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_vk.dll' '/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_vk.dll'
+        if ($LASTEXITCODE -ne 0) { throw "sparse checkout setup for FSR SDK $tag failed" }
         git -C $fidelityfx checkout --quiet $tag
-        if ($LASTEXITCODE -ne 0) { throw "checkout of FidelityFX SDK $tag failed" }
+        if ($LASTEXITCODE -ne 0) { throw "checkout of FSR SDK $tag failed" }
         foreach ($file in $files) {
-            if (-not (Test-Path (Join-Path $fidelityfx $file))) { throw "FidelityFX SDK $tag is missing $file" }
+            if (-not (Test-Path (Join-Path $fidelityfx $file))) { throw "FSR SDK $tag is missing $file" }
         }
-        Write-Host "FidelityFX SDK $tag (ffx-api headers and signed Vulkan runtime) fetched into $fidelityfx"
+        Write-Host "FSR SDK $tag (headers, docs and the signed Vulkan runtime) fetched into $fidelityfx"
     }
 }
 

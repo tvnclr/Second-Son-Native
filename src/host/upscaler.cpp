@@ -45,6 +45,16 @@ HMODULE LoadBridge() {
     module = LoadLibraryExW(bridge.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (module == nullptr) {
         LOG_WARN(kLog, "ssn_fsr.dll could not be loaded (Windows error %lu)", GetLastError());
+        return module;
+    }
+    // Which FSR the kit is to run (fsr_version), before anything of the bridge starts.
+    const auto options = reinterpret_cast<PFN_SsnFsrSetOptions>(
+        reinterpret_cast<void*>(GetProcAddress(module, SSN_FSR_OPTIONS_EXPORT_NAME)));
+    const auto& config = Config::Get();
+    if (options != nullptr) {
+        options(static_cast<int>(config.fsr_version), config.fsr_non_linear ? 1 : 0);
+    } else if (config.fsr_version != 0 || config.fsr_non_linear) {
+        LOG_WARN(kLog, "ssn_fsr.dll is an older bridge: fsr_version and fsr_non_linear have no effect");
     }
     return module;
 }
@@ -281,7 +291,8 @@ void StartFsr(VkPhysicalDevice physical, VkDevice device, bool separate_depth_st
         return;
     }
     if (!config.fsr_files) {
-        LOG_WARN(kLog, "FSR needs ssn_fsr.dll and amd_fidelityfx_vk.dll next to the program");
+        LOG_WARN(kLog, "FSR needs ssn_fsr.dll, amd_fidelityfx_loader_vk.dll and amd_fidelityfx_upscaler_vk.dll next to "
+                       "the program");
         return;
     }
     if (!separate_depth_stencil) {

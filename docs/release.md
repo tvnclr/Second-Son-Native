@@ -13,7 +13,7 @@ How the port reaches a player who is not the developer. Written on 05/12/2026.
 
 The programs in the two are the same. `edition.txt` beside the launcher tells them apart (`AppPaths.Edition`; no such file, as in the developer's `local\play`, means testers).
 
-A package holds: `SecondSon.exe` (the launcher, with .NET inside it: nothing to install), `ssn.exe`, the optional bridges (`ssn_dlss.dll`, `ssn_fsr.dll`, `ssn_dlssg.dll`), AMD's signed FSR runtime with its notice, Streamline (MIT), Microsoft's C++ runtime DLLs (app-local), `assets\`, `licenses\`, `README.txt` and `LEIAME.txt` (`docs\package\`), `edition.txt`, `version.txt`. Nothing of the game.
+A package holds: `SecondSon.exe` (the launcher, with .NET inside it: nothing to install), `ssn.exe`, the optional bridges (`ssn_dlss.dll`, `ssn_fsr.dll`, `ssn_dlssg.dll`), AMD's signed FSR runtime (three DLLs of FSR SDK 2.4.0, about 70 MB, under AMD's own licence: binary form only, with the notice in `licenses\AMD-FSR-SDK-license.md`), Streamline (MIT), Microsoft's C++ runtime DLLs (app-local), `assets\`, `licenses\`, `README.txt` and `LEIAME.txt` (`docs\package\`), `edition.txt`, `version.txt`. Nothing of the game.
 
 ## It runs from any folder
 
