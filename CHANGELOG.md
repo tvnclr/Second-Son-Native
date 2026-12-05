@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (morning): every system call of the game listed; network byte order and error cell
+
+Codex task 84 (`local\handoff\answers\84-every-system-call.md`, table of all 417 imports in `local\handoff\work\84-imports.md`): 27 full, 271 partial, 34 stub, 85 missing (with this change). No freeze or crash found on the normal offline path. Gaps that matter to a player: trophies are not kept (`UnlockTrophy` loses the unlock; no gameplay gate), the fatal "cannot read the disc" message never returns (by the game's design), the network services answer with zero and no outputs (startup survives; a socket failure would read the error cell).
+- `src\libs\net.cpp` (Codex): `sceNetHtons`, `sceNetNtohs` (exact) and `sceNetErrnoLoc` (a per-thread error cell; the game reads it after a failed socket call and would have read address 0).
+**Checked:** build; the city save starts and plays 45 s (329 functions registered); `replay.ps1 -Check`: same. **Not checked:** a socket failure (the game never opens one offline).
 ## 05/12/2026 (morning): DLSS, FSR and frame generation start over at camera cuts (on)
 
 **Why:** the upscalers and frame generation blend each picture with the ones before; at a cut in a cut-scene the first pictures of the new shot can carry the old one, and a generated picture between two shots mixes them. The port did not know the game's cuts (`docs\dlss.md`). Codex task 81 (`local\handoff\answers\81-camera-cuts-and-position.md`) found them in the game: the Polycut manager's accepted shot (`0x807D3B730`), the camera's own history-reset mode (`+0x694`, set by warps and cut-scene ends), the return from a pause menu or a film, and a camera jump of 2,000 units as a fallback.
