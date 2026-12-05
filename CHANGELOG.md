@@ -2,6 +2,17 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (night): Send report: a tester's report goes to the developer with one button
+
+The owner: "Não tem uma forma de ele me mandar diretamente para algum lugar do meu computador? ... Um jeito de fazer um bug reporting"; of the options, "sem cartão, melhor e mais comodo"; of the waiting room filling up, "é só vc lembrar disso".
+
+- **The receiver** (`tools\report-service\worker.js`): a Cloudflare Worker and a Workers KV namespace on the owner's free account, no payment method. A report zip arrives in parts of up to 21 MiB and waits until this machine fetches it. Anyone can send; only the secret `ADMIN_KEY` lists, reads or deletes. Limits on part size, parts, reports a sender a day, the room in all, and 30 days of life.
+- **The launcher** (`Core\ReportUpload.cs`, Settings > Sessions and reports): **Send report** when the copy has `report-service.txt` beside it (a testers' package; `tools\package.ps1` and `launcher\publish.ps1` write only the address, from `local\report-service.json`). The page says what the file holds and that it goes to the developer only. When it cannot be sent the zip stays and the message says where.
+- **This machine** (`tools\reports.ps1`): fetches what waits into `local\reports-in`, unpacks into `local\logs\friends`, deletes at the receiver.
+- `launcher\shot.ps1 -Send`.
+
+**Checked:** the receiver with curl (21 MiB in two parts back identical; the four refusals); the whole way from a testers' zip in an empty folder (one mark, Send report, `reports.ps1`): the zip here is the launcher's own, byte for byte. The first try failed ("parts do not add up"): KV's key list lags behind writes, so the Worker now checks each part by its key and the launcher asks again for up to a minute. **Not checked:** the limits being reached; a slow connection; a real tester's PC.
+
 ## 05/12/2026 (evening): AMD's FSR SDK 2.4.0: FSR 4 where the card runs it, FSR 3.1 on every card, the player's choice
 
 The owner, on the README: "o 3.1 ja ta antigo pra pessoas que tem placa da amd"; then "Deixa ambas as versões, 3 e 4, pra quem quiser usar o 3.1 que é compativel com tudo".

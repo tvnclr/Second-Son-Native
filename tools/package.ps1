@@ -79,8 +79,15 @@ $commit = (git -C $root rev-parse --short HEAD)
 $dirty = if (git -C $root status --porcelain -- src launcher assets dlss-bridge dlssg-bridge fsr-bridge CMakeLists.txt) { "+changes" } else { "" }
 New-Item -ItemType Directory -Force $out | Out-Null
 $made = @()
+# The receiver of testers' reports (tools\report-service), when this machine has one set up: only its
+# address, and only in the testers' package. The key in the same file never leaves local\.
+$service = Join-Path $root "local\report-service.json"
+$address = if (Test-Path $service) { (Get-Content $service -Raw | ConvertFrom-Json).url } else { "" }
 foreach ($edition in "release", "testers") {
     Set-Content (Join-Path $app "edition.txt") $edition -NoNewline
+    $serviceFile = Join-Path $app "report-service.txt"
+    if (Test-Path $serviceFile) { Remove-Item $serviceFile }
+    if ($edition -eq "testers" -and $address) { Set-Content $serviceFile $address -NoNewline }
     Set-Content (Join-Path $app "version.txt") "Second Son Native $Version ($edition), commit $commit$dirty, $(Get-Date -Format 'yyyy-MM-dd')"
     $suffix = if ($edition -eq "testers") { "-testers" } else { "" }
     $zip = Join-Path $out "SecondSon-$Version-win64$suffix.zip"

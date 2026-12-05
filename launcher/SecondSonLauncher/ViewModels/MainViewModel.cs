@@ -117,7 +117,8 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         });
         BrowseSavesCommand = new RelayCommand(BrowseSaves, () => !IsPlaying);
         ResetSavesFolderCommand = new RelayCommand(() => SetSavesFolder(null), () => !IsPlaying && _settings.SavesFolder != null);
-        CreateReportCommand = new RelayCommand(CreateReport, () => !IsPlaying && Sessions.Latest() != null);
+        CreateReportCommand = new RelayCommand(CreateReport, () => !IsPlaying && !_sendingReport && Sessions.Latest() != null);
+        SendReportCommand = new RelayCommand(SendReport, () => !IsPlaying && !_sendingReport && Sessions.Latest() != null);
         OpenReportsCommand = new RelayCommand(() => GameRunner.OpenFolder(AppPaths.ReportsDir));
         SetupBackCommand = new RelayCommand(() => SetupStep--, () => SetupStep > 1);
         SetupSkipCommand = new RelayCommand(FinishSetup);
@@ -1261,6 +1262,10 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
                     "O launcher guarda o registro de cada sessão (as 30 últimas): o que o port anotou enquanto você jogava.");
 
     public ICommand CreateReportCommand { get; }
+    public ICommand SendReportCommand { get; }
+    /// This copy names a receiver for reports (report-service.txt beside the launcher).
+    public bool CanSendReports => ReportUpload.Available;
+    bool _sendingReport;
     public ICommand OpenReportsCommand { get; }
 
     /// One zip of the last session for the developer; the folder opens with the file selected.
@@ -1283,6 +1288,47 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         {
             StatusMessage = Lang.Pick("The report could not be created: ", "O relatório não pôde ser criado: ") + e.Message;
         }
+    }
+
+    /// The last session packed and sent to the developer's receiver, on the player's click (the box
+    /// above the button says what the file holds). When it cannot be sent the file stays, and the
+    /// message says where, to send by hand.
+    async void SendReport()
+    {
+        var latest = Sessions.Latest();
+        if (latest == null || _sendingReport)
+            return;
+        string file;
+        try
+        {
+            file = Reports.Create(latest);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            StatusMessage = Lang.Pick("The report could not be created: ", "O relatório não pôde ser criado: ") + e.Message;
+            return;
+        }
+        var size = new FileInfo(file).Length / (1024.0 * 1024.0);
+        _sendingReport = true;
+        CommandManager.InvalidateRequerySuggested();
+        StatusMessage = Lang.Pick($"Sending the report ({size:0.#} MB)...", $"Enviando o relatório ({size:0.#} MB)...");
+        string? problem;
+        try
+        {
+            var dispatcher = Application.Current.Dispatcher;
+            problem = await Task.Run(() => ReportUpload.Send(file, (part, parts) => dispatcher.BeginInvoke(() =>
+                StatusMessage = Lang.Pick($"Sending the report ({size:0.#} MB): part {part} of {parts}...",
+                                          $"Enviando o relatório ({size:0.#} MB): parte {part} de {parts}..."))));
+        }
+        finally
+        {
+            _sendingReport = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+        StatusMessage = problem == null
+            ? Lang.Pick($"Report sent ({size:0.#} MB). Thank you!", $"Relatório enviado ({size:0.#} MB). Obrigado!")
+            : Lang.Pick($"The report could not be sent: {problem}. The file is kept: send it by hand. {file}",
+                        $"O relatório não pôde ser enviado: {problem}. O arquivo ficou guardado: envie à mão. {file}");
     }
 
     // ---- the folder of the saves

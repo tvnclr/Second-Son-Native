@@ -149,8 +149,8 @@ Conte em [Issues](https://github.com/tvnclr/Second-Son-Native/issues): o que voc
 
 1. Viu algo errado? Aperte **F8** na hora. O port guarda aquele momento: imagens do jogo, os dois segundos anteriores, o save e os botões que você apertou.
 2. Feche o jogo. O launcher pergunta o que você viu: escreva com as suas palavras.
-3. No launcher: **Ajustes → Sessões e relatos → Criar relatório**. Ele cria um único arquivo zip.
-4. Envie esse arquivo para quem te passou a edição de testadores.
+3. No launcher: **Ajustes → Sessões e relatos → Enviar relatório**. Ele cria um único arquivo zip e manda para o desenvolvedor do port, e para mais ninguém.
+4. Sem internet, ou não deu para enviar? O launcher guarda o arquivo e diz onde: mande para quem te passou a edição de testadores. **Criar relatório** só cria o arquivo.
 
 O arquivo leva o registro do port daquela sessão, as suas marcas com F8, o que você escreveu, e a versão do Windows e a placa de vídeo. Nada do jogo em si e nenhum outro arquivo do seu computador.
 

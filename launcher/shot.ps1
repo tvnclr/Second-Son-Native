@@ -16,7 +16,7 @@
 #       # of a development root only (never the player's saves) and pictures the page after each
 param([int]$Screen = 2, [string]$Out = "out\launcher", [switch]$Play, [int]$Seconds = 45,
       [string]$Exe = "local\play\SecondSon.exe", [string]$DevRoot = "", [switch]$AllPages, [string[]]$Press = @(),
-      [switch]$Packaged, [switch]$Finish, [switch]$Report)
+      [switch]$Packaged, [switch]$Finish, [switch]$Report, [switch]$Send, [int]$SendSeconds = 60)
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
@@ -191,6 +191,16 @@ if ($Report) {
     "create report: $pressed"
     Start-Sleep -Seconds 4
     Save-Bottom "7-report"
+}
+# -Send: presses "Send report" on the Sessions page (a copy with report-service.txt beside it) and
+# pictures the page once the upload had time to end.
+if ($Send) {
+    [void](Invoke-Named "Settings")
+    [void](Invoke-Any @("Sessions and reports", "Sess$([char]0xF5)es e relatos"))
+    $pressed = Invoke-Any @("Send report", "Enviar relat$([char]0xF3)rio")
+    "send report: $pressed"
+    Start-Sleep -Seconds $SendSeconds
+    Save-Bottom "8-send"
 }
 # -Press: on the Game and saves page of a development root, press these buttons in order (by their
 # names on screen) and picture the end of the page after each: the saves rows and their questions.

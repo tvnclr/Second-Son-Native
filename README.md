@@ -149,8 +149,8 @@ Tell us in [Issues](https://github.com/tvnclr/Second-Son-Native/issues): what yo
 
 1. Saw something wrong? Press **F8** right then. The port keeps that moment: pictures of the game, the two seconds before, the save and your button presses.
 2. Close the game. The launcher asks what you saw: write it in your own words.
-3. In the launcher: **Settings → Sessions and reports → Create report**. It makes one zip file.
-4. Send that file to the person who gave you the testers' edition.
+3. In the launcher: **Settings → Sessions and reports → Send report**. It makes one zip file and sends it to the developer of the port, and to nobody else.
+4. No internet, or it could not be sent? The launcher keeps the file and says where: send it to the person who gave you the testers' edition. **Create report** only makes the file.
 
 The file holds the port's record of that session, your F8 marks, what you wrote, and your Windows version and graphics card. Nothing of the game itself and no other file of your computer.
 

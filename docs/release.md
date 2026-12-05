@@ -33,7 +33,16 @@ The player may keep the saves elsewhere (first-start step 2 or Settings > Game a
 
 **Create report** (Settings > Sessions and reports; `Core\Reports.cs`) packs the last kept session into `local\reports\SecondSon-report-<date_time>.zip`: the port's log, the F8 marks (pictures, the two seconds before, the save, the inputs, the sound), the input tape, `what-i-saw.txt`, and `report.txt` (the port's version line, the edition, Windows, processor threads, memory). About 21 MB with one mark. The tester sends that one file; the developer unpacks it next to the owner's sessions and reads it the same way.
 
-Planned: an upload from the launcher to a receive-only address of the owner's (no key inside the package), so the tester presses one button instead of sending a file.
+### Send report (05/12/2026)
+
+A testers' package made on a machine that has a receiver set up carries `report-service.txt` (the receiver's address, nothing else) and its launcher shows **Send report** beside Create report: it makes the same zip and uploads it. The release package never has the file.
+
+- **The receiver** is `tools\report-service\worker.js`: a Cloudflare Worker with one Workers KV namespace (bound as `REPORTS`), on the free plan with no payment method, so it cannot cost money: at a free limit it refuses, and the launcher keeps the zip and says where it is. Anyone can send (no key in the package); only the holder of the Worker's secret `ADMIN_KEY` can list, read or delete. Limits: parts of at most 21 MiB (the launcher cuts at 20), 8 parts a report, 10 reports a sender a day (the sender is a hash of the address; the address is not kept), 800 MB waiting in all, everything gone by itself after 30 days.
+- **This machine's side**: `local\report-service.json` holds `{"url", "admin_key"}` (never printed, never in the repository). `tools\reports.ps1` fetches what waits into `local\reports-in\`, unpacks each into `local\logs\friends\<received>_<id>\` (the same files as one of the owner's sessions) and deletes it at the receiver; `-List` only looks, `-Keep` leaves them there. A report is someone else's file: it is unpacked as data, nothing in it is run.
+- **Setting a receiver up** (the owner did it once, 05/12/2026): a Cloudflare account; Storage and databases > Workers KV > a namespace; Compute > Workers and Pages > a Worker with the code of `worker.js`; in its Settings a KV binding named `REPORTS` and a secret named `ADMIN_KEY` with the key of `local\report-service.json`.
+- KV lists lag behind writes by up to half a minute: a report just sent shows in `-List` a little later, and the Worker checks a report's parts by their own keys, not by a list (the first launcher test got "parts do not add up" for that reason; the launcher also asks "done" again for up to a minute).
+
+Checked on 05/12/2026: a 21 MiB two-part file sent with curl, listed, fetched identical, deleted; the refusals (no header 400, 22 MiB part 413, wrong size 400, no key 403); then from a testers' zip in an empty folder: a play with one mark, **Send report**, `tools\reports.ps1`: the zip on this machine is byte for byte the one the launcher made (20.4 MB, 19 files). Not checked: a report of more than one part's worth of marks from a real tester, the daily and room limits being reached.
 
 ## The check before a release
 

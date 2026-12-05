@@ -397,8 +397,13 @@
                             <TextBlock FontSize="13" TextWrapping="Wrap"
                                        Text="{core:T En='Makes one zip file of your last session to send to the developer. It holds: the record of what the port did, your F8 marks (pictures of the game, the save and your button presses at that moment), what you wrote, and your Windows version and graphics card. Nothing of the game itself and no other file of your computer.', Pt='Cria um único arquivo zip da sua última sessão para enviar ao desenvolvedor. Ele leva: o registro do que o port fez, as suas marcas com F8 (imagens do jogo, o save e os botões que você apertou naquele momento), o que você escreveu, e a versão do Windows e a placa de vídeo. Nada do jogo em si e nenhum outro arquivo do seu computador.'}"/>
                         </Border>
+                        <TextBlock FontSize="13" TextWrapping="Wrap" Foreground="{StaticResource SubTextBrush}" Margin="0,10,0,0"
+                                   Visibility="{Binding CanSendReports, Converter={StaticResource TruthyToVis}}"
+                                   Text="{core:T En='Send report makes that file and uploads it to the developer of this port, and to nobody else. Create report only makes the file, for you to look at or send yourself.', Pt='Enviar relatório cria esse arquivo e manda para o desenvolvedor deste port, e para mais ninguém. Criar relatório só cria o arquivo, para você olhar ou mandar por conta própria.'}"/>
                         <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-                            <Button Style="{StaticResource AccentButton}" Content="{core:T En='Create report', Pt='Criar relatório'}" Command="{Binding CreateReportCommand}" Margin="0,0,8,0" Width="160"/>
+                            <Button Style="{StaticResource AccentButton}" Content="{core:T En='Send report', Pt='Enviar relatório'}" Command="{Binding SendReportCommand}" Margin="0,0,8,0" Width="160"
+                                    Visibility="{Binding CanSendReports, Converter={StaticResource TruthyToVis}}"/>
+                            <Button Content="{core:T En='Create report', Pt='Criar relatório'}" Command="{Binding CreateReportCommand}" Margin="0,0,8,0" Width="160"/>
                             <Button Content="{core:T En='Open reports folder', Pt='Abrir pasta dos relatórios'}" Command="{Binding OpenReportsCommand}"/>
                         </StackPanel>
                         <TextBlock Text="{Binding StatusMessage}" Foreground="{StaticResource SubTextBrush}" FontSize="13" Margin="0,10,0,0"

@@ -30,8 +30,9 @@ removes the port; your copy of the game is never changed.
 TESTERS' EDITION (version.txt says "testers")
 - Saw something wrong? Press F8 right then. The port saves that moment.
 - When you close the game, the launcher asks what you saw: write it.
-- Settings > Sessions and reports > Create report: makes ONE zip file.
-  Send that file to whoever gave you this copy.
+- Settings > Sessions and reports > Send report: makes ONE zip file and sends it
+  to the developer of the port, and to nobody else. If it cannot be sent, the
+  launcher keeps the file and says where: send it to whoever gave you this copy.
 The file holds the port's record of the session, your F8 marks (pictures of the
 game, the save and your button presses at that moment), what you wrote, and your
 Windows version and graphics card. Nothing else from your computer.
