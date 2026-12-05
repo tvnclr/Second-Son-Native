@@ -15,6 +15,12 @@ public static class AppPaths
     public static string PlayDir => Path.Combine(Local, "play");
     public static string PortExe => Path.Combine(PlayDir, "ssn.exe");
     public static string DlssBridge => Path.Combine(PlayDir, "ssn_dlss.dll");
+    public static bool FsrFilesPresent => File.Exists(Path.Combine(PlayDir, "ssn_fsr.dll")) &&
+                                          File.Exists(Path.Combine(PlayDir, "amd_fidelityfx_vk.dll"));
+    /// NVIDIA's frame generation: the port's bridge, Streamline's loader and NVIDIA's model beside ssn.exe.
+    public static bool DlssgFilesPresent => File.Exists(Path.Combine(PlayDir, "ssn_dlssg.dll")) &&
+                                            File.Exists(Path.Combine(PlayDir, "sl.interposer.dll")) &&
+                                            File.Exists(Path.Combine(PlayDir, "nvngx_dlssg.dll"));
     public static string PortConfig => Path.Combine(Local, "ssn.cfg");
 
     public static string PlayLog => Path.Combine(Local, "logs", "play", "ssn.log");

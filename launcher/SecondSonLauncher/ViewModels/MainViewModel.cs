@@ -410,6 +410,48 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
 
     public Brush DlssStatusBrush => _dlss.Ready ? Good : Warn;
 
+    readonly Option[] _frameGenerationModes =
+    [
+        new Option("off", Lang.Pick("Off", "Desligado")),
+        new Option("fsr", "AMD FSR 3"),
+        new Option("dlss", "NVIDIA DLSS"),
+    ];
+
+    public IReadOnlyList<Option> FrameGenerationModes =>
+        _frameGenerationModes.Where(mode => LauncherSettings.CanSelectFrameGeneration(mode.Value)).ToArray();
+
+    public bool CanChangeFrameGeneration => Upscaling &&
+        (LauncherSettings.CanSelectFrameGeneration("fsr") || LauncherSettings.CanSelectFrameGeneration("dlss"));
+
+    public string FrameGeneration
+    {
+        get => _settings.SelectedFrameGeneration;
+        set
+        {
+            if (CanChangeFrameGeneration && LauncherSettings.CanSelectFrameGeneration(value))
+                Change(FrameGeneration, value, v => _settings.FrameGeneration = v);
+        }
+    }
+
+    public string FrameGenerationDescription
+    {
+        get
+        {
+            var help = Lang.Pick("Adds a generated frame between two game frames for smoother motion, with a little more input delay.",
+                                 "Insere um quadro gerado entre dois quadros do jogo para suavizar o movimento, com um pouco mais de atraso nos comandos.");
+            if (!Upscaling)
+                return Lang.Pick("Turn on DLSS or FSR to use frame generation.",
+                                 "Ative DLSS ou FSR para usar a geração de quadros.") + "\n" + help;
+            if (!CanChangeFrameGeneration)
+                return Lang.Pick("Frame generation needs its files beside ssn.exe (AMD: ssn_fsr.dll, amd_fidelityfx_vk.dll; NVIDIA: ssn_dlssg.dll, sl.interposer.dll, nvngx_dlssg.dll).",
+                                 "A geração de quadros precisa dos arquivos dela na pasta do ssn.exe (AMD: ssn_fsr.dll, amd_fidelityfx_vk.dll; NVIDIA: ssn_dlssg.dll, sl.interposer.dll, nvngx_dlssg.dll).") + "\n" + help;
+            if (FrameGeneration == "dlss")
+                return help + "\n" + Lang.Pick("NVIDIA's makes pictures only while the game window is in front (has the keyboard).",
+                                                "A da NVIDIA só gera quadros com a janela do jogo na frente (com o teclado).");
+            return help;
+        }
+    }
+
     public IReadOnlyList<Option> SharpnessLevels { get; } = new[]
     {
         new Option("0", Lang.Pick("Off (as the game draws it)", "Desligada (como o jogo desenha)")),
@@ -437,6 +479,7 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         new Option("0", Lang.Pick("No limit (recommended)", "Sem limite (recomendado)")),
         new Option("144", "144"),
         new Option("120", "120"),
+        new Option("72", "72"),
         new Option("60", "60"),
     };
 
@@ -1128,12 +1171,13 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         _dlss = DlssCheck.Check();
         ConfirmingCopy = false;
         // The lists before the choices: a drop-down given a new list first keeps the right choice.
-        RaiseAll(nameof(TextLanguages), nameof(VoiceLanguages));
+        RaiseAll(nameof(TextLanguages), nameof(VoiceLanguages), nameof(FrameGenerationModes));
         RaiseAll(nameof(GameFolder), nameof(PatchFolder), nameof(Issues), nameof(Summary), nameof(GameLine), nameof(CopyTitle),
                  nameof(TitleId), nameof(HasTextLanguages), nameof(HasVoiceLanguages), nameof(TextLanguage), nameof(VoiceLanguage),
                  nameof(DlcFolder), nameof(HasDlcFolder), nameof(DlcStatus), nameof(DlcStatusBrush),
                  nameof(ShowSaveCopy), nameof(SaveCopyText), nameof(GameCard),
                  nameof(StatusText), nameof(StatusBrush), nameof(BackgroundImage), nameof(DlssStatus), nameof(DlssStatusBrush),
+                 nameof(FrameGeneration), nameof(CanChangeFrameGeneration), nameof(FrameGenerationDescription),
                  nameof(HomeSummary), nameof(Chips));
         RefreshSaves();
     }
@@ -1266,6 +1310,7 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         _settings.Save();
         RaiseAll(nameof(Display), nameof(Fullscreen), nameof(Upscaler), nameof(Sharpness), nameof(FrameLimit), nameof(Sound), nameof(ShowFps),
                  nameof(UpscalerModes), nameof(UpscalerMode), nameof(Upscaling), nameof(UpscalingOff),
+                 nameof(FrameGeneration), nameof(CanChangeFrameGeneration), nameof(FrameGenerationDescription),
                  nameof(DlssChosen), nameof(Gamma), nameof(DlssPreset), nameof(SceneHeight),
                  nameof(DofPs4Step), nameof(DlssKeepFxaa), nameof(SteadyLights), nameof(WaitForMonitor), nameof(PrepareAtStart),
                  nameof(ButtonPictures), nameof(WindowTheme), nameof(InvertMouseY), nameof(InvertMouseX), nameof(ControllerSpeakerVolume),

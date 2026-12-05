@@ -42,7 +42,11 @@ Write-Host "SecondSon.exe -> $play"
 if (-not $LauncherOnly) {
     # AMD's signed FSR runtime goes with the FSR bridge, with AMD's licence notice (MIT).
     Copy-Item (Join-Path $root "third_party\FidelityFX\LICENSE.txt") (Join-Path $play "amd_fidelityfx-LICENSE.txt") -Force -ErrorAction SilentlyContinue
-    foreach ($file in "ssn.exe", "ssn_dlss.dll", "ssn_fsr.dll", "amd_fidelityfx_vk.dll") {
+    # NVIDIA's frame generation: the port's bridge, Streamline (MIT) and NVIDIA's model and Reflex
+    # library, copied from the build folder (CMake target ssn_dlssg); never in the repository.
+    foreach ($file in "ssn.exe", "ssn_dlss.dll", "ssn_fsr.dll", "amd_fidelityfx_vk.dll",
+                      "ssn_dlssg.dll", "sl.interposer.dll", "sl.common.dll", "sl.dlss_g.dll", "sl.reflex.dll",
+                      "sl.pcl.dll", "nvngx_dlssg.dll", "NvLowLatencyVk.dll") {
         $from = Join-Path $build $file
         if (Test-Path $from) {
             Copy-Item $from $play -Force

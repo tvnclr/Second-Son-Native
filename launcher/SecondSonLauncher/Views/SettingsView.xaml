@@ -111,8 +111,13 @@
                     </ui:SettingRow>
 
                     <TextBlock Text="{core:T En='PERFORMANCE', Pt='DESEMPENHO'}" Style="{StaticResource GroupHeader}"/>
+                    <ui:SettingRow Title="{core:T En='Frame generation', Pt='Geração de quadros'}"
+                                   Description="{Binding FrameGenerationDescription}">
+                        <ComboBox ItemsSource="{Binding FrameGenerationModes}" SelectedValuePath="Value"
+                                  SelectedValue="{Binding FrameGeneration}" IsEnabled="{Binding CanChangeFrameGeneration}"/>
+                    </ui:SettingRow>
                     <ui:SettingRow Title="{core:T En='Frame limit', Pt='Limite de quadros'}"
-                                   Description="{core:T En='At most this many frames a second.', Pt='No máximo esta quantidade de quadros por segundo.'}">
+                                   Description="{core:T En='Limits the frames rendered by the game. With frame generation, choose 72 to target 144 displayed frames per second.', Pt='Limita os quadros que o jogo renderiza. Com a geração de quadros, escolha 72 para tentar exibir 144 quadros por segundo.'}">
                         <ComboBox ItemsSource="{Binding FrameLimits}" SelectedValuePath="Value" SelectedValue="{Binding FrameLimit}"/>
                     </ui:SettingRow>
                     <ui:SettingRow Title="{core:T En='Wait for the monitor', Pt='Esperar o monitor'}"

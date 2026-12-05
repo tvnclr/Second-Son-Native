@@ -10,6 +10,9 @@ public sealed class LauncherSettings
 {
     static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
+    // The port accepts --frame_generation=dlss since 05/12/2026 (commit 6901c52).
+    internal const bool SupportsDlssFrameGeneration = true;
+
     /// The game's folder and its update's; null: the ones in local\ssn.cfg.
     public string? GameFolder { get; set; }
     public string? PatchFolder { get; set; }
@@ -36,7 +39,23 @@ public sealed class LauncherSettings
         "ultra_performance" => "ultra_performance",
         _ => "quality",
     };
-    /// Frames a second at most; 0: no limit.
+
+    /// The saved preference, even when the selected upscaler or installed files prevent using it.
+    public string FrameGeneration { get; set; } = "off";
+
+    internal static bool CanSelectFrameGeneration(string? mode) => mode switch
+    {
+        "off" => true,
+        "fsr" => AppPaths.FsrFilesPresent,
+        "dlss" => SupportsDlssFrameGeneration && AppPaths.DlssgFilesPresent,
+        _ => false,
+    };
+
+    [JsonIgnore]
+    public string SelectedFrameGeneration => SelectedUpscaler != "off" && CanSelectFrameGeneration(FrameGeneration)
+        ? FrameGeneration : "off";
+
+    /// The game's own frames a second at most; 0: no limit.
     public int FrameLimit { get; set; }
 
     /// Percent: how much the final picture is sharpened (0: as the game draws it).

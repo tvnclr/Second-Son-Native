@@ -49,6 +49,7 @@ public static class GameRunner
                 args.Add("--upscaler=off");
                 break;
         }
+        args.Add("--frame_generation=" + s.SelectedFrameGeneration);
         args.AddRange(PictureArguments(s));
         // Both folders as the launcher found them: the port does not look for the update itself, and
         // local\ssn.cfg's update may be of the other copy.
