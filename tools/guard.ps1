@@ -16,8 +16,11 @@
 # (tools\build_hash.ps1: ssn.exe and the bridges) and the options; launcher\publish.ps1 takes only a
 # full run's PASS for the same build. Note: a run where the sparse copy needed its reserve of card
 # memory FAILs too ("the card had no room for ..."): a card that full is a finding, not a pass.
+# -Focus (only while the owner is away from the PC: it takes the focus from whatever he has open):
+# the city run's window is brought to the front every 5 s, because DLSS frame generation makes no
+# frame for a window without the focus (the Julgador, 05/12/2026: every earlier run left it untested).
 param([switch]$Shared, [int]$Minutes = 3, [string[]]$Skip = @(), [int]$WhiteMost = 24, [int]$LoadedBy = 40,
-      [string[]]$More = @())
+      [string[]]$More = @(), [switch]$Focus)
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
@@ -59,10 +62,35 @@ $walk = '--pad_walk=40', '--pad_turn=45', '--pad_turn_every=7'
 $city = '10-f7-2026-11-16_00h59m46s'
 $tunnel = '06-f7-2026-11-16_00h22m01s'
 
-function Run-Game($name, $save, $seconds, $at, $more) {
+function Run-Game($name, $save, $seconds, $at, $more, [switch]$Front) {
     $shotsArgs = @{ Save = $save; Seconds = $seconds; At = $at; Name = $name; A = ($base + $more) }
     if ($Shared) { $shotsArgs.Shared = $true }
+    $job = $null
+    if ($Front) { # -Focus: the port's window to the front every 5 s while it runs
+        $job = Start-Job -ArgumentList ($seconds + 90) -ScriptBlock {
+            param($limit)
+            # Windows lets a background program take the focus only right after a key event: an Alt
+            # press and release (no character, no menu once released) comes first (06/12/2026: a plain
+            # AppActivate left the window without the focus and frame generation off).
+            Add-Type -Namespace Guard -Name Win -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr hwnd);
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, System.UIntPtr extra);
+'@
+            $end = (Get-Date).AddSeconds($limit)
+            while ((Get-Date) -lt $end) {
+                $p = Get-Process ssn -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+                if ($p -and [Guard.Win]::GetForegroundWindow() -ne $p.MainWindowHandle) {
+                    [Guard.Win]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero) # Alt down
+                    [Guard.Win]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero) # Alt up
+                    [void][Guard.Win]::SetForegroundWindow($p.MainWindowHandle)
+                }
+                Start-Sleep -Seconds 5
+            }
+        }
+    }
     $out = & .\tools\shots.ps1 @shotsArgs 2>&1 | Out-String
+    if ($job) { Stop-Job $job; Remove-Job $job -Force }
     if ($out -match 'NOT RUN') { throw "guard stopped: $($out.Trim())" }
     return "out\$name.log"
 }
@@ -113,7 +141,7 @@ if ($Skip -notcontains 'tunnel') {
 # 4. City walk with frame generation
 if ($Skip -notcontains 'city') {
     $seconds = [Math]::Max(90, 60 * $Minutes)
-    $log = Run-Game 'guard-city' $city $seconds @($seconds - 10) ($walk + '--dlss=quality', '--frame_generation=dlss')
+    $log = Run-Game 'guard-city' $city $seconds @($seconds - 10) ($walk + '--dlss=quality', '--frame_generation=dlss') -Front:$Focus
     Common-Checks 'city' $log ($seconds - 10)
     Picture-Check 'city' "out\guard-city-$($seconds - 10).png"
     # The whole run, not the last line: the owner's failure was a peak (the Julgador, 05/12/2026).
@@ -173,7 +201,7 @@ if ($exeEnd -ne $exeStart) {
 }
 # What was tested: the program's own bytes (launcher\publish.ps1 compares them), the code and the
 # options (publish.ps1 refuses a run with checks skipped or settings added).
-$options = "skip=[$($Skip -join ',')] more=[$($More -join ' ')] minutes=$Minutes"
+$options = "skip=[$($Skip -join ',')] more=[$($More -join ' ')] minutes=$Minutes focus=$([int][bool]$Focus)"
 $head = "guard $stamp, commit $commit$dirty, build sha256 ${exeStart}, $options`: $verdict"
 Set-Content -Path $report -Value (@($head) + $results)
 ""

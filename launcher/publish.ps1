@@ -30,7 +30,7 @@ if (-not $LauncherOnly) {
     $pass = Get-ChildItem (Join-Path $root "local\guard\*.txt") -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending |
         Where-Object {
-            (Get-Content $_.FullName -TotalCount 1) -match "build sha256 ${hash}, skip=\[\] more=\[\] minutes=(\d+): PASS" -and
+            (Get-Content $_.FullName -TotalCount 1) -match "build sha256 ${hash}, skip=\[\] more=\[\] minutes=(\d+)(?: focus=\d)?: PASS" -and
             [int]$Matches[1] -ge 3
         } |
         Select-Object -First 1
