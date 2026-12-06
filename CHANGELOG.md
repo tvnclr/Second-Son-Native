@@ -4,7 +4,7 @@ One step per entry, with the date.
 
 ## 05/12/2026 (night): the next piece of card memory for the copy is asked for ahead
 
-The research session's answer on the other ports (`local\handoffesearch\mirror-shrink-ports.md`, written without reading the code review): on Windows the hitch of a sparse copy is not the binding but asking the card for new memory, 5 to 20 ms a time. `gpu_mirror_sparse` took a new 64 MiB piece when the last one was full, on the walker's thread, about once a minute while playing. Now the next piece is asked for ahead on another thread (`BindBlocks`, `sparse_spare`).
+The research session's answer on the other ports (`local\handoff\research\mirror-shrink-ports.md`, written without reading the code review): on Windows the hitch of a sparse copy is not the binding but asking the card for new memory, 5 to 20 ms a time. `gpu_mirror_sparse` took a new 64 MiB piece when the last one was full, on the walker's thread, about once a minute while playing. Now the next piece is asked for ahead on another thread (`BindBlocks`, `sparse_spare`).
 
 **Checked:** city save 10, 150 s walking, as the entry below: the time the card waited while playing (after the save loaded) 125 ms in 183 times, against 193 ms in 234 before; use 4354 MiB as before; no hitch beyond the loading ones. Their other notes, kept for later: texture bytes are read for unscrambling from the game's pages in every other port (the 0.9 GiB under textures could leave the card); residencyNonResidentStrict is used by none of them (an AMD card that lacks it keeps the whole copy here); AMD on Windows allows buffers of 2 GiB at most (the copy is one buffer of 3.6 GiB, before and after this change: to check on an AMD card).
 
