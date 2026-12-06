@@ -629,6 +629,13 @@ struct State {
     std::atomic<u32> whole_looks{0};           // and how many looks that was
     bool whole_pending = false;
     VkSemaphore timeline = VK_NULL_HANDLE; // raised by every batch sent ahead (gpu_deliver_late)
+    // gpu_compute_queue (06/12/2026, the ceiling plan's step a): the compute queue's own timeline; each
+    // queue signals only its own. `timeline_sent` stays the sequence number of all batches (the "mark"
+    // the deliverer and the late writes use); g_seq_graphics/g_seq_compute give, per sequence number, the
+    // value each queue had been sent up to then. Without a compute timeline the graphics value IS the
+    // sequence number, as before.
+    VkSemaphore compute_timeline = VK_NULL_HANDLE;
+    u64 graphics_sent = 0, compute_sent = 0;
     u64 timeline_sent = 0;                 // the value the last of them raises it to
     std::vector<u16> chunk_heat;                // per kSyncChunk of the memory: frames it stays hot
     std::vector<u64> chunk_written;             // per kSyncChunk: the frame of the last write known there
@@ -2383,6 +2390,55 @@ VkResult SubmitNote(const SendNote& note) {
     return Vk::vkQueueSubmit(note.queue, 1, &submit, note.fence);
 }
 
+constexpr u64 kSeqSlots = 4096;
+std::atomic<u64> g_seq_graphics[kSeqSlots];
+std::atomic<u64> g_seq_compute[kSeqSlots];
+
+// A batch was handed to `queue`: its own timeline's value goes up, and the next sequence number records
+// both queues' values (written before timeline_sent, which the deliverer reads under the reader's lock).
+void NoteSent(State& s, VkQueue queue) {
+    const bool compute = s.compute_timeline != VK_NULL_HANDLE && queue == s.g->compute_queue;
+    (compute ? s.compute_sent : s.graphics_sent) += 1;
+    const u64 seq = s.timeline_sent + 1;
+    g_seq_graphics[seq % kSeqSlots].store(s.graphics_sent, std::memory_order_release);
+    g_seq_compute[seq % kSeqSlots].store(s.compute_sent, std::memory_order_release);
+    s.timeline_sent = seq;
+}
+
+// The highest sequence number, at most `top`, whose batches have all run on both queues (0: none).
+u64 SeqReachedUpTo(const State& s, u64 top) {
+    if (s.timeline == VK_NULL_HANDLE || top == 0) {
+        return 0;
+    }
+    u64 graphics = 0, compute = 0;
+    if (Vk::vkGetSemaphoreCounterValue(s.g->device, s.timeline, &graphics) != VK_SUCCESS) {
+        return 0;
+    }
+    if (s.compute_timeline == VK_NULL_HANDLE) {
+        return std::min(graphics, top); // one timeline: its value is the sequence number
+    }
+    if (Vk::vkGetSemaphoreCounterValue(s.g->device, s.compute_timeline, &compute) != VK_SUCCESS) {
+        return 0;
+    }
+    const auto done = [&](u64 seq) {
+        return g_seq_graphics[seq % kSeqSlots].load(std::memory_order_acquire) <= graphics &&
+               g_seq_compute[seq % kSeqSlots].load(std::memory_order_acquire) <= compute;
+    };
+    u64 low = top >= kSeqSlots ? top - kSeqSlots + 1 : 1, high = top;
+    if (!done(low)) {
+        return low - 1;
+    }
+    while (low < high) { // both values only grow with the sequence number: the done ones are a prefix
+        const u64 middle = low + (high - low + 1) / 2;
+        if (done(middle)) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    return low;
+}
+
 SendNote BatchNote(State& s, VkQueue queue, VkCommandBuffer commands, VkCommandBuffer first, VkFence fence,
                    const Host::Presenter::Target* target, bool mark) {
     SendNote note;
@@ -2394,13 +2450,15 @@ SendNote BatchNote(State& s, VkQueue queue, VkCommandBuffer commands, VkCommandB
     note.commands[note.command_count++] = commands;
     if (mark && s.timeline != VK_NULL_HANDLE) {
         note.timeline = true;
-        note.signals[note.signal_count] = s.timeline;
-        note.signal_values[note.signal_count++] = s.timeline_sent + 1;
+        const bool compute = s.compute_timeline != VK_NULL_HANDLE && queue == s.g->compute_queue;
+        note.signals[note.signal_count] = compute ? s.compute_timeline : s.timeline;
+        note.signal_values[note.signal_count++] = (compute ? s.compute_sent : s.graphics_sent) + 1;
         // A shared-memory handoff has to cover both the staged upload and the work that uses it.
-        // Waiting on the last mark maintains one completed prefix across both queues.
-        if (s.last_queue != VK_NULL_HANDLE && s.last_queue != queue) {
-            note.waits[note.wait_count] = s.timeline;
-            note.wait_values[note.wait_count++] = s.timeline_sent;
+        // Waiting for the other queue's last value keeps one completed prefix across both queues
+        // (step a: still one after the other at every change of queue, as Codex task 87).
+        if (s.last_queue != VK_NULL_HANDLE && s.last_queue != queue && s.compute_timeline != VK_NULL_HANDLE) {
+            note.waits[note.wait_count] = compute ? s.timeline : s.compute_timeline;
+            note.wait_values[note.wait_count++] = compute ? s.graphics_sent : s.compute_sent;
         }
     }
     if (target != nullptr) {
@@ -2499,7 +2557,7 @@ bool SubmitAndWait(State& s, VkCommandBuffer commands, const Host::Presenter::Ta
         s.compute_queue_submits += on_compute ? 1 : 0;
         if (note.timeline) {
             s.last_queue = queue;
-            ++s.timeline_sent;
+            NoteSent(s, queue);
             ++s.sent_count;
         }
     }
@@ -2583,8 +2641,12 @@ bool Init(State& s) {
         if (Vk::vkCreateSemaphore(g.device, &semaphore, nullptr, &s.timeline) != VK_SUCCESS) {
             s.timeline = VK_NULL_HANDLE;
         }
+        if (g.compute_queue != VK_NULL_HANDLE &&
+            Vk::vkCreateSemaphore(g.device, &semaphore, nullptr, &s.compute_timeline) != VK_SUCCESS) {
+            s.compute_timeline = VK_NULL_HANDLE;
+        }
     }
-    if (g.compute_queue != VK_NULL_HANDLE && s.timeline != VK_NULL_HANDLE) {
+    if (g.compute_queue != VK_NULL_HANDLE && s.timeline != VK_NULL_HANDLE && s.compute_timeline != VK_NULL_HANDLE) {
         pool.queueFamilyIndex = g.compute_family;
         allocate.commandBufferCount = 2 * kBatches;
         VkCommandBuffer compute_buffers[2 * kBatches] = {};
@@ -3791,10 +3853,7 @@ void CensusSent(State& s, u64 value) {
         *any = CensusRound(all, unit);
         *writes = CensusRound(written, unit);
     };
-    u64 reached = 0;
-    if (s.timeline != VK_NULL_HANDLE) {
-        Vk::vkGetSemaphoreCounterValue(s.g->device, s.timeline, &reached);
-    }
+    const u64 reached = SeqReachedUpTo(s, s.timeline_sent);
     while (!s.census_flying.empty() && s.census_flying.front().value <= reached) {
         s.census_flying.pop_front();
     }
@@ -4334,11 +4393,7 @@ u64 CompletedLateFlags(State& s, u32 mode) {
     }
     auto& entries = s.late_flag_look.entries;
     assert(entries.size() == s.late_flags.size());
-    u64 reached = 0;
-    if (Vk::vkGetSemaphoreCounterValue(s.g->device, s.timeline, &reached) != VK_SUCCESS) {
-        ++s.late_flag_look.done.failed_counters;
-        return 0;
-    }
+    const u64 reached = SeqReachedUpTo(s, s.timeline_sent); // in sequence numbers, both queues
     if (mode == 1) {
         size_t drop = 0;
         while (drop < entries.size() && entries[drop].mark != 0 && entries[drop].mark <= reached) {
@@ -5641,7 +5696,7 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
         }
         if (handed) {
             if (note.timeline) {
-                ++s.timeline_sent;
+                NoteSent(s, queue);
                 if (s.compute_pool != VK_NULL_HANDLE) {
                     s.last_queue = queue;
                 }
@@ -17064,11 +17119,7 @@ void LogStall() {
     const char* card = "no marks";
     if (s.timeline != VK_NULL_HANDLE && s.timeline_sent != 0) {
         const u64 mark = s.timeline_sent;
-        VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
-        wait.semaphoreCount = 1;
-        wait.pSemaphores = &s.timeline;
-        wait.pValues = &mark;
-        const VkResult reached = Vk::vkWaitSemaphores(s.g->device, &wait, 0);
+        const VkResult reached = SeqReachedUpTo(s, mark) >= mark ? VK_SUCCESS : VK_TIMEOUT;
         card = reached == VK_SUCCESS ? "the card has run everything sent"
                : reached == VK_TIMEOUT ? "the card has NOT run everything sent"
                                        : "the card's mark could not be read";
@@ -17722,14 +17773,15 @@ bool WaitMark(u64 mark) {
     }
     LARGE_INTEGER start;
     QueryPerformanceCounter(&start);
-    u64 reached = 0;
-    if (Vk::vkGetSemaphoreCounterValue(s.g->device, s.timeline, &reached) != VK_SUCCESS) {
-        reached = mark; // not known: counted as nothing left
-    }
+    const u64 reached = SeqReachedUpTo(s, mark);
+    // Everything sent up to this mark, on both queues (each has its own timeline with gpu_compute_queue).
+    const VkSemaphore semaphores[2] = {s.timeline, s.compute_timeline};
+    const u64 values[2] = {g_seq_graphics[mark % kSeqSlots].load(std::memory_order_acquire),
+                           g_seq_compute[mark % kSeqSlots].load(std::memory_order_acquire)};
     VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
-    wait.semaphoreCount = 1;
-    wait.pSemaphores = &s.timeline;
-    wait.pValues = &mark;
+    wait.semaphoreCount = s.compute_timeline != VK_NULL_HANDLE ? 2u : 1u;
+    wait.pSemaphores = semaphores;
+    wait.pValues = values;
     // In steps of 50 ms, so that a failed submission of the batch sender (its value never comes)
     // does not hold this thread for ever.
     VkResult result;

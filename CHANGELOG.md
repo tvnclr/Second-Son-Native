@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 06/12/2026 (early morning): one timeline per card queue (the second queue's step a, behaviour unchanged)
+
+Step (a) of `local\handoff\work\second-queue-ceiling-plan.md`, a refactor: with `gpu_compute_queue` each queue signals only its own timeline (`compute_timeline` beside `timeline`; one timeline cannot be signalled out of order once the queues overlap). `timeline_sent` stays the sequence number of all batches (the deliverer's and the late writes' "mark"); `NoteSent` records, per sequence number, both queues' values (`g_seq_graphics`, `g_seq_compute`); `SeqReachedUpTo` gives the highest sequence number both queues have reached (a binary search over the last 4,096); `WaitMark` waits for both semaphores with that mark's values; `BatchNote` signals the batch's own queue and, at a change of queue, waits for the other queue's last value (still one after the other, as Codex 87). Without a compute timeline the graphics value is the sequence number, exactly as before. `src\gpu\renderer.cpp`.
+
+**Checked:** replays 4 of 4 the same; city, DLSS Balanced: off 9.06 ms (as before), on 9.30 ms with 39,798 batches routed to the compute family, no stall. **Not checked:** the guard; validation. Next: (b) per-queue slot retirement.
+
 ## 06/12/2026 (early morning): Codex task 87's second compute queue re-applied, off by default (the ceiling's base)
 
 The first step of `local\handoff\work\second-queue-ceiling-plan.md`: Codex task 87 (`gpu_compute_queue`, buffer-only DingDong batches on the compute-only family 2, one shared timeline, a wait for the previous batch at every change of queue, so the two queues still run one after the other) re-applied on today's code from `local\handoff\work\87-merged-on-ced98c1.diff`; three conflicts resolved by keeping both sides (the census call beside 87's batch marks, the ring's time marks around 87's `Dispatch(..., true)`). The sparse copy's binds already idle both queues (`MakeResident`, `StartSparse`, and so the owed refill from `FollowCardMemory`); `gpu_queue_census` refuses to run with `gpu_compute_queue` (it assumes one timeline). `src\gpu\renderer.cpp`, `renderer.h`, `src\host\presenter.cpp/.h`, `vk.h`, `src\libs\gnm_gpu.cpp`, `src\core\runtime.h`, `config.cpp`.
