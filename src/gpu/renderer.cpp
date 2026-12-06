@@ -2303,6 +2303,20 @@ void ClearFresh(VkCommandBuffer commands, Target& target) {
         Vk::vkCmdClearColorImage(commands, target.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1,
                                  &whole);
     }
+    // The clear is finished before what comes next writes the picture: a copy into it stays in
+    // TRANSFER_DST, where MoveTo puts no barrier (synchronisation validation, 06/12/2026: 32
+    // WRITE_AFTER_WRITE, a copy after the clear of a fresh picture in one command buffer).
+    VkImageMemoryBarrier after{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    after.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    after.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    after.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    after.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    after.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    after.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    after.image = target.image;
+    after.subresourceRange = whole;
+    Vk::vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
+                             nullptr, 0, nullptr, 1, &after);
 }
 
 // gpu_submit_thread: the batches that go ahead are handed to the driver (vkQueueSubmit) by a thread

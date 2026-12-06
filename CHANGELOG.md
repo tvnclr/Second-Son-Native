@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 06/12/2026 (afternoon): a barrier after the clear of a fresh picture
+
+- Synchronisation validation showed 32 WRITE_AFTER_WRITE, each on a different picture, once: `ClearFresh` zeroes a picture nothing was drawn into yet, and a copy into it then followed in the same command buffer with no barrier (both in TRANSFER_DST, where `MoveTo` puts none). `ClearFresh` (`src\gpu\renderer.cpp`) now ends with a transfer-to-transfer barrier on that picture.
+- Checked: `--vk_validation=1 --vk_sync_validation=1` in the city, one queue, 90 s, 3,238 frames: **0 messages** (`out\syncval12.log`); `replay.ps1 -Name all -Check`: all four the same.
+
 ## 06/12/2026 (afternoon): the second queue, build 2 done: the ceiling is safe and gains nothing
 
 - **Correction of the entry below** (the Julgador, `local\handoff\judge\2026-12-06 14.55 09d1eb8 flag reset and device lost.md`): the ceiling did not stop on the loading screen. Both runs lost the card (`vkQueueSubmit (batch sender): VK_ERROR_DEVICE_LOST` at 25.24 s and 25.31 s, after loading; "frame 2,404" was only the last 10-second summary): card work that never ended, and Windows reset the card.
