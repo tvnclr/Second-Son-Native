@@ -434,6 +434,9 @@ struct Settings {
                                     // blocks that ever held data (a sparse buffer; the others read zero, as
                                     // their bytes are, until something writes them; 05/12/2026;
                                     // 0: the whole copy, as before)
+    bool gpu_queue_census = false; // test runs (needs gpu_touch_thread=0): every 10 s, how often the compute
+                                   // rings' work would touch memory that drawing still on the card reads or
+                                   // writes, by 4 KiB page and by 256 KiB part (the second card queue's step 0)
     u32 gpu_mirror_sparse_reserve = 2; // 64 MiB pieces of card memory kept for the sparse copy when the card is
                                        // full (0: none, to test the owed blocks)
     u32 gpu_mirror_sparse_full_at = 0; // test runs: from this second, for 10 s, the sparse copy finds no card memory

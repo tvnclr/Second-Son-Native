@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 06/12/2026 (early morning): the second card queue's conflict census: the particles depend on this frame's drawing
+
+Step 0 of the second card queue, part b (measurement only). **`--gpu_queue_census=1`** (needs `--gpu_touch_thread=0`; off by default): per batch, what its ring part (the compute rings' work: the game's particles) and its drawing part read and write - reads as `Touch` notes them, writes as this batch's uploads (an upload goes to the ring when the ring reads those bytes), the programs' followed write ranges and the card's own copies and fills; when a batch is sent, its ring part is checked against the drawing still on the card (earlier batches the timeline has not reached, and its own batch's drawing, recorded before it on the one queue), by 4 KiB page and by 256 KiB part, and the youngest drawing met is classed by age. `src\gpu\renderer.cpp` (`CensusNote`, `CensusRound`, `CensusMeet`, `CensusSent`), every 10 s a line.
+
+City, save 10, DLSS Balanced, frame generation off, 3 windows of 10 s: about 4,600 ring parts beside 21,700 drawing batches; **78 to 88% of the ring parts would have to wait for drawing still on the card by page (97-99% by 256 KiB part)**; no side with unfollowed writes, no list overflow; the drawing met is **always this frame's**: 58-61% their own batch's drawing, 20-29% drawing earlier in the same frame, none from the last frame. The places met sit at two bases 30 MiB apart (`0x106d5c0000`, `0x106f3c0000`), the two halves of the game's particle arena the research named. So most of the particle wait is a real dependency on drawing just recorded in the same frame, not on the previous frame's drawing; what a selective second queue could still win is only the unrelated drawing between the conflicting batch and the particles. The writes counted are the declared ranges (whole buffers) and uploads of pages the ring reads, so the census errs towards conflicts. Next: the two opinion-givers interpret this before any queue code.
+
 ## 06/12/2026 (night): frame generation really tested by the guard; 30 minutes stable; the particle wait is mostly a queue
 
 The owner went to sleep ("Manda ver, plau pra qualquer coisa"), so the test window could take the focus.

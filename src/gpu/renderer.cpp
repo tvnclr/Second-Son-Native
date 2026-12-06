@@ -998,6 +998,27 @@ struct State {
     // game's particle wait is the work itself, and how much is waiting behind the drawing).
     bool in_ring = false;
     double ring_ms = 0;
+    // gpu_queue_census (the second card queue's step 0, 06/12/2026): per batch, what its ring part and
+    // its drawing part read and write (offsets in the copy of the game's memory, [start, end)).
+    struct CensusRange {
+        u64 start, end;
+    };
+    struct CensusPart {
+        std::vector<CensusRange> reads, writes;
+        bool overflow = false, unknown = false;
+    };
+    struct CensusBatch {
+        u64 value = 0;          // its timeline value: on the card until the timeline reaches it
+        u64 frame = 0;          // the frame it was recorded in
+        std::vector<CensusRange> drawing_page_any, drawing_page_writes, drawing_chunk_any, drawing_chunk_writes;
+        bool drawing_unknown = false;
+    };
+    bool census = false;
+    CensusPart census_ring, census_drawing;
+    std::deque<CensusBatch> census_flying;
+    u64 census_count[6] = {}; // ring parts; conflicting by page; by part; with an unknown side; overflowed; drawing batches
+    u64 census_age[4] = {};   // page conflicts by the youngest conflicting drawing: its own batch, this frame, last frame, older
+    std::vector<std::string> census_samples;
     u64 time_marks_dropped = 0; // readings left out because a batch had kTimeMarks already (an undercount)
     u64 ring_from_frame = 0;
     // gpu_program_times: per compute program, the card's time and dispatches since the last report
@@ -3170,6 +3191,11 @@ bool EnsureMemory(State& s) {
                 s.chunk_audit.assign(s.chunk_heat.size(), 0);
             }
             s.chunk_written.assign(s.chunk_heat.size(), 0);
+            // gpu_queue_census: Touch notes what a part reads on this thread only.
+            s.census = Config::Get().gpu_queue_census && !Config::Get().gpu_touch_thread;
+            if (Config::Get().gpu_queue_census && !s.census) {
+                LOG_WARN(kLog, "gpu_queue_census needs gpu_touch_thread=0 (what draws read is noted on this thread): off");
+            }
             LOG_INFO(kLog, "programs read a copy of that memory inside the card (%llu MiB, made in %llu ms)",
                      size >> 20, GetTickCount64() - copy_start);
         } else {
@@ -3600,7 +3626,140 @@ constexpr u8 kSideReal = 1, kSideOther = 2, kSideBoth = 3;
 // Notes that programs about to run can read `bytes` of the game's memory at `start`: parts of it
 // that count as quiet are asked about before the next batch goes to the card (SyncMemory), so
 // data the game wrote just now and uses at once is in the card's copy in time.
+// gpu_queue_census: a range read or written by the batch being recorded, in the part (ring or drawing)
+// that is recording now.
+void CensusNote(State& s, bool write, u64 offset, u64 bytes) {
+    if (!s.census || bytes == 0 || offset >= s.memory_size) {
+        return;
+    }
+    State::CensusPart& part = s.in_ring ? s.census_ring : s.census_drawing;
+    std::vector<State::CensusRange>& list = write ? part.writes : part.reads;
+    if (list.size() >= 4096) {
+        part.overflow = true; // counted as a conflict with everything (as kam0n4ik's overflow)
+        return;
+    }
+    list.push_back({offset, std::min(offset + bytes, s.memory_size)});
+}
+
+// The ranges rounded out to `unit`, sorted and joined.
+std::vector<State::CensusRange> CensusRound(const std::vector<State::CensusRange>& in, u64 unit) {
+    std::vector<State::CensusRange> out;
+    out.reserve(in.size());
+    for (const State::CensusRange& r : in) {
+        out.push_back({r.start / unit * unit, (r.end + unit - 1) / unit * unit});
+    }
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.start < b.start; });
+    size_t last = 0;
+    for (size_t i = 1; i < out.size(); ++i) {
+        if (out[i].start <= out[last].end) {
+            out[last].end = std::max(out[last].end, out[i].end);
+        } else {
+            out[++last] = out[i];
+        }
+    }
+    out.resize(out.empty() ? 0 : last + 1);
+    return out;
+}
+
+// The first place two sorted, joined lists meet, or ~0.
+u64 CensusMeet(const std::vector<State::CensusRange>& a, const std::vector<State::CensusRange>& b) {
+    size_t i = 0, j = 0;
+    while (i < a.size() && j < b.size()) {
+        if (a[i].end <= b[j].start) {
+            ++i;
+        } else if (b[j].end <= a[i].start) {
+            ++j;
+        } else {
+            return std::max(a[i].start, b[j].start);
+        }
+    }
+    return ~0ull;
+}
+
+// gpu_queue_census: a batch was sent. Its ring part is checked against the drawing still on the card
+// (earlier batches the timeline has not reached, and this batch's own drawing part, recorded before
+// it on the one queue): would it have to wait for any of it on a second queue?
+void CensusSent(State& s, u64 value) {
+    const auto round_both = [](const State::CensusPart& part, u64 unit, std::vector<State::CensusRange>* any,
+                               std::vector<State::CensusRange>* writes) {
+        std::vector<State::CensusRange> all = part.reads;
+        all.insert(all.end(), part.writes.begin(), part.writes.end());
+        *any = CensusRound(all, unit);
+        *writes = CensusRound(part.writes, unit);
+    };
+    u64 reached = 0;
+    if (s.timeline != VK_NULL_HANDLE) {
+        Vk::vkGetSemaphoreCounterValue(s.g->device, s.timeline, &reached);
+    }
+    while (!s.census_flying.empty() && s.census_flying.front().value <= reached) {
+        s.census_flying.pop_front();
+    }
+    State::CensusBatch drawing;
+    drawing.value = value;
+    drawing.frame = s.frame;
+    drawing.drawing_unknown = s.census_drawing.unknown || s.census_drawing.overflow;
+    round_both(s.census_drawing, 4096, &drawing.drawing_page_any, &drawing.drawing_page_writes);
+    round_both(s.census_drawing, kSyncChunk, &drawing.drawing_chunk_any, &drawing.drawing_chunk_writes);
+    const bool ring = !s.census_ring.reads.empty() || !s.census_ring.writes.empty();
+    if (ring) {
+        ++s.census_count[0];
+        std::vector<State::CensusRange> ring_page_any, ring_page_writes, ring_chunk_any, ring_chunk_writes;
+        round_both(s.census_ring, 4096, &ring_page_any, &ring_page_writes);
+        round_both(s.census_ring, kSyncChunk, &ring_chunk_any, &ring_chunk_writes);
+        bool by_page = false, by_chunk = false, unknown = s.census_ring.unknown || s.census_ring.overflow;
+        u64 where = ~0ull;
+        int youngest = 4; // 0 its own batch, 1 this frame, 2 last frame, 3 older
+        const auto check = [&](const State::CensusBatch& other, bool own) {
+            // The ring writes what the drawing reads or writes, or reads what the drawing writes.
+            u64 page = CensusMeet(ring_page_writes, other.drawing_page_any);
+            if (page == ~0ull) {
+                page = CensusMeet(ring_page_any, other.drawing_page_writes);
+            }
+            u64 chunk = CensusMeet(ring_chunk_writes, other.drawing_chunk_any);
+            if (chunk == ~0ull) {
+                chunk = CensusMeet(ring_chunk_any, other.drawing_chunk_writes);
+            }
+            if (page != ~0ull) {
+                const int age = own ? 0 : other.frame == s.frame ? 1 : other.frame + 1 == s.frame ? 2 : 3;
+                youngest = std::min(youngest, age);
+            }
+            by_page = by_page || page != ~0ull;
+            by_chunk = by_chunk || chunk != ~0ull;
+            where = where == ~0ull ? page : where;
+            unknown = unknown || other.drawing_unknown;
+        };
+        for (const State::CensusBatch& other : s.census_flying) {
+            check(other, false);
+        }
+        check(drawing, true);
+        if (youngest < 4) {
+            ++s.census_age[youngest];
+        }
+        s.census_count[1] += by_page ? 1 : 0;
+        s.census_count[2] += by_chunk ? 1 : 0;
+        s.census_count[3] += unknown ? 1 : 0;
+        s.census_count[4] += s.census_ring.overflow ? 1 : 0;
+        if (by_page && where != ~0ull && s.census_samples.size() < 8) {
+            char text[64];
+            std::snprintf(text, sizeof(text), "%#llx", static_cast<unsigned long long>(s.memory_base + where));
+            s.census_samples.push_back(text);
+        }
+    }
+    if (!s.census_drawing.reads.empty() || !s.census_drawing.writes.empty()) {
+        ++s.census_count[5];
+        s.census_flying.push_back(std::move(drawing));
+        if (s.census_flying.size() > 256) {
+            s.census_flying.pop_front();
+        }
+    }
+    s.census_ring = {};
+    s.census_drawing = {};
+}
+
 void Touch(State& s, u64 start, u64 bytes, u8 sides = kSideBoth) {
+    if (start >= s.memory_base && start < s.memory_base + s.memory_size) {
+        CensusNote(s, false, start - s.memory_base, bytes); // gpu_queue_census: what this part reads
+    }
     if (start < s.memory_base || start >= s.memory_base + s.memory_size || s.chunk_heat.empty()) {
         return;
     }
@@ -4774,6 +4933,19 @@ u32 SyncMemory(State& s, VkCommandBuffer into, size_t copy_back_ranges = 0) {
     before.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     Vk::vkCmdPipelineBarrier(into, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before,
                              0, nullptr, 0, nullptr);
+    if (s.census) { // gpu_queue_census: this batch's uploads, given to the part that reads those bytes
+        const std::vector<State::CensusRange> ring_reads = CensusRound(s.census_ring.reads, 4096);
+        for (const VkBufferCopy& region : regions) {
+            const std::vector<State::CensusRange> one{{region.dstOffset, region.dstOffset + region.size}};
+            const bool ring = CensusMeet(one, ring_reads) != ~0ull;
+            State::CensusPart& part = ring ? s.census_ring : s.census_drawing;
+            if (part.writes.size() < 4096) {
+                part.writes.push_back(one[0]);
+            } else {
+                part.overflow = true;
+            }
+        }
+    }
     if (s.sparse) { // gpu_mirror_sparse: memory written for the first time gets card memory first
         for (const VkBufferCopy& region : regions) {
             MakeResident(s, region.dstOffset, region.size, true, "the game's writes");
@@ -4991,6 +5163,9 @@ bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64
     }
     if (!to_store && !(fill && value == 0)) { // gpu_mirror_sparse: zeros need no memory (they read zero)
         MakeResident(s, destination, bytes, false, "a card copy or fill");
+    }
+    if (!to_store) {
+        CensusNote(s, true, destination, bytes);
     }
     if (!s.recording) {
         BeginRecording(s);
@@ -5350,6 +5525,9 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
         if (handed) {
             if (s.timeline != VK_NULL_HANDLE) {
                 s.timeline_sent = next_mark;
+            }
+            if (s.census) {
+                CensusSent(s, next_mark);
             }
             s.frame_submits += 1;
             ++s.frame_ahead;
@@ -15299,6 +15477,9 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         s.compute_wrote = true;
         s.batch_writes = true; // the game may read what it writes once it is told the batch has run
         s.batch_unknown = s.batch_unknown || program.info.resources.written_unknown;
+        if (program.info.resources.written_unknown && s.census) {
+            (s.in_ring ? s.census_ring : s.census_drawing).unknown = true;
+        }
     }
     if (s.memory != s.host_memory && !program.info.resources.written_unknown) {
         if (s.frame == Chosen(s, Config::Get().gpu_trace) && Config::Get().gpu_trace_dispatch == address &&
@@ -15310,6 +15491,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         s.copy_back.insert(s.copy_back.end(), back.begin(), back.end()); // back to the game afterwards
         for (const auto& [at, end] : back) { // (start, end)
             MakeResident(s, at, end - at, false, "a compute program's writes"); // gpu_mirror_sparse
+            CensusNote(s, true, at, end - at);
         }
     }
     if (s.written_stand_in.layout != VK_IMAGE_LAYOUT_GENERAL) {
@@ -17604,6 +17786,22 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                  use.seen, use.bytes >> 20, use.refused, s.made.load(), s.targets.size(), s.compute_programs.size(),
                  s.frame_indirect, s.frame_indirect_left,
                  Host::Presenter::TargetsSkipped(), Host::Presenter::LongestTargetSkip());
+        if (s.census && s.census_count[0] != 0) { // gpu_queue_census
+            std::string samples;
+            for (const std::string& sample : s.census_samples) {
+                samples += " " + sample;
+            }
+            LOG_INFO(kLog, "frame %llu: gpu_queue_census: %llu ring parts sent beside %llu drawing batches; %llu would "
+                           "wait for drawing still on the card by 4 KiB page, %llu by 256 KiB part; %llu with a side "
+                           "whose writes are not followed, %llu with too many ranges; the youngest drawing met by page: "
+                           "%llu its own batch, %llu earlier this frame, %llu last frame, %llu older; first places:%s",
+                     s.frame, s.census_count[0], s.census_count[5], s.census_count[1], s.census_count[2],
+                     s.census_count[3], s.census_count[4], s.census_age[0], s.census_age[1], s.census_age[2],
+                     s.census_age[3], samples.c_str());
+            std::fill(std::begin(s.census_count), std::end(s.census_count), 0ull);
+            std::fill(std::begin(s.census_age), std::end(s.census_age), 0ull);
+            s.census_samples.clear();
+        }
         if (Config::Get().gpu_times && s.frame > s.ring_from_frame) { // the second card queue's step 0
             LOG_INFO(kLog, "frame %llu: the compute rings' work (the game's particles) ran %.3f ms a frame on the card "
                            "over the last %llu frames (gpu_times; %llu readings of the card's clock left out so far, batches full)",
