@@ -795,6 +795,20 @@ struct State {
     u64 card_budget = 0, card_usage = 0; // the card's memory at the last look (FollowCardMemory): what Windows
                                          // lets the port use, and what it uses
     ULONGLONG card_memory_looked = 0;    // GetTickCount64 of that look
+    // gpu_mirror_sparse: the copy of the game's memory as a sparse buffer (StartSparse, MakeResident).
+    bool sparse = false;
+    u64 sparse_block = 0;               // bytes of one block (64 KiB)
+    u64 sparse_resource = 0;            // the buffer's size as the driver counts it
+    u32 sparse_type = ~0u;              // the memory type under the blocks
+    std::vector<u8> resident;           // per block: card memory is under it
+    std::vector<VkDeviceMemory> sparse_pools; // 64 MiB pieces of card memory the blocks are cut from
+    u64 sparse_pool_used = 0;           // bytes handed out of the last one
+    u64 resident_blocks = 0;
+    u32 sparse_times = 0;               // since the start: times blocks were given memory while running
+    u64 sparse_added = 0;               // ... and how many blocks
+    double sparse_ms = 0;               // ... and the time it took (the card waited for each time)
+    u64 sparse_missed = 0;              // gpu_mirror_sparse_test: writes left on blocks with no memory
+    u64 sparse_lost = 0;                // pieces a program wrote on blocks with no memory (not sent back)
 
     // Work for the helper threads that make pipelines.
     SRWLOCK jobs_lock = SRWLOCK_INIT;
@@ -2702,6 +2716,180 @@ bool Init(State& s) {
 
 void StartPrepare(State& s);
 
+constexpr u64 kSparseBlock = 64ull << 10; // the card's own page: 2 MiB kept 3.27 of 3.6 GiB (city, 05/12)
+constexpr u64 kSparsePool = 64ull << 20;
+
+// gpu_mirror_sparse: the game's bytes of one block of the copy are all zero.
+bool GameBlockZero(const State& s, u64 block) {
+    const u64 at = block * s.sparse_block;
+    const u64* words = reinterpret_cast<const u64*>(s.memory_base + at);
+    const u64 count = std::min(s.sparse_block, s.memory_size - at) / 8;
+    for (u64 i = 0; i < count; ++i) {
+        if (words[i] != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// gpu_mirror_sparse: gives card memory to these blocks of `buffer` (cut from 64 MiB pieces, never
+// given back) and waits until the card has done it. The queue must have nothing on it that reads them.
+bool BindBlocks(State& s, VkBuffer buffer, const std::vector<u32>& blocks) {
+    if (blocks.empty()) {
+        return true;
+    }
+    const Graphics& g = *s.g;
+    std::vector<VkSparseMemoryBind> binds;
+    binds.reserve(blocks.size());
+    for (const u32 block : blocks) {
+        if (s.sparse_pools.empty() || s.sparse_pool_used + s.sparse_block > kSparsePool) {
+            VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            allocate.allocationSize = kSparsePool;
+            allocate.memoryTypeIndex = s.sparse_type;
+            VkDeviceMemory pool = VK_NULL_HANDLE;
+            const VkResult result = Vk::vkAllocateMemory(g.device, &allocate, nullptr, &pool);
+            if (result != VK_SUCCESS) {
+                LOG_ERROR("health", "the card had no room for %llu MiB more of the copy of the game's memory (%s): "
+                                    "what is written there is lost on the card",
+                          kSparsePool >> 20, Vk::ResultName(result));
+                break;
+            }
+            s.sparse_pools.push_back(pool);
+            s.sparse_pool_used = 0;
+        }
+        VkSparseMemoryBind bind{};
+        bind.resourceOffset = static_cast<u64>(block) * s.sparse_block;
+        bind.size = std::min(s.sparse_block, s.sparse_resource - bind.resourceOffset);
+        bind.memory = s.sparse_pools.back();
+        bind.memoryOffset = s.sparse_pool_used;
+        s.sparse_pool_used += s.sparse_block;
+        binds.push_back(bind);
+    }
+    if (binds.empty()) {
+        return false;
+    }
+    VkSparseBufferMemoryBindInfo buffer_binds{buffer, static_cast<u32>(binds.size()), binds.data()};
+    VkBindSparseInfo info{VK_STRUCTURE_TYPE_BIND_SPARSE_INFO};
+    info.bufferBindCount = 1;
+    info.pBufferBinds = &buffer_binds;
+    Vk::vkResetFences(g.device, 1, &s.fence);
+    if (!Check(s, Vk::vkQueueBindSparse(g.queue, 1, &info, s.fence), "vkQueueBindSparse") ||
+        !Check(s, Vk::vkWaitForFences(g.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences")) {
+        return false;
+    }
+    for (size_t i = 0; i < binds.size(); ++i) {
+        s.resident[blocks[i]] = 1;
+    }
+    s.resident_blocks += binds.size();
+    return binds.size() == blocks.size();
+}
+
+// gpu_mirror_sparse: the copy as a sparse buffer, with card memory only under the blocks that hold
+// data now (a byte other than zero in the game's pages); the others read zero, as their bytes are,
+// until something writes them (MakeResident). City, 05/12/2026: 1.84 GiB of the 3.6 GiB copy was
+// never touched and all zero (census of gpu_look_audit); two independent reviews before the code
+// (local\handoff\research\mirror-shrink-*.md).
+bool StartSparse(State& s, VkBuffer copy, const VkMemoryRequirements& needs, u64 low, u64 size) {
+    const Graphics& g = *s.g;
+    s.sparse_type = MemoryType(g, needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    const u64 alignment = std::max<u64>(needs.alignment, 1);
+    if (s.sparse_type == ~0u || kSparseBlock % alignment != 0) {
+        LOG_WARN(kLog, "gpu_mirror_sparse: no memory type or a block of %llu KiB (the card wants %llu KiB): the "
+                       "whole copy is kept", kSparseBlock >> 10, alignment >> 10);
+        return false;
+    }
+    s.sparse_block = kSparseBlock;
+    s.sparse_resource = needs.size;
+    s.resident.assign((size + s.sparse_block - 1) / s.sparse_block, 0);
+    std::vector<u32> with_data;
+    for (size_t b = 0; b < s.resident.size(); ++b) {
+        const u64* words = reinterpret_cast<const u64*>(low + b * s.sparse_block);
+        const u64 count = std::min(s.sparse_block, size - b * s.sparse_block) / 8;
+        for (u64 i = 0; i < count; ++i) {
+            if (words[i] != 0) {
+                with_data.push_back(static_cast<u32>(b));
+                break;
+            }
+        }
+    }
+    DrainSender(s);
+    Vk::vkQueueWaitIdle(g.queue);
+    if (!BindBlocks(s, copy, with_data)) {
+        return false;
+    }
+    s.sparse = true;
+    LOG_INFO(kLog, "gpu_mirror_sparse: the copy of the game's memory has card memory under %zu of its %zu blocks "
+                   "of %llu KiB (%llu MiB): the rest is all zero and reads zero until written",
+             with_data.size(), s.resident.size(), s.sparse_block >> 10,
+             static_cast<unsigned long long>(with_data.size() * s.sparse_block) >> 20);
+    return true;
+}
+
+// gpu_mirror_sparse: before anything writes these bytes of the copy on the card (the copies of the
+// pages the game wrote, the card's own copies and fills, programs that write memory), the blocks
+// under them get card memory, filled from the game's pages. Nothing on the queue may run meanwhile:
+// the card is waited for (rare: when the game first uses memory it had left at zero).
+// `zero_stays`: the bytes come from the game's pages (a look's copies): a block whose bytes there are all
+// zero needs no memory (it reads zero without). The first city run of 05/12/2026 gave memory to 3.2 of
+// the 3.6 GiB while the game loaded, most of it for zeros.
+void MakeResident(State& s, u64 offset, u64 bytes, bool zero_stays = false, const char* why = "?") {
+    if (!s.sparse || bytes == 0 || offset >= s.memory_size) {
+        return;
+    }
+    const u64 end = std::min(offset + bytes, s.memory_size);
+    const u64 first = offset / s.sparse_block, last = (end - 1) / s.sparse_block;
+    bool all = true;
+    for (u64 b = first; b <= last && all; ++b) {
+        all = s.resident[b] != 0;
+    }
+    if (all) {
+        return;
+    }
+    static const bool test = Config::Get().gpu_mirror_sparse_test;
+    if (test) {
+        ++s.sparse_missed; // the proof: what is written there now is lost on the card
+        return;
+    }
+    std::vector<u32> blocks;
+    for (u64 b = first; b <= last; ++b) {
+        if (s.resident[b] == 0 && !(zero_stays && GameBlockZero(s, b))) {
+            blocks.push_back(static_cast<u32>(b));
+        }
+    }
+    if (blocks.empty()) {
+        return;
+    }
+    if (blocks.size() >= 256) { // a large one: say what asked
+        LOG_INFO(kLog, "gpu_mirror_sparse: %zu blocks (%llu MiB) at %#llx..%#llx get card memory for %s", blocks.size(),
+                 static_cast<unsigned long long>(blocks.size() * s.sparse_block) >> 20, s.memory_base + offset,
+                 s.memory_base + offset + bytes, why);
+    }
+    LARGE_INTEGER start, stop, frequency;
+    QueryPerformanceCounter(&start);
+    DrainSender(s);
+    Vk::vkQueueWaitIdle(s.g->queue);
+    if (!BindBlocks(s, s.memory, blocks)) {
+        return;
+    }
+    std::vector<VkBufferCopy> parts;
+    for (const u32 b : blocks) {
+        const u64 at = static_cast<u64>(b) * s.sparse_block;
+        parts.push_back(VkBufferCopy{at, at, std::min(s.sparse_block, s.memory_size - at)});
+    }
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    Vk::vkResetCommandBuffer(s.side, 0);
+    Vk::vkBeginCommandBuffer(s.side, &begin);
+    Vk::vkCmdCopyBuffer(s.side, s.host_memory, s.memory, static_cast<u32>(parts.size()), parts.data());
+    Vk::vkEndCommandBuffer(s.side);
+    SubmitAndWait(s, s.side, nullptr);
+    QueryPerformanceCounter(&stop);
+    QueryPerformanceFrequency(&frequency);
+    ++s.sparse_times;
+    s.sparse_added += blocks.size();
+    s.sparse_ms += static_cast<double>(stop.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart);
+}
+
 // Hands the card the part of the game's memory the game marked as visible to the GPU.
 bool EnsureMemory(State& s) {
     if (s.memory != VK_NULL_HANDLE) {
@@ -2798,10 +2986,19 @@ bool EnsureMemory(State& s) {
         copy_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                           VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         copy_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        // gpu_mirror_sparse: not while recording or playing a replay (it puts the whole copy back).
+        const bool sparse = g.sparse_mirror && Config::Get().gpu_mirror_sparse && Config::Get().replay.empty() &&
+                            Config::Get().replay_record.empty();
+        if (sparse) {
+            copy_info.flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT;
+        }
         VkBuffer copy = VK_NULL_HANDLE;
         VkDeviceMemory copy_block = VK_NULL_HANDLE;
         bool made = Vk::vkCreateBuffer(g.device, &copy_info, nullptr, &copy) == VK_SUCCESS;
-        if (made) {
+        if (made && sparse) {
+            Vk::vkGetBufferMemoryRequirements(g.device, copy, &needs);
+            made = StartSparse(s, copy, needs, low, size);
+        } else if (made) {
             Vk::vkGetBufferMemoryRequirements(g.device, copy, &needs);
             VkMemoryAllocateInfo local{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             local.allocationSize = needs.size;
@@ -2816,8 +3013,27 @@ bool EnsureMemory(State& s) {
             begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
             Vk::vkResetCommandBuffer(s.sync, 0);
             Vk::vkBeginCommandBuffer(s.sync, &begin);
-            const VkBufferCopy whole{0, 0, size};
-            Vk::vkCmdCopyBuffer(s.sync, buffer, copy, 1, &whole);
+            if (s.sparse) { // the blocks with data only
+                std::vector<VkBufferCopy> parts;
+                for (size_t b = 0; b < s.resident.size(); ++b) {
+                    if (s.resident[b] == 0) {
+                        continue;
+                    }
+                    const u64 at = b * s.sparse_block;
+                    const u64 bytes = std::min(s.sparse_block, size - at);
+                    if (!parts.empty() && parts.back().srcOffset + parts.back().size == at) {
+                        parts.back().size += bytes;
+                    } else {
+                        parts.push_back(VkBufferCopy{at, at, bytes});
+                    }
+                }
+                if (!parts.empty()) {
+                    Vk::vkCmdCopyBuffer(s.sync, buffer, copy, static_cast<u32>(parts.size()), parts.data());
+                }
+            } else {
+                const VkBufferCopy whole{0, 0, size};
+                Vk::vkCmdCopyBuffer(s.sync, buffer, copy, 1, &whole);
+            }
             Vk::vkEndCommandBuffer(s.sync);
             made = SubmitAndWait(s, s.sync, nullptr);
         }
@@ -4437,6 +4653,11 @@ u32 SyncMemory(State& s, VkCommandBuffer into, size_t copy_back_ranges = 0) {
     before.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     Vk::vkCmdPipelineBarrier(into, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before,
                              0, nullptr, 0, nullptr);
+    if (s.sparse) { // gpu_mirror_sparse: memory written for the first time gets card memory first
+        for (const VkBufferCopy& region : regions) {
+            MakeResident(s, region.dstOffset, region.size, true, "the game's writes");
+        }
+    }
     Vk::vkCmdCopyBuffer(into, staged ? s.stage : s.host_memory, s.memory, static_cast<u32>(regions.size()),
                         regions.data());
     // And everything after it on the queue reads the new bytes, however it reads them: programs,
@@ -4555,6 +4776,10 @@ void CopyBack(State& s) {
             }
             const u64 start = piece * piece_bytes;
             const u64 bytes = start + piece_bytes <= s.memory_size ? piece_bytes : s.memory_size - start;
+            if (s.sparse && s.resident[start / s.sparse_block] == 0) {
+                ++s.sparse_lost; // gpu_mirror_sparse: a program wrote where its place was not followed
+                continue;
+            }
             if (AddrSpace::CountWrittenPages(s.memory_base + start, bytes) != 0) {
                 ++s.frame_write_conflicts; // the copy wipes what the game wrote there since the last look
                 static bool warned = false;
@@ -4634,6 +4859,9 @@ bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64
     }
     if (!fill && !from_store) {
         AskRange(s, from, bytes); // what the game wrote there itself reaches the card's copy first
+    }
+    if (!to_store && !(fill && value == 0)) { // gpu_mirror_sparse: zeros need no memory (they read zero)
+        MakeResident(s, destination, bytes, false, "a card copy or fill");
     }
     if (!s.recording) {
         BeginRecording(s);
@@ -12883,6 +13111,9 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
         s.batch_writes = true;
         if (s.memory != s.host_memory) {
             s.copy_back.insert(s.copy_back.end(), store.ranges.begin(), store.ranges.end());
+            for (const auto& [at, end] : store.ranges) { // (start, end)
+                MakeResident(s, at, end - at, false, "pixel stores"); // gpu_mirror_sparse
+            }
         }
         store.picture->written = s.draw_counter;
         store.picture->written_in_frame = s.frame;
@@ -12903,6 +13134,9 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
             if (Gcn::ReadResources(*s.vertex_resources, draw.user_data, &unused_textures, &unused_samplers, &buffers)) {
                 const std::vector<std::pair<u64, u64>> back = WrittenRanges(s, buffers);
                 s.copy_back.insert(s.copy_back.end(), back.begin(), back.end());
+                for (const auto& [at, end] : back) { // (start, end)
+                    MakeResident(s, at, end - at, false, "a vertex program's writes"); // gpu_mirror_sparse
+                }
             } else {
                 static bool noted = false;
                 if (!noted) {
@@ -14941,6 +15175,9 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         }
         const std::vector<std::pair<u64, u64>> back = WrittenRanges(s, written_buffers);
         s.copy_back.insert(s.copy_back.end(), back.begin(), back.end()); // back to the game afterwards
+        for (const auto& [at, end] : back) { // (start, end)
+            MakeResident(s, at, end - at, false, "a compute program's writes"); // gpu_mirror_sparse
+        }
     }
     if (s.written_stand_in.layout != VK_IMAGE_LAYOUT_GENERAL) {
         MoveTo(Direct(s), s.written_stand_in, VK_IMAGE_LAYOUT_GENERAL, false);
@@ -17183,7 +17420,9 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
         // The card's memory and the port's own parts of it (05/12/2026). What the parts do not add up
         // to is the driver's, DLSS's and frame generation's.
         if (s.card_budget != 0) {
-            const u64 mirror = s.memory != s.host_memory ? s.memory_size : 0;
+            const u64 mirror = s.memory == s.host_memory ? 0
+                               : s.sparse            ? s.resident_blocks * s.sparse_block
+                                                     : s.memory_size;
             const u64 flags = 4ull * s.written_pieces + s.memory_size / 64;
             LOG_INFO(kLog, "frame %llu: card memory: Windows lets the port use %llu MiB, it uses %llu MiB; the copy of "
                            "the game's memory %llu MiB and its written flags %llu MiB, textures %llu MiB held (%llu MiB "
@@ -17192,6 +17431,13 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                      Textures::CardBytes() >> 20, s.textures.ResidentBytes() >> 20, s.textures.Budget() >> 20,
                      s.target_bytes >> 20);
         }
+            if (s.sparse) {
+                LOG_INFO(kLog, "frame %llu: gpu_mirror_sparse: %llu of %zu blocks have card memory; given while "
+                               "running: %llu blocks in %u times, %.1f ms in all; %llu writes left on blocks "
+                               "without (test), %llu pieces written by programs on blocks without",
+                         s.frame, s.resident_blocks, s.resident.size(), s.sparse_added, s.sparse_times,
+                         s.sparse_ms, s.sparse_missed, s.sparse_lost);
+            }
         // gpu_look_audit: which parts of that copy the card ever reads (the census for a smaller copy).
         if (!s.chunk_asked_frame.empty()) {
             u64 programs = 0, textures_only = 0, written_only = 0, never = 0, never_zero = 0, written_zero = 0;

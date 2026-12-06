@@ -430,6 +430,13 @@ struct Settings {
     u32 gpu_memory_test_budget_mb = 0; // test runs: act as if Windows let the port use only this many MiB of
                                        // the card (0: what it really allows), to make the texture
                                        // allowance work in a short run
+    bool gpu_mirror_sparse = true;  // the card's copy of the game's memory has card memory only under the 64 KiB
+                                    // blocks that ever held data (a sparse buffer; the others read zero, as
+                                    // their bytes are, until something writes them; 05/12/2026;
+                                    // 0: the whole copy, as before)
+    bool gpu_mirror_sparse_test = false; // test runs: with gpu_mirror_sparse, a block written later gets no
+                                         // memory (what is written there is lost on the card: the proof
+                                         // that the test sees it must fail)
     u32 pad_speaker_volume = 35;    // percent: how loud the sounds the game plays on the controller's speaker
                                     // come out in the PC's speakers (100: as loud as the game's own sound)
     bool sound = true;              // the game's sound goes to the PC's speakers (0: silent test runs)

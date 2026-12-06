@@ -276,6 +276,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_memory_headroom_mb) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_memory_test_budget_mb") {
         return ParseU32(value, &s.gpu_memory_test_budget_mb) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_mirror_sparse") {
+        return ParseBool(value, &s.gpu_mirror_sparse) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_mirror_sparse_test") {
+        return ParseBool(value, &s.gpu_mirror_sparse_test) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_speaker_volume") {
         return ParseU32(value, &s.pad_speaker_volume) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"show_fps") {

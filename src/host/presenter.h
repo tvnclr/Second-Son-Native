@@ -59,6 +59,8 @@ struct Graphics {
                                      // program runs ("descriptor indexing", update after bind)
     bool memory_budget = false;      // VK_EXT_memory_budget: how much of the card's memory Windows lets
                                      // this program use now, and how much it uses
+    bool sparse_mirror = false;      // gpu_mirror_sparse: sparse buffers on the port's queue, whose parts with
+                                     // no memory under them read zero (residencyNonResidentStrict)
 };
 const Graphics* GetGraphics();
 

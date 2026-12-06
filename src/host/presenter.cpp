@@ -503,6 +503,31 @@ bool CreateDevice(Context& c, std::string* error) {
     }
     features.features.shaderStorageImageExtendedFormats = offered.features.shaderStorageImageExtendedFormats;
     features.features.shaderFloat64 = offered.features.shaderFloat64; // one compute program needs it
+    // gpu_mirror_sparse (05/12/2026): the card's copy of the game's memory as a sparse buffer, with card
+    // memory only under the blocks that ever held data. Needs sparse buffers on the port's own queue,
+    // and the parts with no memory under them reading zero (as the bytes they stand for are).
+    if (Config::Get().gpu_mirror_sparse) {
+        VkPhysicalDeviceProperties sparse_properties{};
+        Vk::vkGetPhysicalDeviceProperties(c.physical, &sparse_properties);
+        u32 family_count = 0;
+        Vk::vkGetPhysicalDeviceQueueFamilyProperties(c.physical, &family_count, nullptr);
+        std::vector<VkQueueFamilyProperties> sparse_families(family_count);
+        Vk::vkGetPhysicalDeviceQueueFamilyProperties(c.physical, &family_count, sparse_families.data());
+        const bool queue_binds = c.queue_family < family_count &&
+                                 (sparse_families[c.queue_family].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) != 0;
+        g.sparse_mirror = queue_binds && offered.features.sparseBinding == VK_TRUE &&
+                          offered.features.sparseResidencyBuffer == VK_TRUE &&
+                          sparse_properties.sparseProperties.residencyNonResidentStrict == VK_TRUE;
+        if (g.sparse_mirror) {
+            features.features.sparseBinding = VK_TRUE;
+            features.features.sparseResidencyBuffer = VK_TRUE;
+        } else {
+            LOG_INFO(kLog, "gpu_mirror_sparse: the card cannot (sparse binding on the queue %d, sparse buffers %d, "
+                           "unbound parts read zero %d): the whole copy is kept",
+                     queue_binds ? 1 : 0, offered.features.sparseResidencyBuffer == VK_TRUE ? 1 : 0,
+                     sparse_properties.sparseProperties.residencyNonResidentStrict == VK_TRUE ? 1 : 0);
+        }
+    }
     g.depth_bounds = offered.features.depthBounds == VK_TRUE;
     g.depth_clamp = offered.features.depthClamp == VK_TRUE;
     VkPhysicalDeviceVulkan13Features features13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};

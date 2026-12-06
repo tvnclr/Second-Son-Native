@@ -65,6 +65,7 @@
     X(vkResetFences)                                                                               \
     X(vkQueueSubmit)                                                                               \
     X(vkQueueWaitIdle)                                                                             \
+    X(vkQueueBindSparse)                                                                           \
     X(vkCmdPipelineBarrier)                                                                        \
     X(vkCreateBuffer)                                                                              \
     X(vkGetBufferMemoryRequirements)                                                               \
