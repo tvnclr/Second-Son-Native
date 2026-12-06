@@ -434,6 +434,8 @@ struct Settings {
                                     // blocks that ever held data (a sparse buffer; the others read zero, as
                                     // their bytes are, until something writes them; 05/12/2026;
                                     // 0: the whole copy, as before)
+    bool vk_sync_validation = false; // with vk_validation: also the layer's synchronisation checks (hazards
+                                     // between commands and queues: buffer, offset and kind; slow; 06/12/2026)
     bool gpu_compute_queue_ceiling = false; // TEST ONLY, pictures not trusted: with gpu_compute_queue, a compute
                                             // batch does not wait for the drawing queue (the second queue's ceiling:
                                             // does the card run both at once, and what does the frame gain)

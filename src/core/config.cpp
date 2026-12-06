@@ -276,6 +276,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_memory_headroom_mb) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_memory_test_budget_mb") {
         return ParseU32(value, &s.gpu_memory_test_budget_mb) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"vk_sync_validation") {
+        return ParseBool(value, &s.vk_sync_validation) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_compute_queue_ceiling") {
         return ParseBool(value, &s.gpu_compute_queue_ceiling) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_queue_census") {

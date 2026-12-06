@@ -201,10 +201,19 @@ bool CreateInstance(Context& c, std::string* error) {
     Host::Dlssg::AddInstanceExtensions(&extensions);
     VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     info.pApplicationInfo = &app;
+    // vk_sync_validation: the layer's synchronisation checks too (the second card queue's hazards).
+    const VkValidationFeatureEnableEXT sync_check[] = {VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT};
+    VkValidationFeaturesEXT features{VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT};
+    features.enabledValidationFeatureCount = 1;
+    features.pEnabledValidationFeatures = sync_check;
     if (validate) {
         extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
         info.enabledLayerCount = 1;
         info.ppEnabledLayerNames = layers;
+        if (Config::Get().vk_sync_validation) {
+            extensions.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+            info.pNext = &features;
+        }
     }
     info.enabledExtensionCount = static_cast<u32>(extensions.size());
     info.ppEnabledExtensionNames = extensions.data();
