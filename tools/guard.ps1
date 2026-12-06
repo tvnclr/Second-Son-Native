@@ -12,7 +12,10 @@
 #   city        city save walking, DLSS Quality + DLSS frame generation, -Minutes long: the card's
 #               memory stays under what Windows allows, no long frame after the save loaded, no more
 #               textures reading the white stand-in than -WhiteMost, no stall, frame generation kept
-# Exit 0 = PASS. The report goes to local\guard\<date time>.txt.
+# Exit 0 = PASS. The report goes to local\guard\<date time>.txt; its first line names the build
+# (tools\build_hash.ps1: ssn.exe and the bridges) and the options; launcher\publish.ps1 takes only a
+# full run's PASS for the same build. Note: a run where the sparse copy needed its reserve of card
+# memory FAILs too ("the card had no room for ..."): a card that full is a finding, not a pass.
 param([switch]$Shared, [int]$Minutes = 3, [string[]]$Skip = @(), [int]$WhiteMost = 24, [int]$LoadedBy = 40,
       [string[]]$More = @())
 
@@ -25,7 +28,7 @@ $results = New-Object System.Collections.Generic.List[string]
 $failed = $false
 # The bytes the guard runs, taken at the start and again at the end (a rebuild during the run would
 # make the report vouch for bytes it never ran: the Julgador, 05/12/2026).
-$exeStart = (Get-FileHash 'build\RelWithDebInfo\ssn.exe' -Algorithm SHA256).Hash
+$exeStart = & .\tools\build_hash.ps1 # ssn.exe and the three bridges
 $dirty = if (git status --porcelain --untracked-files=no) { ' + uncommitted changes' } else { '' }
 $commit = git log --oneline -1
 
@@ -160,15 +163,15 @@ if ($Skip -notcontains 'city') {
 }
 
 $verdict = if ($failed) { 'FAIL' } elseif ($untested.Count -gt 0) { 'PASS (with untested items)' } else { 'PASS' }
-$exeEnd = (Get-FileHash 'build\RelWithDebInfo\ssn.exe' -Algorithm SHA256).Hash
+$exeEnd = & .\tools\build_hash.ps1
 if ($exeEnd -ne $exeStart) {
-    Note 'guard' $false "ssn.exe changed during the run ($exeStart at the start): this report vouches for nothing"
+    Note 'guard' $false "the build changed during the run ($exeStart at the start): this report vouches for nothing"
     $verdict = 'FAIL'
 }
 # What was tested: the program's own bytes (launcher\publish.ps1 compares them), the code and the
 # options (publish.ps1 refuses a run with checks skipped or settings added).
 $options = "skip=[$($Skip -join ',')] more=[$($More -join ' ')] minutes=$Minutes"
-$head = "guard $stamp, build $commit$dirty, ssn.exe sha256 ${exeStart}, $options`: $verdict"
+$head = "guard $stamp, commit $commit$dirty, build sha256 ${exeStart}, $options`: $verdict"
 Set-Content -Path $report -Value (@($head) + $results)
 ""
 $head

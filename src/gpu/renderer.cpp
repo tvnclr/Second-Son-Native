@@ -807,6 +807,8 @@ struct State {
     u64 sparse_pool_used = 0;           // bytes handed out of the last one
     std::future<VkDeviceMemory> sparse_spare; // the next piece, asked for ahead on another thread
     std::vector<VkDeviceMemory> sparse_reserve; // pieces kept for when the card has no room (used then only)
+    std::future<VkDeviceMemory> sparse_topping; // a reserve piece being asked for on another thread
+    ULONGLONG sparse_topup_failed = 0;   // GetTickCount64 of the last failed top-up
     u32 sparse_reserve_used = 0;
     u64 resident_blocks = 0;
     u32 sparse_times = 0;               // since the start: times blocks were given memory while running
@@ -2725,7 +2727,6 @@ void StartPrepare(State& s);
 
 constexpr u64 kSparseBlock = 64ull << 10; // the card's own page: 2 MiB kept 3.27 of 3.6 GiB (city, 05/12)
 constexpr u64 kSparsePool = 64ull << 20;
-constexpr u32 kSparseReserve = 2; // pieces kept for a full card (128 MiB)
 
 // gpu_mirror_sparse: every block under these bytes (offsets in the copy, end not included) has memory.
 bool AllResident(const State& s, u64 start, u64 end) {
@@ -2889,7 +2890,7 @@ bool StartSparse(State& s, VkBuffer copy, const VkMemoryRequirements& needs, u64
     if (!BindBlocks(s, copy, with_data)) {
         return false;
     }
-    for (u32 i = 0; i < kSparseReserve; ++i) {
+    for (u32 i = 0; i < Config::Get().gpu_mirror_sparse_reserve; ++i) {
         VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocate.allocationSize = kSparsePool;
         allocate.memoryTypeIndex = s.sparse_type;
@@ -16085,14 +16086,33 @@ void FollowCardMemory(State& s) {
     }
     s.card_memory_looked = now;
     const Config::Settings& config = Config::Get();
-    if (s.sparse && s.sparse_reserve.size() < kSparseReserve &&
-        (s.sparse_failed_at == 0 || now - s.sparse_failed_at >= 5'000)) {
+    // The reserve back to full: only when the card shows room (Windows could grant it over the budget
+    // by paging, the stutter this avoids), on another thread (an allocation takes 5-20 ms), and not
+    // for 30 s after a failed try (the Julgador's review of 28bef8e).
+    if (s.sparse_topping.valid() &&
+        s.sparse_topping.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const VkDeviceMemory piece = s.sparse_topping.get();
+        if (piece != VK_NULL_HANDLE) {
+            s.sparse_reserve.push_back(piece);
+        } else {
+            s.sparse_topup_failed = now;
+        }
+    }
+    if (s.sparse && !s.sparse_topping.valid() && s.sparse_reserve.size() < Config::Get().gpu_mirror_sparse_reserve &&
+        (s.sparse_failed_at == 0 || now - s.sparse_failed_at >= 5'000) &&
+        (s.sparse_topup_failed == 0 || now - s.sparse_topup_failed >= 30'000) && s.card_budget != 0 &&
+        s.card_budget > s.card_usage + 2 * kSparsePool) {
         VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocate.allocationSize = kSparsePool;
         allocate.memoryTypeIndex = s.sparse_type;
-        VkDeviceMemory piece = VK_NULL_HANDLE;
-        if (Vk::vkAllocateMemory(s.g->device, &allocate, nullptr, &piece) == VK_SUCCESS) {
-            s.sparse_reserve.push_back(piece); // the reserve back to full
+        const VkDevice device = s.g->device;
+        try { // no exception may leave this thread (it runs the game's code)
+            s.sparse_topping = std::async(std::launch::async, [device, allocate] {
+                VkDeviceMemory piece = VK_NULL_HANDLE;
+                return Vk::vkAllocateMemory(device, &allocate, nullptr, &piece) == VK_SUCCESS ? piece : VK_NULL_HANDLE;
+            });
+        } catch (...) {
+            s.sparse_topping = {};
         }
     }
     if (s.sparse && s.sparse_owed != 0 && (s.sparse_failed_at == 0 || now - s.sparse_failed_at >= 5'000)) {

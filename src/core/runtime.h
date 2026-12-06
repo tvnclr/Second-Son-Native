@@ -434,6 +434,8 @@ struct Settings {
                                     // blocks that ever held data (a sparse buffer; the others read zero, as
                                     // their bytes are, until something writes them; 05/12/2026;
                                     // 0: the whole copy, as before)
+    u32 gpu_mirror_sparse_reserve = 2; // 64 MiB pieces of card memory kept for the sparse copy when the card is
+                                       // full (0: none, to test the owed blocks)
     u32 gpu_mirror_sparse_full_at = 0; // test runs: from this second, for 10 s, the sparse copy finds no card memory
                                        // for new blocks (as on a full card): writes there are owed and must be
                                        // filled once the 10 s are over (0: never)

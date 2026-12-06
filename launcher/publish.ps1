@@ -26,10 +26,13 @@ if (Get-Process ssn, SecondSon -ErrorAction SilentlyContinue | Where-Object { $_
 # owner's play copy only when tools\guard.ps1 said PASS for these very bytes (its report's first
 # line names ssn.exe's SHA-256).
 if (-not $LauncherOnly) {
-    $hash = (Get-FileHash (Join-Path $build "ssn.exe") -Algorithm SHA256).Hash
+    $hash = & (Join-Path $root "tools\build_hash.ps1") -Dir $build # ssn.exe and the three bridges
     $pass = Get-ChildItem (Join-Path $root "local\guard\*.txt") -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending |
-        Where-Object { (Get-Content $_.FullName -TotalCount 1) -match "sha256 ${hash}, skip=\[\] more=\[\] minutes=\d+: PASS" } |
+        Where-Object {
+            (Get-Content $_.FullName -TotalCount 1) -match "build sha256 ${hash}, skip=\[\] more=\[\] minutes=(\d+): PASS" -and
+            [int]$Matches[1] -ge 3
+        } |
         Select-Object -First 1
     # (A run with checks skipped or settings added does not count: the Julgador, 05/12/2026.)
     if ($pass) {
@@ -40,7 +43,7 @@ if (-not $LauncherOnly) {
     } elseif ($SkipGuard) {
         Write-Host "PUBLISHED WITHOUT A GUARD PASS for this ssn.exe (-SkipGuard)" -ForegroundColor Red
     } else {
-        throw "No guard PASS for this ssn.exe ($hash). Run .\tools\guard.ps1 first (or -SkipGuard with a reason)."
+        throw "No guard PASS of a full run for this build ($hash: ssn.exe and the bridges). Run .\tools\guard.ps1 first (or -SkipGuard with a reason)."
     }
 }
 
