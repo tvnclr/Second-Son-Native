@@ -998,6 +998,7 @@ struct State {
     // game's particle wait is the work itself, and how much is waiting behind the drawing).
     bool in_ring = false;
     double ring_ms = 0;
+    u64 time_marks_dropped = 0; // readings left out because a batch had kTimeMarks already (an undercount)
     u64 ring_from_frame = 0;
     // gpu_program_times: per compute program, the card's time and dispatches since the last report
     std::unordered_map<u64, std::pair<double, u32>> program_time;
@@ -4824,7 +4825,11 @@ void ComputeBarrier(State& s) {
 }
 
 void MarkTime(State& s, bool compute, bool force = false, u64 program = 0) {
-    if (s.time_pool == VK_NULL_HANDLE || !s.recording || s.time_marks.size() >= kTimeMarks) {
+    if (s.time_pool == VK_NULL_HANDLE || !s.recording) {
+        return;
+    }
+    if (s.time_marks.size() >= kTimeMarks) {
+        ++s.time_marks_dropped; // said in the rings' line: the card times are then too low
         return;
     }
     if (!force && !s.time_marks.empty() && s.time_marks.back().pass == s.pass_number &&
@@ -17601,8 +17606,9 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                  Host::Presenter::TargetsSkipped(), Host::Presenter::LongestTargetSkip());
         if (Config::Get().gpu_times && s.frame > s.ring_from_frame) { // the second card queue's step 0
             LOG_INFO(kLog, "frame %llu: the compute rings' work (the game's particles) ran %.3f ms a frame on the card "
-                           "over the last %llu frames (gpu_times)",
-                     s.frame, s.ring_ms / static_cast<double>(s.frame - s.ring_from_frame), s.frame - s.ring_from_frame);
+                           "over the last %llu frames (gpu_times; %llu readings of the card's clock left out so far, batches full)",
+                     s.frame, s.ring_ms / static_cast<double>(s.frame - s.ring_from_frame), s.frame - s.ring_from_frame,
+                     s.time_marks_dropped);
             s.ring_ms = 0;
             s.ring_from_frame = s.frame;
         }

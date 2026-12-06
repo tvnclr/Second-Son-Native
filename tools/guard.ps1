@@ -141,7 +141,12 @@ if ($Skip -notcontains 'tunnel') {
 # 4. City walk with frame generation
 if ($Skip -notcontains 'city') {
     $seconds = [Math]::Max(90, 60 * $Minutes)
-    $log = Run-Game 'guard-city' $city $seconds @($seconds - 10) ($walk + '--dlss=quality', '--frame_generation=dlss') -Front:$Focus
+    # -Focus also plays the city full screen (1920x1080 on monitor 2, as the owner plays): DLSS's output and
+    # frame generation's pictures grow with the size, so the card-memory peak of a 1280x720 window was
+    # not his (the Julgador, 06/12/2026).
+    $cityMore = $walk + '--dlss=quality', '--frame_generation=dlss'
+    if ($Focus) { $cityMore += '--fullscreen=1' }
+    $log = Run-Game 'guard-city' $city $seconds @($seconds - 10) $cityMore -Front:$Focus
     Common-Checks 'city' $log ($seconds - 10)
     Picture-Check 'city' "out\guard-city-$($seconds - 10).png"
     # The whole run, not the last line: the owner's failure was a peak (the Julgador, 05/12/2026).
