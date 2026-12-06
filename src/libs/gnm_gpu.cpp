@@ -1571,6 +1571,10 @@ double Quantile(std::vector<double>& values, double q) {
 }
 } // namespace
 
+int StreamKind() {
+    return g_stream_kind.load(std::memory_order_relaxed);
+}
+
 bool RingTimelineOn() {
     static const bool on = Config::Get().particle_timeline;
     return on;

@@ -1020,6 +1020,7 @@ struct State {
         bool compute;
         u64 program = 0; // gpu_program_times: the compute program that runs from this reading to the next
         bool ring = false; // from this reading to the next: work of a compute ring (the game's particles)
+        bool card_write = false; // particle_timeline: read right after a drawing batch's copy or fill on the card
     };
     // gpu_times: the card's time of the compute rings' work (sceGnmDingDong: the game's particles),
     // summed since ring_from_frame (the second card queue's step 0, 06/12/2026: how much of the
@@ -1043,6 +1044,19 @@ struct State {
         bool drawing_unknown = false;
     };
     bool census = false;
+    // gpu_queue_census, the moved-writes question (06/12/2026, the Julgador): could the drawing stream's
+    // card writes the rings read (counter fills, small table copies) be made on the rings' side instead?
+    // Per ring generation: each such write, whether drawing programs touched its bytes before it (since
+    // the last ring work) or between it and the ring, and whether the ring read them.
+    struct MoveWrite {
+        u64 start = 0, end = 0;
+        bool store = false, before = false, between = false, ring_reads = false;
+    };
+    std::vector<CensusRange> move_touches; // drawing programs' reads and writes since the last ring work
+    std::vector<MoveWrite> move_writes;    // the drawing stream's card writes since then
+    bool move_ring_seen = false, move_store_users = false, move_from_copy = false;
+    u64 move_counts[10] = {};
+    u64 ring_copy_counts[4] = {}; // the rings' own card copies: fills of the store, copies into it, out of it, into the copy
     CensusPart census_ring, census_drawing;
     CensusPart census_drawing_after; // drawing recorded after the batch's first ring work (it may read the ring's
                                      // output: the normal direction, not compared with that ring part)
@@ -2516,7 +2530,8 @@ SendNote BatchNote(State& s, VkQueue queue, VkCommandBuffer commands, VkCommandB
         note.waits[note.wait_count++] = target->acquired;
         note.signals[note.signal_count++] = target->rendered;
     }
-    static const bool sync_log = Config::Get().vk_sync_validation && Config::Get().gpu_compute_queue_ceiling;
+    static const bool sync_log = (Config::Get().vk_sync_validation || Config::Get().particle_timeline) &&
+                                   Config::Get().gpu_compute_queue_ceiling;
     if (sync_log && note.timeline) { // to match the layer's command buffers with the batches' values
         const bool compute = s.compute_timeline != VK_NULL_HANDLE && queue == s.g->compute_queue;
         LOG_INFO(kLog, "sync note: %s %p first %p signals %llu, waits %llu (of %u), own card writes %d, last %llu, drawing sent %llu",
@@ -3967,10 +3982,83 @@ constexpr u8 kSideReal = 1, kSideOther = 2, kSideBoth = 3;
 // data the game wrote just now and uses at once is in the card's copy in time.
 // gpu_queue_census: a range read or written by the batch being recorded, in the part (ring or drawing)
 // that is recording now.
+void MoveFinish(State& s) {
+    for (const State::MoveWrite& w : s.move_writes) {
+        const u32 base = w.store ? 5 : 0;
+        ++s.move_counts[base];
+        if (w.ring_reads) {
+            ++s.move_counts[base + 1];
+            s.move_counts[base + 2] += w.before ? 1 : 0;
+            s.move_counts[base + 3] += w.between ? 1 : 0;
+            s.move_counts[base + 4] += !w.before && !w.between ? 1 : 0;
+        }
+    }
+    const u64 total = s.move_counts[0] + s.move_counts[5];
+    if (!s.move_writes.empty() && total / 2000 != (total - s.move_writes.size()) / 2000) {
+        const u64* c = s.move_counts;
+        LOG_INFO(kLog,
+                 "census, moved writes: the drawing stream's card writes into the copy %llu (the ring read %llu: "
+                 "drawing touched them before %llu, between the write and the ring %llu, neither %llu); into the "
+                 "global store %llu (the ring read the store after %llu: a store-using drawing program before %llu, "
+                 "between %llu, neither %llu); the rings' own card copies: fills of the store %llu, copies into it "
+                 "%llu, out of it %llu, into the copy %llu (on the queue the batch records on: %s)",
+                 static_cast<unsigned long long>(c[0]), static_cast<unsigned long long>(c[1]),
+                 static_cast<unsigned long long>(c[2]), static_cast<unsigned long long>(c[3]),
+                 static_cast<unsigned long long>(c[4]), static_cast<unsigned long long>(c[5]),
+                 static_cast<unsigned long long>(c[6]), static_cast<unsigned long long>(c[7]),
+                 static_cast<unsigned long long>(c[8]), static_cast<unsigned long long>(c[9]),
+                 static_cast<unsigned long long>(s.ring_copy_counts[0]),
+                 static_cast<unsigned long long>(s.ring_copy_counts[1]),
+                 static_cast<unsigned long long>(s.ring_copy_counts[2]),
+                 static_cast<unsigned long long>(s.ring_copy_counts[3]), s.record_compute ? "compute" : "drawing");
+    }
+    s.move_writes.clear();
+    s.move_touches.clear();
+    s.move_ring_seen = false;
+    s.move_store_users = false;
+}
+
+// The moved-writes question: a range read or written by a ring (`ring`) or by the drawing stream.
+void MoveNote(State& s, bool ring, bool write, u64 start, u64 end) {
+    const auto meets = [&](u64 a, u64 b) { return a < end && start < b; };
+    if (ring) {
+        s.move_ring_seen = true;
+        if (!write) {
+            for (State::MoveWrite& w : s.move_writes) {
+                w.ring_reads = w.ring_reads || (!w.store && meets(w.start, w.end));
+            }
+        }
+        return;
+    }
+    if (s.move_ring_seen) {
+        MoveFinish(s);
+    }
+    if (s.move_from_copy) {
+        State::MoveWrite w;
+        w.start = start;
+        w.end = end;
+        for (const State::CensusRange& r : s.move_touches) {
+            if (meets(r.start, r.end)) {
+                w.before = true;
+                break;
+            }
+        }
+        s.move_writes.push_back(w);
+        return;
+    }
+    for (State::MoveWrite& w : s.move_writes) {
+        w.between = w.between || (!w.store && meets(w.start, w.end));
+    }
+    if (s.move_touches.size() < 50000) {
+        s.move_touches.push_back({start, end});
+    }
+}
+
 void CensusNote(State& s, bool write, u64 offset, u64 bytes) {
     if (!s.census || bytes == 0 || offset >= s.memory_size) {
         return;
     }
+    MoveNote(s, s.in_ring || Gpu::StreamKind() > 0, write, offset, std::min(offset + bytes, s.memory_size));
     const bool ring_began = !s.census_ring.reads.empty() || !s.census_ring.writes.empty() || !s.census_ring.uploads.empty();
     State::CensusPart& part = s.in_ring ? s.census_ring : ring_began ? s.census_drawing_after : s.census_drawing;
     std::vector<State::CensusRange>& list = write ? part.writes : part.reads;
@@ -5448,6 +5536,48 @@ void TakeTimes(State& s, VkQueryPool pool, const std::vector<State::TimeMark>& m
         if (ring && CardToPc(s, ticks.front(), &record.batch_start) && CardToPc(s, ticks.back(), &record.batch_end)) {
             Gpu::NoteRingCard(record);
         }
+        // Drawing batches with card writes: the card time after the last one, against the whole batch.
+        static std::vector<double> tails, wholes, firsts;
+        static u64 without = 0;
+        if (!ring) {
+            size_t first_write = ticks.size(), last_write = ticks.size();
+            for (size_t i = 0; i < ticks.size(); ++i) {
+                if (marks[i].card_write) {
+                    first_write = first_write == ticks.size() ? i : first_write;
+                    last_write = i;
+                }
+            }
+            const double whole = static_cast<double>(ticks.back() - ticks.front()) * s.g->timestamp_period / 1.0e6;
+            if (last_write == ticks.size()) {
+                ++without;
+            } else {
+                tails.push_back(static_cast<double>(ticks.back() - ticks[last_write]) * s.g->timestamp_period / 1.0e6);
+                firsts.push_back(static_cast<double>(ticks[first_write] - ticks.front()) * s.g->timestamp_period / 1.0e6);
+                wholes.push_back(whole);
+            }
+        }
+        if (tails.size() >= 3000) {
+            const auto median = [](std::vector<double>& v, double q) {
+                const size_t at = std::min(v.size() - 1, static_cast<size_t>(q * static_cast<double>(v.size())));
+                std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(at), v.end());
+                return v[at];
+            };
+            double tail_sum = 0, whole_sum = 0;
+            for (size_t i = 0; i < tails.size(); ++i) {
+                tail_sum += tails[i];
+                whole_sum += wholes[i];
+            }
+            LOG_INFO(kLog,
+                     "ring timeline, drawing batches with card writes (%zu; %llu without): whole %.3f ms (median; "
+                     "p90 %.3f), the first write %.3f ms in (median), after the last write %.3f ms (median; p90 "
+                     "%.3f); in all, %.0f%% of these batches' card time comes after their last write",
+                     tails.size(), static_cast<unsigned long long>(without), median(wholes, 0.5), median(wholes, 0.9),
+                     median(firsts, 0.5), median(tails, 0.5), median(tails, 0.9), 100.0 * tail_sum / whole_sum);
+            tails.clear();
+            wholes.clear();
+            firsts.clear();
+            without = 0;
+        }
     }
     for (size_t i = 0; i + 1 < ticks.size(); ++i) {
         const double ms = static_cast<double>(ticks[i + 1] - ticks[i]) * s.g->timestamp_period / 1.0e6;
@@ -5554,6 +5684,8 @@ void CopyBack(State& s) {
 // the batch counts as one that writes memory (the stream's writes the game can see wait for it),
 // and a page of the game's that meets such a destination is not taken before the batch has run
 // (SyncMemory, late_copied).
+void SelectBatchQueue(State& s, bool compute);
+
 bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64 to, u32 bytes, u32 value) {
     if (!s.enabled || s.broken || !Config::Get().gpu_card_copies || s.memory == VK_NULL_HANDLE ||
         s.store_buffer == VK_NULL_HANDLE || bytes == 0) {
@@ -5588,12 +5720,50 @@ bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64
     if (!to_store && !(fill && value == 0)) { // gpu_mirror_sparse: zeros need no memory (they read zero)
         MakeResident(s, destination, bytes, false, "a card copy or fill");
     }
-    if (!to_store) {
-        CensusNote(s, true, destination, bytes);
+    if (s.census) { // the moved-writes question
+        const bool ring_stream = Gpu::StreamKind() > 0;
+        if (ring_stream) {
+            ++s.ring_copy_counts[to_store ? (fill ? 0 : 1) : from_store ? 2 : 3];
+        }
+        if (ring_stream && from_store) {
+            s.move_ring_seen = true;
+            for (State::MoveWrite& w : s.move_writes) {
+                w.ring_reads = w.ring_reads || w.store;
+            }
+        } else if (ring_stream && !fill) {
+            MoveNote(s, true, false, source, source + bytes);
+        }
+        if (!ring_stream && to_store) {
+            if (s.move_ring_seen) {
+                MoveFinish(s);
+            }
+            State::MoveWrite w;
+            w.store = true;
+            w.before = s.move_store_users;
+            s.move_writes.push_back(w);
+        }
     }
-    if (!s.record_compute) {
+    if (!to_store) {
+        s.move_from_copy = Gpu::StreamKind() == 0;
+        CensusNote(s, true, destination, bytes);
+        s.move_from_copy = false;
+    }
+    // gpu_compute_queue_ceiling (06/12/2026 evening): the rings' own copies and fills go on the compute
+    // queue with the rings' work. The census showed the counter fills and the tables the rings read are
+    // the rings' own (5,021 store fills, 2,341 copies out of the store, 253,855 into the copy in 50 s of the
+    // city), recorded into the drawing batch open at that moment: the rings' work then waited for all of
+    // that drawing. No card write of the drawing stream was read by a ring (0 of 46,000), and the drawing
+    // stream wrote nothing into the store.
+    static const bool ceiling = Config::Get().gpu_compute_queue_ceiling;
+    if (ceiling && s.compute_pool != VK_NULL_HANDLE && ComputeQueueActive()) {
+        SelectBatchQueue(s, Gpu::StreamKind() > 0);
+        if (s.broken) {
+            return false;
+        }
+    }
+    if (!s.record_compute && (!ceiling || to_store)) {
         // Into the copy, or into the global store (the counters the rings' copies read: the Julgador,
-        // 06/12/2026, buffer 0x2bf of the synchronisation run).
+        // 06/12/2026, buffer 0x2bf of the synchronisation run). Under the ceiling: the store only.
         s.batch_card_writes = true;
     }
     if (!s.recording) {
@@ -5667,6 +5837,14 @@ bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64
         s.batch_writes = true; // the game may read it once it is told the batch has run
         if (to_game_too) {
             s.batch_copied.push_back({destination, destination + bytes});
+        }
+    }
+    if (!s.record_compute && Gpu::RingTimelineOn()) {
+        // particle_timeline: how much of a drawing batch's card time comes after its last card write
+        // (the counters the rings' work waits for): what cutting the batch there could let go sooner.
+        MarkTime(s, false, true);
+        if (!s.time_marks.empty()) {
+            s.time_marks.back().card_write = true;
         }
     }
     ++s.frame_card_copies;
@@ -15568,6 +15746,15 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     }
     if (ring) {
         s.batch_has_ring = true; // particle_timeline
+    }
+    if (s.census && Gpu::StreamKind() == 0 && program.info.uses_global_store) { // the moved-writes question
+        if (s.move_ring_seen) {
+            MoveFinish(s);
+        }
+        s.move_store_users = true;
+        for (State::MoveWrite& w : s.move_writes) {
+            w.between = w.between || w.store;
+        }
     }
     if (!s.record_compute && program.info.uses_global_store) {
         // gpu_compute_queue build 2: a dispatch on the drawing queue that counts in the global store

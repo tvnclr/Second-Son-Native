@@ -53,6 +53,8 @@ enum class RingEvent : u32 {
     kCount
 };
 bool RingTimelineOn();
+// The stream being walked now: 0 drawing, 1 + pipe a compute ring, -1 none yet.
+int StreamKind();
 void NoteRingEvent(RingEvent event);
 // The game's particle wait A ran from `begin` to `end` (QueryPerformanceCounter ticks).
 void RingTimelineWait(s64 begin, s64 end);
