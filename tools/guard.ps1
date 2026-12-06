@@ -26,6 +26,9 @@ New-Item -ItemType Directory -Force local\guard | Out-Null
 $report = "local\guard\$stamp.txt"
 $results = New-Object System.Collections.Generic.List[string]
 $failed = $false
+# Not beside another run of the port (the Julgador, 05/12/2026: a test ended 23:28:23 and the guard
+# started at 23.28, sharing the card for a few seconds).
+if (Get-Process ssn -ErrorAction SilentlyContinue) { throw "guard not started: an ssn.exe is still running" }
 # The bytes the guard runs, taken at the start and again at the end (a rebuild during the run would
 # make the report vouch for bytes it never ran: the Julgador, 05/12/2026).
 $exeStart = & .\tools\build_hash.ps1 # ssn.exe and the three bridges
