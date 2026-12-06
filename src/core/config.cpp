@@ -276,6 +276,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_memory_headroom_mb) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_memory_test_budget_mb") {
         return ParseU32(value, &s.gpu_memory_test_budget_mb) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_mirror_sparse_full_at") {
+        return ParseU32(value, &s.gpu_mirror_sparse_full_at) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_mirror_sparse") {
         return ParseBool(value, &s.gpu_mirror_sparse) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_mirror_sparse_test") {

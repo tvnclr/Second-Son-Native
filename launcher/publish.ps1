@@ -29,10 +29,14 @@ if (-not $LauncherOnly) {
     $hash = (Get-FileHash (Join-Path $build "ssn.exe") -Algorithm SHA256).Hash
     $pass = Get-ChildItem (Join-Path $root "local\guard\*.txt") -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending |
-        Where-Object { (Get-Content $_.FullName -TotalCount 1) -match "sha256 ${hash}: PASS" } |
+        Where-Object { (Get-Content $_.FullName -TotalCount 1) -match "sha256 ${hash}, skip=\[\] more=\[\] minutes=\d+: PASS" } |
         Select-Object -First 1
+    # (A run with checks skipped or settings added does not count: the Julgador, 05/12/2026.)
     if ($pass) {
         "guard PASS for this ssn.exe: local\guard\$($pass.Name)"
+        Get-Content $pass.FullName | Where-Object { $_ -match '^UNTESTED' } | ForEach-Object {
+            Write-Host "  not tested by that run: $_" -ForegroundColor Yellow
+        }
     } elseif ($SkipGuard) {
         Write-Host "PUBLISHED WITHOUT A GUARD PASS for this ssn.exe (-SkipGuard)" -ForegroundColor Red
     } else {

@@ -2,7 +2,17 @@
 
 One step per entry, with the date.
 
-## 06/12/2026 (night): the Julgador's first review: lost writes come back, the guard sees what it missed, publishing needs a PASS
+## 05/12/2026 (late night): a reserve of card memory for the sparse copy, and a test that fills the card on purpose
+
+The Julgador's second review (`local\handoff\judge\2026-12-05 23.35 bdee3da first review fixes.md`) accepted bdee3da with three changes before publishing, all made:
+
+- **What the card writes into a block without memory is lost for good** (its programs, copies and fills: the copy-back to the game's pages skips such blocks), so a full card must still find memory for the copy. `src\gpu\renderer.cpp`: two 64 MiB pieces are kept in reserve from the start (`kSparseReserve`), used only when the card has no room, and topped up when room comes back; the memory line says how many were used.
+- **A test that fills the card on purpose**, so the path is no longer unexercised: `--gpu_mirror_sparse_full_at=S` makes new card memory for the copy fail for 10 s from second S, as if the card filled just as the piece in use ran out. City walk, save 10, `--gpu_mirror_sparse_full_at=60`: before the reserve (`owed-test`): "the card had no room" at 62.6 s, 13 writes of the game left on blocks without memory, 3 blocks owed and filled again by 77 s, but 88 pieces written by the card's programs lost for good; with the reserve (`owed-test2`): one reserve piece used at 62.6 s, 0 writes lost, 0 owed, 0 program pieces lost; the picture at 105 s alive.
+- **The guard** (`tools\guard.ps1`) hashes ssn.exe at the start and at the end (FAIL if it changed during the run), writes its options into the report's first line (checks skipped, settings added, minutes), and FAILs on "the card had no room for" and on blocks still owed at the end. **`launcher\publish.ps1`** accepts only a PASS of a full run (no checks skipped, no settings added) for those very bytes, and prints what that run left untested.
+
+**Not checked:** a real full card (the test pretends); the reserve keeps 128 MiB more on the card all the time.
+
+## 05/12/2026 (late night): the Julgador's first review: lost writes come back, the guard sees what it missed, publishing needs a PASS
 
 The owner asked for a judge (an Opus session that reviews every step after Main, read only: `local\handoff\judge\BRIEF.md`). Its first review (`local\handoff\judge\2026-12-05 23.09 card memory first review.md`) complained, rightly:
 
@@ -12,7 +22,7 @@ The owner asked for a judge (an Opus session that reviews every step after Main,
 - **A write could be lost for good:** when the card ran out of memory, `MakeResident` gave up after the write marks were already cleared, and the block stayed zero until the game wrote that page again.
 
 Fixed:
-- `src\gpu\renderer.cpp`: a block where a write found no memory is marked owed (`resident` = 2) and, once memory comes back (5 s after the failure), gets memory and is filled from the game's pages (`FollowCardMemory`); the memory line says the owed blocks; the lost-writes count is no longer called a test count. If the first copy of the sparse copy fails, the copy is not used (the review's item 5).
+- `src\gpu\renderer.cpp`: a block where a write found no memory is marked owed (`resident` = 2) and, once memory comes back (5 s after the failure), gets memory and is filled from the game's pages (`FollowCardMemory`); the memory line says the owed blocks; the lost-writes count is no longer called a test count. (Corrected after the Julgador's second review: this brings back only what the game's own processor wrote there; what the card itself wrote there - its copies, fills and programs - is lost for good, see the next entry.) If the first copy of the sparse copy fails, the copy is not used (the review's item 5).
 - `tools\guard.ps1`: the card memory's peak and the smallest room left over the whole run (FAIL under 256 MiB); FAIL on Streamline's "memory budget is used up"; FAIL on writes left on blocks without memory; frame generation that made no frame is **UNTESTED**, and the verdict says "PASS (with untested items)"; the report's first line names the commit, whether the tree had uncommitted changes, and ssn.exe's SHA-256.
 - `launcher\publish.ps1` refuses to publish the port unless a guard report says PASS for those very ssn.exe bytes (`-SkipGuard` publishes anyway, said in red). Checked: it refused the build of this entry before its guard ran.
 

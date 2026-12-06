@@ -806,6 +806,8 @@ struct State {
     std::vector<VkDeviceMemory> sparse_pools; // 64 MiB pieces of card memory the blocks are cut from
     u64 sparse_pool_used = 0;           // bytes handed out of the last one
     std::future<VkDeviceMemory> sparse_spare; // the next piece, asked for ahead on another thread
+    std::vector<VkDeviceMemory> sparse_reserve; // pieces kept for when the card has no room (used then only)
+    u32 sparse_reserve_used = 0;
     u64 resident_blocks = 0;
     u32 sparse_times = 0;               // since the start: times blocks were given memory while running
     u64 sparse_added = 0;               // ... and how many blocks
@@ -2723,6 +2725,7 @@ void StartPrepare(State& s);
 
 constexpr u64 kSparseBlock = 64ull << 10; // the card's own page: 2 MiB kept 3.27 of 3.6 GiB (city, 05/12)
 constexpr u64 kSparsePool = 64ull << 20;
+constexpr u32 kSparseReserve = 2; // pieces kept for a full card (128 MiB)
 
 // gpu_mirror_sparse: every block under these bytes (offsets in the copy, end not included) has memory.
 bool AllResident(const State& s, u64 start, u64 end) {
@@ -2758,6 +2761,14 @@ bool BindBlocks(State& s, VkBuffer buffer, const std::vector<u32>& blocks) {
     std::vector<VkSparseMemoryBind> binds;
     binds.reserve(blocks.size());
     for (const u32 block : blocks) {
+        static const u64 full_test_at = static_cast<u64>(Config::Get().gpu_mirror_sparse_full_at) * 1'000'000ull;
+        const u64 test_now = Log::Microseconds();
+        const bool test_full = full_test_at != 0 && test_now >= full_test_at && test_now < full_test_at + 10'000'000ull;
+        static bool test_full_began = false;
+        if (test_full && !test_full_began) {
+            test_full_began = true;
+            s.sparse_pool_used = kSparsePool; // the card is full just as the piece in use runs out
+        }
         if (s.sparse_pools.empty() || s.sparse_pool_used + s.sparse_block > kSparsePool) {
             VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             allocate.allocationSize = kSparsePool;
@@ -2766,10 +2777,16 @@ bool BindBlocks(State& s, VkBuffer buffer, const std::vector<u32>& blocks) {
             // 05/12/2026): the next one is asked for ahead, on another thread, and taken here.
             VkDeviceMemory pool = VK_NULL_HANDLE;
             VkResult result = VK_SUCCESS;
-            if (s.sparse_spare.valid()) {
+            // gpu_mirror_sparse_full_at: a full card for 10 s (the owed path, run on purpose).
+            static const u64 full_at = static_cast<u64>(Config::Get().gpu_mirror_sparse_full_at) * 1'000'000ull;
+            const u64 now_us = Log::Microseconds();
+            const bool pretend_full = full_at != 0 && now_us >= full_at && now_us < full_at + 10'000'000ull;
+            if (pretend_full) {
+                result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            } else if (s.sparse_spare.valid()) {
                 pool = s.sparse_spare.get();
             }
-            if (pool == VK_NULL_HANDLE) {
+            if (pool == VK_NULL_HANDLE && !pretend_full) {
                 result = Vk::vkAllocateMemory(g.device, &allocate, nullptr, &pool);
             }
             if (result == VK_SUCCESS) {
@@ -2784,6 +2801,17 @@ bool BindBlocks(State& s, VkBuffer buffer, const std::vector<u32>& blocks) {
                 } catch (...) {
                     s.sparse_spare = {};
                 }
+            }
+            if (result != VK_SUCCESS && !s.sparse_reserve.empty()) {
+                // The card has no room: a piece of the reserve taken at the start (the Julgador's
+                // review of 05/12/2026: what programs write on a block without memory is lost for good,
+                // so a full card must still find memory for the copy). Topped up when room comes back.
+                pool = s.sparse_reserve.back();
+                s.sparse_reserve.pop_back();
+                ++s.sparse_reserve_used;
+                result = VK_SUCCESS;
+                LOG_WARN("health", "the card had no room for more of the copy of the game's memory: a reserve piece of "
+                                   "%llu MiB used (%zu left)", kSparsePool >> 20, s.sparse_reserve.size());
             }
             if (result != VK_SUCCESS) {
                 // Remembered: MakeResident does not try again for a few seconds (each try waits for the
@@ -2860,6 +2888,15 @@ bool StartSparse(State& s, VkBuffer copy, const VkMemoryRequirements& needs, u64
     Vk::vkQueueWaitIdle(g.queue);
     if (!BindBlocks(s, copy, with_data)) {
         return false;
+    }
+    for (u32 i = 0; i < kSparseReserve; ++i) {
+        VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        allocate.allocationSize = kSparsePool;
+        allocate.memoryTypeIndex = s.sparse_type;
+        VkDeviceMemory piece = VK_NULL_HANDLE;
+        if (Vk::vkAllocateMemory(g.device, &allocate, nullptr, &piece) == VK_SUCCESS) {
+            s.sparse_reserve.push_back(piece);
+        }
     }
     s.sparse = true;
     LOG_INFO(kLog, "gpu_mirror_sparse: the copy of the game's memory has card memory under %zu of its %zu blocks "
@@ -16048,6 +16085,16 @@ void FollowCardMemory(State& s) {
     }
     s.card_memory_looked = now;
     const Config::Settings& config = Config::Get();
+    if (s.sparse && s.sparse_reserve.size() < kSparseReserve &&
+        (s.sparse_failed_at == 0 || now - s.sparse_failed_at >= 5'000)) {
+        VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        allocate.allocationSize = kSparsePool;
+        allocate.memoryTypeIndex = s.sparse_type;
+        VkDeviceMemory piece = VK_NULL_HANDLE;
+        if (Vk::vkAllocateMemory(s.g->device, &allocate, nullptr, &piece) == VK_SUCCESS) {
+            s.sparse_reserve.push_back(piece); // the reserve back to full
+        }
+    }
     if (s.sparse && s.sparse_owed != 0 && (s.sparse_failed_at == 0 || now - s.sparse_failed_at >= 5'000)) {
         // gpu_mirror_sparse: blocks where a write found no memory get it now, filled from the game's
         // pages (which hold what was written), in runs.
@@ -17532,9 +17579,11 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
             if (s.sparse) {
                 LOG_INFO(kLog, "frame %llu: gpu_mirror_sparse: %llu of %zu blocks have card memory; given while "
                                "running: %llu blocks in %u times, %.1f ms in all; %llu writes left on blocks "
-                               "without memory (%llu blocks owed), %llu pieces written by programs on blocks without",
+                               "without memory (%llu blocks owed), %llu pieces written by programs on blocks without; "
+                               "reserve pieces used %u, %zu left",
                          s.frame, s.resident_blocks, s.resident.size(), s.sparse_added, s.sparse_times,
-                         s.sparse_ms, s.sparse_missed, s.sparse_owed, s.sparse_lost);
+                         s.sparse_ms, s.sparse_missed, s.sparse_owed, s.sparse_lost, s.sparse_reserve_used,
+                         s.sparse_reserve.size());
             }
         // gpu_look_audit: which parts of that copy the card ever reads (the census for a smaller copy).
         if (!s.chunk_asked_frame.empty()) {

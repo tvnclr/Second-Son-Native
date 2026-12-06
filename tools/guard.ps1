@@ -23,6 +23,11 @@ New-Item -ItemType Directory -Force local\guard | Out-Null
 $report = "local\guard\$stamp.txt"
 $results = New-Object System.Collections.Generic.List[string]
 $failed = $false
+# The bytes the guard runs, taken at the start and again at the end (a rebuild during the run would
+# make the report vouch for bytes it never ran: the Julgador, 05/12/2026).
+$exeStart = (Get-FileHash 'build\RelWithDebInfo\ssn.exe' -Algorithm SHA256).Hash
+$dirty = if (git status --porcelain --untracked-files=no) { ' + uncommitted changes' } else { '' }
+$commit = git log --oneline -1
 
 function Note($check, $ok, $text) {
     $line = "{0,-8} {1,-11} {2}" -f ($(if ($ok) { 'PASS' } else { 'FAIL' })), $check, $text
@@ -140,10 +145,13 @@ if ($Skip -notcontains 'city') {
     } else {
         Untested 'city' 'frame generation made no frame (the test window has no focus): its memory and its fixes were not exercised'
     }
-    $missed = Last-Match $log '(\d+) writes left on blocks without memory'
+    $missed = Last-Match $log '(\d+) writes left on blocks without memory \((\d+) blocks owed\)'
     if ($missed -and ($More -notcontains '--gpu_mirror_sparse_test=1')) {
         Note 'city' ([int]$missed.Groups[1].Value -eq 0) "writes of the game left on blocks without memory: $($missed.Groups[1].Value)"
+        Note 'city' ([int]$missed.Groups[2].Value -eq 0) "blocks still owed at the end: $($missed.Groups[2].Value)"
     }
+    $noRoom = (Select-String -Path $log -Pattern 'the card had no room for' | Measure-Object).Count
+    Note 'city' ($noRoom -eq 0) "the card had no room for the copy's blocks: $noRoom times"
     $lost = Last-Match $log 'pieces written by programs on blocks without'
     if ($lost) {
         $l = Last-Match $log '(\d+) pieces written by programs on blocks without'
@@ -152,10 +160,15 @@ if ($Skip -notcontains 'city') {
 }
 
 $verdict = if ($failed) { 'FAIL' } elseif ($untested.Count -gt 0) { 'PASS (with untested items)' } else { 'PASS' }
-# What was tested: the program's own bytes (launcher\publish.ps1 compares them) and the code.
-$exeHash = (Get-FileHash 'build\RelWithDebInfo\ssn.exe' -Algorithm SHA256).Hash
-$dirty = if (git status --porcelain --untracked-files=no) { ' + uncommitted changes' } else { '' }
-$head = "guard $stamp, build $(git log --oneline -1)$dirty, ssn.exe sha256 ${exeHash}: $verdict"
+$exeEnd = (Get-FileHash 'build\RelWithDebInfo\ssn.exe' -Algorithm SHA256).Hash
+if ($exeEnd -ne $exeStart) {
+    Note 'guard' $false "ssn.exe changed during the run ($exeStart at the start): this report vouches for nothing"
+    $verdict = 'FAIL'
+}
+# What was tested: the program's own bytes (launcher\publish.ps1 compares them), the code and the
+# options (publish.ps1 refuses a run with checks skipped or settings added).
+$options = "skip=[$($Skip -join ',')] more=[$($More -join ' ')] minutes=$Minutes"
+$head = "guard $stamp, build $commit$dirty, ssn.exe sha256 ${exeStart}, $options`: $verdict"
 Set-Content -Path $report -Value (@($head) + $results)
 ""
 $head
