@@ -2,6 +2,18 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (late night): one hash for the port and its bridges, a gentler reserve top-up; the guard passes and the play copy is refreshed
+
+The Julgador's reviews of 28bef8e and 9000ea9 (`local\handoff\judge\2026-12-05 23.24 ...`, `... 23.30 ...`), acted on:
+
+- **`tools\build_hash.ps1`**: one SHA-256 over ssn.exe and the three bridges (`ssn_dlss.dll`, `ssn_fsr.dll`, `ssn_dlssg.dll`). The guard's report names it, taken at the start and at the end of the run; `launcher\publish.ps1` compares it and takes only a full run (no checks skipped, no settings added, 3 minutes or more), so a change to a bridge alone (b8ae9e1 was one) cannot reach the owner unguarded. Not covered: AMD's and Streamline's DLLs, which publish also copies (they change only with a kit update).
+- **The sparse copy's reserve** (`gpu_mirror_sparse_reserve`, 64 MiB pieces, default 2, 0 = none) is topped up only when the card shows more than 128 MiB of room, on another thread, and not for 30 s after a failed try (a synchronous allocation every half second on a full card would have stuttered).
+- **`launcher\publish.ps1` did not parse** after 9000ea9 (`"($hash: ...)"`, the known trap M03: PowerShell reads `$name:` as a scope): fixed to `${hash}`; all three scripts checked with PowerShell's parser (0 errors), and the fixed script refused the unguarded build as it should.
+
+**Checked:** the full-card test without a reserve (`--gpu_mirror_sparse_full_at=60 --gpu_mirror_sparse_reserve=0`, `owed-test3`): 591 writes of the game found no memory, the owed blocks (2 at the 70 s line) were all filled again by 80 s, 5 pieces written by the card's programs were lost (what the reserve is for), the picture at 105 s alive. **The guard on 9000ea9** (`local\guard\2026-12-05 23.28.txt`): PASS (with untested items): replays 4 of 4, validation 0 messages, tunnel to the end, city 3 minutes with peak card memory 4482 of 7188 MiB, no long frame after loading, 6 textures with the stand-in, no lost write, no owed block, no "no room". **UNTESTED:** frame generation made no frame (the test window has no focus), so its memory and its fixes still wait for the owner's own long session. The play copy was refreshed from this build.
+
+**State of the second card queue (paused):** both opinions are in (`local\handoff\judge\2026-12-05 23.13 second-queue-design.md`, `local\handoff\research\second-queue-ports.md`); the design must change (byte ranges, not 256 KiB chunks; labels from two queues have five unsafe points; releasing compute labels ahead of earlier graphics was never done by any port). Next: step 0, measurements only (time a compute batch waits behind graphics, conflicts both ways by page, label lag, inherited waits). Codex 87 merged on this code is kept as `local\handoff\work\87-merged-on-ced98c1.diff`, not applied.
+
 ## 05/12/2026 (late night): a reserve of card memory for the sparse copy, and a test that fills the card on purpose
 
 The Julgador's second review (`local\handoff\judge\2026-12-05 23.35 bdee3da first review fixes.md`) accepted bdee3da with three changes before publishing, all made:

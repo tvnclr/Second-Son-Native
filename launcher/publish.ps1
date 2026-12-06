@@ -43,7 +43,7 @@ if (-not $LauncherOnly) {
     } elseif ($SkipGuard) {
         Write-Host "PUBLISHED WITHOUT A GUARD PASS for this ssn.exe (-SkipGuard)" -ForegroundColor Red
     } else {
-        throw "No guard PASS of a full run for this build ($hash: ssn.exe and the bridges). Run .\tools\guard.ps1 first (or -SkipGuard with a reason)."
+        throw "No guard PASS of a full run for this build (${hash}: ssn.exe and the bridges). Run .\tools\guard.ps1 first (or -SkipGuard with a reason)."
     }
 }
 
