@@ -2457,7 +2457,9 @@ SendNote BatchNote(State& s, VkQueue queue, VkCommandBuffer commands, VkCommandB
         // A shared-memory handoff has to cover both the staged upload and the work that uses it.
         // Waiting for the other queue's last value keeps one completed prefix across both queues
         // (step a: still one after the other at every change of queue, as Codex task 87).
-        if (s.last_queue != VK_NULL_HANDLE && s.last_queue != queue && s.compute_timeline != VK_NULL_HANDLE) {
+        static const bool ceiling = Config::Get().gpu_compute_queue_ceiling; // test only: no wait for drawing
+        if (s.last_queue != VK_NULL_HANDLE && s.last_queue != queue && s.compute_timeline != VK_NULL_HANDLE &&
+            !(ceiling && compute)) {
             note.waits[note.wait_count] = compute ? s.timeline : s.compute_timeline;
             note.wait_values[note.wait_count++] = compute ? s.graphics_sent : s.compute_sent;
         }

@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 06/12/2026 (morning): the second queue's ceiling tried too early: it stalls without steps b and c
+
+A test switch `gpu_compute_queue_ceiling` (with `gpu_compute_queue=1`; TEST ONLY, off): a compute batch no longer waits for the drawing queue at a change of queue. City, DLSS Balanced: with it, 15 stalls in each run, frames of about 48 ms, the particle wait up to seconds; without it (the same build) 0 stalls, 9.33 ms. As the plan said (and as axylpup's unsafe probe froze): with the two queues really overlapping, the shared batch slots, the uploads and the copy-back flags need steps (b) and (c) first. The switch stays, off, for the ceiling run once they are in. `src\gpu\renderer.cpp` (`BatchNote`), `src\core\runtime.h`, `config.cpp`.
+
 ## 06/12/2026 (early morning): one timeline per card queue (the second queue's step a, behaviour unchanged)
 
 Step (a) of `local\handoff\work\second-queue-ceiling-plan.md`, a refactor: with `gpu_compute_queue` each queue signals only its own timeline (`compute_timeline` beside `timeline`; one timeline cannot be signalled out of order once the queues overlap). `timeline_sent` stays the sequence number of all batches (the deliverer's and the late writes' "mark"); `NoteSent` records, per sequence number, both queues' values (`g_seq_graphics`, `g_seq_compute`); `SeqReachedUpTo` gives the highest sequence number both queues have reached (a binary search over the last 4,096); `WaitMark` waits for both semaphores with that mark's values; `BatchNote` signals the batch's own queue and, at a change of queue, waits for the other queue's last value (still one after the other, as Codex 87). Without a compute timeline the graphics value is the sequence number, exactly as before. `src\gpu\renderer.cpp`.

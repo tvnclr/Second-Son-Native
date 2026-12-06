@@ -434,6 +434,9 @@ struct Settings {
                                     // blocks that ever held data (a sparse buffer; the others read zero, as
                                     // their bytes are, until something writes them; 05/12/2026;
                                     // 0: the whole copy, as before)
+    bool gpu_compute_queue_ceiling = false; // TEST ONLY, pictures not trusted: with gpu_compute_queue, a compute
+                                            // batch does not wait for the drawing queue (the second queue's ceiling:
+                                            // does the card run both at once, and what does the frame gain)
     bool gpu_queue_census = false; // test runs (needs gpu_touch_thread=0): every 10 s, how often the compute
                                    // rings' work would touch memory that drawing still on the card reads or
                                    // writes, by 4 KiB page and by 256 KiB part (the second card queue's step 0)
