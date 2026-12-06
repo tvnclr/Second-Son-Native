@@ -87,6 +87,10 @@ u64 DoneCount();
 // the walker itself, after OnSubmitEnd(true), and for the end of the game's call that handed
 // over the command buffers (`call_end`, only for the counts in the log).
 void Settle(bool call_end = false);
+// Waits for everything sent to the card, on both queues, even when nothing sent writes the game's
+// memory: for the walker's own reads and writes of the global store, which drawing programs and
+// fills on the card change (ds_append) without counting as memory writes (the Julgador, 06/12/2026).
+void SettleStore();
 // gpu_deliver_late: a mark for everything sent to the card so far (0 when nothing is on its way
 // or the card cannot give marks), and a wait for one, which needs no lock: a helper thread waits
 // there, then takes the walker's lock and settles if nothing was sent since.

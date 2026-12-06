@@ -218,6 +218,7 @@ struct ProgramInfo {
     u32 attributes = 0; // pixel programs, bit n: the program reads interpolated attribute n
     u32 instructions = 0;
     bool writes_memory = false; // stores through buffer descriptors
+    bool uses_global_store = false; // GDS instructions (ds_append, ds_consume): the GPU's global store
     // The program's name in the game's shader files: the first hash of its description (the
     // 28 bytes starting "OrbShdr" after its code), as other ports name programs. 0: none found.
     u32 hash = 0;

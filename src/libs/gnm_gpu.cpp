@@ -624,6 +624,7 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
                     break;
                 }
                 settle("DMA_DATA");
+                Renderer::SettleStore(); // the card may still count in the store (ds_append)
                 store = Renderer::GlobalStore();
                 if (store == nullptr) {
                     break;

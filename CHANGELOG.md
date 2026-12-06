@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 06/12/2026 (afternoon): the ceiling marked narrowly; the walker's own store writes wait for the card; no regression
+
+- **No regression of today's code** (the Julgador saw the city "off" number rise from 8.87-8.95 on 05/12 to 9.42 today): `b1ecac5` (this morning) built with the same profile (`local\pgo\ssn.profdata`) in a side folder against today's HEAD, city, DLSS Balanced, alternating: 3 rounds 9.25/9.23/9.26 against 9.04/9.00/9.05; again after the changes below, 2 rounds 9.21/9.07 against 9.14/9.02. Today's code is not slower; the rise was the PC's state that hour.
+- **The ceiling marked narrowly** (the Julgador): a drawing-queue dispatch marks its batch only when its program uses the global store (`ProgramInfo::uses_global_store`, set by the program analysis on a GDS instruction, `src\gpu\gcn_spirv.*`); writes into the copy need no mark (their labels already wait for the card). Synchronisation validation with the ceiling, city, 90 s (`out\syncval13.log`): **0 messages**. Counted from the `sync note:` lines (now with the drawing value sent): of 3,433 compute batches, 2,822 (82 %) still wait for the latest drawing batch, 611 for the one before it (mean distance 1.04). The game fills its counters in the drawing stream right before it rings the particle work: that wait is a real dependency, so the ceiling cannot gain much this way. Not measured for speed (nothing to win at 82 %).
+- **The walker's own writes of the global store** (the host fallback of DMA_DATA in `src\libs\gnm_gpu.cpp`, used when the card cannot do the copy or fill): `Renderer::Settle` returns at once when nothing sent writes the game's memory, but drawing programs count in the store (ds_append) without counting as memory writes; the fallback now also calls `Renderer::SettleStore()`, which waits for everything sent on both queues. Older than the second queue (the Julgador's finding).
+- Checked: `replay.ps1 -Name all -Check` all the same; the two speed A/B above, no DEVICE_LOST or stall line.
+
 ## 06/12/2026 (afternoon): a barrier after the clear of a fresh picture
 
 - Synchronisation validation showed 32 WRITE_AFTER_WRITE, each on a different picture, once: `ClearFresh` zeroes a picture nothing was drawn into yet, and a copy into it then followed in the same command buffer with no barrier (both in TRANSFER_DST, where `MoveTo` puts none). `ClearFresh` (`src\gpu\renderer.cpp`) now ends with a transfer-to-transfer barrier on that picture.

@@ -2511,11 +2511,12 @@ SendNote BatchNote(State& s, VkQueue queue, VkCommandBuffer commands, VkCommandB
     static const bool sync_log = Config::Get().vk_sync_validation && Config::Get().gpu_compute_queue_ceiling;
     if (sync_log && note.timeline) { // to match the layer's command buffers with the batches' values
         const bool compute = s.compute_timeline != VK_NULL_HANDLE && queue == s.g->compute_queue;
-        LOG_INFO(kLog, "sync note: %s %p first %p signals %llu, waits %llu (of %u), own card writes %d, last %llu",
+        LOG_INFO(kLog, "sync note: %s %p first %p signals %llu, waits %llu (of %u), own card writes %d, last %llu, drawing sent %llu",
                  compute ? "compute" : "drawing", reinterpret_cast<void*>(commands), reinterpret_cast<void*>(first),
                  static_cast<unsigned long long>(note.signal_values[0]),
                  static_cast<unsigned long long>(note.wait_count > 0 ? note.wait_values[0] : 0), note.wait_count,
-                 s.batch_card_writes ? 1 : 0, static_cast<unsigned long long>(s.card_write_value));
+                 s.batch_card_writes ? 1 : 0, static_cast<unsigned long long>(s.card_write_value),
+                 static_cast<unsigned long long>(s.graphics_sent));
     }
     return note;
 }
@@ -15492,9 +15493,11 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             return;
         }
     }
-    if (!s.record_compute) {
-        // gpu_compute_queue build 2: a dispatch on the drawing queue may write the copy and the global
-        // store (ds_append, ds_consume), which the rings' copies read on the other queue.
+    if (!s.record_compute && program.info.uses_global_store) {
+        // gpu_compute_queue build 2: a dispatch on the drawing queue that counts in the global store
+        // (ds_append, ds_consume), which the rings' copies read on the other queue. Writes into the
+        // copy need no mark: their labels wait until the card has run the batch (the Julgador,
+        // 06/12/2026 15.05).
         s.batch_card_writes = true;
     }
     for (const std::array<u32, 4>& w : written_buffers) {
@@ -17933,6 +17936,16 @@ void Settle(bool call_end) {
     }
     ++s.frame_settles[call_end ? 1 : 0];
     WaitSite site(s, call_end ? 4 : 5);
+    FinishAll(s);
+}
+
+void SettleStore() {
+    State& s = GetState();
+    if (!s.enabled || s.broken || s.flying.empty()) {
+        return;
+    }
+    ++s.frame_settles[0];
+    WaitSite site(s, 5);
     FinishAll(s);
 }
 

@@ -239,6 +239,7 @@ struct Program {
     ProgramResources resources;
     std::vector<ImageUse> uses;
     bool writes_memory = false;
+    bool uses_global_store = false; // a GDS instruction (the global store)
     u32 attributes = 0;
     std::vector<Block> blocks;
     size_t entry = 0;
@@ -519,6 +520,11 @@ void FindResources(Program* out) {
             case Format::Vintrp:
                 if (((in.w0 >> 10) & 0x3F) < 32) {
                     out->attributes |= 1u << ((in.w0 >> 10) & 0x3F);
+                }
+                break;
+            case Format::Ds:
+                if (((in.w0 >> 17) & 1) != 0) { // the GDS bit: the global store, not the local share
+                    out->uses_global_store = true;
                 }
                 break;
             default: break;
@@ -4643,6 +4649,7 @@ ProgramInfo AnalyzeProgram(u64 program, CodeSnapshot* code) {
         info.resources = std::move(discovered.resources);
         info.uses = std::move(discovered.uses);
         info.writes_memory = discovered.writes_memory;
+        info.uses_global_store = discovered.uses_global_store;
         info.attributes = discovered.attributes;
         info.instructions = discovered.instructions;
         info.hash = DescriptionHash(program, code);
