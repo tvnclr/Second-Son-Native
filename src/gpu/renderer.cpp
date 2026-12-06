@@ -562,6 +562,14 @@ struct State {
     VkDescriptorSet compute_memory_set = VK_NULL_HANDLE;
     VkBuffer compute_written_flags = VK_NULL_HANDLE, compute_written_lines = VK_NULL_HANDLE;
     bool compute_pool_disabled = false; // the pair could not be made: nothing goes to the compute queue
+    // gpu_compute_queue, build 2 (06/12/2026): the drawing stream's own card writes into the copy of
+    // the game's memory (CardCopy: the game's DMA_DATA fills and COPY_DATA, e.g. particle tables). The
+    // port tells the game such a write is done when the batch is handed over (one queue in order made
+    // that safe), so the game may ring the doorbell right away: a compute batch then waits for the
+    // drawing value of the last batch with such a write (synchronisation validation: compute copies
+    // reading what drawing fills wrote, across the queues).
+    bool batch_card_writes = false;
+    u64 card_write_value = 0; // the drawing timeline's value of the last batch with such writes
     u8* global_store = nullptr; // the GPU's global store, as the processor sees it
     VkBuffer store_buffer = VK_NULL_HANDLE; // and its buffer on the card
     // CardCopy: the parts of the game's memory (offsets, [start, end)) that copies of the batch
@@ -2407,6 +2415,9 @@ static_assert(kBatches < kSeqSlots, "SeqReachedUpTo looks back kSeqSlots sequenc
 void NoteSent(State& s, VkQueue queue) {
     const bool compute = s.compute_timeline != VK_NULL_HANDLE && queue == s.g->compute_queue;
     (compute ? s.compute_sent : s.graphics_sent) += 1;
+    if (!compute && s.batch_card_writes) {
+        s.card_write_value = s.graphics_sent;
+    }
     const u64 seq = s.timeline_sent + 1;
     g_seq_graphics[seq % kSeqSlots].store(s.graphics_sent, std::memory_order_release);
     g_seq_compute[seq % kSeqSlots].store(s.compute_sent, std::memory_order_release);
@@ -2469,6 +2480,10 @@ SendNote BatchNote(State& s, VkQueue queue, VkCommandBuffer commands, VkCommandB
             !(ceiling && compute)) {
             note.waits[note.wait_count] = compute ? s.timeline : s.compute_timeline;
             note.wait_values[note.wait_count++] = compute ? s.graphics_sent : s.compute_sent;
+        } else if (ceiling && compute && s.card_write_value != 0) {
+            // Build 2: only the drawing's last own card write into the game's memory is waited for.
+            note.waits[note.wait_count] = s.timeline;
+            note.wait_values[note.wait_count++] = s.card_write_value;
         }
     }
     if (target != nullptr) {
@@ -5465,6 +5480,9 @@ bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64
     }
     if (!to_store) {
         CensusNote(s, true, destination, bytes);
+        if (!s.record_compute) {
+            s.batch_card_writes = true;
+        }
     }
     if (!s.recording) {
         BeginRecording(s);
@@ -5946,6 +5964,7 @@ void StartOcclusion(State& s) {
 }
 
 void BeginRecording(State& s) {
+    s.batch_card_writes = false; // gpu_compute_queue build 2: this batch's own card writes, from here
     if (s.census) { // gpu_queue_census: a batch sent another way (and waited for) is not counted
         s.census_ring = {};
         s.census_drawing = {};
