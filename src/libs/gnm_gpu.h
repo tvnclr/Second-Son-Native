@@ -56,6 +56,14 @@ bool RingTimelineOn();
 void NoteRingEvent(RingEvent event);
 // The game's particle wait A ran from `begin` to `end` (QueryPerformanceCounter ticks).
 void RingTimelineWait(s64 begin, s64 end);
+// A batch with ring work ran on the card (gpu_times readings mapped to QueryPerformanceCounter ticks):
+// the batch's first and last reading, the first ring reading and the end of the last ring stretch,
+// and the card time of its ring stretches.
+struct RingCardBatch {
+    s64 batch_start = 0, ring_start = 0, ring_end = 0, batch_end = 0;
+    double ring_ms = 0;
+};
+void NoteRingCard(const RingCardBatch& batch);
 
 // gpu_overlap_log: the places where the game's main thread waits for the GPU (linker.cpp patches).
 enum class GameWait : u32 {

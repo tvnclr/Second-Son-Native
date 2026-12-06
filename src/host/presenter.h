@@ -60,6 +60,8 @@ struct Graphics {
     float timestamp_period = 0;      // nanoseconds a tick of the card's clock lasts (0: no clock)
     bool slot_arrays = false;        // arrays of textures can be bound as slots looked up when a
                                      // program runs ("descriptor indexing", update after bind)
+    bool calibrated_timestamps = false; // particle_timeline: VK_EXT_calibrated_timestamps (the card's clock
+                                        // read beside QueryPerformanceCounter)
     bool memory_budget = false;      // VK_EXT_memory_budget: how much of the card's memory Windows lets
                                      // this program use now, and how much it uses
     bool sparse_mirror = false;      // gpu_mirror_sparse: sparse buffers on the port's queue, whose parts with

@@ -1546,6 +1546,9 @@ void GameSubmitDone() {
 namespace {
 struct RingTimeline {
     std::atomic<s64> last[static_cast<u32>(RingEvent::kCount)]{};
+    std::mutex card_lock; // the card's records (the thread that reads the batches' times)
+    std::deque<RingCardBatch> card;
+    std::vector<std::pair<s64, s64>> wait_spans; // the main thread: this window's waits A
     // The game's main thread only (wait A):
     std::vector<double> waits, inside[static_cast<u32>(RingEvent::kCount)];
     u32 before[static_cast<u32>(RingEvent::kCount)]{}, never[static_cast<u32>(RingEvent::kCount)]{};
@@ -1573,6 +1576,18 @@ bool RingTimelineOn() {
     return on;
 }
 
+void NoteRingCard(const RingCardBatch& batch) {
+    if (!RingTimelineOn()) {
+        return;
+    }
+    RingTimeline& t = GetRingTimeline();
+    std::lock_guard guard(t.card_lock);
+    t.card.push_back(batch);
+    while (t.card.size() > 8192) {
+        t.card.pop_front();
+    }
+}
+
 void NoteRingEvent(RingEvent event) {
     if (RingTimelineOn()) {
         GetRingTimeline().last[static_cast<u32>(event)].store(Ticks(), std::memory_order_relaxed);
@@ -1592,6 +1607,7 @@ void RingTimelineWait(s64 begin, s64 end) {
     const double per_ms = static_cast<double>(frequency.QuadPart) / 1000.0;
     const double wait = static_cast<double>(end - begin) / per_ms;
     t.waits.push_back(wait);
+    t.wait_spans.push_back({begin, end});
     char row[512];
     int used = std::snprintf(row, sizeof(row), "ring timeline row %u: wait A %.3f ms; last", t.rows, wait);
     for (u32 e = 0; e < kEvents; ++e) {
@@ -1637,6 +1653,43 @@ void RingTimelineWait(s64 begin, s64 end) {
         t.before[e] = t.never[e] = 0;
     }
     LOG_INFO("gpu.ring", "%s", line.c_str());
+    // The card's side (gpu_times + calibrated clocks): for each wait, the ring batch that ended last
+    // before the wait did. Its start against the wait's start: > 0, the card had not begun it when
+    // the game began to wait (work ahead of it on the card).
+    {
+        std::vector<double> start_after, ring_own, after_ring, wake, ring_start_after;
+        u32 matched = 0, unmatched = 0;
+        std::lock_guard guard(t.card_lock);
+        for (const auto& [w_begin, w_end] : t.wait_spans) {
+            const RingCardBatch* best = nullptr;
+            for (const RingCardBatch& b : t.card) {
+                if (b.batch_end <= w_end && b.batch_end > w_begin - static_cast<s64>(20.0 * per_ms) &&
+                    (best == nullptr || b.batch_end > best->batch_end)) {
+                    best = &b;
+                }
+            }
+            if (best == nullptr) {
+                ++unmatched;
+                continue;
+            }
+            ++matched;
+            start_after.push_back(static_cast<double>(best->batch_start - w_begin) / per_ms);
+            ring_start_after.push_back(static_cast<double>(best->ring_start - w_begin) / per_ms);
+            ring_own.push_back(best->ring_ms);
+            after_ring.push_back(static_cast<double>(best->batch_end - best->ring_end) / per_ms);
+            wake.push_back(static_cast<double>(w_end - best->batch_end) / per_ms);
+        }
+        LOG_INFO("gpu.ring",
+                 "ring timeline, the card (%u waits matched, %u not): the ring batch began on the card %.3f ms "
+                 "after the wait's start (median; p10 %.3f, p90 %.3f), its ring work began %.3f after; ring work "
+                 "%.3f ms (p90 %.3f); the batch went on %.3f ms after it (p90 %.3f); the wait ended %.3f ms after "
+                 "the batch's end (p90 %.3f)",
+                 matched, unmatched, Quantile(start_after, 0.5), Quantile(start_after, 0.1),
+                 Quantile(start_after, 0.9), Quantile(ring_start_after, 0.5), Quantile(ring_own, 0.5),
+                 Quantile(ring_own, 0.9), Quantile(after_ring, 0.5), Quantile(after_ring, 0.9),
+                 Quantile(wake, 0.5), Quantile(wake, 0.9));
+    }
+    t.wait_spans.clear();
     t.waits.clear();
     t.window_start = now;
 }

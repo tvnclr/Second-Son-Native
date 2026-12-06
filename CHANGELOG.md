@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 06/12/2026 (evening): the particle wait A is the card's queue: the ring batch starts on the card ~2 ms after the game begins to wait
+
+- The owner gave the PC back ("Pode ir, liberado"; he watches a video on his monitor, so no speed number was taken). **`particle_timeline` now reads the card's own clock** (the Julgador's cut 2): with `gpu_times=1`, each batch with ring work keeps its first and last card reading, the first ring reading and the end of the last ring stretch, mapped to the PC's clock with `VK_EXT_calibrated_timestamps` (enabled only with `particle_timeline`; `CardToPc`, `src\gpu\renderer.cpp`; `src\host\presenter.*`). For each wait A, the ring batch that ended last before the wait did is matched, and a 10-second line gives the medians (`src\libs\gnm_gpu.cpp`).
+- **City, DLSS Balanced, one card queue** (`out\ringtl2.log`, two windows in play, 963 and 956 waits, all matched): wait A median 2.35 and 1.50 ms; the ring batch **began on the card 2.05 and 1.23 ms after the wait's start** (p90 2.73 and 2.42); its ring work 0.07 ms (p90 0.11); the batch went on 0.02 ms after it; the wait ended 0.125 ms after the batch's end (the deliverer's wake-up and the label; p90 0.16). The parts add up (about 2.29 of 2.35 ms).
+- **What it shows**: the port hands the ring's work over before the game waits, the work itself is short, the answer comes back in about 0.13 ms; **almost all of wait A is the card still busy with the work sent before the ring's batch** (the drawing ahead of it). The way to shorten it is to let the ring's work run before or beside that drawing (the dependency on the counter fill in the drawing batch decides how), or less card work ahead.
+- Not checked: other scenes, with the second queue on.
+
 ## 06/12/2026 (afternoon): where the particle wait A goes: the port hands everything over before it; the rest is the card
 
 - **New test switch `particle_timeline`** (with `particle_wait_log`; channel `gpu.ring`; `src\libs\gnm_gpu.*`, `src\gpu\renderer.cpp`, `src\core\linker.cpp`): each step of the compute rings' work keeps the time of its last happening - the game's doorbell (`SubmitCompute`), the walker holding the lock for that stretch and done with it, a ring label reached, a batch with ring dispatches handed over and through `vkQueueSubmit`, the gpu deliverer's wait for the card returning and its lock taken, a ring label written - and at the end of each wait A the steps are read against the wait's start. A 10-second line gives, per step, how often it fell inside the wait and when (median, p90).

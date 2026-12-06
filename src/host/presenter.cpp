@@ -665,6 +665,13 @@ bool CreateDevice(Context& c, std::string* error) {
     // How much of the card's memory Windows lets the port use now, and how much it uses
     // (VK_EXT_memory_budget, a query only): the memory line and the texture allowance follow it
     // (05/12/2026). Streamline may have asked for it already.
+    // particle_timeline (a test, 06/12/2026): the card's clock read together with the PC's, to place the
+    // card's times of the rings' batches beside the game's particle wait.
+    g.calibrated_timestamps =
+        Config::Get().particle_timeline && has(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+    if (g.calibrated_timestamps) {
+        extensions.push_back(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+    }
     g.memory_budget = has(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     if (g.memory_budget && std::none_of(extensions.begin(), extensions.end(), [](const char* name) {
             return std::strcmp(name, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0;

@@ -5377,6 +5377,48 @@ void MarkTime(State& s, bool compute, bool force = false, u64 program = 0) {
     s.time_marks.push_back({s.pass_number, compute, program, s.in_ring});
 }
 
+// particle_timeline: a reading of the card's clock as QueryPerformanceCounter ticks (the two clocks
+// read together every half second, VK_EXT_calibrated_timestamps). False without the extension.
+bool CardToPc(State& s, u64 card, s64* pc) {
+    struct Pair {
+        u64 card = 0;
+        s64 pc = 0;
+        s64 taken = 0;
+    };
+    static Pair pair;
+    static PFN_vkGetCalibratedTimestampsEXT read = nullptr;
+    static double pc_per_ns = 0;
+    if (!s.g->calibrated_timestamps) {
+        return false;
+    }
+    if (read == nullptr) {
+        read = reinterpret_cast<PFN_vkGetCalibratedTimestampsEXT>(
+            Vk::vkGetDeviceProcAddr(s.g->device, "vkGetCalibratedTimestampsEXT"));
+        LARGE_INTEGER frequency;
+        QueryPerformanceFrequency(&frequency);
+        pc_per_ns = static_cast<double>(frequency.QuadPart) / 1.0e9;
+        if (read == nullptr) {
+            return false;
+        }
+    }
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (pair.taken == 0 || (now.QuadPart - pair.taken) / pc_per_ns > 5.0e8) {
+        VkCalibratedTimestampInfoEXT infos[2]{{VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_EXT},
+                                              {VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_EXT}};
+        infos[0].timeDomain = VK_TIME_DOMAIN_DEVICE_EXT;
+        infos[1].timeDomain = VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_EXT;
+        u64 values[2] = {}, deviation = 0;
+        if (read(s.g->device, 2, infos, values, &deviation) != VK_SUCCESS) {
+            return false;
+        }
+        pair = {values[0], static_cast<s64>(values[1]), now.QuadPart};
+    }
+    const double ns = (static_cast<double>(card) - static_cast<double>(pair.card)) * s.g->timestamp_period;
+    *pc = pair.pc + static_cast<s64>(ns * pc_per_ns);
+    return true;
+}
+
 // gpu_times: the readings of a batch that has run, added to the frame's sums.
 void TakeTimes(State& s, VkQueryPool pool, const std::vector<State::TimeMark>& marks) {
     if (pool == VK_NULL_HANDLE || marks.size() < 2) {
@@ -5386,6 +5428,26 @@ void TakeTimes(State& s, VkQueryPool pool, const std::vector<State::TimeMark>& m
     if (Vk::vkGetQueryPoolResults(s.g->device, pool, 0, static_cast<u32>(ticks.size()), 8 * ticks.size(),
                                   ticks.data(), 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
         return;
+    }
+    if (Gpu::RingTimelineOn()) { // particle_timeline: where the batch's ring work sat on the card's clock
+        Gpu::RingCardBatch record;
+        bool ring = false;
+        for (size_t i = 0; i + 1 < ticks.size(); ++i) {
+            if (!marks[i].ring) {
+                continue;
+            }
+            s64 from = 0, to = 0;
+            if (!CardToPc(s, ticks[i], &from) || !CardToPc(s, ticks[i + 1], &to)) {
+                break;
+            }
+            record.ring_start = ring ? record.ring_start : from;
+            record.ring_end = to;
+            record.ring_ms += static_cast<double>(ticks[i + 1] - ticks[i]) * s.g->timestamp_period / 1.0e6;
+            ring = true;
+        }
+        if (ring && CardToPc(s, ticks.front(), &record.batch_start) && CardToPc(s, ticks.back(), &record.batch_end)) {
+            Gpu::NoteRingCard(record);
+        }
     }
     for (size_t i = 0; i + 1 < ticks.size(); ++i) {
         const double ms = static_cast<double>(ticks[i + 1] - ticks[i]) * s.g->timestamp_period / 1.0e6;
