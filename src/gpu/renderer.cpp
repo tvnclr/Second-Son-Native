@@ -5685,6 +5685,7 @@ void CopyBack(State& s) {
 // and a page of the game's that meets such a destination is not taken before the batch has run
 // (SyncMemory, late_copied).
 void SelectBatchQueue(State& s, bool compute);
+std::atomic<u64> g_mark_sources[3]; // gpu_compute_queue build 2: card copies, the bokeh draw, store-using dispatches
 
 bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64 to, u32 bytes, u32 value) {
     if (!s.enabled || s.broken || !Config::Get().gpu_card_copies || s.memory == VK_NULL_HANDLE ||
@@ -5754,6 +5755,17 @@ bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64
     // city), recorded into the drawing batch open at that moment: the rings' work then waited for all of
     // that drawing. No card write of the drawing stream was read by a ring (0 of 46,000), and the drawing
     // stream wrote nothing into the store.
+    if ((to_store || from_store) && Config::Get().compute_check) { // which store bytes copies touch (06/12/2026)
+        static std::set<std::tuple<int, bool, bool, bool, u64, u64>> seen;
+        const int kind = Gpu::StreamKind();
+        const u64 at = to_store ? destination : source;
+        if (seen.size() < 400 && seen.insert({kind, fill, from_store, to_store, at, bytes}).second) {
+            LOG_INFO(kLog, "store words: the %s stream %s the store at byte %llu, %u bytes%s",
+                     kind == 0 ? "drawing" : kind > 0 ? "ring" : "(no)",
+                     fill ? "fills" : to_store ? "copies into" : "copies out of", static_cast<unsigned long long>(at),
+                     bytes, from_store && to_store ? " (store to store)" : "");
+        }
+    }
     static const bool ceiling = Config::Get().gpu_compute_queue_ceiling;
     if (ceiling && s.compute_pool != VK_NULL_HANDLE && ComputeQueueActive()) {
         SelectBatchQueue(s, Gpu::StreamKind() > 0);
@@ -5765,6 +5777,7 @@ bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64
         // Into the copy, or into the global store (the counters the rings' copies read: the Julgador,
         // 06/12/2026, buffer 0x2bf of the synchronisation run). Under the ceiling: the store only.
         s.batch_card_writes = true;
+        g_mark_sources[0].fetch_add(1, std::memory_order_relaxed); // particle_timeline: which kind marked
     }
     if (!s.recording) {
         BeginRecording(s);
@@ -13336,6 +13349,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
             return;
         }
         s.batch_card_writes = true; // gpu_compute_queue build 2: it appends into the global store
+        g_mark_sources[1].fetch_add(1, std::memory_order_relaxed); // particle_timeline: which kind marked
     }
     bool quads = false;
     bool expanded_quads = false; // an indirect draw of quads made into triangles (ExpandIndirectQuads)
@@ -15511,6 +15525,19 @@ void FinishComputeCheck(State& s, u64 address, const ComputeProgram& program, Co
     // values, when every group ran. A counter some threads counted under a mask or a branch that
     // is not exact may differ by rounding.
     u32 counters = 0, counter_differences = 0, counter_rounding = 0;
+    if (!check.memory.global_used.empty()) { // which words of the store this program counts in (06/12/2026)
+        std::string words;
+        u32 listed = 0;
+        for (const u32 index : check.memory.global_used) {
+            if (listed++ < 24) {
+                words += " " + std::to_string(index * 4);
+            }
+        }
+        const int kind = Gpu::StreamKind();
+        LOG_INFO(kLog, "store words: program %#llx (%08X) in the %s stream counts at byte%s%s", address,
+                 program.info.hash, kind == 0 ? "drawing" : kind > 0 ? "ring" : "(no)", words.c_str(),
+                 check.memory.global_used.size() > 24 ? " ..." : "");
+    }
     for (const u32 index : check.memory.global_used) {
         if (!all_groups) {
             ++left_out;
@@ -15747,6 +15774,26 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     if (ring) {
         s.batch_has_ring = true; // particle_timeline
     }
+    if (ring && Gpu::RingTimelineOn()) { // which ring dispatches stay on the drawing queue, and why (06/12/2026)
+        static u64 counts[6] = {};
+        ++counts[0];
+        counts[1] += s.record_compute ? 1 : 0;
+        counts[2] += !textures.empty() ? 1 : 0;
+        counts[3] += !program.info.uses.empty() ? 1 : 0;
+        counts[4] += program.info.uses_global_store ? 1 : 0;
+        counts[5] += !s.record_compute && program.info.uses_global_store ? 1 : 0;
+        if (counts[0] % 20000 == 0) {
+            LOG_INFO(kLog, "ring timeline, ring dispatches: %llu, on the compute queue %llu; with textures %llu, with "
+                           "image uses %llu; using the store %llu, of those on the drawing queue %llu; drawing batches "
+                           "marked by card copies %llu, the bokeh draw %llu, store-using dispatches %llu",
+                     static_cast<unsigned long long>(counts[0]), static_cast<unsigned long long>(counts[1]),
+                     static_cast<unsigned long long>(counts[2]), static_cast<unsigned long long>(counts[3]),
+                     static_cast<unsigned long long>(counts[4]), static_cast<unsigned long long>(counts[5]),
+                     static_cast<unsigned long long>(g_mark_sources[0].load()),
+                     static_cast<unsigned long long>(g_mark_sources[1].load()),
+                     static_cast<unsigned long long>(g_mark_sources[2].load()));
+        }
+    }
     if (s.census && Gpu::StreamKind() == 0 && program.info.uses_global_store) { // the moved-writes question
         if (s.move_ring_seen) {
             MoveFinish(s);
@@ -15762,6 +15809,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         // copy need no mark: their labels wait until the card has run the batch (the Julgador,
         // 06/12/2026 15.05).
         s.batch_card_writes = true;
+        g_mark_sources[2].fetch_add(1, std::memory_order_relaxed); // particle_timeline: which kind marked
     }
     for (const std::array<u32, 4>& w : written_buffers) {
         // A buffer whose elements the GPU places per thread (ADD_TID_ENABLE, word 3 bit 23; or

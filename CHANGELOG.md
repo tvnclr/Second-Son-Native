@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 06/12/2026 (evening): what still holds the rings' work: one textured ring dispatch a frame on the drawing queue
+
+- **Which words of the global store are used** (`compute_check=1`, which runs each compute program once in the interpreter; new `store words:` lines, `out\storewords1.log`, city 120 s): every program that counts in the store (23 programs) belongs to a **compute ring**, at byte 1028 (one at 1032); the rings fill the store at byte 1028 (512 bytes) and copy out of it at 1028 and 1032. No drawing program used the store.
+- **What marks the drawing batches the compute batches wait for** (`particle_timeline` with the ceiling, new counters, `out\ringtl7.log`, 60 s): 1,000,000 ring dispatches, 976,837 on the compute queue; 23,162 use textures and stay on the drawing queue (images belong to the drawing queue's family); 6,618 of those count in the store (about one a frame), and **they are all the marks** (card copies 0, the bokeh draw 0). So the rings' work still waits, through the store, for its own textured dispatch on the drawing queue, which sits behind the drawing.
+- To free the rings' work completely, those textured ring dispatches would have to run on the compute queue too (the pictures they read shared with the compute family). Not built: a bigger change, put to the Julgador and Pesquisa first. The frame numbers of the ceiling (city, market, tunnel) wait for a free PC without a video playing.
+
 ## 06/12/2026 (evening): the counter fills are the rings' own: under the ceiling they now go on the compute queue
 
 - **Where the drawing batch's card writes sit** (`particle_timeline`, gpu_times reading after each drawing-stream card write): drawing batches with card writes are short (median 0.17 ms on the card), the first write 0.002 ms in, 88 % of their time after the last write: cutting such a batch at the write could win at most ~0.16 ms. The ~2 ms ahead of the ring's batch is many batches of drawing.
