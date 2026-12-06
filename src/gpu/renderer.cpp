@@ -1011,6 +1011,7 @@ struct State {
         u64 value = 0;          // its timeline value: on the card until the timeline reaches it
         u64 frame = 0;          // the frame it was recorded in
         std::vector<CensusRange> drawing_page_any, drawing_page_writes, drawing_chunk_any, drawing_chunk_writes;
+        std::vector<CensusRange> drawing_page_program_writes, drawing_page_uploads;
         bool drawing_unknown = false;
     };
     bool census = false;
@@ -1020,7 +1021,7 @@ struct State {
     // The game's own order between the streams: the addresses each stream writes as labels and polls.
     std::unordered_set<u64> census_drawing_labels, census_ring_labels;
     u64 census_waits[4] = {}; // ring polls; ring polls of a drawing label; drawing polls; drawing polls of a ring label
-    u64 census_kind[3] = {};  // ring parts meeting by page: the ring's program writes vs drawing reads or writes; the
+    u64 census_kind[4] = {};  // ring parts meeting by page: the ring's program writes vs drawing reads or writes; the
                               // ring's reads vs drawing writes; the ring's uploads vs drawing reads or writes
     std::deque<CensusBatch> census_flying;
     u64 census_count[6] = {}; // ring parts; conflicting by page; by part; with an unknown side; overflowed; drawing batches
@@ -3709,6 +3710,8 @@ void CensusSent(State& s, u64 value) {
     drawing.drawing_unknown = s.census_drawing.unknown || s.census_drawing.overflow;
     round_both(s.census_drawing, 4096, &drawing.drawing_page_any, &drawing.drawing_page_writes);
     round_both(s.census_drawing, kSyncChunk, &drawing.drawing_chunk_any, &drawing.drawing_chunk_writes);
+    drawing.drawing_page_program_writes = CensusRound(s.census_drawing.writes, 4096);
+    drawing.drawing_page_uploads = CensusRound(s.census_drawing.uploads, 4096);
     // Kinds, by page (the Julgador and the research, 06/12/2026: the first census mixed the port's own
     // upload hazard with the game's dependencies).
     const std::vector<State::CensusRange> ring_program_writes = CensusRound(s.census_ring.writes, 4096);
@@ -3723,11 +3726,12 @@ void CensusSent(State& s, u64 value) {
         bool by_page = false, by_chunk = false, unknown = s.census_ring.unknown || s.census_ring.overflow;
         u64 where = ~0ull;
         int youngest = 4; // 0 its own batch, 1 this frame, 2 last frame, 3 older
-        bool kind[3] = {};
+        bool kind[4] = {};
         const auto check = [&](const State::CensusBatch& other, bool own) {
             kind[0] = kind[0] || CensusMeet(ring_program_writes, other.drawing_page_any) != ~0ull;
-            kind[1] = kind[1] || CensusMeet(ring_reads, other.drawing_page_writes) != ~0ull;
+            kind[1] = kind[1] || CensusMeet(ring_reads, other.drawing_page_program_writes) != ~0ull;
             kind[2] = kind[2] || CensusMeet(ring_uploads, other.drawing_page_any) != ~0ull;
+            kind[3] = kind[3] || CensusMeet(ring_reads, other.drawing_page_uploads) != ~0ull;
             // The ring writes what the drawing reads or writes, or reads what the drawing writes.
             u64 page = CensusMeet(ring_page_writes, other.drawing_page_any);
             if (page == ~0ull) {
@@ -3753,7 +3757,7 @@ void CensusSent(State& s, u64 value) {
         if (youngest < 4) {
             ++s.census_age[youngest];
         }
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < 4; ++k) {
             s.census_kind[k] += kind[k] ? 1 : 0;
         }
         s.census_count[1] += by_page ? 1 : 0;
@@ -3776,6 +3780,8 @@ void CensusSent(State& s, u64 value) {
     drawing.drawing_unknown = whole.unknown || whole.overflow;
     round_both(whole, 4096, &drawing.drawing_page_any, &drawing.drawing_page_writes);
     round_both(whole, kSyncChunk, &drawing.drawing_chunk_any, &drawing.drawing_chunk_writes);
+    drawing.drawing_page_program_writes = CensusRound(whole.writes, 4096);
+    drawing.drawing_page_uploads = CensusRound(whole.uploads, 4096);
     if (!whole.reads.empty() || !whole.writes.empty() || !whole.uploads.empty()) {
         ++s.census_count[5];
         s.census_flying.push_back(std::move(drawing));
@@ -17082,6 +17088,10 @@ void CensusLabels(State& s, bool ring, u32 op, const u32* body, u32 body_words) 
         written = (body[1] & ~3ull) | (static_cast<u64>(body[2] & 0xFFFF) << 32);
     } else if (op == Pm4::kOpReleaseMem && body_words >= 4) {
         written = (body[2] & ~3ull) | (static_cast<u64>(body[3] & 0xFFFF) << 32);
+    } else if (op == Pm4::kOpCopyData && body_words >= 5 && (((body[0] >> 8) & 0xF) == 1 || ((body[0] >> 8) & 0xF) == 5)) {
+        written = (body[3] & ~3ull) | (static_cast<u64>(body[4] & 0xFFFF) << 32);
+    } else if (op == Pm4::kOpDmaData && body_words >= 5 && ((body[0] >> 20) & 3) == 0) {
+        written = body[3] | (static_cast<u64>(body[4] & 0xFFFF) << 32);
     } else if (op == Pm4::kOpWaitRegMem && body_words >= 3 && (body[0] & 0x10) != 0) {
         polled = (body[1] & ~3ull) | (static_cast<u64>(body[2] & 0xFFFF) << 32);
     }
@@ -17859,12 +17869,14 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                            "whose writes are not followed, %llu with too many ranges; the youngest drawing met by page: "
                            "%llu its own batch (drawing recorded before the ring's work), %llu earlier this frame, %llu "
                            "last frame, %llu older; by kind: %llu the ring's program writes meet drawing, %llu the ring "
-                           "reads what drawing writes, %llu the ring's uploads meet drawing; the game's own waits: the "
+                           "reads what drawing programs write, %llu the ring's uploads meet drawing, %llu the ring reads "
+                           "pages the drawing's uploads copy; the game's own waits: the "
                            "rings polled %llu times, %llu of them a label the drawing writes; the drawing polled %llu "
                            "times, %llu of them a label a ring writes; first places:%s",
                      s.frame, s.census_count[0], s.census_count[5], s.census_count[1], s.census_count[2],
                      s.census_count[3], s.census_count[4], s.census_age[0], s.census_age[1], s.census_age[2],
-                     s.census_age[3], s.census_kind[0], s.census_kind[1], s.census_kind[2], s.census_waits[0],
+                     s.census_age[3], s.census_kind[0], s.census_kind[1], s.census_kind[2], s.census_kind[3],
+                     s.census_waits[0],
                      s.census_waits[1], s.census_waits[2], s.census_waits[3], samples.c_str());
             std::fill(std::begin(s.census_kind), std::end(s.census_kind), 0ull);
             std::fill(std::begin(s.census_waits), std::end(s.census_waits), 0ull);
