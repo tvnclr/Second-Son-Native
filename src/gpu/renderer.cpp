@@ -803,6 +803,7 @@ struct State {
     std::vector<u8> resident;           // per block: card memory is under it
     std::vector<VkDeviceMemory> sparse_pools; // 64 MiB pieces of card memory the blocks are cut from
     u64 sparse_pool_used = 0;           // bytes handed out of the last one
+    std::future<VkDeviceMemory> sparse_spare; // the next piece, asked for ahead on another thread
     u64 resident_blocks = 0;
     u32 sparse_times = 0;               // since the start: times blocks were given memory while running
     u64 sparse_added = 0;               // ... and how many blocks
@@ -2746,8 +2747,23 @@ bool BindBlocks(State& s, VkBuffer buffer, const std::vector<u32>& blocks) {
             VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             allocate.allocationSize = kSparsePool;
             allocate.memoryTypeIndex = s.sparse_type;
+            // A new piece of card memory takes 5 to 20 ms on Windows (the other ports' notes, research of
+            // 05/12/2026): the next one is asked for ahead, on another thread, and taken here.
             VkDeviceMemory pool = VK_NULL_HANDLE;
-            const VkResult result = Vk::vkAllocateMemory(g.device, &allocate, nullptr, &pool);
+            VkResult result = VK_SUCCESS;
+            if (s.sparse_spare.valid()) {
+                pool = s.sparse_spare.get();
+            }
+            if (pool == VK_NULL_HANDLE) {
+                result = Vk::vkAllocateMemory(g.device, &allocate, nullptr, &pool);
+            }
+            if (result == VK_SUCCESS) {
+                const VkDevice device = g.device;
+                s.sparse_spare = std::async(std::launch::async, [device, allocate] {
+                    VkDeviceMemory next = VK_NULL_HANDLE;
+                    return Vk::vkAllocateMemory(device, &allocate, nullptr, &next) == VK_SUCCESS ? next : VK_NULL_HANDLE;
+                });
+            }
             if (result != VK_SUCCESS) {
                 LOG_ERROR("health", "the card had no room for %llu MiB more of the copy of the game's memory (%s): "
                                     "what is written there is lost on the card",
