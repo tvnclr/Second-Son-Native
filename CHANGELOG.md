@@ -2,6 +2,22 @@
 
 One step per entry, with the date.
 
+## 06/12/2026 (night): the Julgador's first review: lost writes come back, the guard sees what it missed, publishing needs a PASS
+
+The owner asked for a judge (an Opus session that reviews every step after Main, read only: `local\handoff\judge\BRIEF.md`). Its first review (`local\handoff\judge\2026-12-05 23.09 card memory first review.md`) complained, rightly:
+
+- **Frame generation made no frame in any test run cited as "with DLSS frame generation"** (vram-a/b/c, sz-*, guard-city): the test window on monitor 2 has no focus and Streamline turns DLSS-G off without it. So the card-memory numbers of 05/12 leave out frame generation's own memory, and the fix of b8ae9e1 (frame generation no longer stopping for good) was never exercised here. Those entries said more than the runs showed.
+- **A build was published on a guard FAIL** (22.27: one 69 ms frame, when the rule then allowed none; the allowance was added after and the guard not run again), and the guard's reports named the last commit while the tested code was not committed.
+- **The guard's blind spots:** the card memory was read from the last 10-second line only (the owner's failure was a peak); frame generation passed when it made no frame; the sparse copy's lost writes were never checked outside the proof run.
+- **A write could be lost for good:** when the card ran out of memory, `MakeResident` gave up after the write marks were already cleared, and the block stayed zero until the game wrote that page again.
+
+Fixed:
+- `src\gpu\renderer.cpp`: a block where a write found no memory is marked owed (`resident` = 2) and, once memory comes back (5 s after the failure), gets memory and is filled from the game's pages (`FollowCardMemory`); the memory line says the owed blocks; the lost-writes count is no longer called a test count. If the first copy of the sparse copy fails, the copy is not used (the review's item 5).
+- `tools\guard.ps1`: the card memory's peak and the smallest room left over the whole run (FAIL under 256 MiB); FAIL on Streamline's "memory budget is used up"; FAIL on writes left on blocks without memory; frame generation that made no frame is **UNTESTED**, and the verdict says "PASS (with untested items)"; the report's first line names the commit, whether the tree had uncommitted changes, and ssn.exe's SHA-256.
+- `launcher\publish.ps1` refuses to publish the port unless a guard report says PASS for those very ssn.exe bytes (`-SkipGuard` publishes anyway, said in red). Checked: it refused the build of this entry before its guard ran.
+
+Not changed (noted by the review): the spare 64 MiB piece is reserved ahead even on a full card and waited for at exit; on a 4-6 GB card the texture allowance would sit at its 256 MiB floor. Frame generation in the guard needs the window in focus: to do when the owner is away from the PC.
+
 ## 05/12/2026 (late night): tried and undone: sending the recorded draws when the game hands over its particle compute
 
 The first step of milestone 3 (city 120 FPS). Two independent opinions (an Opus reviewer on the code, `local\handoff\research\speed-step-a-opinion.md`; the research session on the other ports, `speed-step-a-ports.md`) agree that the next big step is a second card queue for the game's particle compute that waits only for real conflicts; the research session proposed this cheap cousin first: on the one queue, cut the open batch of draws when compute arrives (other ports "yield" graphics then). Measured first: in the city the game waits 1.3 to 1.8 ms a frame for its particle results (`--particle_wait_log=1`), enough to matter.

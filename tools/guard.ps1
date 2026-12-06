@@ -25,9 +25,19 @@ $results = New-Object System.Collections.Generic.List[string]
 $failed = $false
 
 function Note($check, $ok, $text) {
-    $line = "{0,-5} {1,-11} {2}" -f ($(if ($ok) { 'PASS' } else { 'FAIL' })), $check, $text
+    $line = "{0,-8} {1,-11} {2}" -f ($(if ($ok) { 'PASS' } else { 'FAIL' })), $check, $text
     $script:results.Add($line)
     if (-not $ok) { $script:failed = $true }
+    $line
+}
+
+# A check the run could not exercise (the Julgador's review of 05/12/2026: frame generation made no
+# frame in any guard run, the window on monitor 2 has no focus, and the guard said nothing).
+$untested = New-Object System.Collections.Generic.List[string]
+function Untested($check, $text) {
+    $line = "{0,-8} {1,-11} {2}" -f 'UNTESTED', $check, $text
+    $script:results.Add($line)
+    $script:untested.Add($text)
     $line
 }
 
@@ -95,13 +105,21 @@ if ($Skip -notcontains 'city') {
     $log = Run-Game 'guard-city' $city $seconds @($seconds - 10) ($walk + '--dlss=quality', '--frame_generation=dlss')
     Common-Checks 'city' $log ($seconds - 10)
     Picture-Check 'city' "out\guard-city-$($seconds - 10).png"
-    $m = Last-Match $log 'card memory: Windows lets the port use (\d+) MiB, it uses (\d+) MiB'
-    if ($m) {
-        $budget = [int]$m.Groups[1].Value; $use = [int]$m.Groups[2].Value
-        Note 'city' ($use -lt $budget) "card memory: uses $use of $budget MiB Windows allows"
+    # The whole run, not the last line: the owner's failure was a peak (the Julgador, 05/12/2026).
+    $lines = Select-String -Path $log -Pattern 'card memory: Windows lets the port use (\d+) MiB, it uses (\d+) MiB'
+    if ($lines) {
+        $peak = 0; $gap = [int]::MaxValue; $peakBudget = 0
+        foreach ($l in $lines) {
+            $budget = [int]$l.Matches[0].Groups[1].Value; $use = [int]$l.Matches[0].Groups[2].Value
+            if ($use -gt $peak) { $peak = $use; $peakBudget = $budget }
+            if ($budget - $use -lt $gap) { $gap = $budget - $use }
+        }
+        Note 'city' ($gap -gt 256) "card memory: peak use $peak of $peakBudget MiB Windows allows; smallest room left $gap MiB (needs over 256)"
     } else {
         Note 'city' $false 'no card memory line in the log'
     }
+    $full = (Select-String -Path $log -Pattern "memory budget is used up" | Measure-Object).Count
+    Note 'city' ($full -eq 0) "Streamline's card-memory-used-up warnings: $full"
     $hitches = & python tools\hitches.py --from_second $LoadedBy $log 2>&1 | Out-String
     $over = [regex]::Match($hitches, '(\d+) frames over 50 ms')
     $long = if ($over.Success) { [int]$over.Groups[1].Value } else { -1 }
@@ -115,6 +133,17 @@ if ($Skip -notcontains 'city') {
     Note 'city' ($white -ge 0 -and $white -le $WhiteMost) "textures read as the white stand-in: $white (at most $WhiteMost)"
     $refused = (Select-String -Path $log -Pattern 'Frame Generation did not take its options' | Measure-Object).Count
     Note 'city' ($refused -eq 0) "frame generation refusals: $refused"
+    $made = 0
+    foreach ($l in (Select-String -Path $log -Pattern '(\d+) presents with 2 or more')) { $made += [int]$l.Matches[0].Groups[1].Value }
+    if ($made -gt 0) {
+        Note 'city' $true "frame generation made frames: $made presents with a generated one"
+    } else {
+        Untested 'city' 'frame generation made no frame (the test window has no focus): its memory and its fixes were not exercised'
+    }
+    $missed = Last-Match $log '(\d+) writes left on blocks without memory'
+    if ($missed -and ($More -notcontains '--gpu_mirror_sparse_test=1')) {
+        Note 'city' ([int]$missed.Groups[1].Value -eq 0) "writes of the game left on blocks without memory: $($missed.Groups[1].Value)"
+    }
     $lost = Last-Match $log 'pieces written by programs on blocks without'
     if ($lost) {
         $l = Last-Match $log '(\d+) pieces written by programs on blocks without'
@@ -122,8 +151,11 @@ if ($Skip -notcontains 'city') {
     }
 }
 
-$verdict = if ($failed) { 'FAIL' } else { 'PASS' }
-$head = "guard $stamp, build $(git log --oneline -1): $verdict"
+$verdict = if ($failed) { 'FAIL' } elseif ($untested.Count -gt 0) { 'PASS (with untested items)' } else { 'PASS' }
+# What was tested: the program's own bytes (launcher\publish.ps1 compares them) and the code.
+$exeHash = (Get-FileHash 'build\RelWithDebInfo\ssn.exe' -Algorithm SHA256).Hash
+$dirty = if (git status --porcelain --untracked-files=no) { ' + uncommitted changes' } else { '' }
+$head = "guard $stamp, build $(git log --oneline -1)$dirty, ssn.exe sha256 ${exeHash}: $verdict"
 Set-Content -Path $report -Value (@($head) + $results)
 ""
 $head

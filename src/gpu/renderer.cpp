@@ -800,7 +800,9 @@ struct State {
     u64 sparse_block = 0;               // bytes of one block (64 KiB)
     u64 sparse_resource = 0;            // the buffer's size as the driver counts it
     u32 sparse_type = ~0u;              // the memory type under the blocks
-    std::vector<u8> resident;           // per block: card memory is under it
+    std::vector<u8> resident;           // per block: 1 card memory is under it; 0 none; 2 none and a write
+                                        // was lost there (filled from the game's pages when memory comes back)
+    u64 sparse_owed = 0;                // blocks marked 2
     std::vector<VkDeviceMemory> sparse_pools; // 64 MiB pieces of card memory the blocks are cut from
     u64 sparse_pool_used = 0;           // bytes handed out of the last one
     std::future<VkDeviceMemory> sparse_spare; // the next piece, asked for ahead on another thread
@@ -2726,7 +2728,7 @@ constexpr u64 kSparsePool = 64ull << 20;
 bool AllResident(const State& s, u64 start, u64 end) {
     end = std::min(end, s.memory_size);
     for (u64 b = start / s.sparse_block; start < end && b <= (end - 1) / s.sparse_block; ++b) {
-        if (s.resident[b] == 0) {
+        if (s.resident[b] != 1) {
             return false;
         }
     }
@@ -2819,6 +2821,7 @@ bool BindBlocks(State& s, VkBuffer buffer, const std::vector<u32>& blocks) {
         return false;
     }
     for (size_t i = 0; i < binds.size(); ++i) {
+        s.sparse_owed -= s.resident[blocks[i]] == 2 ? 1 : 0;
         s.resident[blocks[i]] = 1;
     }
     s.resident_blocks += binds.size();
@@ -2881,19 +2884,33 @@ void MakeResident(State& s, u64 offset, u64 bytes, bool zero_stays = false, cons
     const u64 first = offset / s.sparse_block, last = (end - 1) / s.sparse_block;
     bool all = true;
     for (u64 b = first; b <= last && all; ++b) {
-        all = s.resident[b] != 0;
+        all = s.resident[b] == 1;
     }
     if (all) {
         return;
     }
     static const bool test = Config::Get().gpu_mirror_sparse_test;
-    if (test || (s.sparse_failed_at != 0 && GetTickCount64() - s.sparse_failed_at < 5'000)) {
-        ++s.sparse_missed; // the proof, or the card had no room a moment ago: lost on the card
+    if (test) {
+        ++s.sparse_missed; // the proof: what is written there now is lost on the card
+        return;
+    }
+    if (s.sparse_failed_at != 0 && GetTickCount64() - s.sparse_failed_at < 5'000) {
+        // The card had no room a moment ago: the write is lost on the card for now; the block is
+        // owed and filled from the game's pages once memory comes back (FollowCardMemory). The
+        // Julgador's review of 05/12/2026: without this the bytes stayed zero until the game wrote
+        // that page again, which for fixed data may be never.
+        ++s.sparse_missed;
+        for (u64 b = first; b <= last; ++b) {
+            if (s.resident[b] == 0) {
+                s.resident[b] = 2;
+                ++s.sparse_owed;
+            }
+        }
         return;
     }
     std::vector<u32> blocks;
     for (u64 b = first; b <= last; ++b) {
-        if (s.resident[b] == 0 && !(zero_stays && GameBlockZero(s, b))) {
+        if (s.resident[b] != 1 && !(zero_stays && GameBlockZero(s, b))) {
             blocks.push_back(static_cast<u32>(b));
         }
     }
@@ -2910,9 +2927,15 @@ void MakeResident(State& s, u64 offset, u64 bytes, bool zero_stays = false, cons
     DrainSender(s);
     Vk::vkQueueWaitIdle(s.g->queue);
     BindBlocks(s, s.memory, blocks); // those that got memory are filled, also when the card ran out partway
-    std::vector<VkBufferCopy> parts;
     for (const u32 b : blocks) {
         if (s.resident[b] == 0) {
+            s.resident[b] = 2; // owed: filled once memory comes back
+            ++s.sparse_owed;
+        }
+    }
+    std::vector<VkBufferCopy> parts;
+    for (const u32 b : blocks) {
+        if (s.resident[b] != 1) {
             continue;
         }
         const u64 at = static_cast<u64>(b) * s.sparse_block;
@@ -3065,7 +3088,7 @@ bool EnsureMemory(State& s) {
             if (s.sparse) { // the blocks with data only
                 std::vector<VkBufferCopy> parts;
                 for (size_t b = 0; b < s.resident.size(); ++b) {
-                    if (s.resident[b] == 0) {
+                    if (s.resident[b] != 1) {
                         continue;
                     }
                     const u64 at = b * s.sparse_block;
@@ -3085,6 +3108,9 @@ bool EnsureMemory(State& s) {
             }
             Vk::vkEndCommandBuffer(s.sync);
             made = SubmitAndWait(s, s.sync, nullptr);
+        }
+        if (!made) {
+            s.sparse = false; // programs read the game's pages: no block of the copy is in use
         }
         if (made) {
             s.memory = copy;
@@ -4825,7 +4851,7 @@ void CopyBack(State& s) {
             }
             const u64 start = piece * piece_bytes;
             const u64 bytes = start + piece_bytes <= s.memory_size ? piece_bytes : s.memory_size - start;
-            if (s.sparse && s.resident[start / s.sparse_block] == 0) {
+            if (s.sparse && s.resident[start / s.sparse_block] != 1) {
                 ++s.sparse_lost; // gpu_mirror_sparse: a program wrote where its place was not followed
                 continue;
             }
@@ -16022,6 +16048,25 @@ void FollowCardMemory(State& s) {
     }
     s.card_memory_looked = now;
     const Config::Settings& config = Config::Get();
+    if (s.sparse && s.sparse_owed != 0 && (s.sparse_failed_at == 0 || now - s.sparse_failed_at >= 5'000)) {
+        // gpu_mirror_sparse: blocks where a write found no memory get it now, filled from the game's
+        // pages (which hold what was written), in runs.
+        for (u64 b = 0; b < s.resident.size() && s.sparse_owed != 0;) {
+            if (s.resident[b] != 2) {
+                ++b;
+                continue;
+            }
+            u64 end = b;
+            while (end < s.resident.size() && s.resident[end] == 2) {
+                ++end;
+            }
+            MakeResident(s, b * s.sparse_block, (end - b) * s.sparse_block);
+            if (s.sparse_failed_at != 0 && GetTickCount64() - s.sparse_failed_at < 5'000) {
+                break; // ran out again: next time
+            }
+            b = end;
+        }
+    }
     if (config.gpu_texture_budget_mb != 0) {
         s.textures.SetBudget(static_cast<u64>(config.gpu_texture_budget_mb) << 20);
     }
@@ -17487,9 +17532,9 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
             if (s.sparse) {
                 LOG_INFO(kLog, "frame %llu: gpu_mirror_sparse: %llu of %zu blocks have card memory; given while "
                                "running: %llu blocks in %u times, %.1f ms in all; %llu writes left on blocks "
-                               "without (test), %llu pieces written by programs on blocks without",
+                               "without memory (%llu blocks owed), %llu pieces written by programs on blocks without",
                          s.frame, s.resident_blocks, s.resident.size(), s.sparse_added, s.sparse_times,
-                         s.sparse_ms, s.sparse_missed, s.sparse_lost);
+                         s.sparse_ms, s.sparse_missed, s.sparse_owed, s.sparse_lost);
             }
         // gpu_look_audit: which parts of that copy the card ever reads (the census for a smaller copy).
         if (!s.chunk_asked_frame.empty()) {
