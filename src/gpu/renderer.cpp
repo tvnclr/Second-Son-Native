@@ -3436,6 +3436,15 @@ bool EnsureMemory(State& s) {
                 s.chunk_audit.assign(s.chunk_heat.size(), 0);
             }
             s.chunk_written.assign(s.chunk_heat.size(), 0);
+            if (Config::Get().vk_sync_validation) { // to match the layer's buffer handles with ours
+                LOG_INFO(kLog, "vk_sync_validation: buffers: copy %p, game's pages %p, stage %p, global store %p, written "
+                               "flags %p, lines %p, compute flags %p, compute lines %p",
+                         reinterpret_cast<void*>(s.memory), reinterpret_cast<void*>(s.host_memory),
+                         reinterpret_cast<void*>(s.stage), reinterpret_cast<void*>(s.store_buffer),
+                         reinterpret_cast<void*>(s.written_flags), reinterpret_cast<void*>(s.written_lines),
+                         reinterpret_cast<void*>(s.compute_written_flags),
+                         reinterpret_cast<void*>(s.compute_written_lines));
+            }
             // gpu_queue_census: Touch notes what a part reads on this thread only.
             // (It assumes one queue and one timeline: not with gpu_compute_queue; the Julgador, 06/12/2026.)
             s.census = Config::Get().gpu_queue_census && !Config::Get().gpu_touch_thread && !Config::Get().gpu_compute_queue;
@@ -5480,9 +5489,11 @@ bool CardCopy(State& s, bool fill, bool from_store, u64 from, bool to_store, u64
     }
     if (!to_store) {
         CensusNote(s, true, destination, bytes);
-        if (!s.record_compute) {
-            s.batch_card_writes = true;
-        }
+    }
+    if (!s.record_compute) {
+        // Into the copy, or into the global store (the counters the rings' copies read: the Julgador,
+        // 06/12/2026, buffer 0x2bf of the synchronisation run).
+        s.batch_card_writes = true;
     }
     if (!s.recording) {
         BeginRecording(s);
