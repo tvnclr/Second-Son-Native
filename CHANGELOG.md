@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 05/12/2026 (late night): tried and undone: sending the recorded draws when the game hands over its particle compute
+
+The first step of milestone 3 (city 120 FPS). Two independent opinions (an Opus reviewer on the code, `local\handoff\research\speed-step-a-opinion.md`; the research session on the other ports, `speed-step-a-ports.md`) agree that the next big step is a second card queue for the game's particle compute that waits only for real conflicts; the research session proposed this cheap cousin first: on the one queue, cut the open batch of draws when compute arrives (other ports "yield" graphics then). Measured first: in the city the game waits 1.3 to 1.8 ms a frame for its particle results (`--particle_wait_log=1`), enough to matter.
+
+A switch `gpu_cut_for_compute` was built and measured with `tools\speed.ps1` (DLSS Balanced, frame generation off, 3 rounds each, alternating): city off 8.87, 8.95, 8.88 ms, on 8.80, 8.83, 8.87 (inside the noise), particle wait unchanged (1.4 to 1.8 ms both ways); market off 10.05, 10.03, 10.06, on 10.11, 10.13, 10.05. No gain: the particles wait because the card is busy with the frame's drawing, not because draws sit unsent in the port. The code was removed. What is left for this wait is a second queue that really runs beside the drawing (Codex task 87 made one that waits for every earlier batch, which serialises the two).
+
 ## 05/12/2026 (late night): the guard before the owner's play copy, a new plan with milestones, and the review's fixes to the sparse copy
 
 The owner: "eu sinto que cada acerto que aparece, um 15 passos atrás acontecem. Quero que faça um novo plano, adaptando seus marcos." Most problems reached him before they were seen here. The new plan (docs\DEVELOPMENT.md "Next step") starts with a guard.
