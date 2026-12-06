@@ -991,7 +991,14 @@ struct State {
         u32 pass;
         bool compute;
         u64 program = 0; // gpu_program_times: the compute program that runs from this reading to the next
+        bool ring = false; // from this reading to the next: work of a compute ring (the game's particles)
     };
+    // gpu_times: the card's time of the compute rings' work (sceGnmDingDong: the game's particles),
+    // summed since ring_from_frame (the second card queue's step 0, 06/12/2026: how much of the
+    // game's particle wait is the work itself, and how much is waiting behind the drawing).
+    bool in_ring = false;
+    double ring_ms = 0;
+    u64 ring_from_frame = 0;
     // gpu_program_times: per compute program, the card's time and dispatches since the last report
     std::unordered_map<u64, std::pair<double, u32>> program_time;
     std::unordered_map<u64, u32> program_names; // its name in the game's shader files (ProgramInfo::hash)
@@ -4821,13 +4828,14 @@ void MarkTime(State& s, bool compute, bool force = false, u64 program = 0) {
         return;
     }
     if (!force && !s.time_marks.empty() && s.time_marks.back().pass == s.pass_number &&
-        s.time_marks.back().compute == compute && s.time_marks.back().program == 0) {
+        s.time_marks.back().compute == compute && s.time_marks.back().program == 0 &&
+        s.time_marks.back().ring == s.in_ring) {
         return;
     }
     EndScope(s); // the clock is read between draws, not inside a scope: the card works tile by tile there
     Vk::vkCmdWriteTimestamp(Direct(s), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, s.time_pool,
                             static_cast<u32>(s.time_marks.size()));
-    s.time_marks.push_back({s.pass_number, compute, program});
+    s.time_marks.push_back({s.pass_number, compute, program, s.in_ring});
 }
 
 // gpu_times: the readings of a batch that has run, added to the frame's sums.
@@ -4844,6 +4852,9 @@ void TakeTimes(State& s, VkQueryPool pool, const std::vector<State::TimeMark>& m
         const double ms = static_cast<double>(ticks[i + 1] - ticks[i]) * s.g->timestamp_period / 1.0e6;
         s.pass_time[{marks[i].pass, marks[i].compute}] += ms;
         s.frame_card_ms += ms;
+        if (marks[i].ring) {
+            s.ring_ms += ms;
+        }
         if (marks[i].program != 0) {
             auto& [program_ms, count] = s.program_time[marks[i].program];
             program_ms += ms;
@@ -17209,13 +17220,19 @@ void OnComputePacket(u32 queue, u32 header, const u32* body, u32 body_words) {
         }
     } else if (op == Pm4::kOpDispatchDirect && body_words >= 3) {
         const u64 from = Tick(s);
+        s.in_ring = true; // gpu_times: its card time is the ring's
         Dispatch(s, sh.get(), body[0], body[1], body[2]);
+        s.in_ring = false;
+        MarkTime(s, false, true); // the ring's time ends here (this reading starts what follows)
         s.part_ticks[6] += Tick(s) - from;
         SendPiece(s);
     } else if (op == Pm4::kOpDispatchIndirect && body_words >= 3) {
         // The compute queues' form: the address of the group counts, then the initiator.
         const u64 from = Tick(s);
+        s.in_ring = true;
         Dispatch(s, sh.get(), 0, 0, 0, body[0] | (static_cast<u64>(body[1] & 0xFFFF) << 32));
+        s.in_ring = false;
+        MarkTime(s, false, true);
         s.part_ticks[6] += Tick(s) - from;
         SendPiece(s);
     }
@@ -17582,6 +17599,13 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                  use.seen, use.bytes >> 20, use.refused, s.made.load(), s.targets.size(), s.compute_programs.size(),
                  s.frame_indirect, s.frame_indirect_left,
                  Host::Presenter::TargetsSkipped(), Host::Presenter::LongestTargetSkip());
+        if (Config::Get().gpu_times && s.frame > s.ring_from_frame) { // the second card queue's step 0
+            LOG_INFO(kLog, "frame %llu: the compute rings' work (the game's particles) ran %.3f ms a frame on the card "
+                           "over the last %llu frames (gpu_times)",
+                     s.frame, s.ring_ms / static_cast<double>(s.frame - s.ring_from_frame), s.frame - s.ring_from_frame);
+            s.ring_ms = 0;
+            s.ring_from_frame = s.frame;
+        }
         // The card's memory and the port's own parts of it (05/12/2026). What the parts do not add up
         // to is the driver's, DLSS's and frame generation's.
         if (s.card_budget != 0) {

@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 06/12/2026 (night): frame generation really tested by the guard; 30 minutes stable; the particle wait is mostly a queue
+
+The owner went to sleep ("Manda ver, plau pra qualquer coisa"), so the test window could take the focus.
+
+- **`tools\guard.ps1 -Focus`** (commit e674c77): the city run's window is brought to the front every 5 s (an Alt key press and release, then `SetForegroundWindow`: a plain `AppActivate` from a background job left the window without the focus, Streamline "DLSS-G disabled: window not focused"). Only while the owner is away from the PC. `launcher\publish.ps1` reads the new `focus=` option.
+- **The guard, full, 30-minute city walk with DLSS frame generation really running** (`local\guard\2026-12-06 03.47.txt`, build 1304C13A..., commit e674c77): PASS, nothing untested: replays 4 of 4, validation 0 messages, tunnel to the end, city 1,797 s: frame generation 150,352 presents with a generated frame; card memory peak 4503 of 7188 MiB (2685 MiB left at the tightest), the same as without frame generation; no frame over 50 ms after loading; 6 textures with the stand-in; no Streamline memory warning, no lost write, no owed block, no "no room". So milestone 1 is done, and the first half of milestone 2 (30 minutes stable); the second half is the owner's own long session. A 2-minute focus run before it had two frames of 50-56 ms with nothing of the port in them (no translation, texture, card wait or binding); none in the 30 minutes.
+- **The second card queue, step 0 (measurement):** with `--gpu_times=1` the walker now marks the card time of the compute rings' work (`TimeMark::ring`, `in_ring` around the ring dispatches in `OnComputePacket`; logged every 10 s). City, DLSS Balanced, frame generation off: the rings' work (the game's particles) runs **0.55 ms a frame** on the card, while the game waits **1.4 to 1.8 ms a frame** at particle wait A. So about 1 ms a frame is not the work but waiting behind the drawing and for the label: what a second queue could win back (the Julgador's threshold to go on was 0.3 ms). Next measurements: conflicts both ways by page, the label's lag, the graphics waits on particle generations.
+
 ## 05/12/2026 (late night): one hash for the port and its bridges, a gentler reserve top-up; the guard passes and the play copy is refreshed
 
 The Julgador's reviews of 28bef8e and 9000ea9 (`local\handoff\judge\2026-12-05 23.24 ...`, `... 23.30 ...`), acted on:

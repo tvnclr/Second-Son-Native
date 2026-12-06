@@ -297,7 +297,7 @@ The program is `tools\save-capture\save_capture.cpp`, built together with the po
 5. **Milestone 5: other PCs, then public.** Friends with v0.1.x (one AMD card: FSR 4, and the 2 GiB buffer limit of AMD on Windows), their reports through Send report; then the owner decides about going public.
 6. **Last: trophies.** The game asks for them and the port answers yes with nothing behind it; nothing depends on them.
 
-State on 05/12 late night: milestone 1 is done except frame generation (the guard and publishing that takes only its PASS exist, the Julgador session reviews every step, but the guard's city walk with frame generation is UNTESTED: the test window has no focus). Milestone 3 step a: the cheap batch cut lost; the second card queue is designed and reviewed, next is its step 0 (measurements only); see the CHANGELOG.
+State on 06/12 night: milestone 1 is done (the guard, with frame generation really running under `-Focus`, passed a full run; publishing takes only its PASS; the Julgador reviews every step). Milestone 2: the 30-minute guard passed (memory flat at 4.5 of 7.2 GB with frame generation); the owner's own long session is the other half. Milestone 3 step a: the cheap batch cut lost; the second card queue's step 0 shows about 1 ms a frame of particle waiting that is queue, not work (0.55 ms of work against a 1.4-1.8 ms wait); next, its conflict census; see the CHANGELOG.
 
 Card-memory leftovers (only if Milestone 2 shows the card still fills): texture pixels read from the game's pages instead of the card's copy (~0.9 GiB), residency when a program reads instead of when the game writes, a miss bitmap for reads the port cannot follow, texture blocks given back.
 
