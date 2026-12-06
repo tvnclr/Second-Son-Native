@@ -2393,6 +2393,7 @@ VkResult SubmitNote(const SendNote& note) {
 constexpr u64 kSeqSlots = 4096;
 std::atomic<u64> g_seq_graphics[kSeqSlots];
 std::atomic<u64> g_seq_compute[kSeqSlots];
+static_assert(kBatches < kSeqSlots, "SeqReachedUpTo looks back kSeqSlots sequence numbers: more batches can be in flight");
 
 // A batch was handed to `queue`: its own timeline's value goes up, and the next sequence number records
 // both queues' values (written before timeline_sent, which the deliverer reads under the reader's lock).
