@@ -810,6 +810,8 @@ struct State {
     double sparse_ms = 0;               // ... and the time it took (the card waited for each time)
     u64 sparse_missed = 0;              // gpu_mirror_sparse_test: writes left on blocks with no memory
     u64 sparse_lost = 0;                // pieces a program wrote on blocks with no memory (not sent back)
+    ULONGLONG sparse_failed_at = 0;     // GetTickCount64 when card memory for blocks last ran out
+    ULONGLONG sparse_failed_said = 0;   // ... and when the log last said so
 
     // Work for the helper threads that make pipelines.
     SRWLOCK jobs_lock = SRWLOCK_INIT;
@@ -2720,6 +2722,17 @@ void StartPrepare(State& s);
 constexpr u64 kSparseBlock = 64ull << 10; // the card's own page: 2 MiB kept 3.27 of 3.6 GiB (city, 05/12)
 constexpr u64 kSparsePool = 64ull << 20;
 
+// gpu_mirror_sparse: every block under these bytes (offsets in the copy, end not included) has memory.
+bool AllResident(const State& s, u64 start, u64 end) {
+    end = std::min(end, s.memory_size);
+    for (u64 b = start / s.sparse_block; start < end && b <= (end - 1) / s.sparse_block; ++b) {
+        if (s.resident[b] == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // gpu_mirror_sparse: the game's bytes of one block of the copy are all zero.
 bool GameBlockZero(const State& s, u64 block) {
     const u64 at = block * s.sparse_block;
@@ -2759,15 +2772,27 @@ bool BindBlocks(State& s, VkBuffer buffer, const std::vector<u32>& blocks) {
             }
             if (result == VK_SUCCESS) {
                 const VkDevice device = g.device;
-                s.sparse_spare = std::async(std::launch::async, [device, allocate] {
-                    VkDeviceMemory next = VK_NULL_HANDLE;
-                    return Vk::vkAllocateMemory(device, &allocate, nullptr, &next) == VK_SUCCESS ? next : VK_NULL_HANDLE;
-                });
+                try { // no exception may leave this thread (it runs the game's code): without a thread, the
+                      // next piece is asked for here when it is needed
+                    s.sparse_spare = std::async(std::launch::async, [device, allocate] {
+                        VkDeviceMemory next = VK_NULL_HANDLE;
+                        return Vk::vkAllocateMemory(device, &allocate, nullptr, &next) == VK_SUCCESS ? next
+                                                                                                    : VK_NULL_HANDLE;
+                    });
+                } catch (...) {
+                    s.sparse_spare = {};
+                }
             }
             if (result != VK_SUCCESS) {
-                LOG_ERROR("health", "the card had no room for %llu MiB more of the copy of the game's memory (%s): "
-                                    "what is written there is lost on the card",
-                          kSparsePool >> 20, Vk::ResultName(result));
+                // Remembered: MakeResident does not try again for a few seconds (each try waits for the
+                // card), and the log says it at most once a minute (review of 05/12/2026).
+                s.sparse_failed_at = GetTickCount64();
+                if (s.sparse_failed_said == 0 || s.sparse_failed_at - s.sparse_failed_said >= 60'000) {
+                    s.sparse_failed_said = s.sparse_failed_at;
+                    LOG_ERROR("health", "the card had no room for %llu MiB more of the copy of the game's memory (%s): "
+                                        "what is written there is lost on the card",
+                              kSparsePool >> 20, Vk::ResultName(result));
+                }
                 break;
             }
             s.sparse_pools.push_back(pool);
@@ -2862,8 +2887,8 @@ void MakeResident(State& s, u64 offset, u64 bytes, bool zero_stays = false, cons
         return;
     }
     static const bool test = Config::Get().gpu_mirror_sparse_test;
-    if (test) {
-        ++s.sparse_missed; // the proof: what is written there now is lost on the card
+    if (test || (s.sparse_failed_at != 0 && GetTickCount64() - s.sparse_failed_at < 5'000)) {
+        ++s.sparse_missed; // the proof, or the card had no room a moment ago: lost on the card
         return;
     }
     std::vector<u32> blocks;
@@ -2884,21 +2909,24 @@ void MakeResident(State& s, u64 offset, u64 bytes, bool zero_stays = false, cons
     QueryPerformanceCounter(&start);
     DrainSender(s);
     Vk::vkQueueWaitIdle(s.g->queue);
-    if (!BindBlocks(s, s.memory, blocks)) {
-        return;
-    }
+    BindBlocks(s, s.memory, blocks); // those that got memory are filled, also when the card ran out partway
     std::vector<VkBufferCopy> parts;
     for (const u32 b : blocks) {
+        if (s.resident[b] == 0) {
+            continue;
+        }
         const u64 at = static_cast<u64>(b) * s.sparse_block;
         parts.push_back(VkBufferCopy{at, at, std::min(s.sparse_block, s.memory_size - at)});
     }
-    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    Vk::vkResetCommandBuffer(s.side, 0);
-    Vk::vkBeginCommandBuffer(s.side, &begin);
-    Vk::vkCmdCopyBuffer(s.side, s.host_memory, s.memory, static_cast<u32>(parts.size()), parts.data());
-    Vk::vkEndCommandBuffer(s.side);
-    SubmitAndWait(s, s.side, nullptr);
+    if (!parts.empty()) {
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        Vk::vkResetCommandBuffer(s.side, 0);
+        Vk::vkBeginCommandBuffer(s.side, &begin);
+        Vk::vkCmdCopyBuffer(s.side, s.host_memory, s.memory, static_cast<u32>(parts.size()), parts.data());
+        Vk::vkEndCommandBuffer(s.side);
+        SubmitAndWait(s, s.side, nullptr);
+    }
     QueryPerformanceCounter(&stop);
     QueryPerformanceFrequency(&frequency);
     ++s.sparse_times;
@@ -3013,6 +3041,9 @@ bool EnsureMemory(State& s) {
         bool made = Vk::vkCreateBuffer(g.device, &copy_info, nullptr, &copy) == VK_SUCCESS;
         if (made && sparse) {
             Vk::vkGetBufferMemoryRequirements(g.device, copy, &needs);
+            // Before the scan (review of 05/12/2026): a block written after the scan keeps its mark and
+            // gets memory at the next look; cleared after it, the write was lost on the card.
+            AddrSpace::ForgetWrittenPages(low, size);
             made = StartSparse(s, copy, needs, low, size);
         } else if (made) {
             Vk::vkGetBufferMemoryRequirements(g.device, copy, &needs);
@@ -3024,7 +3055,9 @@ bool EnsureMemory(State& s) {
                    Vk::vkBindBufferMemory(g.device, copy, copy_block, 0) == VK_SUCCESS;
         }
         if (made) {
-            AddrSpace::ForgetWrittenPages(low, size); // what is written from here on is copied later
+            if (!s.sparse) {
+                AddrSpace::ForgetWrittenPages(low, size); // what is written from here on is copied later
+            }
             VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
             begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
             Vk::vkResetCommandBuffer(s.sync, 0);
@@ -5092,6 +5125,10 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
     if (copy_back_ranges != 0) {
         std::sort(s.copy_back.begin(), s.copy_back.end());
         for (const auto& [start, end] : s.copy_back) {
+            if (s.sparse && !AllResident(s, start, end)) {
+                ++s.sparse_lost; // gpu_mirror_sparse: zeros from the card would reach the game's pages
+                continue;
+            }
             const u64 first = 4 * (start / piece_bytes), after = 4 * ((end + piece_bytes - 1) / piece_bytes);
             if (!flag_ranges.empty() && first <= flag_ranges.back().srcOffset + flag_ranges.back().size) {
                 const u64 reach = flag_ranges.back().srcOffset + flag_ranges.back().size;
