@@ -1237,6 +1237,9 @@ PS4_ABI void TimedParticleWait(u64 queue) {
     const s64 begin = ParticleNow();
     CallGame(kParticleWait, queue);
     const double ms = ParticleMs(begin);
+    if (p.part == kPartA) {
+        Gpu::RingTimelineWait(begin, ParticleNow()); // particle_timeline
+    }
     if (p.part >= 0) {
         p.frame_wait[p.part] += ms;
     } else {

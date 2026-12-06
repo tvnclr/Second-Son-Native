@@ -393,6 +393,9 @@ struct Settings {
     bool motion_blur_time_scale = true;
     bool cloth_time_scale = true; // use a time-scaled cloth link correction above 60 FPS
     bool forget_freed_pictures = false; // diagnose reuse of guest graphics blocks previously drawn into
+    bool particle_timeline = false;  // test (06/12/2026), with particle_wait_log: the steps of the compute rings'
+                                     // work around the game's particle wait A (doorbell, walk, batch handed,
+                                     // sent, deliverer, label written), channel gpu.ring, gnm_gpu.cpp
     bool particle_wait_log = false;  // test: every ~5 s, channel game.particles, the ms per frame the game's
                                      // thread spends in its particle read (0x3edef0, "A") and join (0x3ee470,
                                      // "B") calls, whole call and the compute wait 0x1695e0 inside (linker.cpp)
@@ -511,6 +514,10 @@ struct Settings {
     // written yet; never past a sceGnmSubmitDone. The gpu deliverer then makes the held writes of
     // each batch as soon as the card reached it, and the reader lets it take the lock between notes.
     bool gpu_reader_compute_first = false;
+    // Test (06/12/2026): with one card queue the gpu deliverer waits for the batch of the oldest label
+    // still to write, not for everything sent (particle_timeline: wait A is the deliverer waiting for the
+    // card; the ring's batch had been sent before the wait began). As with gpu_compute_queue.
+    bool gpu_deliver_by_batch = false;
     bool gpu_compute_queue = false; // send buffer-only DingDong batches to a dedicated Vulkan family
     // Test: one line every ~5 s on channel gpu.overlap: the game's frame, the time its main thread
     // stood blocked at each place it waits for the GPU (particle waits A and B, the frame label at

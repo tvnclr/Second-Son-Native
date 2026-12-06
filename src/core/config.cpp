@@ -692,6 +692,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.cloth_time_scale) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"forget_freed_pictures") {
         return ParseBool(value, &s.forget_freed_pictures) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_deliver_by_batch") {
+        return ParseBool(value, &s.gpu_deliver_by_batch) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"particle_timeline") {
+        return ParseBool(value, &s.particle_timeline) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"particle_wait_log") {
         return ParseBool(value, &s.particle_wait_log) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"particle_late_read") {

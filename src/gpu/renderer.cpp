@@ -32,6 +32,7 @@
 
 #include "base/log.h"
 #include "base/png.h"
+#include "libs/gnm_gpu.h" // particle_timeline: RingEvent
 #include "core/addrspace.h"
 #include "gpu/shader_packs.h"
 #include "host/dlss.h"
@@ -569,6 +570,7 @@ struct State {
     // drawing value of the last batch with such a write (synchronisation validation: compute copies
     // reading what drawing fills wrote, across the queues).
     bool batch_card_writes = false;
+    bool batch_has_ring = false; // particle_timeline: the batch being recorded has a ring dispatch
     u64 card_write_value = 0; // the drawing timeline's value of the last batch with such writes
     u8* global_store = nullptr; // the GPU's global store, as the processor sees it
     VkBuffer store_buffer = VK_NULL_HANDLE; // and its buffer on the card
@@ -2338,6 +2340,7 @@ struct SendNote {
     u64 signal_values[2] = {};
     u32 signal_count = 0;
     bool timeline = false;
+    bool ring = false; // particle_timeline: the batch has a ring dispatch
     VkSemaphore waits[2] = {}; // a timeline handoff, the window's image, or both
     u64 wait_values[2] = {};
     u32 wait_count = 0;
@@ -2432,6 +2435,10 @@ void NoteSent(State& s, VkQueue queue, bool main_batch) {
     // Only the batch being recorded carries the noted writes: a side batch sent and waited for while it
     // is open (SubmitAndWait with other commands) must not take them (sync notes, 06/12/2026: the
     // flag went with a side batch, the open batch with the fill went without it).
+    if (main_batch && s.batch_has_ring) {
+        Gpu::NoteRingEvent(Gpu::RingEvent::kHanded);
+        s.batch_has_ring = false;
+    }
     if (!compute && main_batch && s.batch_card_writes) {
         s.card_write_value = s.graphics_sent;
         s.batch_card_writes = false; // cleared at hand-over: a write noted before BeginRecording stays
@@ -2485,6 +2492,7 @@ SendNote BatchNote(State& s, VkQueue queue, VkCommandBuffer commands, VkCommandB
         note.commands[note.command_count++] = first;
     }
     note.commands[note.command_count++] = commands;
+    note.ring = s.batch_has_ring;
     if (mark && s.timeline != VK_NULL_HANDLE) {
         note.timeline = true;
         const bool compute = s.compute_timeline != VK_NULL_HANDLE && queue == s.g->compute_queue;
@@ -2544,6 +2552,9 @@ void SenderThread() {
             d.failed.store(true);
         } else if (result == VK_SUCCESS) {
             TraceCardSubmit(note.card_textures, submitted_at);
+            if (note.ring) {
+                Gpu::NoteRingEvent(Gpu::RingEvent::kSubmitted);
+            }
         }
         {
             std::lock_guard guard(d.lock);
@@ -15492,6 +15503,9 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         if (s.broken) {
             return;
         }
+    }
+    if (ring) {
+        s.batch_has_ring = true; // particle_timeline
     }
     if (!s.record_compute && program.info.uses_global_store) {
         // gpu_compute_queue build 2: a dispatch on the drawing queue that counts in the global store

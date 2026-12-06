@@ -37,6 +37,26 @@ void GameSubmitDone();
 // The game's thread handed over a submission with a flip (gpu_overlap_log: the game's frame ends).
 void GameFlipSubmitted();
 
+// particle_timeline (test, 06/12/2026): the steps of the compute rings' work, each kept as the
+// QueryPerformanceCounter time of its last happening; at the end of each particle wait A the times
+// are read against the wait's start (a step inside the wait held the game up to that point).
+enum class RingEvent : u32 {
+    kDoorbell,        // the game hands over a stretch of a compute ring (SubmitCompute, its thread)
+    kWalkStart,       // the walker has the reader's lock for that stretch
+    kWalkEnd,         // and has walked it
+    kLabelQueued,     // the walker reached a label of a compute ring (written now or later)
+    kHanded,          // a batch with ring dispatches was handed over (renderer NoteSent)
+    kSubmitted,       // such a batch went through vkQueueSubmit (the batch sender)
+    kDelivererWoke,   // the gpu deliverer's wait for the card returned
+    kDelivererLocked, // it has the reader's lock again
+    kLabelWritten,    // a label of a compute ring was written into the game's memory
+    kCount
+};
+bool RingTimelineOn();
+void NoteRingEvent(RingEvent event);
+// The game's particle wait A ran from `begin` to `end` (QueryPerformanceCounter ticks).
+void RingTimelineWait(s64 begin, s64 end);
+
 // gpu_overlap_log: the places where the game's main thread waits for the GPU (linker.cpp patches).
 enum class GameWait : u32 {
     kParticleA,   // 0x1695e0 inside 0x3edef0 (wait A; at the frame's start with particle_late_read)

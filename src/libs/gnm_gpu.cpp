@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "libs/gnm_gpu.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <deque>
@@ -345,6 +346,13 @@ void Run(const Stream& stream, const u32* words, u32 count, u32 depth) {
         const auto visible = [&](u64 address, u64 bytes, std::function<void()> write, const char* what,
                                  bool hold = false) {
             ++state.marks_queued;
+            if (stream.compute && RingTimelineOn()) {
+                NoteRingEvent(RingEvent::kLabelQueued);
+                write = [inner = std::move(write)] {
+                    inner();
+                    NoteRingEvent(RingEvent::kLabelWritten);
+                };
+            }
             if (render || compute_render) {
                 if (hold && Config::Get().gpu_hold_marks && Renderer::HasRecorded()) {
                     if (state.held.empty()) {
@@ -870,6 +878,10 @@ static void SubmitGraphicsNow(const u32* draw_words, u32 draw_count, const u32* 
 static void SubmitComputeNow(u32 pipe, const u32* words, u32 count) {
     State& state = GetState();
     std::lock_guard guard(state.lock);
+    NoteRingEvent(RingEvent::kWalkStart);
+    struct WalkEnd {
+        ~WalkEnd() { NoteRingEvent(RingEvent::kWalkEnd); }
+    } walk_end;
     ApplyPictureReleases(state);
     Replay::OnCompute(pipe, words, count);
     const Replay::EventEnd event_end;
@@ -941,7 +953,8 @@ void Deliverer() {
             if (!Renderer::WritesLate() && state.late.empty()) {
                 break;
             }
-            const bool dedicated = Renderer::ComputeQueueActive();
+            static const bool deliver_by_batch = Config::Get().gpu_deliver_by_batch;
+            const bool dedicated = Renderer::ComputeQueueActive() || deliver_by_batch;
             const bool by_batch = compute_first || dedicated;
             u64 mark = Renderer::SentMark();
             if (dedicated && !state.late.empty() && Renderer::WritesBackByBatch()) {
@@ -950,10 +963,12 @@ void Deliverer() {
             }
             guard.unlock();
             const bool reached = Renderer::WaitMark(mark);
+            NoteRingEvent(RingEvent::kDelivererWoke);
             if (by_batch) {
                 state.deliverer_waiting.store(true, std::memory_order_seq_cst);
             }
             guard.lock();
+            NoteRingEvent(RingEvent::kDelivererLocked);
             state.deliverer_waiting.store(false, std::memory_order_relaxed);
             if (!reached) {
                 break;
@@ -1444,6 +1459,7 @@ void SubmitGraphics(const u32* draw_words, u32 draw_count, const u32* constant_w
 
 void SubmitCompute(u32 pipe, const u32* words, u32 count) {
     const CallTimer timer;
+    NoteRingEvent(RingEvent::kDoorbell);
     if (!ReaderOn()) {
         SubmitComputeNow(pipe, words, count);
         return;
@@ -1525,6 +1541,104 @@ void GameSubmitDone() {
     if (begin != 0) {
         NoteGameWait(GameWait::kSubmitDone, static_cast<u64>(Ticks() - begin));
     }
+}
+
+namespace {
+struct RingTimeline {
+    std::atomic<s64> last[static_cast<u32>(RingEvent::kCount)]{};
+    // The game's main thread only (wait A):
+    std::vector<double> waits, inside[static_cast<u32>(RingEvent::kCount)];
+    u32 before[static_cast<u32>(RingEvent::kCount)]{}, never[static_cast<u32>(RingEvent::kCount)]{};
+    s64 window_start = 0;
+    u32 rows = 0;
+};
+
+RingTimeline& GetRingTimeline() {
+    static RingTimeline* timeline = new RingTimeline;
+    return *timeline;
+}
+
+double Quantile(std::vector<double>& values, double q) {
+    if (values.empty()) {
+        return 0;
+    }
+    const size_t at = std::min(values.size() - 1, static_cast<size_t>(q * static_cast<double>(values.size())));
+    std::nth_element(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(at), values.end());
+    return values[at];
+}
+} // namespace
+
+bool RingTimelineOn() {
+    static const bool on = Config::Get().particle_timeline;
+    return on;
+}
+
+void NoteRingEvent(RingEvent event) {
+    if (RingTimelineOn()) {
+        GetRingTimeline().last[static_cast<u32>(event)].store(Ticks(), std::memory_order_relaxed);
+    }
+}
+
+void RingTimelineWait(s64 begin, s64 end) {
+    if (!RingTimelineOn()) {
+        return;
+    }
+    static const char* const kNames[] = {"doorbell",  "walk start", "walk end",       "label queued", "handed",
+                                         "submitted", "deliverer woke", "deliverer locked", "label written"};
+    constexpr u32 kEvents = static_cast<u32>(RingEvent::kCount);
+    RingTimeline& t = GetRingTimeline();
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
+    const double per_ms = static_cast<double>(frequency.QuadPart) / 1000.0;
+    const double wait = static_cast<double>(end - begin) / per_ms;
+    t.waits.push_back(wait);
+    char row[512];
+    int used = std::snprintf(row, sizeof(row), "ring timeline row %u: wait A %.3f ms; last", t.rows, wait);
+    for (u32 e = 0; e < kEvents; ++e) {
+        const s64 at = t.last[e].load(std::memory_order_relaxed);
+        if (at == 0) {
+            ++t.never[e];
+            continue;
+        }
+        const double offset = static_cast<double>(at - begin) / per_ms; // > 0: inside the wait
+        if (at > begin && at <= end) {
+            t.inside[e].push_back(offset);
+        } else if (at <= begin) {
+            ++t.before[e];
+        }
+        if (used > 0 && used < static_cast<int>(sizeof(row))) {
+            used += std::snprintf(row + used, sizeof(row) - static_cast<size_t>(used), " %s %+.3f", kNames[e], offset);
+        }
+    }
+    if (t.rows < 400) { // a few hundred rows of the run's start, for reading one by one
+        LOG_INFO("gpu.ring", "%s", row);
+    }
+    ++t.rows;
+    const s64 now = Ticks();
+    if (t.window_start == 0) {
+        t.window_start = now;
+    }
+    if (static_cast<double>(now - t.window_start) / per_ms < 10000.0) {
+        return;
+    }
+    const double waits = static_cast<double>(t.waits.size());
+    std::string line;
+    char text[200];
+    std::snprintf(text, sizeof(text), "ring timeline, %zu waits A: median %.3f ms, p90 %.3f;", t.waits.size(),
+                  Quantile(t.waits, 0.5), Quantile(t.waits, 0.9));
+    line += text;
+    for (u32 e = 0; e < kEvents; ++e) {
+        std::snprintf(text, sizeof(text), " %s: inside %.0f%% (at median %.3f, p90 %.3f ms), before %.0f%%;",
+                      kNames[e], 100.0 * static_cast<double>(t.inside[e].size()) / waits,
+                      Quantile(t.inside[e], 0.5), Quantile(t.inside[e], 0.9),
+                      100.0 * static_cast<double>(t.before[e]) / waits);
+        line += text;
+        t.inside[e].clear();
+        t.before[e] = t.never[e] = 0;
+    }
+    LOG_INFO("gpu.ring", "%s", line.c_str());
+    t.waits.clear();
+    t.window_start = now;
 }
 
 void NoteGameWait(GameWait where, u64 ticks) {
