@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 06/12/2026 (afternoon): the second queue's own written flags (build 1 of 2)
+
+The owner, awake and angry that I had stopped at 07:30 while he still slept ("NAO PARA DE TRABALHAR ATE EU ACORDAR"; the rule is his sleep, never the clock: memory and loop fixed), asked me to go on. Build 1 of the Julgador's two: with `gpu_compute_queue`, the compute queue has its own written flags and lines (`compute_written_flags`, `compute_written_lines`, zero-filled beside the first pair) and its own copy of set 0 that names them (`compute_memory_set`, made at the first compute batch: bindings 0, 1, 2, 5, 6 copied from the usual set, 3 and 4 written; its pool is made for update-after-bind like the usual one, which a copy from it needs). `MemorySet(s)` gives the batch's set to every bind of set 0 (3 single binds, 4 with the texture sets), `FlagsOf`/`LinesOf` give the copy-back's clears the batch's own pair. `src\gpu\renderer.cpp`.
+
+**Checked:** replays 4 of 4 the same (one queue: unchanged); synchronisation validation with the ceiling on (`out\syncval3.log`): the 9 fill-against-fill hazards between the queues are gone; left: the 9 READ_RACING_WRITE (a compute copy reading what a drawing-stream fill wrote: build 2, the early label rule) and the in-command-buffer image copies over clears (the old barrier, to check with the queue off). Not checked: the guard (nothing published).
+
 ## 06/12/2026 (morning): synchronisation validation names the second queue's hazards
 
 New setting `vk_sync_validation` (with `vk_validation`): the validation layer's synchronisation checks (`VkValidationFeaturesEXT`, `VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT`), slow, for tests. `src\host\presenter.cpp`, `runtime.h`, `config.cpp`.

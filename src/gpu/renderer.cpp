@@ -555,6 +555,12 @@ struct State {
     VkCommandBuffer side = VK_NULL_HANDLE;     // presenting and checks
     VkFence fence = VK_NULL_HANDLE;
     VkDescriptorSet memory_set = VK_NULL_HANDLE;
+    // gpu_compute_queue (06/12/2026): the compute queue's own written flags and lines, so the two queues'
+    // copy-backs never clear each other's (synchronisation validation: fill against fill across the
+    // queues), and a copy of set 0 that names them (made at the first compute batch).
+    VkDescriptorSetLayout memory_layout = VK_NULL_HANDLE;
+    VkDescriptorSet compute_memory_set = VK_NULL_HANDLE;
+    VkBuffer compute_written_flags = VK_NULL_HANDLE, compute_written_lines = VK_NULL_HANDLE;
     u8* global_store = nullptr; // the GPU's global store, as the processor sees it
     VkBuffer store_buffer = VK_NULL_HANDLE; // and its buffer on the card
     // CardCopy: the parts of the game's memory (offsets, [start, end)) that copies of the batch
@@ -2789,6 +2795,7 @@ bool Init(State& s) {
         return false;
     }
     s.memory_set = sets[0];
+    s.memory_layout = layouts[0];
     s.texture_set = sets[1];
     // The GPU's global store: a small memory of the card's own that every program sees and the
     // command stream fills and copies from (the counters of the buffers programs append to).
@@ -2901,6 +2908,70 @@ bool Init(State& s) {
 }
 
 void StartPrepare(State& s);
+
+// gpu_compute_queue: set 0 for what is recorded now. A compute batch names the compute queue's own
+// written flags and lines (bindings 3 and 4); the rest is a copy of the usual set, made once, after
+// the setup wrote all of it.
+VkDescriptorSet MemorySet(State& s) {
+    if (!s.record_compute || s.compute_written_flags == VK_NULL_HANDLE || s.compute_written_lines == VK_NULL_HANDLE) {
+        return s.memory_set;
+    }
+    if (s.compute_memory_set == VK_NULL_HANDLE) {
+        const Graphics& g = *s.g;
+        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8};
+        VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        pool_info.maxSets = 1;
+        pool_info.poolSizeCount = 1;
+        pool_info.pPoolSizes = &size;
+        // The usual set comes from a pool made for update-after-bind: a copy from it needs the same
+        // kind of pool (validation, 06/12/2026).
+        pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        allocate.descriptorSetCount = 1;
+        allocate.pSetLayouts = &s.memory_layout;
+        if (Vk::vkCreateDescriptorPool(g.device, &pool_info, nullptr, &pool) != VK_SUCCESS) {
+            return s.memory_set;
+        }
+        allocate.descriptorPool = pool;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        if (Vk::vkAllocateDescriptorSets(g.device, &allocate, &set) != VK_SUCCESS) {
+            return s.memory_set;
+        }
+        VkCopyDescriptorSet copies[5] = {};
+        const u32 same[5] = {0, 1, 2, 5, 6};
+        for (u32 i = 0; i < 5; ++i) {
+            copies[i].sType = VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET;
+            copies[i].srcSet = s.memory_set;
+            copies[i].srcBinding = same[i];
+            copies[i].dstSet = set;
+            copies[i].dstBinding = same[i];
+            copies[i].descriptorCount = 1;
+        }
+        const VkDescriptorBufferInfo ranges[2] = {{s.compute_written_flags, 0, VK_WHOLE_SIZE},
+                                                  {s.compute_written_lines, 0, VK_WHOLE_SIZE}};
+        VkWriteDescriptorSet writes[2] = {};
+        for (u32 n = 0; n < 2; ++n) {
+            writes[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[n].dstSet = set;
+            writes[n].dstBinding = 3 + n;
+            writes[n].descriptorCount = 1;
+            writes[n].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[n].pBufferInfo = &ranges[n];
+        }
+        Vk::vkUpdateDescriptorSets(g.device, 2, writes, 5, copies);
+        s.compute_memory_set = set;
+    }
+    return s.compute_memory_set;
+}
+
+// gpu_compute_queue: the written flags and lines of the batch being recorded.
+VkBuffer FlagsOf(State& s) {
+    return MemorySet(s) == s.memory_set ? s.written_flags : s.compute_written_flags;
+}
+VkBuffer LinesOf(State& s) {
+    return MemorySet(s) == s.memory_set ? s.written_lines : s.compute_written_lines;
+}
 
 constexpr u64 kSparseBlock = 64ull << 10; // the card's own page: 2 MiB kept 3.27 of 3.6 GiB (city, 05/12)
 constexpr u64 kSparsePool = 64ull << 20;
@@ -3412,6 +3483,35 @@ bool EnsureMemory(State& s) {
         Vk::vkBeginCommandBuffer(s.sync, &begin);
         Vk::vkCmdFillBuffer(s.sync, s.written_flags, 0, VK_WHOLE_SIZE, 0);
         Vk::vkCmdFillBuffer(s.sync, s.written_lines, 0, VK_WHOLE_SIZE, 0);
+        if (s.compute_pool != VK_NULL_HANDLE) { // gpu_compute_queue: the compute queue's own pair
+            const auto make = [&](VkDeviceSize bytes, VkBufferUsageFlags usage, VkBuffer* out) {
+                VkBufferCreateInfo info = flags_info;
+                info.size = bytes;
+                info.usage = usage;
+                VkDeviceMemory block = VK_NULL_HANDLE;
+                VkMemoryRequirements need{};
+                if (Vk::vkCreateBuffer(g.device, &info, nullptr, out) != VK_SUCCESS) {
+                    *out = VK_NULL_HANDLE;
+                    return;
+                }
+                Vk::vkGetBufferMemoryRequirements(g.device, *out, &need);
+                VkMemoryAllocateInfo memory{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+                memory.allocationSize = need.size;
+                memory.memoryTypeIndex = MemoryType(g, need.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                if (memory.memoryTypeIndex == ~0u ||
+                    Vk::vkAllocateMemory(g.device, &memory, nullptr, &block) != VK_SUCCESS ||
+                    Vk::vkBindBufferMemory(g.device, *out, block, 0) != VK_SUCCESS) {
+                    *out = VK_NULL_HANDLE;
+                }
+            };
+            make(flags_info.size, flags_info.usage, &s.compute_written_flags);
+            make(((size / 64 + 3) & ~3ull) + 4 * 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                 &s.compute_written_lines);
+            if (s.compute_written_flags != VK_NULL_HANDLE && s.compute_written_lines != VK_NULL_HANDLE) {
+                Vk::vkCmdFillBuffer(s.sync, s.compute_written_flags, 0, VK_WHOLE_SIZE, 0);
+                Vk::vkCmdFillBuffer(s.sync, s.compute_written_lines, 0, VK_WHOLE_SIZE, 0);
+            }
+        }
         Vk::vkEndCommandBuffer(s.sync);
         flags_made = SubmitAndWait(s, s.sync, nullptr);
     }
@@ -3640,7 +3740,8 @@ bool ExpandIndirectQuads(State& s, u64 index_address, u32 index_bytes) {
     EndScope(s);
     ComputeBarrier(s); // the arguments may come from a dispatch just before
     Vk::vkCmdBindPipeline(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.quad_pipeline);
-    Vk::vkCmdBindDescriptorSets(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.memory_set, 0,
+    const VkDescriptorSet set0 = MemorySet(s); // gpu_compute_queue: the batch's own flags
+    Vk::vkCmdBindDescriptorSets(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &set0, 0,
                                 nullptr);
     for (u32 n = 0; n < s.indirect_count; ++n) {
         const u64 args = s.indirect_args + static_cast<u64>(n) * s.indirect_stride;
@@ -3720,7 +3821,8 @@ void RecordCardTexture(State& s, const Textures::Setup::CardJob& job) {
     Vk::vkCmdPipelineBarrier(Direct(s), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
                              1, &before, 0, nullptr, 0, nullptr);
     Vk::vkCmdBindPipeline(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.detile_pipeline);
-    Vk::vkCmdBindDescriptorSets(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.memory_set, 0,
+    const VkDescriptorSet set0 = MemorySet(s); // gpu_compute_queue: the batch's own flags
+    Vk::vkCmdBindDescriptorSets(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &set0, 0,
                                 nullptr);
     std::vector<VkBufferImageCopy> regions;
     if (query < kTextureQueries) {
@@ -5614,7 +5716,8 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
             barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
             Vk::vkCmdBindPipeline(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.copy_back_pipeline);
-            Vk::vkCmdBindDescriptorSets(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.memory_set, 0,
+            const VkDescriptorSet set0 = MemorySet(s); // gpu_compute_queue: the batch's own flags
+            Vk::vkCmdBindDescriptorSets(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &set0, 0,
                                         nullptr);
             for (const VkBufferCopy& range : flag_ranges) {
                 const u32 pieces[2] = {static_cast<u32>(range.srcOffset / 4), static_cast<u32>(range.size / 4)};
@@ -5625,8 +5728,8 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
                     VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
                     VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT);
             for (const VkBufferCopy& range : flag_ranges) {
-                Vk::vkCmdFillBuffer(Direct(s), s.written_flags, range.srcOffset, range.size, 0);
-                Vk::vkCmdFillBuffer(Direct(s), s.written_lines, LineBytesAt(range.srcOffset), 64 * range.size, 0);
+                Vk::vkCmdFillBuffer(Direct(s), FlagsOf(s), range.srcOffset, range.size, 0);
+                Vk::vkCmdFillBuffer(Direct(s), LinesOf(s), LineBytesAt(range.srcOffset), 64 * range.size, 0);
             }
             barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                     VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
@@ -5850,7 +5953,7 @@ void BeginRecording(State& s) {
     Vk::vkBeginCommandBuffer(Direct(s), &begin);
     if (!s.record_compute) {
         StartOcclusion(s);
-        const VkDescriptorSet sets[2] = {s.memory_set, s.texture_set};
+        const VkDescriptorSet sets[2] = {MemorySet(s), s.texture_set};
         Vk::vkCmdBindDescriptorSets(Direct(s), VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0,
                                     nullptr);
     }
@@ -11782,7 +11885,7 @@ bool RunUpscaler(State& s, Target& colour, u32 out_width, u32 out_height) {
     barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     Vk::vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
                              &barrier, 0, nullptr, 0, nullptr);
-    const VkDescriptorSet sets[2] = {s.memory_set, s.texture_set};
+    const VkDescriptorSet sets[2] = {MemorySet(s), s.texture_set};
     Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
     s.state_is_set = s.view_is_set = false;
     s.set_pipeline = VK_NULL_HANDLE;
@@ -11986,7 +12089,7 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
     MoveTo(commands, to, ReadLayout(to));
     MoveTo(commands, root, ReadLayout(root));
     // The pass bound its own pipeline and set: the draws' state is set again (as after DLSS).
-    const VkDescriptorSet sets[2] = {s.memory_set, s.texture_set};
+    const VkDescriptorSet sets[2] = {MemorySet(s), s.texture_set};
     Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
     s.state_is_set = s.view_is_set = false;
     s.set_pipeline = VK_NULL_HANDLE;
@@ -15729,7 +15832,7 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
                               found_targets[i].target != nullptr, s.compute_descriptors[i], textures[i]);
         }
     }
-    const VkDescriptorSet sets[3] = {s.memory_set, s.texture_set, written_set};
+    const VkDescriptorSet sets[3] = {MemorySet(s), s.texture_set, written_set};
     Vk::vkCmdBindDescriptorSets(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 3, sets, 0, nullptr);
     Vk::vkCmdPushConstants(Direct(s), s.layout, kAllStages, 0, sizeof(constants), &constants);
     Vk::vkCmdBindPipeline(Direct(s), VK_PIPELINE_BIND_POINT_COMPUTE, variant.pipeline);
