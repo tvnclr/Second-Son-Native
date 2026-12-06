@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 06/12/2026 (afternoon): the second queue, build 2 so far: the racing buffer is the global store; the ceiling still stops the game
+
+- Build 2, first cut (64fa525, 09d1eb8): a drawing batch with its own card writes - into the copy of the game's memory or into the global store - records its drawing value; under the ceiling switch a compute batch waits for that value only. `vk_sync_validation` now logs our buffer handles: the 28 READ_RACING_WRITE between the queues are on the GLOBAL STORE (`0x2bf`, the counters of the buffers programs append to), read by the rings' copies, written by a fill on the drawing queue (`out\syncval7.log`). They remain after counting the store's fills, so another writer or path is left (to find: drawing programs writing the store, or the side batches).
+- **The ceiling without validation** (city, DLSS Balanced, 2 rounds): with `--gpu_compute_queue_ceiling=1` the game stops at about 17 s, still on the loading screen (frame 2,404, 2 draws a frame), with no card stall: the game waits for something that never comes (a label or a counter); the particle wait reads near 0 because no particle work runs. Without the switch: 9.32 ms. So the second queue is not yet safe enough to measure a speed gain.
+
 ## 06/12/2026 (afternoon): the second queue's own written flags (build 1 of 2)
 
 The owner, awake and angry that I had stopped at 07:30 while he still slept ("NAO PARA DE TRABALHAR ATE EU ACORDAR"; the rule is his sleep, never the clock: memory and loop fixed), asked me to go on. Build 1 of the Julgador's two: with `gpu_compute_queue`, the compute queue has its own written flags and lines (`compute_written_flags`, `compute_written_lines`, zero-filled beside the first pair) and its own copy of set 0 that names them (`compute_memory_set`, made at the first compute batch: bindings 0, 1, 2, 5, 6 copied from the usual set, 3 and 4 written; its pool is made for update-after-bind like the usual one, which a copy from it needs). `MemorySet(s)` gives the batch's set to every bind of set 0 (3 single binds, 4 with the texture sets), `FlagsOf`/`LinesOf` give the copy-back's clears the batch's own pair. `src\gpu\renderer.cpp`.
