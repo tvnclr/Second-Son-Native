@@ -213,6 +213,9 @@ bool CreateInstance(Context& c, std::string* error) {
         if (Config::Get().vk_sync_validation) {
             extensions.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
             info.pNext = &features;
+            // The layer reports each kind of message 10 times, then hides it: every hazard is wanted
+            // here (the Julgador, 06/12/2026: "9 left" was "at least 10").
+            SetEnvironmentVariableW(L"VK_KHRONOS_VALIDATION_DUPLICATE_MESSAGE_LIMIT", L"100000");
         }
     }
     info.enabledExtensionCount = static_cast<u32>(extensions.size());

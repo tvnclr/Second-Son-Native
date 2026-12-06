@@ -561,6 +561,7 @@ struct State {
     VkDescriptorSetLayout memory_layout = VK_NULL_HANDLE;
     VkDescriptorSet compute_memory_set = VK_NULL_HANDLE;
     VkBuffer compute_written_flags = VK_NULL_HANDLE, compute_written_lines = VK_NULL_HANDLE;
+    bool compute_pool_disabled = false; // the pair could not be made: nothing goes to the compute queue
     u8* global_store = nullptr; // the GPU's global store, as the processor sees it
     VkBuffer store_buffer = VK_NULL_HANDLE; // and its buffer on the card
     // CardCopy: the parts of the game's memory (offsets, [start, end)) that copies of the batch
@@ -2911,7 +2912,8 @@ void StartPrepare(State& s);
 
 // gpu_compute_queue: set 0 for what is recorded now. A compute batch names the compute queue's own
 // written flags and lines (bindings 3 and 4); the rest is a copy of the usual set, made once, after
-// the setup wrote all of it.
+// the setup wrote all of it (EnsureMemory and Init). A later rewrite of the usual set would not reach
+// this copy: rewrite both then.
 VkDescriptorSet MemorySet(State& s) {
     if (!s.record_compute || s.compute_written_flags == VK_NULL_HANDLE || s.compute_written_lines == VK_NULL_HANDLE) {
         return s.memory_set;
@@ -3510,6 +3512,11 @@ bool EnsureMemory(State& s) {
             if (s.compute_written_flags != VK_NULL_HANDLE && s.compute_written_lines != VK_NULL_HANDLE) {
                 Vk::vkCmdFillBuffer(s.sync, s.compute_written_flags, 0, VK_WHOLE_SIZE, 0);
                 Vk::vkCmdFillBuffer(s.sync, s.compute_written_lines, 0, VK_WHOLE_SIZE, 0);
+            } else {
+                // Without its own pair the two queues' copy-backs would clear each other's flags:
+                // the compute queue is not used (the Julgador, 06/12/2026).
+                LOG_WARN(kLog, "gpu_compute_queue: no card memory for the compute queue's written flags: it is not used");
+                s.compute_pool_disabled = true;
             }
         }
         Vk::vkEndCommandBuffer(s.sync);
@@ -17908,7 +17915,7 @@ bool WritesBackByBatch() {
 bool ComputeQueueActive() {
     const State& s = GetState();
     return s.compute_pool != VK_NULL_HANDLE && s.copy_back_pipeline != VK_NULL_HANDLE &&
-           s.stage != VK_NULL_HANDLE;
+           s.stage != VK_NULL_HANDLE && !s.compute_pool_disabled;
 }
 
 void OnGameCall(bool compute) {
