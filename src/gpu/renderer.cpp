@@ -1004,7 +1004,7 @@ struct State {
         u64 start, end;
     };
     struct CensusPart {
-        std::vector<CensusRange> reads, writes;
+        std::vector<CensusRange> reads, writes, uploads; // uploads: the port's copies of the game's written pages
         bool overflow = false, unknown = false;
     };
     struct CensusBatch {
@@ -1015,6 +1015,13 @@ struct State {
     };
     bool census = false;
     CensusPart census_ring, census_drawing;
+    CensusPart census_drawing_after; // drawing recorded after the batch's first ring work (it may read the ring's
+                                     // output: the normal direction, not compared with that ring part)
+    // The game's own order between the streams: the addresses each stream writes as labels and polls.
+    std::unordered_set<u64> census_drawing_labels, census_ring_labels;
+    u64 census_waits[4] = {}; // ring polls; ring polls of a drawing label; drawing polls; drawing polls of a ring label
+    u64 census_kind[3] = {};  // ring parts meeting by page: the ring's program writes vs drawing reads or writes; the
+                              // ring's reads vs drawing writes; the ring's uploads vs drawing reads or writes
     std::deque<CensusBatch> census_flying;
     u64 census_count[6] = {}; // ring parts; conflicting by page; by part; with an unknown side; overflowed; drawing batches
     u64 census_age[4] = {};   // page conflicts by the youngest conflicting drawing: its own batch, this frame, last frame, older
@@ -3632,7 +3639,8 @@ void CensusNote(State& s, bool write, u64 offset, u64 bytes) {
     if (!s.census || bytes == 0 || offset >= s.memory_size) {
         return;
     }
-    State::CensusPart& part = s.in_ring ? s.census_ring : s.census_drawing;
+    const bool ring_began = !s.census_ring.reads.empty() || !s.census_ring.writes.empty() || !s.census_ring.uploads.empty();
+    State::CensusPart& part = s.in_ring ? s.census_ring : ring_began ? s.census_drawing_after : s.census_drawing;
     std::vector<State::CensusRange>& list = write ? part.writes : part.reads;
     if (list.size() >= 4096) {
         part.overflow = true; // counted as a conflict with everything (as kam0n4ik's overflow)
@@ -3682,10 +3690,11 @@ u64 CensusMeet(const std::vector<State::CensusRange>& a, const std::vector<State
 void CensusSent(State& s, u64 value) {
     const auto round_both = [](const State::CensusPart& part, u64 unit, std::vector<State::CensusRange>* any,
                                std::vector<State::CensusRange>* writes) {
-        std::vector<State::CensusRange> all = part.reads;
-        all.insert(all.end(), part.writes.begin(), part.writes.end());
+        std::vector<State::CensusRange> all = part.reads, written = part.writes;
+        written.insert(written.end(), part.uploads.begin(), part.uploads.end());
+        all.insert(all.end(), written.begin(), written.end());
         *any = CensusRound(all, unit);
-        *writes = CensusRound(part.writes, unit);
+        *writes = CensusRound(written, unit);
     };
     u64 reached = 0;
     if (s.timeline != VK_NULL_HANDLE) {
@@ -3694,13 +3703,18 @@ void CensusSent(State& s, u64 value) {
     while (!s.census_flying.empty() && s.census_flying.front().value <= reached) {
         s.census_flying.pop_front();
     }
-    State::CensusBatch drawing;
+    State::CensusBatch drawing; // the drawing recorded before the ring's work: what the ring part is checked against
     drawing.value = value;
     drawing.frame = s.frame;
     drawing.drawing_unknown = s.census_drawing.unknown || s.census_drawing.overflow;
     round_both(s.census_drawing, 4096, &drawing.drawing_page_any, &drawing.drawing_page_writes);
     round_both(s.census_drawing, kSyncChunk, &drawing.drawing_chunk_any, &drawing.drawing_chunk_writes);
-    const bool ring = !s.census_ring.reads.empty() || !s.census_ring.writes.empty();
+    // Kinds, by page (the Julgador and the research, 06/12/2026: the first census mixed the port's own
+    // upload hazard with the game's dependencies).
+    const std::vector<State::CensusRange> ring_program_writes = CensusRound(s.census_ring.writes, 4096);
+    const std::vector<State::CensusRange> ring_reads = CensusRound(s.census_ring.reads, 4096);
+    const std::vector<State::CensusRange> ring_uploads = CensusRound(s.census_ring.uploads, 4096);
+    const bool ring = !s.census_ring.reads.empty() || !s.census_ring.writes.empty() || !s.census_ring.uploads.empty();
     if (ring) {
         ++s.census_count[0];
         std::vector<State::CensusRange> ring_page_any, ring_page_writes, ring_chunk_any, ring_chunk_writes;
@@ -3709,7 +3723,11 @@ void CensusSent(State& s, u64 value) {
         bool by_page = false, by_chunk = false, unknown = s.census_ring.unknown || s.census_ring.overflow;
         u64 where = ~0ull;
         int youngest = 4; // 0 its own batch, 1 this frame, 2 last frame, 3 older
+        bool kind[3] = {};
         const auto check = [&](const State::CensusBatch& other, bool own) {
+            kind[0] = kind[0] || CensusMeet(ring_program_writes, other.drawing_page_any) != ~0ull;
+            kind[1] = kind[1] || CensusMeet(ring_reads, other.drawing_page_writes) != ~0ull;
+            kind[2] = kind[2] || CensusMeet(ring_uploads, other.drawing_page_any) != ~0ull;
             // The ring writes what the drawing reads or writes, or reads what the drawing writes.
             u64 page = CensusMeet(ring_page_writes, other.drawing_page_any);
             if (page == ~0ull) {
@@ -3735,6 +3753,9 @@ void CensusSent(State& s, u64 value) {
         if (youngest < 4) {
             ++s.census_age[youngest];
         }
+        for (int k = 0; k < 3; ++k) {
+            s.census_kind[k] += kind[k] ? 1 : 0;
+        }
         s.census_count[1] += by_page ? 1 : 0;
         s.census_count[2] += by_chunk ? 1 : 0;
         s.census_count[3] += unknown ? 1 : 0;
@@ -3745,7 +3766,17 @@ void CensusSent(State& s, u64 value) {
             s.census_samples.push_back(text);
         }
     }
-    if (!s.census_drawing.reads.empty() || !s.census_drawing.writes.empty()) {
+    // On the card from now on: the batch's whole drawing, before and after the ring's work.
+    State::CensusPart whole = s.census_drawing;
+    for (auto list : {&State::CensusPart::reads, &State::CensusPart::writes, &State::CensusPart::uploads}) {
+        (whole.*list).insert((whole.*list).end(), (s.census_drawing_after.*list).begin(),
+                             (s.census_drawing_after.*list).end());
+    }
+    whole.unknown = whole.unknown || s.census_drawing_after.unknown || s.census_drawing_after.overflow;
+    drawing.drawing_unknown = whole.unknown || whole.overflow;
+    round_both(whole, 4096, &drawing.drawing_page_any, &drawing.drawing_page_writes);
+    round_both(whole, kSyncChunk, &drawing.drawing_chunk_any, &drawing.drawing_chunk_writes);
+    if (!whole.reads.empty() || !whole.writes.empty() || !whole.uploads.empty()) {
         ++s.census_count[5];
         s.census_flying.push_back(std::move(drawing));
         if (s.census_flying.size() > 256) {
@@ -3754,6 +3785,7 @@ void CensusSent(State& s, u64 value) {
     }
     s.census_ring = {};
     s.census_drawing = {};
+    s.census_drawing_after = {};
 }
 
 void Touch(State& s, u64 start, u64 bytes, u8 sides = kSideBoth) {
@@ -4939,8 +4971,8 @@ u32 SyncMemory(State& s, VkCommandBuffer into, size_t copy_back_ranges = 0) {
             const std::vector<State::CensusRange> one{{region.dstOffset, region.dstOffset + region.size}};
             const bool ring = CensusMeet(one, ring_reads) != ~0ull;
             State::CensusPart& part = ring ? s.census_ring : s.census_drawing;
-            if (part.writes.size() < 4096) {
-                part.writes.push_back(one[0]);
+            if (part.uploads.size() < 4096) {
+                part.uploads.push_back(one[0]);
             } else {
                 part.overflow = true;
             }
@@ -5649,6 +5681,11 @@ void StartOcclusion(State& s) {
 }
 
 void BeginRecording(State& s) {
+    if (s.census) { // gpu_queue_census: a batch sent another way (and waited for) is not counted
+        s.census_ring = {};
+        s.census_drawing = {};
+        s.census_drawing_after = {};
+    }
     s.copy_run = false; // the run of the batch before closed with it
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -17033,10 +17070,35 @@ bool IsWaitedWord(u64 address) {
     return false;
 }
 
+// gpu_queue_census: a label a stream writes, or a memory word it polls (the game's own order between
+// the drawing and the compute rings: on the PS4 the rings run beside the drawing, ordered only by such
+// waits).
+void CensusLabels(State& s, bool ring, u32 op, const u32* body, u32 body_words) {
+    if (!s.census) {
+        return;
+    }
+    u64 written = 0, polled = 0;
+    if ((op == Pm4::kOpWriteData || op == Pm4::kOpEventWriteEop || op == Pm4::kOpEventWriteEos) && body_words >= 3) {
+        written = (body[1] & ~3ull) | (static_cast<u64>(body[2] & 0xFFFF) << 32);
+    } else if (op == Pm4::kOpReleaseMem && body_words >= 4) {
+        written = (body[2] & ~3ull) | (static_cast<u64>(body[3] & 0xFFFF) << 32);
+    } else if (op == Pm4::kOpWaitRegMem && body_words >= 3 && (body[0] & 0x10) != 0) {
+        polled = (body[1] & ~3ull) | (static_cast<u64>(body[2] & 0xFFFF) << 32);
+    }
+    if (written != 0) {
+        (ring ? s.census_ring_labels : s.census_drawing_labels).insert(written);
+    }
+    if (polled != 0) {
+        ++s.census_waits[ring ? 0 : 2];
+        s.census_waits[ring ? 1 : 3] += (ring ? s.census_drawing_labels : s.census_ring_labels).count(polled) != 0 ? 1 : 0;
+    }
+}
+
 void OnPacket(u32 header, const u32* body, u32 body_words) {
     State& s = GetState();
     const u32 op = Pm4::PacketOp(header);
     NoteSync(s, op);
+    CensusLabels(s, false, op, body, body_words);
     switch (op) {
     case Pm4::kOpSetShReg:
     case Pm4::kOpSetContextReg:
@@ -17394,6 +17456,7 @@ void Foresee(const u32* words, u32 count, bool compute, u32 queue) {
 void OnComputePacket(u32 queue, u32 header, const u32* body, u32 body_words) {
     State& s = GetState();
     NoteSync(s, Pm4::PacketOp(header));
+    CensusLabels(s, true, Pm4::PacketOp(header), body, body_words);
     auto& sh = s.queue_sh[queue];
     if (sh == nullptr) {
         sh = std::make_unique<u32[]>(kSpaceSize);
@@ -17794,10 +17857,17 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
             LOG_INFO(kLog, "frame %llu: gpu_queue_census: %llu ring parts sent beside %llu drawing batches; %llu would "
                            "wait for drawing still on the card by 4 KiB page, %llu by 256 KiB part; %llu with a side "
                            "whose writes are not followed, %llu with too many ranges; the youngest drawing met by page: "
-                           "%llu its own batch, %llu earlier this frame, %llu last frame, %llu older; first places:%s",
+                           "%llu its own batch (drawing recorded before the ring's work), %llu earlier this frame, %llu "
+                           "last frame, %llu older; by kind: %llu the ring's program writes meet drawing, %llu the ring "
+                           "reads what drawing writes, %llu the ring's uploads meet drawing; the game's own waits: the "
+                           "rings polled %llu times, %llu of them a label the drawing writes; the drawing polled %llu "
+                           "times, %llu of them a label a ring writes; first places:%s",
                      s.frame, s.census_count[0], s.census_count[5], s.census_count[1], s.census_count[2],
                      s.census_count[3], s.census_count[4], s.census_age[0], s.census_age[1], s.census_age[2],
-                     s.census_age[3], samples.c_str());
+                     s.census_age[3], s.census_kind[0], s.census_kind[1], s.census_kind[2], s.census_waits[0],
+                     s.census_waits[1], s.census_waits[2], s.census_waits[3], samples.c_str());
+            std::fill(std::begin(s.census_kind), std::end(s.census_kind), 0ull);
+            std::fill(std::begin(s.census_waits), std::end(s.census_waits), 0ull);
             std::fill(std::begin(s.census_count), std::end(s.census_count), 0ull);
             std::fill(std::begin(s.census_age), std::end(s.census_age), 0ull);
             s.census_samples.clear();
