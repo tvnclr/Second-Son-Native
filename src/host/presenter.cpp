@@ -341,7 +341,8 @@ bool PickDevice(Context& c, std::string* error) {
 
 bool CreateDevice(Context& c, std::string* error) {
     const std::vector<float> priorities(64, 1.0f);
-    VkDeviceQueueCreateInfo queues[2] = {{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO},
+    VkDeviceQueueCreateInfo queues[3] = {{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO},
+                                         {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO},
                                          {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}};
     u32 queue_infos = 1;
     VkDeviceQueueCreateInfo& queue = queues[0];
@@ -350,11 +351,17 @@ bool CreateDevice(Context& c, std::string* error) {
     queue.pQueuePriorities = priorities.data();
     // frame_generation: more queues for the kit's own threads, which present and make pictures while
     // the renderer uses the first.
-    if (Config::Get().frame_generation != 0) {
+    const bool frame_generation = Config::Get().frame_generation != 0;
+    const bool game_compute = Config::Get().gpu_compute_queue;
+    std::vector<VkQueueFamilyProperties> families;
+    if (frame_generation || game_compute) {
         u32 family_count = 0;
         Vk::vkGetPhysicalDeviceQueueFamilyProperties(c.physical, &family_count, nullptr);
-        std::vector<VkQueueFamilyProperties> families(family_count);
+        families.resize(family_count);
         Vk::vkGetPhysicalDeviceQueueFamilyProperties(c.physical, &family_count, families.data());
+    }
+    if (frame_generation) {
+        const u32 family_count = static_cast<u32>(families.size());
         for (u32 i = 0; i < family_count; ++i) {
             LOG_INFO("fsr.fg", "queue family %u: %u queues, flags 0x%x%s", i, families[i].queueCount,
                      families[i].queueFlags, i == c.queue_family ? " (the port's)" : "");
@@ -447,6 +454,32 @@ bool CreateDevice(Context& c, std::string* error) {
                     offered12.descriptorBindingUpdateUnusedWhilePending == VK_TRUE &&
                     offered12.runtimeDescriptorArray == VK_TRUE;
     g.timeline = offered12.timelineSemaphore == VK_TRUE;
+    u32 game_compute_index = 0;
+    u32 game_compute_family = ~0u;
+    if (game_compute && g.timeline) {
+        for (u32 family = 0; family < families.size(); ++family) {
+            const auto& properties = families[family];
+            if ((properties.queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) != VK_QUEUE_COMPUTE_BIT) {
+                continue;
+            }
+            auto* request = std::find_if(queues, queues + queue_infos, [family](const auto& entry) {
+                return entry.queueFamilyIndex == family;
+            });
+            const u32 used = request == queues + queue_infos ? 0 : request->queueCount;
+            if (used >= properties.queueCount || used >= priorities.size()) {
+                continue;
+            }
+            if (used == 0) {
+                ++queue_infos;
+                request->queueFamilyIndex = family;
+                request->pQueuePriorities = priorities.data();
+            }
+            request->queueCount = used + 1;
+            game_compute_family = family;
+            game_compute_index = used;
+            break;
+        }
+    }
     g.byte_stores = offered12.shaderInt8 == VK_TRUE && offered12.storageBuffer8BitAccess == VK_TRUE;
     features12.shaderInt8 = offered12.shaderInt8;
     features12.storageBuffer8BitAccess = offered12.storageBuffer8BitAccess;
@@ -668,6 +701,14 @@ bool CreateDevice(Context& c, std::string* error) {
         return false;
     }
     Vk::vkGetDeviceQueue(c.device, c.queue_family, 0, &c.queue);
+    if (game_compute_family != ~0u) {
+        Vk::vkGetDeviceQueue(c.device, game_compute_family, game_compute_index, &g.compute_queue);
+        g.compute_family = game_compute_family;
+        g.compute_timestamps = families[game_compute_family].timestampValidBits != 0;
+        LOG_INFO(kLog, "gpu_compute_queue: reserved family %u queue %u", game_compute_family, game_compute_index);
+    } else if (game_compute) {
+        LOG_WARN(kLog, "gpu_compute_queue: no spare compute-only queue or timeline semaphore support");
+    }
     for (u32 i = 0; i < 3 && queue.queueCount == 4 && !Host::Dlssg::Wanted(); ++i) {
         Vk::vkGetDeviceQueue(c.device, c.queue_family, i + 1, &c.fg_queues[i]);
     }

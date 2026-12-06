@@ -924,14 +924,14 @@ static void CallStartsNow(bool compute) {
 // was sent since, settles (no wait left) and makes the held-back writes, in their order. If
 // something was sent meanwhile it waits for that too, so a write is never made before the
 // batches that come before it in the stream have run.
-// gpu_reader_compute_first: the command reader goes on sending graphics batches while a compute
+// gpu_reader_compute_first or gpu_compute_queue: the reader can send more batches while a compute
 // doorbell's writes wait here, so "nothing was sent since" may not come before the frame's end.
 // Then the writes held back for the batches the card has reached are made at once (each batch
 // brings its compute writes back to the game's pages itself: Renderer::WritesBackByBatch), and the
 // reader is asked to leave the lock between two notes.
 void Deliverer() {
     SetThreadDescription(GetCurrentThread(), L"gpu deliverer");
-    static const bool by_batch = Config::Get().gpu_reader_compute_first;
+    static const bool compute_first = Config::Get().gpu_reader_compute_first;
     State& state = GetState();
     std::unique_lock guard(state.lock);
     for (;;) {
@@ -940,14 +940,23 @@ void Deliverer() {
             if (!Renderer::WritesLate() && state.late.empty()) {
                 break;
             }
-            const u64 mark = Renderer::SentMark();
+            const bool dedicated = Renderer::ComputeQueueActive();
+            const bool by_batch = compute_first || dedicated;
+            u64 mark = Renderer::SentMark();
+            if (dedicated && !state.late.empty() && Renderer::WritesBackByBatch()) {
+                // Wait for the oldest pending label's batch, even if more work has been sent.
+                mark = std::min(mark, state.late.front().sent);
+            }
             guard.unlock();
-            Renderer::WaitMark(mark);
+            const bool reached = Renderer::WaitMark(mark);
             if (by_batch) {
                 state.deliverer_waiting.store(true, std::memory_order_seq_cst);
             }
             guard.lock();
             state.deliverer_waiting.store(false, std::memory_order_relaxed);
+            if (!reached) {
+                break;
+            }
             if (Renderer::SentMark() == mark) {
                 Renderer::Settle(true);
                 RunLate(state);

@@ -35,6 +35,9 @@ struct Graphics {
     VkDevice device = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
     u32 queue_family = 0;
+    VkQueue compute_queue = VK_NULL_HANDLE;
+    u32 compute_family = 0;
+    bool compute_timestamps = false;
     VkPhysicalDeviceMemoryProperties memory{};
     u64 host_pointer_alignment = 0;  // 0 = the card cannot be given memory of this process
     bool transform_feedback = false; // vertex results can be captured into a buffer

@@ -506,6 +506,7 @@ struct Settings {
     // written yet; never past a sceGnmSubmitDone. The gpu deliverer then makes the held writes of
     // each batch as soon as the card reached it, and the reader lets it take the lock between notes.
     bool gpu_reader_compute_first = false;
+    bool gpu_compute_queue = false; // send buffer-only DingDong batches to a dedicated Vulkan family
     // Test: one line every ~5 s on channel gpu.overlap: the game's frame, the time its main thread
     // stood blocked at each place it waits for the GPU (particle waits A and B, the frame label at
     // eboot+0x1f2716, flip pending at +0x1f27f5, sceGnmSubmitDone), the time in the Gnm calls, and

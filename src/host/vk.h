@@ -52,6 +52,7 @@
     X(vkCreateImageView)                                                                           \
     X(vkDestroyImageView)                                                                          \
     X(vkCreateCommandPool)                                                                         \
+    X(vkDestroyCommandPool)                                                                        \
     X(vkAllocateCommandBuffers)                                                                    \
     X(vkResetCommandBuffer)                                                                        \
     X(vkBeginCommandBuffer)                                                                        \

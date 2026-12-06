@@ -372,6 +372,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_reader_thread) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_reader_compute_first") {
         return ParseBool(value, &s.gpu_reader_compute_first) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_compute_queue") {
+        return ParseBool(value, &s.gpu_compute_queue) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_overlap_log") {
         return ParseBool(value, &s.gpu_overlap_log) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_flush_submits") {

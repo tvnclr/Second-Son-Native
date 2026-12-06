@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 06/12/2026 (early morning): Codex task 87's second compute queue re-applied, off by default (the ceiling's base)
+
+The first step of `local\handoff\work\second-queue-ceiling-plan.md`: Codex task 87 (`gpu_compute_queue`, buffer-only DingDong batches on the compute-only family 2, one shared timeline, a wait for the previous batch at every change of queue, so the two queues still run one after the other) re-applied on today's code from `local\handoff\work\87-merged-on-ced98c1.diff`; three conflicts resolved by keeping both sides (the census call beside 87's batch marks, the ring's time marks around 87's `Dispatch(..., true)`). The sparse copy's binds already idle both queues (`MakeResident`, `StartSparse`, and so the owed refill from `FollowCardMemory`); `gpu_queue_census` refuses to run with `gpu_compute_queue` (it assumes one timeline). `src\gpu\renderer.cpp`, `renderer.h`, `src\host\presenter.cpp/.h`, `vk.h`, `src\libs\gnm_gpu.cpp`, `src\core\runtime.h`, `config.cpp`.
+
+**Checked:** replays 4 of 4 the same; city, DLSS Balanced, one round each: off 9.05 ms, on 9.32 ms (serialised, as Codex found: 41,527 batches routed then). **Not checked:** the guard (needed before any publish; nothing published). Next: the per-queue timelines and the rest of the Julgador's must-haves.
+
 ## 06/12/2026 (early morning): the corrected conflict census: the game never orders its particles and its drawing by the card
 
 Both opinion-givers on the first census (entry below) asked for a corrected one; `src\gpu\renderer.cpp`, `--gpu_queue_census=1`:
