@@ -76,11 +76,24 @@ function Run-Game($name, $save, $seconds, $at, $more, [switch]$Front) {
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr hwnd);
 [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, System.UIntPtr extra);
+[StructLayout(LayoutKind.Sequential)] public struct LastInput { public uint size; public uint time; }
+[DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LastInput info);
 '@
             $end = (Get-Date).AddSeconds($limit)
+            $nudged = $null
             while ((Get-Date) -lt $end) {
                 $p = Get-Process ssn -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+                # The owner back at the PC (a key or the mouse in the last 10 s, other than our own Alt):
+                # his focus is left alone (the Julgador, 06/12/2026).
+                $last = New-Object Guard.Win+LastInput
+                $last.size = 8
+                [void][Guard.Win]::GetLastInputInfo([ref]$last)
+                $now = [Environment]::TickCount64 -band 0xFFFFFFFF # the same 32-bit clock as GetLastInputInfo
+                $idle = ($now - [int64]$last.time + 0x100000000) % 0x100000000
+                $ours = $nudged -ne $null -and [Math]::Abs([int64]$last.time - $nudged) -lt 500 # our own Alt
+                if ($idle -lt 10000 -and -not $ours) { Start-Sleep -Seconds 5; continue }
                 if ($p -and [Guard.Win]::GetForegroundWindow() -ne $p.MainWindowHandle) {
+                    $nudged = [Environment]::TickCount64 -band 0xFFFFFFFF
                     [Guard.Win]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero) # Alt down
                     [Guard.Win]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero) # Alt up
                     [void][Guard.Win]::SetForegroundWindow($p.MainWindowHandle)
