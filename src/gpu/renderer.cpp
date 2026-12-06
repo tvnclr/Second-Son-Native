@@ -2412,11 +2412,15 @@ static_assert(kBatches < kSeqSlots, "SeqReachedUpTo looks back kSeqSlots sequenc
 
 // A batch was handed to `queue`: its own timeline's value goes up, and the next sequence number records
 // both queues' values (written before timeline_sent, which the deliverer reads under the reader's lock).
-void NoteSent(State& s, VkQueue queue) {
+void NoteSent(State& s, VkQueue queue, bool main_batch) {
     const bool compute = s.compute_timeline != VK_NULL_HANDLE && queue == s.g->compute_queue;
     (compute ? s.compute_sent : s.graphics_sent) += 1;
-    if (!compute && s.batch_card_writes) {
+    // Only the batch being recorded carries the noted writes: a side batch sent and waited for while it
+    // is open (SubmitAndWait with other commands) must not take them (sync notes, 06/12/2026: the
+    // flag went with a side batch, the open batch with the fill went without it).
+    if (!compute && main_batch && s.batch_card_writes) {
         s.card_write_value = s.graphics_sent;
+        s.batch_card_writes = false; // cleared at hand-over: a write noted before BeginRecording stays
     }
     const u64 seq = s.timeline_sent + 1;
     g_seq_graphics[seq % kSeqSlots].store(s.graphics_sent, std::memory_order_release);
@@ -2489,6 +2493,15 @@ SendNote BatchNote(State& s, VkQueue queue, VkCommandBuffer commands, VkCommandB
     if (target != nullptr) {
         note.waits[note.wait_count++] = target->acquired;
         note.signals[note.signal_count++] = target->rendered;
+    }
+    static const bool sync_log = Config::Get().vk_sync_validation && Config::Get().gpu_compute_queue_ceiling;
+    if (sync_log && note.timeline) { // to match the layer's command buffers with the batches' values
+        const bool compute = s.compute_timeline != VK_NULL_HANDLE && queue == s.g->compute_queue;
+        LOG_INFO(kLog, "sync note: %s %p first %p signals %llu, waits %llu (of %u), own card writes %d, last %llu",
+                 compute ? "compute" : "drawing", reinterpret_cast<void*>(commands), reinterpret_cast<void*>(first),
+                 static_cast<unsigned long long>(note.signal_values[0]),
+                 static_cast<unsigned long long>(note.wait_count > 0 ? note.wait_values[0] : 0), note.wait_count,
+                 s.batch_card_writes ? 1 : 0, static_cast<unsigned long long>(s.card_write_value));
     }
     return note;
 }
@@ -2582,7 +2595,7 @@ bool SubmitAndWait(State& s, VkCommandBuffer commands, const Host::Presenter::Ta
         s.compute_queue_submits += on_compute ? 1 : 0;
         if (note.timeline) {
             s.last_queue = queue;
-            NoteSent(s, queue);
+            NoteSent(s, queue, commands == s.commands);
             ++s.sent_count;
         }
     }
@@ -5838,7 +5851,7 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
         }
         if (handed) {
             if (note.timeline) {
-                NoteSent(s, queue);
+                NoteSent(s, queue, true);
                 if (s.compute_pool != VK_NULL_HANDLE) {
                     s.last_queue = queue;
                 }
@@ -5975,7 +5988,6 @@ void StartOcclusion(State& s) {
 }
 
 void BeginRecording(State& s) {
-    s.batch_card_writes = false; // gpu_compute_queue build 2: this batch's own card writes, from here
     if (s.census) { // gpu_queue_census: a batch sent another way (and waited for) is not counted
         s.census_ring = {};
         s.census_drawing = {};
@@ -13057,6 +13069,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
             ++s.frame_other;
             return;
         }
+        s.batch_card_writes = true; // gpu_compute_queue build 2: it appends into the global store
     }
     bool quads = false;
     bool expanded_quads = false; // an indirect draw of quads made into triangles (ExpandIndirectQuads)
@@ -15464,6 +15477,11 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         if (s.broken) {
             return;
         }
+    }
+    if (!s.record_compute) {
+        // gpu_compute_queue build 2: a dispatch on the drawing queue may write the copy and the global
+        // store (ds_append, ds_consume), which the rings' copies read on the other queue.
+        s.batch_card_writes = true;
     }
     for (const std::array<u32, 4>& w : written_buffers) {
         // A buffer whose elements the GPU places per thread (ADD_TID_ENABLE, word 3 bit 23; or
