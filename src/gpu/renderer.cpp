@@ -5416,8 +5416,21 @@ u32 SyncMemory(State& s, VkCommandBuffer into, size_t copy_back_ranges = 0) {
     return staged ? 1 : 2;
 }
 
-void EndScope(State& s) {
+// gpu_scope_end_census (test): where in the port the rendering scopes end, by the code address of
+// the call (an offset in ssn.exe: llvm-symbolizer --obj=ssn.exe --inlining <offset> names it).
+std::unordered_map<u64, u32> g_scope_ends;
+
+void NoteScopeEnd(void* where) {
+    static const bool on = Config::Get().gpu_scope_end_census;
+    if (on) {
+        static const u64 base = reinterpret_cast<u64>(GetModuleHandleW(nullptr));
+        ++g_scope_ends[reinterpret_cast<u64>(where) - base];
+    }
+}
+
+__declspec(noinline) void EndScope(State& s) {
     if (s.in_scope) {
+        NoteScopeEnd(_ReturnAddress());
         Vk::vkCmdEndRendering(Direct(s));
         s.in_scope = false;
     }
@@ -6321,8 +6334,12 @@ void BeginRecording(State& s) {
 }
 
 // Starts drawing into the pictures of `scope`, keeping what they hold.
-void BeginScope(State& s, const Scope& scope, VkExtent2D extent = {kLargestSide, kLargestSide}) {
-    EndScope(s);
+__declspec(noinline) void BeginScope(State& s, const Scope& scope, VkExtent2D extent = {kLargestSide, kLargestSide}) {
+    if (s.in_scope) { // as EndScope, noted at the caller of this function
+        NoteScopeEnd(_ReturnAddress());
+        Vk::vkCmdEndRendering(Direct(s));
+        s.in_scope = false;
+    }
     s.scope_feedback = false;
     VkRenderingAttachmentInfo colours[kMaxTargets] = {};
     u32 count = 0, width = extent.width, height = extent.height;
@@ -13352,12 +13369,35 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
     }
     bool quads = false;
     bool expanded_quads = false; // an indirect draw of quads made into triangles (ExpandIndirectQuads)
+    bool strip_quads = false;    // an indirect draw of one quad an instance, drawn as a strip (gpu_quad_strips)
     switch (s.uconfig[0x242]) {
     case 4: key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; break;
     case 5: key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN; break;
     case 6: key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; break;
     case 0x13: // quads: one quad without an index buffer is a fan; a list becomes two triangles each
         if (s.indirect_args != 0) { // the card makes the triangles from counts only it knows
+            // gpu_quad_strips (07/12/2026): the game's particles are indirect draws of ONE quad (an index
+            // buffer of 4) with the instance count written by the card. Drawn as a strip of the quad's
+            // corners as a strip (two triangles, the game's own), the card reads the game's own arguments and
+            // nothing has to be made first: the expansion's dispatch ended the drawing scope for each draw
+            // (218 a frame in the forest fire, 121 for 121 draws in one 480x270 pass). Only when the
+            // arguments the game's memory holds say 4 indices from index 0 for every draw of the call.
+            static const bool strips = Config::Get().gpu_quad_strips;
+            if (strips && s.indirect_indexed && index_count == 4 && index_address != 0) {
+                bool fits = s.indirect_args >= s.memory_base;
+                for (u32 n = 0; fits && n < s.indirect_count; ++n) {
+                    u32 words[3];
+                    std::memcpy(words, reinterpret_cast<const void*>(s.indirect_args + static_cast<u64>(n) *
+                                                                                         s.indirect_stride),
+                                sizeof(words));
+                    fits = words[0] == 4 && words[2] == 0;
+                }
+                if (fits) {
+                    key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+                    strip_quads = true;
+                    break;
+                }
+            }
             if (!ExpandIndirectQuads(s, index_address, s.index_type == 1 ? 4 : 2)) {
                 ++s.frame_indirect_left;
                 NoteIndirectLeft(s.indirect_indexed ? "an indirect draw of quads with an index buffer"
@@ -13384,7 +13424,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
         return;
     }
 
-    if (quads) {
+    if (quads || strip_quads) {
         if (s.quad_indices == VK_NULL_HANDLE) {
             void* data = nullptr;
             if (!CreateHostBuffer(s, 4ull * kQuadIndexWords, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, &s.quad_indices,
@@ -13983,6 +14023,34 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
         NoteCommand(s.commands, kRecIndex, RecIndex{s.quad_draw_indexed ? s.quad_scratch : s.quad_pattern, 0, VK_INDEX_TYPE_UINT32});
         for (const u32 word : s.quad_draw_args) {
             NoteCommand(s.commands, kRecDrawIndexedIndirect, RecIndirect{s.quad_scratch, 4ull * word, 1, 20});
+        }
+        ++s.frame_indirect;
+    } else if (strip_quads) {
+        // The quad's four corners as a strip 3 0 2 1: the triangles 3 0 2 and 0 1 2, the game's own two
+        // (0 1 2 and 0 2 3: same diagonal, same turning; stretched sprites are not parallelograms, so the
+        // other diagonal changed the embers a little), in an index buffer of our own; the arguments are
+        // the game's, read by the card.
+        u32 corner[4];
+        for (u32 k = 0; k < 4; ++k) {
+            if (draw.index_bytes == 4) {
+                std::memcpy(&corner[k], reinterpret_cast<const void*>(index_address + 4ull * k), 4);
+            } else {
+                u16 small;
+                std::memcpy(&small, reinterpret_cast<const void*>(index_address + 2ull * k), 2);
+                corner[k] = small;
+            }
+        }
+        const u32 strip[4] = {corner[3], corner[0], corner[2], corner[1]};
+        std::memcpy(s.quad_index_data + s.quad_index_used, strip, sizeof(strip));
+        NoteCommand(s.commands, kRecIndex, RecIndex{s.quad_indices, 4ull * s.quad_index_used, VK_INDEX_TYPE_UINT32});
+        s.quad_index_used += 4;
+        const VkDeviceSize at = s.indirect_args - s.memory_base;
+        const u32 calls = s.g->multi_draw_indirect ? 1 : s.indirect_count;
+        const u32 per_call = s.g->multi_draw_indirect ? s.indirect_count : 1;
+        for (u32 n = 0; n < calls; ++n) {
+            NoteCommand(s.commands, kRecDrawIndexedIndirect,
+                        RecIndirect{s.memory, at + static_cast<VkDeviceSize>(n) * s.indirect_stride, per_call,
+                                    s.indirect_stride});
         }
         ++s.frame_indirect;
     } else if (s.indirect_args != 0) {
@@ -18719,6 +18787,24 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                  s.frame, s.frame_sync_ms, s.flush_reasons[1], s.flush_reasons[4], s.frame_ahead,
                  s.flush_reasons[2], s.flush_reasons[3], s.flush_reasons[6], s.flush_reasons[7],
                  s.flush_reasons[0] + s.flush_reasons[5]);
+        if (!g_scope_ends.empty()) { // gpu_scope_end_census: since the last such line
+            std::vector<std::pair<u32, u64>> ends;
+            u32 total = 0;
+            for (const auto& [where, count] : g_scope_ends) {
+                ends.push_back({count, where});
+                total += count;
+            }
+            std::sort(ends.begin(), ends.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            std::string text;
+            char one[48];
+            for (size_t i = 0; i < ends.size() && i < 10; ++i) {
+                std::snprintf(one, sizeof(one), " %#llx x%u", ends[i].second, ends[i].first);
+                text += one;
+            }
+            LOG_INFO(kLog, "frame %llu: %u rendering scopes ended since the last line, by where (ssn.exe offsets):%s",
+                     s.frame, total, text.c_str());
+            g_scope_ends.clear();
+        }
         if (!s.pass_time.empty()) { // gpu_times: where the card's time of this frame went
             std::vector<std::pair<double, std::pair<u32, bool>>> order;
             for (const auto& [what, ms] : s.pass_time) {

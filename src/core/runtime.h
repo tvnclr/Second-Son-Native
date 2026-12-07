@@ -533,6 +533,9 @@ struct Settings {
     bool gpu_flush_submits = false; // send the recorded commands to the card at the end of every
                                     // submission of the game, not only where the game can see it
     bool gpu_times = false;      // measure the card's time per pass and log the costliest ones
+    bool gpu_quad_strips = true; // indirect draws of one quad an instance (the particles) drawn as a strip with the
+                                 // game's own arguments, no expansion dispatch (07/12/2026; 0: expanded as before)
+    bool gpu_scope_end_census = false; // test: count where the rendering scopes end (ssn.exe offsets, frame lines)
     // Replay (src/core/replay.h): record a few frames of the live game, or play a recording back
     // without the game. Recordings are in local\captures\replay\<name> (or a full path).
     std::wstring replay_record;     // record into this name (the run goes on afterwards)

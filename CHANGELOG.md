@@ -2,6 +2,20 @@
 
 One step per entry, with the date.
 
+## 07/12/2026 (night): the game's particles drawn as strips (`gpu_quad_strips`): the forest fire from about 67 to 75 FPS
+
+- **Cause, found with a new test switch** (`gpu_scope_end_census=1`: where the drawing scopes end, by the port's code address, named with `llvm-symbolizer --obj=ssn.exe --inlining`): in the forest fire (the owner's mark `moment-20261207-020347-f82848-fire-road`) 218 of a frame's scopes ended in `ExpandIndirectQuads`. The game draws its particles as **indirect draws of one quad** (an index buffer of 4, the instance count written by the card); the port turned each into triangles with a dispatch on the card first, which ends the drawing scope and adds two barriers, for every draw: a 480x270 particle pass of 121 draws began drawing 121 times.
+- **Now** (`src\gpu\renderer.cpp`, `DrawOne`): when every draw of such a call says, in the game's memory, 4 indices from index 0, the quad is drawn as a **triangle strip** of its corners 3 0 2 1 (the game's own two triangles 0 1 2 and 0 2 3, same diagonal and turning) from an index buffer of the port's, with the game's own arguments read by the card. Nothing is made first, so the scope goes on. Other indirect quads are expanded as before. `gpu_quad_strips=0` turns it off.
+  - A first try with the corners 0 1 3 2 (the other diagonal) changed the embers a little (stretched sprites are not parallelograms; 19 tiles over 0.1 on the replay): replaced.
+- **Checked**:
+  - Replay of the fire mark, picture: the same as without strips (worst tile 0.01; the replay against itself 0.02). `replay.ps1 -Name all -Check`: all four the same.
+  - Scopes ended by the expansion: 220 a frame -> 1. Card time on the replay with `gpu_times=1`: 24.4-25.9 -> 17.7-19.0 ms a frame (the timing's own cost included on both sides).
+  - Live, the fire save at DLSS Quality, no limit, two alternating rounds: frames per 5 s 332-340 off, 371-379 on: **about 67.3 -> 75.0 FPS, -1.5 ms a frame**.
+  - City (`speed.ps1`, Balanced, 2 rounds): frame 8.97 -> 8.73/8.81 ms, card 6.98 -> 6.77/6.86. Market: 10.03/10.11 -> 9.83/10.03 ms, card 7.57 -> 7.12 (one off run of the city printed no line).
+  - Vulkan validation, the fire save 150 s at DLSS Quality: 0 messages.
+- Not checked: the frames over 25 ms in the market with strips (1 and 2 a run, worst 64 ms; 0 without) may be the new strip pipelines made the first time they are needed; they are kept in the player's pipeline list after that. To look at in the next market run.
+- Also: `particle_wait_log` and this entry's census switch are test switches; the census costs nothing when off.
+
 ## 07/12/2026 (night): the particles' drawing size, read and forced (`particle_size`); a small gain in the forest fire
 
 - **Read live** (`particle_wait_log=1` now also logs it, `src\core\linker.cpp`): the particle manager's size level (`[0x807d3eb10+0xca0]`, update 1.07; the EU and US programs are the same file) stays **0, full size**, in the forest fire (`out\firelvl1.log`, save `akomish-fire-us-2026-12-07`, DLSS Quality). The word at `0x807d3cea8`, noted elsewhere as a hysteresis, is a frame counter of the step.
