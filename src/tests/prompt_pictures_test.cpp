@@ -69,10 +69,11 @@ int main(int argc, char** argv) {
     const auto start = std::chrono::steady_clock::now();
     const u32 dots = Gpu::Prompts::ComposeScannerPlate(plate, 512, key, mouse, nullptr, two);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-    // The key block's middle (upright 0.33, 0.435 of the plate; the game's rows upside down) is
-    // the block's light grey now, where the plate was dark.
-    // (the block alone sits in the middle of the plate's box)
-    const size_t at = 4ull * ((511 - static_cast<u32>(0.435 * 512)) * 512 + static_cast<u32>((press ? 0.5 : 0.33) * 512));
+    // A point of the key block left of its letter (upright 0.27, 0.435 of the plate; the game's rows
+    // upside down) is the block's light grey now, where the plate was dark. (0.33 until 07/12/2026:
+    // with the larger four-arrow symbol the pair is wider and the block sits further left, so 0.33
+    // fell on the T's stem.) The block alone sits in the middle of the plate's box.
+    const size_t at = 4ull * ((511 - static_cast<u32>(0.435 * 512)) * 512 + static_cast<u32>((press ? 0.5 : 0.27) * 512));
     const bool light = plate[at] > 150 && plate[at + 3] > 200 && before[at] < 100;
     size_t changed = 0;
     for (size_t i = 0; i < plate.size(); i += 4) {
