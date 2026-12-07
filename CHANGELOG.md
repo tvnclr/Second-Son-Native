@@ -5,7 +5,7 @@ One step per entry, with the date.
 ## 07/12/2026 (evening): the drag symbol at the block's scale
 
 - **The owner** on the preview: the stick's arrows were cut at the right edge, and the three symbols were out of scale: "O T ta gigantesco, o mouse mais a seta ta minusculo". Changed: the mouse (or stick) and the cross are centred in their picture (the cross no longer runs off it) and the mouse is as tall as the cross (`tools\draw_spray_badges.ps1`); the plate lays the bare symbol at **1.2 times** the block's body height (`kMouseHeight`, `src\gpu\prompt_pictures.cpp`; 0.72 before, from the one-arrow layout of 26/11).
-- **New preview tool** `src	ests\scanner_pair_preview.cpp`: the pair laid by the port's own `ComposeScannerPlate` on a dark plate, without the game (`out\pair-keyboard.png`, `out\pair-xbox.png`). The first preview had pasted the two pictures side by side, which is not how the plate lays them.
+- **New preview tool** `src\tests\scanner_pair_preview.cpp`: the pair laid by the port's own `ComposeScannerPlate` on a dark plate, without the game (`out\pair-keyboard.png`, `out\pair-xbox.png`). The first preview had pasted the two pictures side by side, which is not how the plate lays them.
 - Not checked: in the game (the HUD plate at a scanner).
 
 ## 07/12/2026 (evening): the scanner's touch pad prompt asks for a drag again; a new "drag" symbol; the flat check kept with the program
