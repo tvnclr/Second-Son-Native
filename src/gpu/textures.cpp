@@ -1450,6 +1450,12 @@ const Prompts::Image* SprayKeyOr(const std::string& key) {
 // key and the right half's (Cache::NewFrame decides, from the fingerprints drawn in a frame).
 std::atomic<bool> g_two_fingers{false};
 
+// The touch pad prompt wants a finger MOVED across the pad (the hand scanner): the game's swipe hint
+// (a sprayed arrow across a touch pad plate) was drawn in the scene in the last 2 seconds. The HUD's
+// plate then shows the finger key and the moving hand, like that hint (owner, 07/12/2026, at the
+// scanner: "Simbolo errado, e T mais seta que nem o dali de tras"); else the press key alone.
+std::atomic<bool> g_swipe{false};
+
 const Prompts::Image* ScannerKeyIcon(bool xbox) {
     if (xbox) {
         return &SpraySymbol(L"white\\xbox_view.png");
@@ -1637,10 +1643,25 @@ std::vector<LevelPixels> PromptLevels8(const PromptPicture& p, u8 family, const 
                 second = nullptr;
             }
         }
+        // A swipe (the hand scanner): the finger key and the moving hand with its arrow, as on the
+        // scene's swipe hint (kScannerPlate below).
+        const Prompts::Image* bare = nullptr;
+        if (second == nullptr && g_swipe.load(std::memory_order_relaxed)) {
+            const Prompts::Image* finger = ScannerKeyIcon(xbox);
+            const Prompts::Image& hand = SpraySymbol(xbox ? L"bare\\stick.png" : L"bare\\mouse.png");
+            if (finger != nullptr && finger->width != 0 && hand.width != 0) {
+                block = finger;
+                bare = &hand;
+            }
+        }
         paint = block != nullptr && block->width != 0 && d.width == d.height;
         if (paint) {
-            Prompts::ComposeScannerPlate(rgba, d.width, *block, second != nullptr ? *second : Prompts::Image{}, mask,
-                                         second != nullptr);
+            if (bare != nullptr) {
+                Prompts::ComposeScannerPlate(rgba, d.width, *block, *bare, mask);
+            } else {
+                Prompts::ComposeScannerPlate(rgba, d.width, *block, second != nullptr ? *second : Prompts::Image{}, mask,
+                                             second != nullptr);
+            }
         }
     } else if (paint) {
         const Prompts::Image* block = ScannerKeyIcon(xbox);
@@ -1701,9 +1722,9 @@ std::vector<LevelPixels> PromptLevelsKept(u64 key, const PromptPicture& p, u8 fa
     static std::mutex mutex;
     static std::map<std::tuple<u64, u8, u32, bool>, Kept> kept_levels;
     // (the format too: 16-bit float or 8-bit levels: ninth review, R3)
-    // (bindings: prompt_state_, the keyboard's bindings and, in its lowest bit, whether the prompt
-    // wants both halves of the touch pad: that bit counts for every family)
-    const auto id = std::make_tuple(key, family, family == kKeyboardFamily ? bindings : bindings & 1u, half);
+    // (bindings: prompt_state_, the keyboard's bindings and, in its two lowest bits, whether the
+    // prompt wants both halves of the touch pad or a swipe: those bits count for every family)
+    const auto id = std::make_tuple(key, family, family == kKeyboardFamily ? bindings : bindings & 3u, half);
     {
         std::lock_guard guard(mutex);
         if (const auto found = kept_levels.find(id); found != kept_levels.end()) {
@@ -1930,6 +1951,11 @@ void Cache::NewFrame() {
         }
     }
     fingers_this_frame_ = 0;
+    const bool swipe = frame_ <= swipe_until_;
+    if (swipe != g_swipe.load(std::memory_order_relaxed)) {
+        g_swipe.store(swipe, std::memory_order_relaxed);
+        LOG_INFO(kLog, "prompt pictures: the touch pad prompt wants %s", swipe ? "a swipe (the scene's swipe hint is drawn)" : "a press");
+    }
     // button_icons_find_all: F10 (looked at once a frame, so a short press counts) arms the picture
     // search for 15 s (Send). Not F9: saving every texture of 3 frames takes a minute or more, and
     // F9 is the quick frame signature (renderer.cpp).
@@ -1965,7 +1991,8 @@ void Cache::NewFrame() {
     }
     icons_family_ = family;
     icons_bindings_ = bindings;
-    prompt_state_ = bindings * 2 + (g_two_fingers.load(std::memory_order_relaxed) ? 1 : 0);
+    prompt_state_ = bindings * 4 + (g_two_fingers.load(std::memory_order_relaxed) ? 1 : 0) +
+                    (g_swipe.load(std::memory_order_relaxed) ? 2 : 0);
     for (Flight& flight : flights_) {
         Land(flight, false);
     }
@@ -2504,7 +2531,8 @@ bool Cache::SteadySlot(const Gcn::TextureWords& texture, u32* slot) {
     // pending (Finish), no room (tried again), changed (sent again), the OPTIONS page's and the spray
     // can's notes.
     if (entry == nullptr || entry->pending != nullptr || entry->no_room || entry->upload_failed ||
-        entry->options_page || entry->prompt_spray != 0 || entry->prompt_finger || Changed(*entry)) {
+        entry->options_page || entry->prompt_spray != 0 || entry->prompt_finger || entry->prompt_swipe ||
+        Changed(*entry)) {
         return false;
     }
     *slot = entry->slot != 0 && four_times_seen_ && entry->four_times ? entry->slot | Gcn::kSlotFourTimes : entry->slot;
@@ -2612,6 +2640,9 @@ u32 Cache::PlainSlot(const Gcn::TextureWords& texture, bool may_wait, u64 descri
         // (Host::Gamepad::NoteSprayPrompt; owner, 28/11/2026).
         if (entry.prompt_spray != 0) {
             Host::Gamepad::NoteSprayPrompt(entry.prompt_spray == 1);
+        }
+        if (entry.prompt_swipe) {
+            swipe_until_ = frame_ + 120;
         }
         if (entry.prompt_finger) {
             // The game draws both fingerprints in one draw (12 indices: two quads): counted by quads.
@@ -3184,6 +3215,8 @@ bool Cache::Send(Straightened& work, u32 slot, Entry* entry) {
     entry->icons_bindings = icons_bindings_;
     entry->prompt_state = prompt_state_;
     entry->prompt_finger = work.prompt_key == 0xb07dfb8be256189cull; // the fingerprint (core_common 1605)
+    entry->prompt_swipe = work.prompt_key == 0x67c9f21d339deb12ull || // the swipe hint's plate and arrow
+                          work.prompt_key == 0x36571df893abb648ull;  // (core_seaport 1065, 1070)
     if (const PromptPicture* p = entry->prompt_picture ? PromptByKey(work.prompt_key) : nullptr) {
         entry->prompt_plate = p->paint == PromptPaint::kTouchPlate;
     }

@@ -249,6 +249,7 @@ private:
         bool prompt_picture = false;    // prompt_pictures: one of the listed pictures (painted or not)
         u8 prompt_spray = 0;            // and one of the spray can's: 1 a motion prompt (sideways, shake),
                                         // 2 an R2 block; told to Host::Gamepad each time it is drawn
+        bool prompt_swipe = false;      // the scanner's swipe hint in the scene (its plate or arrow): counted when drawn
         bool prompt_finger = false;     // the touch pad's fingerprint: counted each time it is drawn with
         bool prompt_plate = false;      // the HUD's touch pad plate: painted again when prompt_state_ changes
         u32 prompt_state = 0;           // prompt_state_ when it was sent
@@ -294,7 +295,8 @@ private:
     u8 icons_family_ = 1;         // button icons: the hands used last (Host::Gamepad::Family, taken in NewFrame)
     u32 draw_indices_ = 0;        // NoteDrawIndices
     u32 fingers_this_frame_ = 0;  // fingerprints drawn with in this frame (two: a prompt for both halves)
-    u32 prompt_state_ = 0;        // the bindings' version and whether the prompt wants both halves
+    u32 prompt_state_ = 0;        // the bindings' version, whether the prompt wants both halves, and a swipe
+    u64 swipe_until_ = 0;         // the touch pad prompt wants a swipe until this frame (the scene's swipe hint)
     u32 icons_bindings_ = 0;      // and the bindings' version (Host::Gamepad::BindingsVersion)
     bool four_times_seen_ = false; // a glyph atlas was sent at four times its size (Slot looks then)
     bool Changed(Entry& entry);

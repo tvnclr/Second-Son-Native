@@ -221,6 +221,7 @@ struct PixelProgram {
     Gcn::ProgramInfo info;
     std::unordered_map<u64, PixelVariant*, KeyHash> variants; // by the GPU state the translation depends on
     u8 dof_blur = 0; // dof_ps4_step: 0 not looked at, 1 the depth of field's blur, 2 another program
+    u8 reads_flat = 0; // gpu_quad_strips: 0 not looked at, 1 no v_interp_mov_f32 in its code, 2 one
 };
 
 struct ComputeVariant {
@@ -3810,41 +3811,44 @@ void EndCopyRun(State& s) {
 
 // gpu_quad_strips: whether the draw's pixel program may read a flat input (the value of a triangle's
 // first corner): an input the registers mark flat (0x191 + n, bit 10, for the attributes the
-// rasteriser hands over, 0x1B6 bits 0..5) or a v_interp_mov_f32 anywhere in its code (VINTRP, op 2;
-// the code is read word by word up to s_endpgm, once per program address: a literal that looks like
-// one only makes the answer "yes", which keeps the old path).
-bool PixelReadsFlat(const State& s) {
+// rasteriser hands over, 0x1B6 bits 0..5) or a v_interp_mov_f32 (VINTRP, op 2) in its code. The code
+// is the bytes the program's analysis read (its CodeSnapshot), every word of them: a literal that only
+// looks like one makes the answer "yes", which keeps the old path. Kept with the analysed program, so
+// it is looked at again when the game puts other code there (the Julgador, 07/12/2026).
+PixelProgram& AnalyzedPixel(State& s, u64 address);
+
+bool PixelReadsFlat(State& s) {
     const u32 inputs = s.ctx[0x1B6] & 0x3F;
     for (u32 n = 0; n < inputs && n < 32; ++n) {
         if ((s.ctx[0x191 + n] & 0x400) != 0) {
             return true;
         }
     }
-    const u64 program = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+    const u64 address = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
                         (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
-    static std::unordered_map<u64, bool> known;
-    const auto [it, fresh] = known.try_emplace(program, true);
-    if (fresh) {
-        constexpr u32 kMostWords = 1u << 16;
-        for (u32 n = 0; n < kMostWords; ++n) {
-            const u64 at = program + 4ull * n;
-            if ((at & 0xFFF) == 0 || n == 0) {
-                if (!Kernel::Memory::Readable(at, 4)) {
-                    break; // unread code: the answer stays "yes"
+    if (address == 0) {
+        return true;
+    }
+    PixelProgram& program = AnalyzedPixel(s, address);
+    if (!program.info.ok) {
+        return true;
+    }
+    if (program.reads_flat == 0) {
+        program.reads_flat = 1;
+        for (const Gcn::CodeImage& image : program.code.Images()) {
+            for (u64 at = 0; at + 4 <= image.size; at += 4) {
+                u32 word;
+                std::memcpy(&word, image.bytes + at, 4);
+                if ((word >> 26) == 0x32 && ((word >> 16) & 3) == 2) {
+                    program.reads_flat = 2;
                 }
             }
-            u32 word;
-            std::memcpy(&word, reinterpret_cast<const void*>(at), 4);
-            if ((word >> 26) == 0x32 && ((word >> 16) & 3) == 2) {
-                break; // v_interp_mov_f32: "yes"
-            }
-            if (word == 0xBF810000u) { // s_endpgm: no flat read in the code
-                it->second = false;
-                break;
-            }
+        }
+        if (program.code.Images().empty()) {
+            program.reads_flat = 2;
         }
     }
-    return it->second;
+    return program.reads_flat == 2;
 }
 
 bool ExpandIndirectQuads(State& s, u64 index_address, u32 index_bytes) {

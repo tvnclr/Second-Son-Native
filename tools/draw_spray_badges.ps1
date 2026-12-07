@@ -81,7 +81,22 @@ function Drips([Random]$rng, [float]$x0, [float]$x1, [float]$y1) {
         $g.FillEllipse([Drawing.Brushes]::White, $end - $r, $top + $len + $N * 0.035 - $r, 2 * $r, 2 * $r) }
     $g.Dispose(); $a = AlphaOf $b; $b.Dispose(); return , $a }
 
-# The symbol's mask: the key's letter, or a mouse with a short arrow up beside it; in stencil
+# Four arrows from one centre, up, down, left and right: "move it to any side" (the owner's sketch,
+# 07/12/2026: the single arrow up did not say "drag, whichever side"). $s is the whole cross's size.
+function Cross($g, [float]$cx, [float]$cy, [float]$s) {
+    $t = $s * 0.15; $hl = $s * 0.24; $hw = $s * 0.4; $r = $s / 2
+    $g.FillRectangle([Drawing.Brushes]::White, $cx - $r + $hl * 0.9, $cy - $t / 2, 2 * ($r - $hl * 0.9), $t)
+    $g.FillRectangle([Drawing.Brushes]::White, $cx - $t / 2, $cy - $r + $hl * 0.9, $t, 2 * ($r - $hl * 0.9))
+    $tips = @(@($cx, ($cy - $r), 0, 1), @($cx, ($cy + $r), 0, -1), @(($cx - $r), $cy, 1, 0), @(($cx + $r), $cy, -1, 0))
+    foreach ($a in $tips) { # the tip, and the base of its head $hl back toward the centre, $hw wide
+        $bx = $a[0] + $a[2] * $hl; $by = $a[1] + $a[3] * $hl
+        $g.FillPolygon([Drawing.Brushes]::White, [Drawing.PointF[]]@((New-Object Drawing.PointF $a[0], $a[1]),
+            (New-Object Drawing.PointF ($bx + $a[3] * $hw / 2), ($by + $a[2] * $hw / 2)),
+            (New-Object Drawing.PointF ($bx - $a[3] * $hw / 2), ($by - $a[2] * $hw / 2)))) }
+}
+
+# The symbol's mask: the key's letter, or a mouse (or the right stick) with four arrows beside it
+# (Cross, since 07/12/2026; one arrow up before); in stencil
 # (bridges cut through it, as a mask needs to hold its islands).
 function Symbol([string]$what, [float]$x0, [float]$y0, [float]$x1, [float]$y1) {
     $b, $g = Canvas; $w = $x1 - $x0; $h = $y1 - $y0
@@ -123,21 +138,18 @@ function Symbol([string]$what, [float]$x0, [float]$y0, [float]$x1, [float]$y1) {
     } elseif ($what -eq 'stick') {
         # The right stick: a thick ring with a filled cap and an "R" cut in it, and an arrow up beside.
         # The disc is as tall as the arrow (it was 60% of it, and its R too small to read: owner, 26/11/2026).
-        $d = $h * 0.96; $sx = $x0 - $w * 0.12; $sy = $y0 + ($h - $d) / 2
+        $d = $h * 0.66; $sx = $x0 - $w * 0.04; $sy = $y0 + ($h - $d) / 2
         $g.FillEllipse([Drawing.Brushes]::White, $sx, $sy, $d, $d)
         $font = New-Object Drawing.Font 'Bahnschrift', ($d * 0.66), ([Drawing.FontStyle]::Bold), ([Drawing.GraphicsUnit]::Pixel)
         $fmt = New-Object Drawing.StringFormat; $fmt.Alignment = 'Center'; $fmt.LineAlignment = 'Center'
         $rp = New-Object Drawing.Drawing2D.GraphicsPath   # the R as a shape (text drawn with clear ink erases nothing)
         $rp.AddString('R', $font.FontFamily, [int][Drawing.FontStyle]::Bold, $d * 0.66, (New-Object Drawing.RectangleF $sx, ($sy + $d * 0.03), $d, $d), $fmt)
         $g.CompositingMode = 'SourceCopy'; $g.FillPath($clear, $rp); $g.CompositingMode = 'SourceOver'
-        $ax = $sx + $d + $w * 0.08; $aw = $w * 0.3; $head = $h * 0.36
-        $g.FillPolygon([Drawing.Brushes]::White, [Drawing.PointF[]]@((New-Object Drawing.PointF ($ax + $aw / 2), $y0),
-            (New-Object Drawing.PointF ($ax + $aw), ($y0 + $head)), (New-Object Drawing.PointF $ax, ($y0 + $head))))
-        $g.FillRectangle([Drawing.Brushes]::White, $ax + $aw * 0.3, $y0 + $head * 0.9, $aw * 0.4, $h - $head * 0.9)
-        $g.CompositingMode = 'SourceCopy'; $g.FillRectangle($clear, $ax, $y0 + $head + $h * 0.02, $aw, $h * 0.04); $g.CompositingMode = 'SourceOver'
+        $cs = $h * 0.9
+        Cross $g ($sx + $d + $w * 0.06 + $cs / 2) ($y0 + $h / 2) $cs
     } else {
         # A mouse (filled body, the two buttons parted by a bridge, the wheel cut) and an arrow up.
-        $mw = $w * 0.5; $mh = $h * 0.92; $mx = $x0 + $w * 0.02; $my = $y0 + $h * 0.06
+        $mw = $w * 0.36; $mh = $h * 0.8; $mx = $x0 - $w * 0.02; $my = $y0 + $h * 0.1
         $p = New-Object Drawing.Drawing2D.GraphicsPath; $r = $mw * 0.48; $d = 2 * $r
         $p.AddArc($mx, $my, $d, $d, 180, 90); $p.AddArc($mx + $mw - $d, $my, $d, $d, 270, 90)
         $p.AddArc($mx + $mw - $d, $my + $mh - $d, $d, $d, 0, 90); $p.AddArc($mx, $my + $mh - $d, $d, $d, 90, 90); $p.CloseFigure()
@@ -147,12 +159,8 @@ function Symbol([string]$what, [float]$x0, [float]$y0, [float]$x1, [float]$y1) {
         $g.DrawLine($cut, $mx, $my + $mh * 0.42, $mx + $mw, $my + $mh * 0.42)
         $g.DrawLine($cut, $mx + $mw / 2, $my, $mx + $mw / 2, $my + $mh * 0.42)
         $g.CompositingMode = 'SourceOver'
-        $ax = $x0 + $w * 0.66; $aw = $w * 0.3; $head = $h * 0.36
-        $g.FillPolygon([Drawing.Brushes]::White, [Drawing.PointF[]]@((New-Object Drawing.PointF ($ax + $aw / 2), $y0),
-            (New-Object Drawing.PointF ($ax + $aw), ($y0 + $head)), (New-Object Drawing.PointF $ax, ($y0 + $head))))
-        $g.FillRectangle([Drawing.Brushes]::White, $ax + $aw * 0.3, $y0 + $head * 0.9, $aw * 0.4, $h - $head * 0.9)
-        # the arrow's stencil bridge
-        $g.CompositingMode = 'SourceCopy'; $g.FillRectangle($clear, $ax, $y0 + $head + $h * 0.02, $aw, $h * 0.04); $g.CompositingMode = 'SourceOver'
+        $cs = $h * 0.9
+        Cross $g ($mx + $mw + $w * 0.08 + $cs / 2) ($y0 + $h / 2) $cs
     }
     $g.Dispose(); $a = AlphaOf $b; $b.Dispose(); return , $a }
 
@@ -265,6 +273,10 @@ if ($sets -contains 'keyboard') {
 # The touch pad's press on the keyboard (the HUD's touch pad plate): Tab, the default key.
 if ($sets -contains 'touch-press') {
     Save (Badge 'text:Tab' 'white' (New-Object Random ($Seed + 27))) (Join-Path $dir 'white\key_Tab.png'); 'drew white\key_Tab.png'
+}
+if ($sets -contains 'bare') { # the two moving-hand symbols only (the key blocks stay as they are)
+    Save (Bare 'mouse' (New-Object Random ($Seed + 35))) (Join-Path $dir 'bare\mouse.png'); 'drew bare\mouse.png'
+    Save (Bare 'stick' (New-Object Random ($Seed + 35))) (Join-Path $dir 'bare\stick.png'); 'drew bare\stick.png'
 }
 if ($sets -contains 'xbox-scanner') {
     Save (Badge 'view' 'white' (New-Object Random ($Seed + 41))) (Join-Path $dir 'white\xbox_view.png'); 'drew white\xbox_view.png'

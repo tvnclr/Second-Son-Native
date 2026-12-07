@@ -2,6 +2,15 @@
 
 One step per entry, with the date.
 
+## 07/12/2026 (evening): the scanner's touch pad prompt asks for a drag again; a new "drag" symbol; the flat check kept with the program
+
+- **The owner** (07/12, at the hand scanner, F8): "Simbolo errado, é T mais seta que nem o dali de tras". Since 29/11 the HUD's touch pad plate (core_common 1606) shows the PRESS key alone (R), because the game uses the same plate for presses (drain a source, a vent) and for the scanner's swipe, and the owner had seen the swipe sign on press prompts. Now (`src\gpu\textures.cpp`): while the scene's swipe hint (its plate and arrow, core_seaport 1065 and 1070, drawn around the scanning stations) was drawn in the last 2 seconds (120 frames), the HUD plate shows the finger key (T; View on an Xbox-style controller) and the moving-hand symbol, like that hint; otherwise the press key as before. The choice is part of `prompt_state_` (two low bits: both halves, a swipe), so the plate is painted again when it changes; the log says "the touch pad prompt wants a swipe" / "a press".
+- **The moving-hand symbol redrawn** at the owner's sketch (07/12: "o da direita é como eu queria mais ou menos"; the single arrow up did not say "drag, whichever side"): the mouse (keyboard) or the right stick (Xbox-style) with **four arrows**, up, down, left and right, sprayed like the rest (`tools\draw_spray_badges.ps1`, new `Cross`, set `-Only bare`; `assets\button-icons\spray\bare\mouse.png`, `stick.png`). A placeholder until he has seen it in the game.
+- **The strips' flat check** (the Julgador's follow-up on 3004148): the "reads a flat input" answer is now kept with the analysed pixel program (`PixelProgram::reads_flat`), from every word of the code its analysis read (no early stop at a word that looks like `s_endpgm`), and looked at again when the game puts other code at that address.
+- Checked: build; `replay.ps1 -Name all -Check` all four the same; the fire replay: scopes ended by the expansion still 1 a frame, picture the same (worst tile 0.01). Save 36 walked to the scanning station (`out\scan2.log`): the swipe hint is drawn from 42 s and the log says "wants a swipe".
+- Not checked: the HUD plate itself with the new symbol (the walk does not stop at the scanner, so the HUD prompt never showed); the owner's eye at the scanner.
+- Also on 07/12 (his words on the particle size): "Reduzir particulas parece uma solução provisória pro hardware ruim. Se o ps4 pro fazia isso a 60, eu quero fazer a 120 no minimo" / "a meta é desenhar as particulas que nem no original rápido como deveria ser": `particle_size` stays a test switch, never a default or a launcher option; the fire's goal is the game's own particles at 120 FPS or more.
+
 ## 07/12/2026 (afternoon): the Julgador's points on the strips and the particle size
 
 - **The strips' reading of the game's arguments** (`src\gpu\renderer.cpp`, `DrawOne`): the arguments are read on the processor only when the whole span lies inside the card's copy of the game's memory and `Kernel::Memory::Readable` says so; else the quads are expanded as before (the old path never read them on the processor).
