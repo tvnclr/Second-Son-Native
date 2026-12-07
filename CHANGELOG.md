@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 07/12/2026 (evening): the market wall's flicker shows in its replay (night list item 4, first step)
+
+- The owner's mark `moment-20261207-033232-f224575` (the wall texture that flickered until a checkpoint reload) played twice without the game: the two last-frame pictures differ, 16 tiles over 0.1, worst 4.85 at tile 10,3 (`out\flicker-wall-a.png` against the second play). Replays of the four reference recordings and of the fire mark give the same picture every time (worst 0.01-0.03), so this one is not the replay's own noise: **the flicker lives in the frame's commands**, and can be debugged on the recording, without the game (next: `moment_texture_slots`, `texture_timeline`, `gpu_trace` on that tile; which draw and which texture differ between two plays).
+
 ## 07/12/2026 (evening): the drag symbol at the block's scale
 
 - **The owner** on the preview: the stick's arrows were cut at the right edge, and the three symbols were out of scale: "O T ta gigantesco, o mouse mais a seta ta minusculo". Changed: the mouse (or stick) and the cross are centred in their picture (the cross no longer runs off it) and the mouse is as tall as the cross (`tools\draw_spray_badges.ps1`); the plate lays the bare symbol at **1.2 times** the block's body height (`kMouseHeight`, `src\gpu\prompt_pictures.cpp`; 0.72 before, from the one-arrow layout of 26/11).
