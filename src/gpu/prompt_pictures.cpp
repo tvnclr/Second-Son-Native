@@ -14,7 +14,7 @@ constexpr double kBodyWidth = 0.76;   // the block's body across its picture (0.
 constexpr double kBodyLeft = 0.12;
 constexpr double kBodyHeight = 0.64;  // and down it (0.10..0.74; the drips below)
 constexpr double kBodyMiddle = 0.42;
-constexpr double kMouseHeight = 0.72; // the mouse's painted height, of the block's body height
+constexpr double kMouseHeight = 1.2;  // the bare symbol's painted height, of the block's body height (0.72 until 07/12/2026: the owner, "o mouse mais a seta ta minusculo")
 constexpr double kGap = 0.03;
 constexpr double kCentreX = 0.485, kCentreY = 0.435; // the plate's dark box
 // Where the touch pad dots are looked for (the box's inside), and what a dot is.

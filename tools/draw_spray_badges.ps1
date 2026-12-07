@@ -138,7 +138,7 @@ function Symbol([string]$what, [float]$x0, [float]$y0, [float]$x1, [float]$y1) {
     } elseif ($what -eq 'stick') {
         # The right stick: a thick ring with a filled cap and an "R" cut in it, and an arrow up beside.
         # The disc is as tall as the arrow (it was 60% of it, and its R too small to read: owner, 26/11/2026).
-        $d = $h * 0.66; $sx = $x0 - $w * 0.04; $sy = $y0 + ($h - $d) / 2
+        $d = $h * 0.66; $sx = $x0 + $w / 2 - ($d + $w * 0.06 + $h * 0.9) / 2; $sy = $y0 + ($h - $d) / 2 # the pair centred
         $g.FillEllipse([Drawing.Brushes]::White, $sx, $sy, $d, $d)
         $font = New-Object Drawing.Font 'Bahnschrift', ($d * 0.66), ([Drawing.FontStyle]::Bold), ([Drawing.GraphicsUnit]::Pixel)
         $fmt = New-Object Drawing.StringFormat; $fmt.Alignment = 'Center'; $fmt.LineAlignment = 'Center'
@@ -149,7 +149,7 @@ function Symbol([string]$what, [float]$x0, [float]$y0, [float]$x1, [float]$y1) {
         Cross $g ($sx + $d + $w * 0.06 + $cs / 2) ($y0 + $h / 2) $cs
     } else {
         # A mouse (filled body, the two buttons parted by a bridge, the wheel cut) and an arrow up.
-        $mw = $w * 0.36; $mh = $h * 0.8; $mx = $x0 - $w * 0.02; $my = $y0 + $h * 0.1
+        $mw = $w * 0.4; $mh = $h * 0.9; $mx = $x0 + $w / 2 - ($mw + $w * 0.08 + $h * 0.9) / 2; $my = $y0 + $h * 0.05 # the pair centred
         $p = New-Object Drawing.Drawing2D.GraphicsPath; $r = $mw * 0.48; $d = 2 * $r
         $p.AddArc($mx, $my, $d, $d, 180, 90); $p.AddArc($mx + $mw - $d, $my, $d, $d, 270, 90)
         $p.AddArc($mx + $mw - $d, $my + $mh - $d, $d, $d, 0, 90); $p.AddArc($mx, $my + $mh - $d, $d, $d, 90, 90); $p.CloseFigure()
