@@ -544,6 +544,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.dlss_effect_mask_fade) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_effect_mask_hold") {
         return ParseU32(value, &s.dlss_effect_mask_hold) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_effect_mask_runs") {
+        return ParseU32(value, &s.dlss_effect_mask_runs) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_effect_mask_view") {
         return ParseBool(value, &s.dlss_effect_mask_view) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_test_bias_mask") {

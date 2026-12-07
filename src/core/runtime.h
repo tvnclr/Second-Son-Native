@@ -325,6 +325,7 @@ struct Settings {
                                      // effect was, so those places are trusted for a few frames more (0: none)
     u32 dlss_effect_mask_hold = 35;  // DLSS gets 1 where the faded mask is at least this percent, else 0 (partial
                                      // values made longer arcs than none): with fade 90 about ten frames
+    u32 dlss_effect_mask_runs = 3;   // test: which runs feed the mask (1 before the motion pass, 2 after it)
     bool dlss_effect_mask_view = false; // test: the mask drawn over DLSS's picture (red where DLSS trusts the frame)
     u32 dlss_test_bias_mask = 0;     // test: DLSS gets a bias-current-colour mask filled with this value (1..255 of
                                      // 255; 0 = no mask): does trusting this frame remove the effects' trails

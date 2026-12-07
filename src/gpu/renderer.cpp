@@ -14008,7 +14008,8 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
         Target& to = *scope.colours[0];
         if (to.format == VK_FORMAT_R16G16B16A16_SFLOAT && UpscalerScene(s, to) &&
             (s.effect_frame != s.frame || s.effect_lit == &to)) {
-            const bool blended = ((s.ctx[0x1E0] >> 30) & 1) != 0;
+            static const u32 runs = Config::Get().dlss_effect_mask_runs; // test: 1 before the motion pass, 2 after
+            const bool blended = ((s.ctx[0x1E0] >> 30) & 1) != 0 && ((runs >> (after_motion ? 1 : 0)) & 1) != 0;
             const bool see_through =
                 blended && (after_motion || (scope.depth != nullptr && ((s.ctx[0x200] >> 2) & 1) == 0 &&
                                              !(index_count == 3 && index_address == 0)));
