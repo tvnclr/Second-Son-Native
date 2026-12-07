@@ -29,7 +29,8 @@ struct Settings {
     bool moment_replay = true;   // with moment_report: F8 also records the next 8 frames whole (about 2 GB, a
                                  // pause of a second or two), playable without the game (tools\replay.ps1)
                                  // in local\captures\replay-moments; never deleted while this run lasts or for 3 days
-                                 // (40 GB free), else the 8 newest stay; not made with under 12 GB free (07/12/2026)
+                                 // unless copied to replay-kept, else the 8 newest stay; not made with under 12 GB free
+    u32 moment_replay_test_free_gb = 0; // test: moment_replay acts as if the disk had this many GB free (0: real)
     bool moment_texture_slots = false; // sampled descriptor bindings in a mark, malformed descriptors in the log
     bool moment_report = false;  // F8 saves the current guest state, what the frame drew and its pictures
     u32 sharpness = 0;           // percent: the final picture's pixels are pushed away from the mean of their

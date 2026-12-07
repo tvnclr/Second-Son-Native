@@ -76,6 +76,10 @@ $from = $Name
 if (-not (Test-Path $folder) -and (Test-Path (Join-Path $root "local\captures\replay-moments\$Name"))) {
     $folder = Join-Path $root "local\captures\replay-moments\$Name"; $from = $folder
 }
+# Marks copied to keep them (local\captures\replay-kept) play by name too.
+if (-not (Test-Path $folder) -and (Test-Path (Join-Path $root "local\captures\replay-kept\$Name"))) {
+    $folder = Join-Path $root "local\captures\replay-kept\$Name"; $from = $folder
+}
 $header = Join-Path $folder 'header.txt'
 if (-not (Test-Path $header)) { "NOT RUN: no recording $folder"; exit 3 }
 $text = Get-Content $header -Raw

@@ -226,6 +226,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.moment_again) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"moment_replay") {
         return ParseBool(value, &s.moment_replay) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"moment_replay_test_free_gb") {
+        return ParseU32(value, &s.moment_replay_test_free_gb) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"hero_put") {
         s.hero_put = value;
     } else if (key == L"hero_put_more") {

@@ -18546,7 +18546,10 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
         ++s.waiting_frames;
         s.last_waiting_frame = s.frame;
     }
-    if (now - s.last_log >= 10000) {
+    // A replay with gpu_times logs every frame (its few frames end before ten seconds pass; the first
+    // one is cold: textures and pipelines new to the card).
+    static const bool replay_times = Config::Get().gpu_times && !Config::Get().replay.empty();
+    if (now - s.last_log >= 10000 || replay_times) {
         s.last_log = now;
         if (s.waiting_draws != s.waiting_draws_before) {
             LOG_INFO(kLog, "frame %llu: since the last of these lines %llu draws were left out while their pipeline "
@@ -19092,8 +19095,9 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                     // local\captures\replay-moments\moment-<date>-<time>-f<frame>.
                     // What is deleted (07/12/2026: two of the owner's marks of one play session aged out of a
                     // ring of the eight newest before anyone copied them): never a recording of this run, never
-                    // one younger than three days while the disk has room; else the eight newest stay. A
-                    // recording needs ~2 GB: with under 12 GB free it is not made, and the player is told.
+                    // one younger than three days (by its name's date) unless a copy is in replay-kept; else
+                    // the eight newest stay. A recording needs ~2 GB: with under 12 GB free it is not made,
+                    // and the player is told on screen.
                     SYSTEMTIME now;
                     GetLocalTime(&now);
                     wchar_t name[96];
@@ -19106,7 +19110,8 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                     std::error_code space_error;
                     std::filesystem::create_directories(home, space_error);
                     const std::filesystem::space_info space = std::filesystem::space(home, space_error);
-                    const u64 free_gb = space_error ? ~0ull : u64(space.available) >> 30;
+                    const u32 pretend = Config::Get().moment_replay_test_free_gb; // test: the disk's free GB
+                    const u64 free_gb = pretend != 0 ? pretend : space_error ? ~0ull : u64(space.available) >> 30;
                     if (free_gb < 12) {
                         LOG_WARN("health", "F8: the frames after this mark were NOT recorded for replay: only %llu GB free on "
                                            "the disk of %ls (a recording needs about 2 GB; 12 GB are kept free)",
@@ -19117,8 +19122,8 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                             std::lock_guard<std::mutex> hold(this_run_lock);
                             this_run.push_back(name);
                         }
-                        const bool roomy = free_gb >= 40;
-                        std::thread([home, roomy] { // old ones go on another thread: deleting gigabytes takes a moment
+                        const SYSTEMTIME taken = now;
+                        std::thread([home, taken] { // old ones go on another thread: deleting gigabytes takes a moment
                             std::error_code error;
                             std::vector<std::filesystem::path> found;
                             for (const auto& entry : std::filesystem::directory_iterator(home, error)) {
@@ -19132,18 +19137,38 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                                 std::lock_guard<std::mutex> hold(this_run_lock);
                                 mine = this_run;
                             }
-                            const auto stamp_now = std::filesystem::file_time_type::clock::now();
+                            // The age comes from the name's date (moment-YYYYMMDD-HHMMSS, local time), as the
+                            // folder's own time changes when it is copied or touched.
+                            const auto hours_of = [](const SYSTEMTIME& t) {
+                                FILETIME file{};
+                                SystemTimeToFileTime(&t, &file);
+                                return ((u64(file.dwHighDateTime) << 32) | file.dwLowDateTime) / 36000000000ull;
+                            };
+                            const u64 hours_now = hours_of(taken);
+                            const std::filesystem::path kept_home = home.parent_path() / L"replay-kept";
+                            u32 young_left = 0;
                             for (size_t i = 0; i + 8 < found.size(); ++i) { // the eight newest always stay
                                 const std::wstring leaf = found[i].filename().wstring();
                                 if (std::find(mine.begin(), mine.end(), leaf) != mine.end()) {
                                     continue;
                                 }
-                                const auto written = std::filesystem::last_write_time(found[i], error);
-                                if (roomy && !error && stamp_now - written < std::chrono::hours(72)) {
+                                SYSTEMTIME made{};
+                                unsigned y = 0, mo = 0, d = 0, h = 0, mi = 0, se = 0;
+                                const bool dated = std::swscanf(leaf.c_str(), L"moment-%4u%2u%2u-%2u%2u%2u", &y, &mo, &d,
+                                                                &h, &mi, &se) == 6;
+                                made.wYear = WORD(y), made.wMonth = WORD(mo), made.wDay = WORD(d);
+                                made.wHour = WORD(h), made.wMinute = WORD(mi), made.wSecond = WORD(se);
+                                const bool young = !dated || hours_now < hours_of(made) + 72;
+                                if (young && !std::filesystem::exists(kept_home / leaf, error)) {
+                                    ++young_left; // younger than three days and not copied to replay-kept: stays
                                     continue;
                                 }
                                 LOG_INFO("moment", "an old replay recording is deleted: %ls", leaf.c_str());
                                 std::filesystem::remove_all(found[i], error);
+                            }
+                            if (young_left != 0) {
+                                LOG_INFO("moment", "%u replay recordings younger than three days and not in replay-kept "
+                                                   "are kept beyond the eight newest", young_left);
                             }
                         }).detach();
                         Replay::Request((home / name).wstring(), 8);
