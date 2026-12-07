@@ -477,6 +477,49 @@ void PatchGameFxaa(Modules::Module* module) {
     LOG_INFO("linker", "dlss_skip_fxaa: the game's anti-aliasing pass only tone-maps (no FXAA before DLSS)");
 }
 
+// The size the game draws its particles at (particle_size: 1 = half, 2 = quarter of the screen's
+// size, then made bigger again; 0 = the game's own choice). The particle manager's step at
+// eboot.bin+0x3ed6a0 sets the level at [manager+0xca0] each frame: to 0 when the call at its start
+// returns true, else up or down from its GPU timers (table 0x800aaa900: 1.0, 0.5, 0.25). In the port
+// the level stays 0 (the forest fire, 07/12/2026, read live), where the PS4 may well step up: the
+// fire's full-size sprites cost 4.8 ms of the card at 1080 lines. The test's `je` becomes two nops,
+// so the level is always set, to this value (the immediate of the `mov` that follows). The same
+// sites another port's speed mode uses (facts, local\analysis\pesquisa-2026-11-14\framemap.txt 7).
+void PatchParticleSize(Modules::Module* module) {
+    const u32 level = Config::Get().particle_size;
+    if (module->name != "eboot.bin" || level == 0) {
+        return;
+    }
+    // Two copies of the step: +0x3ed6a0 (manager in rbx) and +0x3ed7b0 (manager in r12, the one the
+    // forest fire runs; called from +0x41bdc2 and +0x41becc).
+    struct Site {
+        u64 offset;
+        std::vector<u8> was;
+        size_t immediate;
+    };
+    const Site sites[] = {
+        // je +0xf; mov dword [rbx+0xca0], 0
+        {0x3ed6b0, {0x74, 0x0F, 0xC7, 0x83, 0xA0, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 8},
+        // je +0x11; mov dword [r12+0xca0], 0
+        {0x3ed7e9, {0x74, 0x11, 0x41, 0xC7, 0x84, 0x24, 0xA0, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 10},
+    };
+    for (const Site& site : sites) {
+        if (site.offset + site.was.size() > module->size ||
+            std::memcmp(reinterpret_cast<const void*>(module->base + site.offset), site.was.data(), site.was.size()) != 0) {
+            LOG_WARN("linker", "particle_size: eboot.bin+%#llx is not what update 1.07 has there: the game chooses the "
+                               "particles' size itself", site.offset);
+            return;
+        }
+    }
+    for (const Site& site : sites) {
+        std::vector<u8> now = site.was;
+        now[0] = now[1] = 0x90;
+        now[site.immediate] = static_cast<u8>(level);
+        std::memcpy(reinterpret_cast<void*>(module->base + site.offset), now.data(), now.size());
+    }
+    LOG_INFO("linker", "particle_size: the game draws its particles at %s of the screen's size", level == 1 ? "half" : "a quarter");
+}
+
 void PatchRenderSize(Modules::Module* module) {
     if (module->name != "eboot.bin") {
         return;
@@ -1220,6 +1263,13 @@ void CloseParticleFrame() {
     }
     std::snprintf(text, sizeof(text), "; other wait %.3f/%.3f ms", p.other.total / p.frames, p.other.max);
     line += text;
+    // The particle manager (eboot data 0x7d3eb10, update 1.07, EU and US alike) keeps at +0xca0 the size
+    // the game draws its particles at (0 full, then half, quarter), chosen from its GPU timers; the word
+    // at 0x7d3cea8 is its step-up hysteresis (other ports' notes; read only, 07/12/2026).
+    const u32 size_level = *reinterpret_cast<const volatile u32*>(AddrSpace::kImageBase + 0x7d3eb10 + 0xca0);
+    const u32 hysteresis = *reinterpret_cast<const volatile u32*>(AddrSpace::kImageBase + 0x7d3cea8);
+    std::snprintf(text, sizeof(text), "; particle size level %u (word at +0x7d3cea8: %#x)", size_level, hysteresis);
+    line += text;
     LOG_INFO("game.particles", "particle waits, mean/max per frame over %u frames (late read %s)%s", p.frames,
              p.late ? "on" : "off", line.c_str());
     for (int i = 0; i < kParticleParts; ++i) {
@@ -1536,6 +1586,7 @@ bool Seal(Modules::Module* module, Counters& counters, std::string* error) {
         }
     }
     PatchRenderSize(module);
+    PatchParticleSize(module);
     PatchGraphicsRelease(module);
     PatchParticleWaits(module);
     PatchOverlapWaits(module); // after PatchParticleWaits: it checks the bytes of two of these sites

@@ -690,6 +690,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.camera_filter_time_window) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"motion_blur_time_scale") {
         return ParseBool(value, &s.motion_blur_time_scale) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"particle_size") {
+        return ParseU32(value, &s.particle_size) && s.particle_size <= 2 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"cloth_time_scale") {
         return ParseBool(value, &s.cloth_time_scale) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"forget_freed_pictures") {

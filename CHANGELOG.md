@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 07/12/2026 (night): the particles' drawing size, read and forced (`particle_size`); a small gain in the forest fire
+
+- **Read live** (`particle_wait_log=1` now also logs it, `src\core\linker.cpp`): the particle manager's size level (`[0x807d3eb10+0xca0]`, update 1.07; the EU and US programs are the same file) stays **0, full size**, in the forest fire (`out\firelvl1.log`, save `akomish-fire-us-2026-12-07`, DLSS Quality). The word at `0x807d3cea8`, noted elsewhere as a hysteresis, is a frame counter of the step.
+- **New setting `particle_size`** (0 = the game's choice, as before; 1 = half, 2 = quarter of the screen's size, the game's own smaller paths): the step that sets the level each frame exists twice (`+0x3ed6a0` and `+0x3ed7b0`; the fire runs the second, called from `+0x41bdc2` and `+0x41becc`); in both the test is turned into two nops and the level written is the setting's (byte-checked first).
+- **Measured** (fire save, DLSS Quality, no frame limit, sound off, frames counted per 5 s from 45 to 75 s; one run each): level 0 337-340 frames (about 67.6 FPS), half 350-356 (70.6), quarter 359-362 (72.0): **-0.6 ms and -0.9 ms a frame**. The quarter-size fire looks blockier and softer at its edges (`out\firesize0-70.png` vs `out\firesize2-70.png`). A look trade for a small gain: the default stays the game's own choice; the owner decides whether it becomes a launcher option.
+- Not checked: the city and the market (where few particles are drawn, nothing should change); the PS4's own level in this scene (it picks from its GPU timers; our card's timers keep it at 0).
+
 ## 07/12/2026 (night): F8 recordings: the Julgador's three points; replays of kept marks; the fire's card time per pass; where the game draws its particles
 
 - **F8 recordings, the Julgador's review of 6cb78b0** (`local\handoff\judge\2026-12-07 6cb78b0 F8 recordings kept.md`): with 12-40 GB free a recording younger than three days could still be deleted after a restart with only a log line. Now (`src\gpu\renderer.cpp`): a recording beyond the eight newest is deleted only when it is older than three days **by the date in its name** (the folder's own time changes when it is copied), or when a copy of the same name is in `local\captures\replay-kept`; the ones kept that way are counted in the log. New test switch `moment_replay_test_free_gb=N` (the disk is taken to have N GB free; left out of a recording's command line).

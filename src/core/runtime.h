@@ -395,6 +395,8 @@ struct Settings {
     // uncapped on; 0: the game's own shrinking blur).
     bool motion_blur_time_scale = true;
     bool cloth_time_scale = true; // use a time-scaled cloth link correction above 60 FPS
+    u32 particle_size = 0;        // 0: the game picks the particles' drawing size (in the port it stays full);
+                                  // 1 half, 2 quarter of the screen's size, the game's own smaller paths (07/12/2026)
     bool forget_freed_pictures = false; // diagnose reuse of guest graphics blocks previously drawn into
     bool particle_timeline = false;  // test (06/12/2026), with particle_wait_log: the steps of the compute rings'
                                      // work around the game's particle wait A (doorbell, walk, batch handed,
