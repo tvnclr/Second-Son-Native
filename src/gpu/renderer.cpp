@@ -2530,8 +2530,7 @@ SendNote BatchNote(State& s, VkQueue queue, VkCommandBuffer commands, VkCommandB
         note.waits[note.wait_count++] = target->acquired;
         note.signals[note.signal_count++] = target->rendered;
     }
-    static const bool sync_log = (Config::Get().vk_sync_validation || Config::Get().particle_timeline) &&
-                                   Config::Get().gpu_compute_queue_ceiling;
+    static const bool sync_log = Config::Get().vk_sync_validation && Config::Get().gpu_compute_queue_ceiling;
     if (sync_log && note.timeline) { // to match the layer's command buffers with the batches' values
         const bool compute = s.compute_timeline != VK_NULL_HANDLE && queue == s.g->compute_queue;
         LOG_INFO(kLog, "sync note: %s %p first %p signals %llu, waits %llu (of %u), own card writes %d, last %llu, drawing sent %llu",
@@ -15803,11 +15802,14 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             w.between = w.between || w.store;
         }
     }
-    if (!s.record_compute && program.info.uses_global_store) {
+    static const bool ceiling_order = Config::Get().gpu_compute_queue_ceiling;
+    if (!s.record_compute && (program.info.uses_global_store || (ceiling_order && ring))) {
         // gpu_compute_queue build 2: a dispatch on the drawing queue that counts in the global store
         // (ds_append, ds_consume), which the rings' copies read on the other queue. Writes into the
         // copy need no mark: their labels wait until the card has run the batch (the Julgador,
-        // 06/12/2026 15.05).
+        // 06/12/2026 15.05). Under the ceiling, any ring dispatch left on the drawing queue (it has
+        // textures) marks too: the ring's later work on the compute queue must not run before it (the
+        // ring's own order; the Julgador, 06/12/2026 evening).
         s.batch_card_writes = true;
         g_mark_sources[2].fetch_add(1, std::memory_order_relaxed); // particle_timeline: which kind marked
     }

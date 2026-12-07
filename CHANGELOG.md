@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 06/12/2026 (evening): the ceiling's ring-order hole closed; then the ceiling gains nothing again
+
+- **The hole** (the Julgador, on b73503f): under the ceiling a ring dispatch with textures stays on the drawing queue while the ring's next work goes to the compute queue; since 934c01e only store-using drawing-queue dispatches marked their batch, so about 16,500 of 23,162 textured ring dispatches (about 4 a frame) did not, and the ring's later work on the compute queue could run before them (the ring's own order broken). Now, under the ceiling, any ring dispatch left on the drawing queue marks its batch (`Dispatch`, `src\gpu\renderer.cpp`).
+- **The measurements of ringtl5-ringtl8 do not count**: they logged a `sync note:` line per batch (enabled with `particle_timeline` for a while; back to `vk_sync_validation` only), which slowed the frame to 11.7-16.5 ms. The wait-A numbers of `ringtl4` (1.35-1.61 ms) were taken with the hole open.
+- **Again, same conditions** (city, Balanced, `gpu_times=1`, `particle_timeline`; the owner's video playing, so only a comparison): ceiling off (`out\ringtl9off.log`): wait A per 5 s 0.93, 1.56, 1.41 ms, the ring batch starting 1.40 and 1.00 ms after the wait's start, 463-525 frames per 5 s; ceiling on (`out\ringtl9on.log`): wait A 0.99, 1.05, 1.70, starting 1.59 and 0.24 ms after, 374-453 frames per 5 s. **No gain shown**; no card loss or stall. Synchronisation validation with the fix (`out\syncval15.log`, 90 s): 0 messages (which covers copies and fills; whether it sees dispatch-against-dispatch through the bound sets is the Julgador's open question).
+- Next (the Julgador's order): a positive control for the validation; an image census of the textured ring programs (cache textures or drawn pictures); then, if it holds, those ring dispatches on the compute queue with shared cache textures (step 1); frame numbers on a free PC.
+
 ## 06/12/2026 (evening): what still holds the rings' work: one textured ring dispatch a frame on the drawing queue
 
 - **Which words of the global store are used** (`compute_check=1`, which runs each compute program once in the interpreter; new `store words:` lines, `out\storewords1.log`, city 120 s): every program that counts in the store (23 programs) belongs to a **compute ring**, at byte 1028 (one at 1032); the rings fill the store at byte 1028 (512 bytes) and copy out of it at 1028 and 1032. No drawing program used the store.
