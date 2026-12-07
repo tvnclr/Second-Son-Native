@@ -534,6 +534,18 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_upload_census) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_test_no_exec_select") {
         return ParseBool(value, &s.gpu_test_no_exec_select) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_effect_mask") {
+        return ParseBool(value, &s.dlss_effect_mask) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_effect_mask_low") {
+        return ParseU32(value, &s.dlss_effect_mask_low) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_effect_mask_high") {
+        return ParseU32(value, &s.dlss_effect_mask_high) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_effect_mask_fade") {
+        return ParseU32(value, &s.dlss_effect_mask_fade) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_effect_mask_hold") {
+        return ParseU32(value, &s.dlss_effect_mask_hold) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_effect_mask_view") {
+        return ParseBool(value, &s.dlss_effect_mask_view) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_test_bias_mask") {
         return ParseU32(value, &s.dlss_test_bias_mask) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_test_uploads") {

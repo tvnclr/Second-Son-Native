@@ -316,6 +316,16 @@ struct Settings {
                                      // every page taken; slow)
     bool gpu_test_no_exec_select = false; // test only, pictures may go WRONG: no keeping of old register values for
                                      // lanes that are off (gcn_spirv SetV); the most a smarter translation gains
+    bool dlss_effect_mask = false;   // (off until proven, 07/12/2026) DLSS trusts this frame where the game's see-through draws (fire, embers, smoke)
+                                     // added light before the motion pass: they draw no motion, and DLSS left
+                                     // trails behind them (owner, 07/12/2026). 0: no mask, as before
+    u32 dlss_effect_mask_low = 4;   // percent of a pixel's brightness an effect added from which the mask starts,
+    u32 dlss_effect_mask_high = 25;  // and from which it is whole
+    u32 dlss_effect_mask_fade = 90;  // percent of the mask kept into the next frame: DLSS's trail lies where the
+                                     // effect was, so those places are trusted for a few frames more (0: none)
+    u32 dlss_effect_mask_hold = 35;  // DLSS gets 1 where the faded mask is at least this percent, else 0 (partial
+                                     // values made longer arcs than none): with fade 90 about ten frames
+    bool dlss_effect_mask_view = false; // test: the mask drawn over DLSS's picture (red where DLSS trusts the frame)
     u32 dlss_test_bias_mask = 0;     // test: DLSS gets a bias-current-colour mask filled with this value (1..255 of
                                      // 255; 0 = no mask): does trusting this frame remove the effects' trails
     u32 gpu_test_uploads = 0;        // test only, the pictures go WRONG: 1 = the game's written pages are not

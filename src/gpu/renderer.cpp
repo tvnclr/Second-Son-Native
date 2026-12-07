@@ -52,6 +52,7 @@
 #include "gpu/pipeline_list.h"
 #include "gpu/fps_counter.h"
 #include "gpu/present_blit.h"
+#include "gpu/effect_mask.h"
 #include "gpu/steady_blend.h"
 #include "gpu/spirv.h"
 #include "gpu/textures.h"
@@ -1205,6 +1206,16 @@ struct State {
     std::unique_ptr<Target> upscaler_depth;
     std::unique_ptr<Target> upscaler_output; // what DLSS makes, read by the game's last pass
     std::unique_ptr<Target> upscaler_bias;   // DLSS's bias-current-colour mask (one channel, the scene's size)
+    // dlss_effect_mask (EffectMask): the lit scene copied at the start of a run of see-through draws
+    // into it, the scene picture of the frame's runs, whether a run is open, the frame the mask was
+    // cleared in, and the frame whose descriptor set holds the two pictures.
+    EffectMask effect_mask;
+    std::unique_ptr<Target> effect_before;
+    std::unique_ptr<Target> effect_binary; // what DLSS reads: the mask, 1 or 0 (EffectMask::Resolve)
+    Target* effect_lit = nullptr;
+    bool effect_run = false;
+    u64 effect_frame = ~0ull, effect_sources_frame = ~0ull;
+    u32 effect_runs = 0;
     // dlss_steady_bloom: the running mean of the lit scene's squares (two pictures in turns: the one
     // written last is steady_index), its root, which the game's bloom reads (the third picture), and
     // the frame they were last brought up to date.
@@ -11898,6 +11909,130 @@ bool UpscalerScene(const State& s, const Target& target) {
            (UsesFsr(s) && target.width == kWidth && target.height == kHeight && Host::Upscaler::NativeFsr());
 }
 
+// dlss_effect_mask (EffectMask, 07/12/2026: the owner's trails behind the fire's embers): DLSS is
+// told to trust this frame where the game's see-through draws (blended, no depth written) added
+// light to the lit scene before the motion pass.
+bool EffectMaskOn(const State& s) {
+    static const bool on = Config::Get().dlss_effect_mask && Config::Get().dlss_test_bias_mask == 0;
+    return on && !UsesFsr(s) && !s.upscaler_off && Host::Upscaler::Ready(s.upscaler);
+}
+
+// The mask picture (one channel, the scene's size), cleared at the frame's first run.
+Target* EffectBiasPicture(State& s, const Target& lit) {
+    if (s.upscaler_bias == nullptr || s.upscaler_bias->width != lit.width || s.upscaler_bias->height != lit.height) {
+        auto bias = std::make_unique<Target>();
+        bias->width = lit.width;
+        bias->height = lit.height;
+        bias->format = VK_FORMAT_R8_UNORM;
+        if (!CreateTargetImage(s, bias.get(), false)) {
+            return nullptr;
+        }
+        s.upscaler_bias = std::move(bias);
+    }
+    return s.upscaler_bias->layer_views.empty() ? nullptr : s.upscaler_bias.get();
+}
+
+// The frame's mask starts as the last one faded (dlss_effect_mask_fade percent kept), or empty.
+void EffectMaskStartFrame(State& s, VkCommandBuffer commands, Target& mask) {
+    static const float keep = std::min(Config::Get().dlss_effect_mask_fade, 99u) / 100.0f;
+    if (mask.fresh || keep <= 0.0f || s.effect_frame + 1 != s.frame) {
+        MoveTo(commands, mask, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+        const VkClearColorValue zero{};
+        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        Vk::vkCmdClearColorImage(commands, mask.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+    } else {
+        MoveTo(commands, mask, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        s.effect_mask.Fade(commands, mask.layer_views[0], VkExtent2D{mask.width, mask.height}, keep);
+        const VkDescriptorSet sets[2] = {MemorySet(s), s.texture_set};
+        Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
+        s.state_is_set = s.view_is_set = false;
+        s.set_pipeline = VK_NULL_HANDLE;
+    }
+    mask.fresh = false;
+    s.effect_frame = s.frame;
+    s.effect_runs = 0;
+}
+
+// A run of see-through draws into the lit scene begins: the scene as it is now is kept.
+void EffectRunBegin(State& s, Target& lit) {
+    if (s.effect_run || lit.layer_views.empty() || !s.effect_mask.Ready(s.g->device)) {
+        return;
+    }
+    if (s.effect_before == nullptr || s.effect_before->width != lit.width || s.effect_before->height != lit.height ||
+        s.effect_before->format != lit.format) {
+        auto before = std::make_unique<Target>();
+        before->width = lit.width;
+        before->height = lit.height;
+        before->format = lit.format;
+        if (!CreateTargetImage(s, before.get(), false)) {
+            return;
+        }
+        s.effect_before = std::move(before);
+    }
+    Target* mask = EffectBiasPicture(s, lit);
+    if (mask == nullptr || s.effect_before->layer_views.empty()) {
+        return;
+    }
+    if (!s.recording) {
+        BeginRecording(s);
+    }
+    EndScope(s);
+    VkCommandBuffer commands = Direct(s);
+    if (s.effect_frame != s.frame) {
+        EffectMaskStartFrame(s, commands, *mask);
+        s.effect_lit = &lit;
+    }
+    Target& before = *s.effect_before;
+    ClearFresh(commands, lit);
+    MoveTo(commands, lit, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    MoveTo(commands, before, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+    before.fresh = false;
+    VkImageCopy region{};
+    region.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.dstSubresource = region.srcSubresource;
+    region.extent = VkExtent3D{lit.width, lit.height, 1};
+    Vk::vkCmdCopyImage(commands, lit.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, before.image,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    s.effect_run = true;
+    ++s.effect_runs;
+}
+
+// The run ends (an opaque draw into the scene, a full-screen draw, the motion pass): what it added
+// goes into the mask.
+void EffectRunEnd(State& s) {
+    if (!s.effect_run) {
+        return;
+    }
+    s.effect_run = false;
+    Target* mask = s.upscaler_bias.get();
+    if (s.effect_lit == nullptr || mask == nullptr || s.effect_before == nullptr) {
+        return;
+    }
+    Target& lit = *s.effect_lit;
+    Target& before = *s.effect_before;
+    if (!s.recording) {
+        BeginRecording(s);
+    }
+    EndScope(s);
+    VkCommandBuffer commands = Direct(s);
+    MoveTo(commands, lit, ReadLayout(lit));
+    MoveTo(commands, before, ReadLayout(before));
+    MoveTo(commands, *mask, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    const u32 slot = static_cast<u32>(s.frame & 3); // the commands of four frames ago have run
+    if (s.effect_sources_frame != s.frame) {
+        s.effect_mask.SetSources(slot, before.layer_views[0], ReadLayout(before), lit.layer_views[0], ReadLayout(lit));
+        s.effect_sources_frame = s.frame;
+    }
+    s.effect_mask.Draw(commands, slot, mask->layer_views[0], VkExtent2D{mask->width, mask->height},
+                       Config::Get().dlss_effect_mask_low / 100.0f, Config::Get().dlss_effect_mask_high / 100.0f);
+    MoveTo(commands, *mask, ReadLayout(*mask));
+    // The pass bound its own pipeline and set: the draws' state is set again (as after DLSS).
+    const VkDescriptorSet sets[2] = {MemorySet(s), s.texture_set};
+    Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
+    s.state_is_set = s.view_is_set = false;
+    s.set_pipeline = VK_NULL_HANDLE;
+}
+
 // DLSS (docs/dlss.md). The motion pass is over: a picture of two 16-bit floats at the scene's
 // size, drawn with the scene's depth. That depth is kept as it is now in a picture of our own: the
 // game clears it before its last pass, where DLSS runs.
@@ -11944,6 +12079,7 @@ void KeepUpscalerDepth(State& s, Target& motion, Target& depth) {
     s.upscaler_motion = &motion;
     s.upscaler_motion_frame = s.frame;
     s.upscaler_scene_depth = depth.address;
+    EffectRunEnd(s); // the see-through draws are over before the motion pass
 }
 
 // The radical inverse of `index` in `base` (the Halton sequence): 0..1, evenly spread.
@@ -12374,6 +12510,40 @@ bool RunUpscaler(State& s, Target& colour, u32 out_width, u32 out_height) {
             frame.bias_mask = image(bias, bias.layer_views[0], VK_IMAGE_ASPECT_COLOR_BIT);
         }
     }
+    if (EffectMaskOn(s) && s.upscaler_bias != nullptr && !s.upscaler_bias->fresh && s.effect_mask.Ready(s.g->device) &&
+        (s.effect_frame == s.frame || s.effect_frame + 1 == s.frame)) {
+        EffectRunEnd(s); // (a run still open: the motion pass did not come)
+        commands = Direct(s);
+        if (s.effect_frame != s.frame) { // no effect this frame: last frame's places, faded
+            EffectMaskStartFrame(s, commands, *s.upscaler_bias);
+        }
+        Target& bias = *s.upscaler_bias;
+        if (s.effect_binary == nullptr || s.effect_binary->width != bias.width || s.effect_binary->height != bias.height) {
+            auto binary = std::make_unique<Target>();
+            binary->width = bias.width;
+            binary->height = bias.height;
+            binary->format = VK_FORMAT_R8_UNORM;
+            if (CreateTargetImage(s, binary.get(), false)) {
+                s.effect_binary = std::move(binary);
+            }
+        }
+        if (s.effect_binary != nullptr && !s.effect_binary->layer_views.empty()) {
+            Target& binary = *s.effect_binary;
+            MoveTo(commands, bias, ReadLayout(bias));
+            MoveTo(commands, binary, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, false);
+            binary.fresh = false;
+            s.effect_mask.Resolve(commands, static_cast<u32>(s.frame & 3), bias.layer_views[0], ReadLayout(bias),
+                                  binary.layer_views[0], VkExtent2D{binary.width, binary.height},
+                                  Config::Get().dlss_effect_mask_hold / 100.0f);
+            MoveTo(commands, binary, ReadLayout(binary));
+            const VkDescriptorSet sets[2] = {MemorySet(s), s.texture_set};
+            Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);
+            s.state_is_set = s.view_is_set = false;
+            s.set_pipeline = VK_NULL_HANDLE;
+            frame.commands = commands;
+            frame.bias_mask = image(binary, binary.layer_views[0], VK_IMAGE_ASPECT_COLOR_BIT);
+        }
+    }
     if (s.upscaler_jittered_frame == s.frame) { // the same shift as the scene's draws, sign (+, +) as kam0n4ik measured
         frame.jitter_x = s.upscaler_jitter[0];
         frame.jitter_y = s.upscaler_jitter[1];
@@ -12422,6 +12592,23 @@ bool RunUpscaler(State& s, Target& colour, u32 out_width, u32 out_height) {
         ran = Host::Upscaler::EvaluateFsr(fsr_frame);
     } else if (!fsr) {
         ran = Host::Dlss::Evaluate(&frame);
+        // dlss_effect_mask_view (test): the mask over the picture DLSS made, to see what it covers.
+        static const bool mask_view = Config::Get().dlss_effect_mask_view;
+        if (ran && mask_view && frame.bias_mask.image != VK_NULL_HANDLE) {
+            Target& bias = *s.effect_binary;
+            MoveTo(commands, bias, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            VkMemoryBarrier written{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            written.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+            written.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            Vk::vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
+                                     &written, 0, nullptr, 0, nullptr);
+            VkImageBlit blit{};
+            blit.srcSubresource = blit.dstSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            blit.srcOffsets[1] = VkOffset3D{static_cast<s32>(bias.width), static_cast<s32>(bias.height), 1};
+            blit.dstOffsets[1] = VkOffset3D{static_cast<s32>(output.width), static_cast<s32>(output.height), 1};
+            Vk::vkCmdBlitImage(commands, bias.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, output.image,
+                               VK_IMAGE_LAYOUT_GENERAL, 1, &blit, VK_FILTER_NEAREST);
+        }
     }
     if (frame_generation && ran) {
         FrameGenerationPrepare(s, commands, depth, motion, output, frame, frame.reset != 0 || new_context);
@@ -13811,6 +13998,27 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
     // blur's copies are half the scene, and a scene of exactly 960x540 would make that 480x270 too,
     // which the sizes DLSS uses (720, 624, 536 and 360 lines) never are.
     constexpr u32 kBloomWidth = 480, kBloomHeight = 270;
+    // dlss_effect_mask: a run of see-through draws into the lit scene begins with a copy of the scene
+    // and ends at the next other draw into it; what it added goes into DLSS's mask (EffectMask). Before
+    // the motion pass: blended draws that write no depth, not one full-screen triangle (the fire's
+    // sprites, glows). After it, until DLSS runs: any blended draw (the game draws its embers into a
+    // half-size picture and lays that over the scene with one triangle, passes 78 and 85 in the fire).
+    const bool after_motion = s.upscaler_motion_frame == s.frame;
+    if (pixel != nullptr && scope.colours[0] != nullptr && s.upscaler_frame != s.frame && EffectMaskOn(s)) {
+        Target& to = *scope.colours[0];
+        if (to.format == VK_FORMAT_R16G16B16A16_SFLOAT && UpscalerScene(s, to) &&
+            (s.effect_frame != s.frame || s.effect_lit == &to)) {
+            const bool blended = ((s.ctx[0x1E0] >> 30) & 1) != 0;
+            const bool see_through =
+                blended && (after_motion || (scope.depth != nullptr && ((s.ctx[0x200] >> 2) & 1) == 0 &&
+                                             !(index_count == 3 && index_address == 0)));
+            if (see_through) {
+                EffectRunBegin(s, to);
+            } else {
+                EffectRunEnd(s);
+            }
+        }
+    }
     static const bool steady_bloom = Config::Get().dlss_steady_bloom != 0;
     if (steady_bloom && pixel != nullptr && index_count == 3 && index_address == 0 &&
         s.upscaler_motion_frame == s.frame && s.upscaler_motion != nullptr && s.upscaler_depth != nullptr &&
