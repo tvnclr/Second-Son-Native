@@ -1451,7 +1451,9 @@ const Prompts::Image* SprayKeyOr(const std::string& key) {
 std::atomic<bool> g_two_fingers{false};
 
 // The touch pad prompt wants a finger MOVED across the pad (the hand scanner): the game's swipe hint
-// (a sprayed arrow across a touch pad plate) was drawn in the scene in the last 2 seconds. The HUD's
+// (a sprayed arrow across a touch pad plate) was drawn in the scene in the last 120 frames (about 1 to 2 seconds: a hint around the station, not a request
+// for a drag; a press prompt right beside a scanning station would show the drag too, unproven either
+// way until a scanner F8 mark: the Julgador, 07/12/2026). The HUD's
 // plate then shows the finger key and the moving hand, like that hint (owner, 07/12/2026, at the
 // scanner: "Simbolo errado, e T mais seta que nem o dali de tras"); else the press key alone.
 std::atomic<bool> g_swipe{false};
