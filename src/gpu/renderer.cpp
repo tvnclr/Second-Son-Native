@@ -19089,7 +19089,11 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                 if (Config::Get().moment_replay) {
                     // The frames right after the mark are also recorded whole (Replay), so that the
                     // mark can be played back without the game, with every tool, as often as needed:
-                    // local\captures\replay-moments\moment-<date>-<time>-f<frame>. The eight newest stay.
+                    // local\captures\replay-moments\moment-<date>-<time>-f<frame>.
+                    // What is deleted (07/12/2026: two of the owner's marks of one play session aged out of a
+                    // ring of the eight newest before anyone copied them): never a recording of this run, never
+                    // one younger than three days while the disk has room; else the eight newest stay. A
+                    // recording needs ~2 GB: with under 12 GB free it is not made, and the player is told.
                     SYSTEMTIME now;
                     GetLocalTime(&now);
                     wchar_t name[96];
@@ -19097,21 +19101,54 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                                   now.wHour, now.wMinute, now.wSecond, s.frame);
                     const std::filesystem::path home =
                         std::filesystem::path(Config::Get().root_dir) / L"local" / L"captures" / L"replay-moments";
-                    std::thread([home] { // old ones go on another thread: deleting gigabytes takes a moment
-                        std::error_code error;
-                        std::vector<std::filesystem::path> kept;
-                        for (const auto& entry : std::filesystem::directory_iterator(home, error)) {
-                            if (entry.is_directory(error)) {
-                                kept.push_back(entry.path());
+                    static std::mutex this_run_lock;
+                    static std::vector<std::wstring> this_run; // names recorded since the program started
+                    std::error_code space_error;
+                    std::filesystem::create_directories(home, space_error);
+                    const std::filesystem::space_info space = std::filesystem::space(home, space_error);
+                    const u64 free_gb = space_error ? ~0ull : u64(space.available) >> 30;
+                    if (free_gb < 12) {
+                        LOG_WARN("health", "F8: the frames after this mark were NOT recorded for replay: only %llu GB free on "
+                                           "the disk of %ls (a recording needs about 2 GB; 12 GB are kept free)",
+                                 free_gb, home.c_str());
+                        Host::Notice::Show(L"F8 mark kept, but its replay recording was skipped:\nthe disk is almost full", 5000);
+                    } else {
+                        {
+                            std::lock_guard<std::mutex> hold(this_run_lock);
+                            this_run.push_back(name);
+                        }
+                        const bool roomy = free_gb >= 40;
+                        std::thread([home, roomy] { // old ones go on another thread: deleting gigabytes takes a moment
+                            std::error_code error;
+                            std::vector<std::filesystem::path> found;
+                            for (const auto& entry : std::filesystem::directory_iterator(home, error)) {
+                                if (entry.is_directory(error)) {
+                                    found.push_back(entry.path());
+                                }
                             }
-                        }
-                        std::sort(kept.begin(), kept.end()); // the names sort by date and time
-                        for (size_t i = 0; i + 7 < kept.size(); ++i) {
-                            std::filesystem::remove_all(kept[i], error);
-                        }
-                    }).detach();
-                    Replay::Request((home / name).wstring(), 8);
-                    LOG_INFO("moment", "the frames after this mark are recorded for replay in %ls\\%ls", home.c_str(), name);
+                            std::sort(found.begin(), found.end()); // the names sort by date and time
+                            std::vector<std::wstring> mine;
+                            {
+                                std::lock_guard<std::mutex> hold(this_run_lock);
+                                mine = this_run;
+                            }
+                            const auto stamp_now = std::filesystem::file_time_type::clock::now();
+                            for (size_t i = 0; i + 8 < found.size(); ++i) { // the eight newest always stay
+                                const std::wstring leaf = found[i].filename().wstring();
+                                if (std::find(mine.begin(), mine.end(), leaf) != mine.end()) {
+                                    continue;
+                                }
+                                const auto written = std::filesystem::last_write_time(found[i], error);
+                                if (roomy && !error && stamp_now - written < std::chrono::hours(72)) {
+                                    continue;
+                                }
+                                LOG_INFO("moment", "an old replay recording is deleted: %ls", leaf.c_str());
+                                std::filesystem::remove_all(found[i], error);
+                            }
+                        }).detach();
+                        Replay::Request((home / name).wstring(), 8);
+                        LOG_INFO("moment", "the frames after this mark are recorded for replay in %ls\\%ls", home.c_str(), name);
+                    }
                 }
                 s.moment_notes.clear();
                 s.moment_draws.clear();

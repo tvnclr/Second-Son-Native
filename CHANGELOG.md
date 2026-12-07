@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 07/12/2026 (night): F8 no longer deletes the replay recordings of the session being played
+
+- **The owner's words** (07/12, after his play session): "Voce não me avisou que tem limite e eu sai apertando assumindo que não tinha, é lógico que vc tem que copiar pra não perder". Each F8 also records the next 8 frames whole for replay (`moment_replay`, ~2 GB); the folder `local\captureseplay-moments` kept only the eight newest, so two of his ten marks of that session aged out before they were copied (they survive only as copies made by hand in `replay-kept`).
+- **What is deleted now** (`src\gpuenderer.cpp`, at the mark): never a recording made by this run of the program, never one younger than three days while the disk has 40 GB free or more; otherwise the eight newest stay, as before. Each deletion is logged (`an old replay recording is deleted: ...`). **With under 12 GB free** the recording is not made: a `health` warning in the log and a notice on screen ("F8 mark kept, but its replay recording was skipped: the disk is almost full"); the mark's pictures and report are kept as always.
+- **Checked** (`outing8.log`, save 03, two marks at 35 and 50 s): with 10 empty recordings dated 10 days back, 2 dated now and his 8 real ones in the folder, the run deleted exactly the 10 old ones and kept the 2 recent ones, his 8 and its own 2 (the old rule would have deleted 12, two of them his). Both new recordings complete (`complete: 1`).
+- **Not checked**: the full-disk path (needs a disk under 12 GB free); not in his play copy yet.
+
 ## 06/12/2026 (evening): the image census of the textured ring programs; the validation layer's blind spot
 
 - **Image census** (`particle_timeline`, one queue, city 60 s, `out\imagecensus1.log`): 14,000 textured ring dispatches, one texture each, no written images. **13,987 read a picture drawn on the card in an earlier frame** (none drawn in the same frame), 13 a texture from memory (each program's very first dispatch, before the picture exists). Seven ring programs; two of them (`187E6FAF`) count in the store. So moving them to the compute queue needs the drawn pictures they read shared with the compute family (the Julgador's step 2), not only the cache textures; their last writer is at least a frame old.
