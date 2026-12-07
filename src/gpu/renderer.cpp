@@ -9440,6 +9440,7 @@ u64 TranslatorStamp() {
                            Config::Get().gpu_structured_flow ? 1 : 0);
             hash = Gcn::ClipDistance() ? hash : Mix(hash, 0xC11B); // translations without the clip distance
             hash = Gcn::VertexStores() ? hash : Mix(hash, 0x57E5); // and without vertex stores
+            hash = Config::Get().gpu_test_no_exec_select ? Mix(hash, 0xE5EC) : hash; // a test's wrong translations apart
             LOG_INFO(kLog, "translations kept between runs belong to the translator's source %#llx",
                      static_cast<unsigned long long>(SSN_TRANSLATOR_SOURCE_HASH));
             return hash;
@@ -9452,7 +9453,7 @@ u64 TranslatorStamp() {
         }
         u64 hash = Mix(0xCBF29CE484222325ull, data.nFileSizeLow);
         hash = Mix(Mix(hash, data.ftLastWriteTime.dwLowDateTime), data.ftLastWriteTime.dwHighDateTime);
-        return hash;
+        return Config::Get().gpu_test_no_exec_select ? Mix(hash, 0xE5EC) : hash;
     }();
     return stamp;
 }
