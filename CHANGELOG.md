@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 07/12/2026 (night): the drag plate in the owner's arrangement
+
+- **The owner** moved the pieces himself on a design canvas (the block, the mouse, the four arrows) and said "o mouse e a seta eu acho que ficou no lugar correto", the T smaller than his placeholder, and for the Xbox-style controller "o analógico mais o botão view" with the stick where the mouse is.
+- **Changed:** the bare symbols (`assets\button-icons\spray\bare\mouse.png`, `stick.png`, drawn by `tools\draw_spray_badges.ps1 -Only bare`) are now a diagonal pair: the mouse (or the right stick) low at the left, its bottom a little under the key block's, the four arrows up and to its right. They are drawn in a fixed frame and `ComposeScannerPlate` (`src\gpu\prompt_pictures.cpp`) lays them by that frame (`kBareUnit`, `kBareLeft`, `kBareTop`, `kBareWidth`, `kBareAbove`, `kBareGap`, in units of the block's body height, measured from his canvas) instead of by the painted box (which counted the drips). `kMouseHeight` and `Painted` are gone. The key blocks (`key_T`, `xbox_view`) are unchanged: the real T is already about 18% smaller than his placeholder.
+- **Checked:** `prompt_pictures_test` on the game's plate (`out\rec1904\plate.rows`) PASS in every mode (its block point moved from 0.27 to 0.30: the block sits further right now); previews `out\plate-game-kb.png`, `out\plate-game-xbox.png` match his canvas; build OK; `replay.ps1 -Name all -Check` all same.
+- **Not checked:** in the game (no scanner F8 mark yet).
+
 ## 07/12/2026 (evening): the market wall's flicker shows in its replay (night list item 4, first step)
 
 - The owner's mark `moment-20261207-033232-f224575` (the wall texture that flickered until a checkpoint reload) played twice without the game: the two last-frame pictures differ, 16 tiles over 0.1, worst 4.85 at tile 10,3 (`out\flicker-wall-a.png` against the second play). Replays of the four reference recordings and of the fire mark give the same picture every time (worst 0.01-0.03), so this one is not the replay's own noise: **the flicker lives in the frame's commands**, and can be debugged on the recording, without the game (next: `moment_texture_slots`, `texture_timeline`, `gpu_trace` on that tile; which draw and which texture differ between two plays).

@@ -14,7 +14,14 @@ constexpr double kBodyWidth = 0.76;   // the block's body across its picture (0.
 constexpr double kBodyLeft = 0.12;
 constexpr double kBodyHeight = 0.64;  // and down it (0.10..0.74; the drips below)
 constexpr double kBodyMiddle = 0.42;
-constexpr double kMouseHeight = 1.2;  // the bare symbol's painted height, of the block's body height (0.72 until 07/12/2026: the owner, "o mouse mais a seta ta minusculo")
+// The bare symbol (spray\bare\mouse.png, stick.png): the hand low at the left and the four arrows up
+// at its right, the owner's arrangement on the design canvas (07/12/2026). The picture is drawn in
+// a fixed frame (tools\draw_spray_badges.ps1, Symbol): its unit, the key block's body height, is
+// kBareUnit of the picture's side, from (kBareLeft, kBareTop). In that unit the pair is kBareWidth
+// wide; the arrows' top is kBareAbove over the body's top and the hand's left kBareGap right of
+// the body's right side.
+constexpr double kBareUnit = 0.62, kBareLeft = 0.246, kBareTop = 0.06;
+constexpr double kBareWidth = 0.82, kBareAbove = 0.07, kBareGap = 0.32;
 constexpr double kGap = 0.03;
 constexpr double kCentreX = 0.485, kCentreY = 0.435; // the plate's dark box
 // Where the touch pad dots are looked for (the box's inside), and what a dot is.
@@ -89,20 +96,6 @@ Image ScaleTo(const Image& image, u32 width, u32 height) {
     return out;
 }
 
-// The painted part of a picture (alpha above 120), as fractions: left, top, right, bottom.
-void Painted(const Image& image, double box[4]) {
-    u32 x0 = image.width, y0 = image.height, x1 = 0, y1 = 0;
-    for (u32 y = 0; y < image.height; ++y) {
-        for (u32 x = 0; x < image.width; ++x) {
-            if (image.rgba[4ull * (static_cast<u64>(y) * image.width + x) + 3] > 120) {
-                x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x), y1 = std::max(y1, y);
-            }
-        }
-    }
-    box[0] = static_cast<double>(x0) / image.width, box[1] = static_cast<double>(y0) / image.width;
-    box[2] = static_cast<double>(x1) / image.width, box[3] = static_cast<double>(y1) / image.width;
-}
-
 constexpr u32 kSolidFrom = 90; // a symbol's pixel at this alpha or above is painted solid
 
 // `symbol` laid over `layer` (side x side) with its top left at (left, top), alpha "over".
@@ -153,16 +146,12 @@ u32 ComposeScannerPlate(std::vector<u8>& plate, u32 size, const Image& key, cons
     }
     // The symbols on a layer of the plate's size, at the approved layout.
     const double kq = kKeyScale * size, body_w = kBodyWidth * kq, body_h = kBodyHeight * kq;
-    double mbox[4] = {0, 0, 0, 1};
-    if (pair) {
-        Painted(mouse, mbox);
-    }
     // two_blocks: the second picture is a key block too (a prompt for both halves of the touch
     // pad: the left half's key and the right half's), as large as the first, a wider gap between.
     const bool two = pair && two_blocks;
-    const double mq = two ? kq : kMouseHeight * body_h / std::max(mbox[3] - mbox[1], 0.01);
-    const double mouse_w = two ? body_w : pair ? (mbox[2] - mbox[0]) * mq : 0.0;
-    const double gap = two ? 2.2 * kGap * size : pair ? kGap * size : 0.0;
+    const double mq = two ? kq : body_h / kBareUnit; // the bare picture's side on the plate
+    const double mouse_w = two ? body_w : pair ? kBareWidth * body_h : 0.0;
+    const double gap = two ? 2.2 * kGap * size : pair ? kBareGap * body_h : 0.0;
     const double left = kCentreX * size - (body_w + gap + mouse_w) / 2;
     std::vector<u8> layer(px.size(), 0);
     const Image key_scaled = Scale(key, static_cast<u32>(std::lround(kq)));
@@ -174,8 +163,9 @@ u32 ComposeScannerPlate(std::vector<u8>& plate, u32 size, const Image& key, cons
             static_cast<int>(std::lround(kCentreY * size - kBodyMiddle * kq)));
     } else if (pair) {
         const Image mouse_scaled = Scale(mouse, static_cast<u32>(std::lround(mq)));
-        Lay(layer, size, mouse_scaled, static_cast<int>(std::lround(left + body_w + gap - mbox[0] * mq)),
-            static_cast<int>(std::lround(kCentreY * size - (mbox[1] + mbox[3]) / 2 * mq)));
+        const double body_top = kCentreY * size - body_h / 2;
+        Lay(layer, size, mouse_scaled, static_cast<int>(std::lround(left + body_w + gap - kBareLeft * mq)),
+            static_cast<int>(std::lround(body_top - kBareAbove * body_h - kBareTop * mq)));
     }
     // The symbols' footprint grown by kNear pixels: a dot reaching into it is painted over.
     const int n = static_cast<int>(size);

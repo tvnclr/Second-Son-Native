@@ -135,32 +135,37 @@ function Symbol([string]$what, [float]$x0, [float]$y0, [float]$x1, [float]$y1) {
         foreach ($k in $arms.Keys) { $r = $arms[$k]
             if ($dir -eq '' -or $dir -eq $k) { $g.FillRectangle([Drawing.Brushes]::White, $r[0], $r[1], $r[2], $r[3]) }
             else { $g.DrawRectangle($pen, $r[0], $r[1], $r[2], $r[3]) } }
-    } elseif ($what -eq 'stick') {
-        # The right stick: a thick ring with a filled cap and an "R" cut in it, and an arrow up beside.
-        # The disc is as tall as the arrow (it was 60% of it, and its R too small to read: owner, 26/11/2026).
-        $d = $h * 0.66; $sx = $x0 + $w / 2 - ($d + $w * 0.06 + $h * 0.9) / 2; $sy = $y0 + ($h - $d) / 2 # the pair centred
-        $g.FillEllipse([Drawing.Brushes]::White, $sx, $sy, $d, $d)
-        $font = New-Object Drawing.Font 'Bahnschrift', ($d * 0.66), ([Drawing.FontStyle]::Bold), ([Drawing.GraphicsUnit]::Pixel)
-        $fmt = New-Object Drawing.StringFormat; $fmt.Alignment = 'Center'; $fmt.LineAlignment = 'Center'
-        $rp = New-Object Drawing.Drawing2D.GraphicsPath   # the R as a shape (text drawn with clear ink erases nothing)
-        $rp.AddString('R', $font.FontFamily, [int][Drawing.FontStyle]::Bold, $d * 0.66, (New-Object Drawing.RectangleF $sx, ($sy + $d * 0.03), $d, $d), $fmt)
-        $g.CompositingMode = 'SourceCopy'; $g.FillPath($clear, $rp); $g.CompositingMode = 'SourceOver'
-        $cs = $h * 0.9
-        Cross $g ($sx + $d + $w * 0.06 + $cs / 2) ($y0 + $h / 2) $cs
-    } else {
-        # A mouse (filled body, the two buttons parted by a bridge, the wheel cut) and an arrow up.
-        $mw = $w * 0.4; $mh = $h * 0.9; $mx = $x0 + $w / 2 - ($mw + $w * 0.08 + $h * 0.9) / 2; $my = $y0 + $h * 0.05 # the pair centred
-        $p = New-Object Drawing.Drawing2D.GraphicsPath; $r = $mw * 0.48; $d = 2 * $r
-        $p.AddArc($mx, $my, $d, $d, 180, 90); $p.AddArc($mx + $mw - $d, $my, $d, $d, 270, 90)
-        $p.AddArc($mx + $mw - $d, $my + $mh - $d, $d, $d, 0, 90); $p.AddArc($mx, $my + $mh - $d, $d, $d, 90, 90); $p.CloseFigure()
-        $g.FillPath([Drawing.Brushes]::White, $p)
-        $g.CompositingMode = 'SourceCopy'
-        $cut = New-Object Drawing.Pen ([Drawing.Color]::Transparent), ($mw * 0.1)
-        $g.DrawLine($cut, $mx, $my + $mh * 0.42, $mx + $mw, $my + $mh * 0.42)
-        $g.DrawLine($cut, $mx + $mw / 2, $my, $mx + $mw / 2, $my + $mh * 0.42)
-        $g.CompositingMode = 'SourceOver'
-        $cs = $h * 0.9
-        Cross $g ($mx + $mw + $w * 0.08 + $cs / 2) ($y0 + $h / 2) $cs
+    } elseif ($what -eq 'stick' -or $what -eq 'mouse') {
+        # The owner's arrangement (07/12/2026, on the design canvas): the hand low at the left, its
+        # bottom a little below the key block's, the four arrows up and to its right, a diagonal
+        # pair. Drawn in a fixed frame whatever the box: $u is the key block's body height,
+        # ($fx, $fy) the pair's top left; ComposeScannerPlate (src\gpu\prompt_pictures.cpp) lays the
+        # picture by the same frame (kBareUnit, kBareLeft, kBareTop), so keep both in step.
+        $u = $N * 0.62; $fx = $N * 0.246; $fy = $N * 0.06
+        $cs = $u * 0.59
+        Cross $g ($fx + $u * 0.23 + $cs / 2) ($fy + $cs / 2) $cs
+        if ($what -eq 'mouse') {
+            $mw = $u * 0.30; $mh = $u * 0.59; $mx = $fx; $my = $fy + $u * 0.535
+            $p = New-Object Drawing.Drawing2D.GraphicsPath; $r = $mw * 0.48; $d = 2 * $r
+            $p.AddArc($mx, $my, $d, $d, 180, 90); $p.AddArc($mx + $mw - $d, $my, $d, $d, 270, 90)
+            $p.AddArc($mx + $mw - $d, $my + $mh - $d, $d, $d, 0, 90); $p.AddArc($mx, $my + $mh - $d, $d, $d, 90, 90); $p.CloseFigure()
+            $g.FillPath([Drawing.Brushes]::White, $p)
+            $g.CompositingMode = 'SourceCopy'
+            $cut = New-Object Drawing.Pen ([Drawing.Color]::Transparent), ($mw * 0.1)
+            $g.DrawLine($cut, $mx, $my + $mh * 0.42, $mx + $mw, $my + $mh * 0.42)
+            $g.DrawLine($cut, $mx + $mw / 2, $my, $mx + $mw / 2, $my + $mh * 0.42)
+            $g.CompositingMode = 'SourceOver'
+        } else {
+            # The right stick in the mouse's place (owner, 07/12/2026: "só deixar o analógico num
+            # lugar parecido com o lugar que deixei o Mouse"): a filled disc with an "R" cut in it.
+            $d = $u * 0.42; $sx = $fx; $sy = $fy + $u * 1.125 - $d
+            $g.FillEllipse([Drawing.Brushes]::White, $sx, $sy, $d, $d)
+            $font = New-Object Drawing.Font 'Bahnschrift', ($d * 0.66), ([Drawing.FontStyle]::Bold), ([Drawing.GraphicsUnit]::Pixel)
+            $fmt = New-Object Drawing.StringFormat; $fmt.Alignment = 'Center'; $fmt.LineAlignment = 'Center'
+            $rp = New-Object Drawing.Drawing2D.GraphicsPath
+            $rp.AddString('R', $font.FontFamily, [int][Drawing.FontStyle]::Bold, $d * 0.66, (New-Object Drawing.RectangleF $sx, ($sy + $d * 0.03), $d, $d), $fmt)
+            $g.CompositingMode = 'SourceCopy'; $g.FillPath($clear, $rp); $g.CompositingMode = 'SourceOver'
+        }
     }
     $g.Dispose(); $a = AlphaOf $b; $b.Dispose(); return , $a }
 
