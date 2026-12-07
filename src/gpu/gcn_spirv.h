@@ -118,6 +118,9 @@ struct Translation {
 // Programs with loops: structured SPIR-V loops (true, the default) or one switch in a loop that
 // picks the next block (false: the older form, kept to compare against). For all later translations.
 void SetStructuredFlow(bool structured);
+// Test only (gpu_test_no_exec_select): a vector register write keeps no old value for lanes that
+// are off, which is WRONG where lanes diverge; for the most a smarter translation could gain.
+void SetNoExecSelect(bool on);
 // Programs that write memory also mark the 64-byte lines they write (binding 4, one byte each:
 // needs 8-bit integers in storage buffers). For all later translations.
 void SetLineFlags(bool on);

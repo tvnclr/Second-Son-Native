@@ -15,7 +15,7 @@
 
 #include <vulkan/vulkan_core.h>
 
-#define SSN_DLSS_INTERFACE_VERSION 3u
+#define SSN_DLSS_INTERFACE_VERSION 4u
 #define SSN_DLSS_MAX_EXTENSIONS 16u
 #define SSN_DLSS_EXPORT_NAME "SsnDlssGetApi"
 
@@ -91,6 +91,10 @@ typedef struct SsnDlssFrame {
     int preset;                             // the model ("render preset") DLSS is asked to use: 0 the kit's
                                             // own choice for the mode; else the kit's number for a letter
                                             // (NVSDK_NGX_DLSS_Hint_Render_Preset: E 5 ... M 13). Interface 3.
+    SsnDlssImage bias_mask;                 // Interface 4: one channel at the render size, 1 where the
+                                            // picture has no motion of its own (effects, particles) and
+                                            // DLSS should trust this frame's colour over its history; an
+                                            // image of VK_NULL_HANDLE when there is none
 } SsnDlssFrame;
 
 typedef struct SsnDlssApi {

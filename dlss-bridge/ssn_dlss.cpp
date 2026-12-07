@@ -338,6 +338,11 @@ int Evaluate(const SsnDlssFrame* frame) {
     eval.InReset = reset ? 1 : 0;
     eval.InMVScaleX = frame->motion_scale_x;
     eval.InMVScaleY = frame->motion_scale_y;
+    NVSDK_NGX_Resource_VK bias;
+    if (frame->bias_mask.image != VK_NULL_HANDLE) {
+        bias = ResourceOf(frame->bias_mask, false);
+        eval.pInBiasCurrentColorMask = &bias;
+    }
     const NVSDK_NGX_Result result = NGX_VULKAN_EVALUATE_DLSS_EXT(frame->commands, g.feature, g.capabilities, &eval);
     if (NVSDK_NGX_FAILED(result)) {
         if (g.failures++ < 5) {

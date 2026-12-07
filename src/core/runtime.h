@@ -314,6 +314,10 @@ struct Settings {
     bool gpu_upload_census = false;  // test: a line a frame on the pages taken to the card: how many unchanged since
                                      // last taken, how many 64-byte lines changed in the others (keeps a copy of
                                      // every page taken; slow)
+    bool gpu_test_no_exec_select = false; // test only, pictures may go WRONG: no keeping of old register values for
+                                     // lanes that are off (gcn_spirv SetV); the most a smarter translation gains
+    u32 dlss_test_bias_mask = 0;     // test: DLSS gets a bias-current-colour mask filled with this value (1..255 of
+                                     // 255; 0 = no mask): does trusting this frame remove the effects' trails
     u32 gpu_test_uploads = 0;        // test only, the pictures go WRONG: 1 = the game's written pages are not
                                      // copied to the card (one page a batch is), 2 = and the barriers around that
                                      // copy left out too; for what the copies cost the card (replay A/B)

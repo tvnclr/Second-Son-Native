@@ -2,6 +2,15 @@
 
 One step per entry, with the date.
 
+## 07/12/2026 (night): the card's idle time in the fire, and DLSS's bias mask wired (trails, first step)
+
+- **The owner** (playing, 07/12 night, a picture of the fire road): "ainda tem rastro pra caralho". Not fixed yet: the effects draw no motion of their own, so DLSS keeps their old places in its history.
+- **DLSS bridge interface 4** (`dlss-bridge\ssn_dlss.h`, `ssn_dlss.cpp`): `SsnDlssFrame.bias_mask`, a one-channel picture at the render size handed to NGX as `pInBiasCurrentColorMask` (1 = trust this frame's colour). The port and the bridge go together; an old bridge refuses the new port (DLSS off, logged).
+- **Test switch `dlss_test_bias_mask=N`** (1..255; 0 = no mask, the default): the whole mask at N. Live on the fire road at DLSS Quality (`local\handoff\work\trail-bias-test.ps1`, pictures `out\trail-0-46.png`, `out\trail-255-46.png`): with 255 the embers are short sharp sparks and the red haze around them is gone; whether the long streaks in the sky go needs pictures in motion (not checked). The real mask must cover only the effects (next step below).
+- **The card's idle time between batches** (with `gpu_times`; the Julgador's question): the frame's card line now says how long passed between batches and how much of it before the walker had closed the next batch (that part needs `particle_timeline=1` for the card's clock against the PC's). Live in the fire (`speed.ps1 -Scene fire`): card busy 10.7-11.7 ms, **2.1-2.4 ms a frame between batches** (32-33 gaps), of it only 0.4-0.5 ms waiting for the walker: about **1.7-1.9 ms a frame is the uploads' copies and the full drains before them**. That is item 2 of the speed order now (the drains), worth up to ~15% in the fire.
+- **Tried and dropped:** `gpu_test_no_exec_select` (the exec selects of the translator left out, for the most a smarter translation could gain): the programs' loops then run wrong and the card took 200 ms a frame; it measures nothing. The switch stays as a test only.
+- Checked: build; the live runs above; `replay.ps1 -Name all -Check` all same. Not checked: the guard on this build (nothing changes with the switches off: the mask is not made without `dlss_test_bias_mask`).
+
 ## 07/12/2026 (night): the guard's city hitches were the PC's; tools for the fire's memory copies
 
 - **The guard** failed twice on 7c61a1d only by "frames over 50 ms after second 40: 3 (at most 1)" (18.11: 52/65/69 ms at 100/134/170 s; 18.19: 81/59/54 ms at 75/116/116 s), with none of the port's own parts in them (no pipelines, translation, textures or card wait; they fall where the game loads new compute programs while walking). The same city run, the published build 3004148 (which passed the guard at 17.28) and the new one in turn, twice each (`local\handoff\work\city-hitch-ab.ps1`): 3004148 had 1 and 2 such frames, the new build 0 and 0. So they are the PC's or the game's, not this change.

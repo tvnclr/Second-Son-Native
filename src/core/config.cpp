@@ -532,6 +532,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_look_counts) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_upload_census") {
         return ParseBool(value, &s.gpu_upload_census) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_test_no_exec_select") {
+        return ParseBool(value, &s.gpu_test_no_exec_select) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_test_bias_mask") {
+        return ParseU32(value, &s.dlss_test_bias_mask) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_test_uploads") {
         return ParseU32(value, &s.gpu_test_uploads) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_ask_once" || key == L"gpu_late_done" || key == L"gpu_late_memo") {

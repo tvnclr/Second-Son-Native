@@ -50,6 +50,7 @@ constexpr size_t kMaxInstructions = 16384;
 constexpr u32 kMostTurns = 8192; // blocks a program with a loop may run through (EmitDispatch)
 constexpr u32 kMostLoopTurns = 65536; // turns all loops of a program may make together (EmitStructured)
 bool g_structured_flow = true;        // SetStructuredFlow
+bool g_no_exec_select = false;        // SetNoExecSelect (test only)
 bool g_line_flags = false;            // SetLineFlags
 bool g_clip_distance = true;          // SetClipDistance
 bool g_vertex_stores = true;          // SetVertexStores
@@ -1473,7 +1474,7 @@ private:
     void SetV(u32 n, Id value) {
         n &= 255;
         attribute_held_[n] = false;
-        if (exec_dynamic_) {
+        if (exec_dynamic_ && !g_no_exec_select) {
             value = Sel(Active(), value, V(n));
         }
         VectorVariable(n);
@@ -4787,6 +4788,10 @@ bool ReadPlaces(const ProgramResources& resources, const u32 user_data[16],
 
 void SetStructuredFlow(bool structured) {
     g_structured_flow = structured;
+}
+
+void SetNoExecSelect(bool on) {
+    g_no_exec_select = on;
 }
 
 void SetLineFlags(bool on) {

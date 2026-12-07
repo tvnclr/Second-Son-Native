@@ -813,6 +813,10 @@ struct State {
     bool compute_wrote = false; // a dispatch that writes memory since the last barrier
     bool sync_asked = false;    // the command stream asked for its writes to be seen since then
     u32 frame_compute_barriers = 0;
+    double frame_gap_ms = 0; // gpu_times: the card's time between batches this frame
+    double frame_gap_walker_ms = 0; // of it, before the walker had closed the next batch
+    s64 closed_pc = 0;       // gpu_times: when the batch being sent was closed
+    u32 frame_gaps = 0;
     u64 total_dispatches = 0;
     std::deque<Target> targets;
     // The pictures at each address (also by the stencil's address, and by the address of a layer
@@ -1096,6 +1100,7 @@ struct State {
         std::vector<CardTrace> card_textures;
         size_t card_pending = 0; // moment_report only
         std::vector<TimeMark> marks;
+        s64 closed_pc = 0; // gpu_times: when the walker closed it (QueryPerformanceCounter)
         std::vector<std::pair<u32, u64>> occlusion; // occlusion slots used and their query runs
         std::vector<std::array<u64, 3>> what; // its draws and dispatches (State::recorded), for LogStall
     };
@@ -1195,6 +1200,7 @@ struct State {
     u64 upscaler_motion_frame = 0;
     std::unique_ptr<Target> upscaler_depth;
     std::unique_ptr<Target> upscaler_output; // what DLSS makes, read by the game's last pass
+    std::unique_ptr<Target> upscaler_bias;   // DLSS's bias-current-colour mask (one channel, the scene's size)
     // dlss_steady_bloom: the running mean of the lit scene's squares (two pictures in turns: the one
     // written last is steady_index), its root, which the game's bloom reads (the third picture), and
     // the frame they were last brought up to date.
@@ -5613,7 +5619,7 @@ bool CardToPc(State& s, u64 card, s64* pc) {
 }
 
 // gpu_times: the readings of a batch that has run, added to the frame's sums.
-void TakeTimes(State& s, VkQueryPool pool, const std::vector<State::TimeMark>& marks) {
+void TakeTimes(State& s, VkQueryPool pool, const std::vector<State::TimeMark>& marks, s64 closed_pc) {
     if (pool == VK_NULL_HANDLE || marks.size() < 2) {
         return;
     }
@@ -5683,6 +5689,32 @@ void TakeTimes(State& s, VkQueryPool pool, const std::vector<State::TimeMark>& m
             firsts.clear();
             without = 0;
         }
+    }
+    // The card's time between batches (the Julgador, 07/12/2026: each batch's uploads wait for all the
+    // work before them; with about one upload per batch the card may idle there): from the latest end
+    // of a batch read so far to this batch's first reading, when that is later. It holds the uploads'
+    // copies, the drains before them and any wait for the walker to send the batch.
+    {
+        static u64 latest_end = 0;
+        if (latest_end != 0 && ticks.front() > latest_end) {
+            const double gap = static_cast<double>(ticks.front() - latest_end) * s.g->timestamp_period / 1.0e6;
+            if (gap < 50.0) {
+                s.frame_gap_ms += gap;
+                ++s.frame_gaps;
+                // Of it, the time the batch was not closed yet by the walker: the card waited for the port.
+                s64 end_pc = 0, start_pc = 0;
+                if (closed_pc != 0 && CardToPc(s, latest_end, &end_pc) && CardToPc(s, ticks.front(), &start_pc)) {
+                    LARGE_INTEGER frequency;
+                    QueryPerformanceFrequency(&frequency);
+                    const s64 starved = std::min(start_pc, closed_pc) - end_pc;
+                    if (starved > 0) {
+                        s.frame_gap_walker_ms += std::min(gap, static_cast<double>(starved) * 1000.0 /
+                                                                   static_cast<double>(frequency.QuadPart));
+                    }
+                }
+            }
+        }
+        latest_end = std::max(latest_end, ticks.back());
     }
     for (size_t i = 0; i + 1 < ticks.size(); ++i) {
         const double ms = static_cast<double>(ticks[i + 1] - ticks[i]) * s.g->timestamp_period / 1.0e6;
@@ -6020,7 +6052,7 @@ void FinishAll(State& s) {
         AddWait(s, static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart));
         for (u32 n : s.flying) { // in the order they were sent
             CompleteCardTextures(s, s.batches[n], done);
-            TakeTimes(s, s.batches[n].time_pool, s.batches[n].marks);
+            TakeTimes(s, s.batches[n].time_pool, s.batches[n].marks, s.batches[n].closed_pc);
             s.batches[n].marks.clear();
             ReadOcclusion(s, n);
             s.batch_busy[n] = false;
@@ -6064,7 +6096,7 @@ void ReleasePrevious(State& s) {
     for (size_t i = 0; i < s.prev_flying; ++i) { // in the order they were sent
         const u32 n = s.flying[i];
         CompleteCardTextures(s, s.batches[n], done);
-        TakeTimes(s, s.batches[n].time_pool, s.batches[n].marks);
+        TakeTimes(s, s.batches[n].time_pool, s.batches[n].marks, s.batches[n].closed_pc);
         s.batches[n].marks.clear();
         ReadOcclusion(s, n);
         s.batch_busy[n] = false;
@@ -6209,6 +6241,11 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
         WaitSite full(s, 8);
         FinishAll(s); // no free batch to record the next one into
     }
+    if (Config::Get().gpu_times) {
+        LARGE_INTEGER closed;
+        QueryPerformanceCounter(&closed);
+        s.closed_pc = closed.QuadPart; // before its uploads are staged
+    }
     const VkQueue queue = s.record_compute ? s.g->compute_queue : s.g->queue;
     const VkCommandBuffer sync = s.record_compute ? batch.compute_sync : batch.sync;
     const u32 synced = SyncMemory(s, sync, copy_back_ranges);
@@ -6260,6 +6297,7 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
                 ++s.frame_late;
             }
             batch.marks = std::move(s.time_marks);
+            batch.closed_pc = s.closed_pc;
             batch.what.swap(s.recorded); // recorded is emptied when the next batch starts
             s.time_marks.clear();
             s.flying.push_back(s.batch);
@@ -6283,7 +6321,7 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
     const bool sent = SubmitAndWait(s, s.commands, s.present_target, first, textures, s.record_compute);
     CompleteCardTextures(s, batch, sent);
     if (sent) {
-        TakeTimes(s, s.time_pool, s.time_marks);
+        TakeTimes(s, s.time_pool, s.time_marks, s.closed_pc);
         s.late_flags.insert(s.late_flags.end(), flag_ranges.begin(), flag_ranges.end());
     }
     s.time_marks.clear();
@@ -12257,6 +12295,31 @@ bool RunUpscaler(State& s, Target& colour, u32 out_width, u32 out_height) {
     frame.motion_scale_x = sign * static_cast<float>(motion.width);
     frame.motion_scale_y = sign * static_cast<float>(motion.height);
     frame.depth_inverted = 1; // the game's depth is reversed (D32F, the sky is 0)
+    // dlss_test_bias_mask (test, 07/12/2026: the owner's trails behind the fire's embers): the whole mask
+    // at one value, to see whether DLSS's bias toward this frame's colour removes the trails at all.
+    static const u32 bias_test = Config::Get().dlss_test_bias_mask;
+    if (bias_test != 0 && !fsr) {
+        if (s.upscaler_bias == nullptr || s.upscaler_bias->width != colour.width ||
+            s.upscaler_bias->height != colour.height) {
+            auto bias = std::make_unique<Target>();
+            bias->width = colour.width;
+            bias->height = colour.height;
+            bias->format = VK_FORMAT_R8_UNORM;
+            if (CreateTargetImage(s, bias.get(), false)) {
+                s.upscaler_bias = std::move(bias);
+            }
+        }
+        if (s.upscaler_bias != nullptr && !s.upscaler_bias->layer_views.empty()) {
+            Target& bias = *s.upscaler_bias;
+            MoveTo(commands, bias, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+            const VkClearColorValue value{{std::min(bias_test, 255u) / 255.0f, 0, 0, 0}};
+            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            Vk::vkCmdClearColorImage(commands, bias.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &value, 1, &range);
+            bias.fresh = false;
+            MoveTo(commands, bias, ReadLayout(bias));
+            frame.bias_mask = image(bias, bias.layer_views[0], VK_IMAGE_ASPECT_COLOR_BIT);
+        }
+    }
     if (s.upscaler_jittered_frame == s.frame) { // the same shift as the scene's draws, sign (+, +) as kam0n4ik measured
         frame.jitter_x = s.upscaler_jitter[0];
         frame.jitter_y = s.upscaler_jitter[1];
@@ -17874,6 +17937,7 @@ bool Enabled() {
     static const bool configured = [] {
         State& s = GetState();
         Gcn::SetStructuredFlow(Config::Get().gpu_structured_flow);
+        Gcn::SetNoExecSelect(Config::Get().gpu_test_no_exec_select);
         Gcn::SetSalt(Config::Get().gpu_spirv_salt);
         s.enabled = Config::Get().gpu_view && Init(s);
         return s.enabled;
@@ -18909,8 +18973,10 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                 order.push_back({ms, what});
             }
             std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-            LOG_INFO(kLog, "frame %llu: the card worked %.1f ms in all; the costliest parts:", s.frame,
-                     s.frame_card_ms);
+            LOG_INFO(kLog, "frame %llu: the card worked %.1f ms in all, and %.2f ms passed between batches (%u gaps: "
+                           "the uploads, their drains, waits for the walker; %.2f ms of it before the walker had "
+                           "closed the next batch); the costliest parts:",
+                     s.frame, s.frame_card_ms, s.frame_gap_ms, s.frame_gaps, s.frame_gap_walker_ms);
             for (size_t i = 0; i < order.size() && i < 16; ++i) {
                 const auto& [ms, what] = order[i];
                 LOG_INFO(kLog, "    pass %3u, %s: %6.2f ms for %u %s, %u starts of drawing", what.first,
@@ -19229,6 +19295,9 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
     }
     s.pass_scopes.clear();
     s.frame_card_ms = 0;
+    s.frame_gap_ms = 0;
+    s.frame_gap_walker_ms = 0;
+    s.frame_gaps = 0;
     if (Config::Get().gpu_upload_census) {
         UploadCensus& c = g_upload_census;
         LOG_INFO(kLog, "upload census, frame %llu: %llu pages taken to the card (%u counted by the frame), %llu of them "
