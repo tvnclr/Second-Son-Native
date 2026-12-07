@@ -16092,6 +16092,42 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
     std::memcpy(constants.vertex_user_data, user_data, sizeof(constants.vertex_user_data));
     constants.memory_base = static_cast<u32>(s.memory_base);
     constants.memory_last_word = static_cast<u32>(s.memory_size / 4 - 1);
+    if (ring && !textures.empty() && Gpu::RingTimelineOn()) {
+        // particle_timeline, the image census (06/12/2026): what the textured ring dispatches read - textures
+        // from memory (the texture cache) or pictures drawn on the card, and when those were last drawn.
+        static u64 totals[6] = {}; // dispatches, memory textures, pictures, pictures drawn this frame, written, stand-ins
+        static std::set<u64> listed;
+        u32 memory = 0, pictures = 0, this_frame = 0, written = 0;
+        for (size_t i = 0; i < textures.size(); ++i) {
+            const Found& f = found_targets[i];
+            written += f.written ? 1 : 0;
+            if (f.target != nullptr) {
+                ++pictures;
+                this_frame += f.target->written_in_frame == s.frame ? 1 : 0;
+            } else if (setup.texture_kind[i] != Gcn::kTextureNone) {
+                ++memory;
+            }
+        }
+        ++totals[0];
+        totals[1] += memory;
+        totals[2] += pictures;
+        totals[3] += this_frame;
+        totals[4] += written;
+        totals[5] += s.written_stand_in.layout != VK_IMAGE_LAYOUT_GENERAL ? 1 : 0;
+        if (listed.size() < 64 && listed.insert(address).second) {
+            LOG_INFO(kLog, "ring timeline, image census: ring program %#llx (%08X): %zu texture(s): %u from memory, %u "
+                           "picture(s) drawn on the card (%u drawn this frame), %u written; uses the store %d",
+                     address, program.info.hash, textures.size(), memory, pictures, this_frame, written,
+                     program.info.uses_global_store ? 1 : 0);
+        }
+        if (totals[0] % 2000 == 0) {
+            LOG_INFO(kLog, "ring timeline, image census: %llu textured ring dispatches; textures from memory %llu, "
+                           "pictures %llu (drawn this frame %llu), written %llu; the written stand-in not ready %llu",
+                     static_cast<unsigned long long>(totals[0]), static_cast<unsigned long long>(totals[1]),
+                     static_cast<unsigned long long>(totals[2]), static_cast<unsigned long long>(totals[3]),
+                     static_cast<unsigned long long>(totals[4]), static_cast<unsigned long long>(totals[5]));
+        }
+    }
     for (size_t i = 0; i < textures.size(); ++i) {
         const Found& f = found_targets[i];
         u32 slot = 0;
