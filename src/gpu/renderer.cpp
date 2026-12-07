@@ -814,7 +814,9 @@ struct State {
     bool sync_asked = false;    // the command stream asked for its writes to be seen since then
     u32 frame_compute_barriers = 0;
     double frame_gap_ms = 0; // gpu_times: the card's time between batches this frame
-    double frame_gap_walker_ms = 0; // of it, before the walker had closed the next batch
+    double frame_gap_walker_ms = 0; // of it, before the walker had handed the next batch over
+    double frame_sync_drain_ms = 0, frame_sync_copy_ms = 0; // gpu_times: the uploads' drains and copies
+    u32 frame_syncs_timed = 0;
     s64 closed_pc = 0;       // gpu_times: when the batch being sent was closed
     u32 frame_gaps = 0;
     u64 total_dispatches = 0;
@@ -1100,7 +1102,9 @@ struct State {
         std::vector<CardTrace> card_textures;
         size_t card_pending = 0; // moment_report only
         std::vector<TimeMark> marks;
-        s64 closed_pc = 0; // gpu_times: when the walker closed it (QueryPerformanceCounter)
+        s64 closed_pc = 0; // gpu_times: when the walker handed it over, its pages staged (QueryPerformanceCounter)
+        VkQueryPool sync_pool = VK_NULL_HANDLE; // gpu_times: the card's clock in its uploads (start, after the drain, after the copy)
+        bool sync_timed = false;
         std::vector<std::pair<u32, u64>> occlusion; // occlusion slots used and their query runs
         std::vector<std::array<u64, 3>> what; // its draws and dispatches (State::recorded), for LogStall
     };
@@ -5469,6 +5473,29 @@ u32 SyncMemory(State& s, VkCommandBuffer into, size_t copy_back_ranges = 0) {
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Vk::vkResetCommandBuffer(into, 0);
     Vk::vkBeginCommandBuffer(into, &begin);
+    // gpu_times: the card's clock when it reaches these uploads, when the drain before them is over
+    // and when the copy is done (the Julgador, 07/12/2026: how much of the time between batches is
+    // the uploads' own).
+    VkQueryPool sync_pool = VK_NULL_HANDLE;
+    if (Config::Get().gpu_times) {
+        State::Batch& own = s.batches[s.batch];
+        if (into == own.sync || into == own.compute_sync) {
+            if (own.sync_pool == VK_NULL_HANDLE) {
+                VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+                info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+                info.queryCount = 3;
+                if (Vk::vkCreateQueryPool(s.g->device, &info, nullptr, &own.sync_pool) != VK_SUCCESS) {
+                    own.sync_pool = VK_NULL_HANDLE;
+                }
+            }
+            sync_pool = own.sync_pool;
+            own.sync_timed = sync_pool != VK_NULL_HANDLE;
+        }
+    }
+    if (sync_pool != VK_NULL_HANDLE) {
+        Vk::vkCmdResetQueryPool(into, sync_pool, 0, 3);
+        Vk::vkCmdWriteTimestamp(into, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, sync_pool, 0);
+    }
     // Batches sent ahead may still be reading or writing these pages (and an earlier batch's
     // copies writing them): the new bytes land only after them. Without this the card may run
     // the copy early, and a draw of an earlier batch reads the bytes of a later one.
@@ -5478,6 +5505,9 @@ u32 SyncMemory(State& s, VkCommandBuffer into, size_t copy_back_ranges = 0) {
     if (test_uploads < 2) {
         Vk::vkCmdPipelineBarrier(into, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before,
                                  0, nullptr, 0, nullptr);
+    }
+    if (sync_pool != VK_NULL_HANDLE) {
+        Vk::vkCmdWriteTimestamp(into, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, sync_pool, 1);
     }
     if (s.census) { // gpu_queue_census: this batch's uploads, given to the part that reads those bytes
         const std::vector<State::CensusRange> ring_reads = CensusRound(s.census_ring.reads, 4096);
@@ -5499,6 +5529,9 @@ u32 SyncMemory(State& s, VkCommandBuffer into, size_t copy_back_ranges = 0) {
     }
     Vk::vkCmdCopyBuffer(into, staged ? s.stage : s.host_memory, s.memory, static_cast<u32>(regions.size()),
                         regions.data());
+    if (sync_pool != VK_NULL_HANDLE) {
+        Vk::vkCmdWriteTimestamp(into, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, sync_pool, 2);
+    }
     // And everything after it on the queue reads the new bytes, however it reads them: programs,
     // index and vertex fetches, the arguments of indirect draws and dispatches, copies.
     VkMemoryBarrier after{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -5616,6 +5649,23 @@ bool CardToPc(State& s, u64 card, s64* pc) {
     const double ns = (static_cast<double>(card) - static_cast<double>(pair.card)) * s.g->timestamp_period;
     *pc = pair.pc + static_cast<s64>(ns * pc_per_ns);
     return true;
+}
+
+// gpu_times: a batch's uploads that have run, on the card's clock: the drain before them (the work
+// before still running) and the copy itself.
+void TakeSyncTimes(State& s, State::Batch& batch) {
+    if (!batch.sync_timed) {
+        return;
+    }
+    batch.sync_timed = false;
+    u64 ticks[3] = {};
+    if (Vk::vkGetQueryPoolResults(s.g->device, batch.sync_pool, 0, 3, sizeof(ticks), ticks, 8,
+                                  VK_QUERY_RESULT_64_BIT) != VK_SUCCESS || ticks[1] < ticks[0] || ticks[2] < ticks[1]) {
+        return;
+    }
+    s.frame_sync_drain_ms += static_cast<double>(ticks[1] - ticks[0]) * s.g->timestamp_period / 1.0e6;
+    s.frame_sync_copy_ms += static_cast<double>(ticks[2] - ticks[1]) * s.g->timestamp_period / 1.0e6;
+    ++s.frame_syncs_timed;
 }
 
 // gpu_times: the readings of a batch that has run, added to the frame's sums.
@@ -6052,6 +6102,7 @@ void FinishAll(State& s) {
         AddWait(s, static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart));
         for (u32 n : s.flying) { // in the order they were sent
             CompleteCardTextures(s, s.batches[n], done);
+            TakeSyncTimes(s, s.batches[n]);
             TakeTimes(s, s.batches[n].time_pool, s.batches[n].marks, s.batches[n].closed_pc);
             s.batches[n].marks.clear();
             ReadOcclusion(s, n);
@@ -6096,6 +6147,7 @@ void ReleasePrevious(State& s) {
     for (size_t i = 0; i < s.prev_flying; ++i) { // in the order they were sent
         const u32 n = s.flying[i];
         CompleteCardTextures(s, s.batches[n], done);
+        TakeSyncTimes(s, s.batches[n]);
         TakeTimes(s, s.batches[n].time_pool, s.batches[n].marks, s.batches[n].closed_pc);
         s.batches[n].marks.clear();
         ReadOcclusion(s, n);
@@ -6241,14 +6293,14 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
         WaitSite full(s, 8);
         FinishAll(s); // no free batch to record the next one into
     }
-    if (Config::Get().gpu_times) {
-        LARGE_INTEGER closed;
-        QueryPerformanceCounter(&closed);
-        s.closed_pc = closed.QuadPart; // before its uploads are staged
-    }
     const VkQueue queue = s.record_compute ? s.g->compute_queue : s.g->queue;
     const VkCommandBuffer sync = s.record_compute ? batch.compute_sync : batch.sync;
     const u32 synced = SyncMemory(s, sync, copy_back_ranges);
+    if (Config::Get().gpu_times) {
+        LARGE_INTEGER handed;
+        QueryPerformanceCounter(&handed);
+        s.closed_pc = handed.QuadPart; // its pages staged: what is left is the hand-over to the driver
+    }
     const VkCommandBuffer first = synced != 0 ? sync : VK_NULL_HANDLE;
     if (may_go_ahead && synced != 2) {
         SendNote note = BatchNote(s, queue, s.commands, first, batch.fence, s.present_target, true);
@@ -6321,6 +6373,7 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
     const bool sent = SubmitAndWait(s, s.commands, s.present_target, first, textures, s.record_compute);
     CompleteCardTextures(s, batch, sent);
     if (sent) {
+        TakeSyncTimes(s, batch);
         TakeTimes(s, s.time_pool, s.time_marks, s.closed_pc);
         s.late_flags.insert(s.late_flags.end(), flag_ranges.begin(), flag_ranges.end());
     }
@@ -18976,8 +19029,10 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
             std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
             LOG_INFO(kLog, "frame %llu: the card worked %.1f ms in all, and %.2f ms passed between batches (%u gaps: "
                            "the uploads, their drains, waits for the walker; %.2f ms of it before the walker had "
-                           "closed the next batch); the costliest parts:",
-                     s.frame, s.frame_card_ms, s.frame_gap_ms, s.frame_gaps, s.frame_gap_walker_ms);
+                           "handed the next batch over, its pages staged); %u uploads: %.2f ms copying, %.2f ms "
+                           "draining the work before them; the costliest parts:",
+                     s.frame, s.frame_card_ms, s.frame_gap_ms, s.frame_gaps, s.frame_gap_walker_ms,
+                     s.frame_syncs_timed, s.frame_sync_copy_ms, s.frame_sync_drain_ms);
             for (size_t i = 0; i < order.size() && i < 16; ++i) {
                 const auto& [ms, what] = order[i];
                 LOG_INFO(kLog, "    pass %3u, %s: %6.2f ms for %u %s, %u starts of drawing", what.first,
@@ -19298,6 +19353,8 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
     s.frame_card_ms = 0;
     s.frame_gap_ms = 0;
     s.frame_gap_walker_ms = 0;
+    s.frame_sync_drain_ms = s.frame_sync_copy_ms = 0;
+    s.frame_syncs_timed = 0;
     s.frame_gaps = 0;
     if (Config::Get().gpu_upload_census) {
         UploadCensus& c = g_upload_census;

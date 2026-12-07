@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 07/12/2026 (night, later): the fire's idle card time split
+
+- The Julgador asked to split the card's time between batches before building anything on the drains. With `gpu_times` the uploads' own command buffer now reads the card's clock at its start, after the drain before the copy and after the copy (`TakeSyncTimes`), and the walker's time stamp is taken after the pages are staged (so "waiting for the walker" includes staging).
+- Live, fire road, DLSS Quality (`speed.ps1 -Scene fire --particle_timeline=1`, `out\fire-gaps4-1.log`), per frame: card busy 10.2-11.6 ms; between batches 2.2-3.4 ms in 32-33 gaps; of it **0.7-1.6 ms before the walker had handed the batch over (its pages staged)**, **0.7-0.9 ms the copies themselves** (16-17 uploads), **0.00 ms draining**: when an upload starts, the work before it has already finished. The rest (~0.6 ms) is the hand-over to the driver.
+- So the drains cost nothing (the Julgador's rule: build drain work only at 1 ms or more): not built. What idles the card is that each batch reaches it only after the walker has staged its pages and handed it over, and then its copy runs alone. Next (Wednesday): let the card have work queued while the walker stages (stage the pages of the next batch while the card still runs this one, or send the copies on the transfer queue beside the drawing), both aimed at the ~1.4 ms of staging and hand-over and the 0.8 ms of copies.
+- Checked: build; one live run. Not checked: the guard (nothing changes without `gpu_times`).
+
 ## 07/12/2026 (night): the card's idle time in the fire, and DLSS's bias mask wired (trails, first step)
 
 - **The owner** (playing, 07/12 night, a picture of the fire road): "ainda tem rastro pra caralho". Not fixed yet: the effects draw no motion of their own, so DLSS keeps their old places in its history.
