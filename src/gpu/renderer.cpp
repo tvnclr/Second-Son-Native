@@ -4733,6 +4733,46 @@ void PeekLateFlagRange(const State& s, u64 start, u64 end, u64 mark, const char*
     }
 }
 
+// gpu_upload_census (test, the Julgador's question (b) of 07/12/2026 about the fire's ~2,250 pages a
+// frame): of the pages taken to the card, how many 64-byte lines changed since that page was last
+// taken (a copy of each page is kept to compare with), and how many pages did not change at all.
+struct UploadCensus {
+    std::unordered_map<u64, std::unique_ptr<u8[]>> shadow;
+    u64 pages = 0, first = 0, same = 0, lines = 0;
+};
+UploadCensus g_upload_census;
+
+void CountUploads(State& s, const std::vector<VkBufferCopy>& regions) {
+    static const bool on = Config::Get().gpu_upload_census;
+    if (!on) {
+        return;
+    }
+    UploadCensus& c = g_upload_census;
+    for (const VkBufferCopy& region : regions) {
+        for (u64 page = region.dstOffset & ~0xFFFull; page < region.dstOffset + region.size; page += 0x1000) {
+            const u8* now = reinterpret_cast<const u8*>(s.memory_base + page);
+            std::unique_ptr<u8[]>& kept = c.shadow[page];
+            ++c.pages;
+            if (!kept) {
+                kept = std::make_unique<u8[]>(0x1000);
+                std::memcpy(kept.get(), now, 0x1000);
+                ++c.first;
+                continue;
+            }
+            u32 changed = 0;
+            for (u32 line = 0; line < 64; ++line) {
+                changed += std::memcmp(kept.get() + 64 * line, now + 64 * line, 64) != 0 ? 1u : 0u;
+            }
+            c.lines += changed;
+            if (changed == 0) {
+                ++c.same;
+            } else {
+                std::memcpy(kept.get(), now, 0x1000);
+            }
+        }
+    }
+}
+
 u32 SyncMemory(State& s, VkCommandBuffer into, size_t copy_back_ranges = 0) {
     WaitForAsker(); // what the programs of this batch read is all noted (gpu_touch_thread)
     if (s.memory == s.host_memory || s.memory == VK_NULL_HANDLE) {
@@ -5360,6 +5400,12 @@ u32 SyncMemory(State& s, VkCommandBuffer into, size_t copy_back_ranges = 0) {
     if (regions.empty()) {
         return 0; // all of it left out
     }
+    CountUploads(s, regions);
+    static const u32 test_uploads = Config::Get().gpu_test_uploads;
+    if (test_uploads != 0) { // test only: the pictures go wrong; what the card's time is without the copies
+        regions.resize(1);
+        regions[0].size = std::min<VkDeviceSize>(regions[0].size, 0x1000);
+    }
     u64 total = 0;
     for (const VkBufferCopy& region : regions) {
         total += region.size;
@@ -5423,8 +5469,10 @@ u32 SyncMemory(State& s, VkCommandBuffer into, size_t copy_back_ranges = 0) {
     VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
     before.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    Vk::vkCmdPipelineBarrier(into, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before,
-                             0, nullptr, 0, nullptr);
+    if (test_uploads < 2) {
+        Vk::vkCmdPipelineBarrier(into, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before,
+                                 0, nullptr, 0, nullptr);
+    }
     if (s.census) { // gpu_queue_census: this batch's uploads, given to the part that reads those bytes
         const std::vector<State::CensusRange> ring_reads = CensusRound(s.census_ring.reads, 4096);
         for (const VkBufferCopy& region : regions) {
@@ -5453,8 +5501,10 @@ u32 SyncMemory(State& s, VkCommandBuffer into, size_t copy_back_ranges = 0) {
                           VK_ACCESS_INDIRECT_COMMAND_READ_BIT | (s.record_compute && into != s.sync ? 0 : kGraphicsBufferReads) |
                           VK_ACCESS_TRANSFER_READ_BIT |
                           VK_ACCESS_TRANSFER_WRITE_BIT;
-    Vk::vkCmdPipelineBarrier(into, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &after,
-                             0, nullptr, 0, nullptr);
+    if (test_uploads < 2) {
+        Vk::vkCmdPipelineBarrier(into, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &after,
+                                 0, nullptr, 0, nullptr);
+    }
     Vk::vkEndCommandBuffer(into);
     return staged ? 1 : 2;
 }
@@ -19179,6 +19229,15 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
     }
     s.pass_scopes.clear();
     s.frame_card_ms = 0;
+    if (Config::Get().gpu_upload_census) {
+        UploadCensus& c = g_upload_census;
+        LOG_INFO(kLog, "upload census, frame %llu: %llu pages taken to the card (%u counted by the frame), %llu of them "
+                       "for the first time; of the rest %llu unchanged since last taken, and %.1f of the 64 lines of 64 "
+                       "bytes changed in a page on average",
+                 s.frame, c.pages, s.frame_synced_pages, c.first, c.same,
+                 c.pages > c.first ? static_cast<double>(c.lines) / static_cast<double>(c.pages - c.first) : 0.0);
+        c.pages = c.first = c.same = c.lines = 0;
+    }
     s.frame_synced_pages = 0;
     s.frame_copied_back = 0;
     s.frame_write_conflicts = 0;

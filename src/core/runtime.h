@@ -311,6 +311,12 @@ struct Settings {
     bool gpu_look_counts = false;    // test, with gpu_times: the questions about written pages by kind, the
                                      // bytes staged per look and the pages staged twice a frame (pace lines;
                                      // costs the walker about 0.1 ms a frame)
+    bool gpu_upload_census = false;  // test: a line a frame on the pages taken to the card: how many unchanged since
+                                     // last taken, how many 64-byte lines changed in the others (keeps a copy of
+                                     // every page taken; slow)
+    u32 gpu_test_uploads = 0;        // test only, the pictures go WRONG: 1 = the game's written pages are not
+                                     // copied to the card (one page a batch is), 2 = and the barriers around that
+                                     // copy left out too; for what the copies cost the card (replay A/B)
     u32 gpu_ask_once = 0;           // test: 1 cuts repeated asks, 2 audits with the original questions (04/12:
                                     // the audit found written pages in what it would skip: stays off)
     u32 gpu_late_done = 0;          // test: 1 drops completed flag ranges, 2 peeks and keeps them

@@ -19,7 +19,7 @@
 #   roof    save 32 (44%), a rooftop at sunset with the city far below; measured from 27.
 #
 # Uses tools\shots.ps1 (one picture of the port's window per run, at the middle of the measure).
-param([ValidateSet('city', 'turn', 'tunnel', 'market', 'roof')][string]$Scene = 'city', [string]$Option = '', [string[]]$Values = @('0', '1'),
+param([ValidateSet('city', 'turn', 'tunnel', 'market', 'roof', 'fire')][string]$Scene = 'city', [string]$Option = '', [string[]]$Values = @('0', '1'),
       [int]$Rounds = 1, [int]$Seconds = 0, [double]$From = 0, [int]$Hitch = 25, [int]$Display = 2,
       [string]$Name = '', [string[]]$More = @(), [switch]$Shared, [string[]]$Exes = @())
 $root = Split-Path -Parent $PSScriptRoot
@@ -34,6 +34,12 @@ $scenes = @{
     market = @{ save = '34-f7-2026-11-18_00h08m42s'; from = 27; seconds = 75; a = @() }
     # A rooftop at sunset over the city (44%): far view, walker-bound as well (17 against 9.6 ms).
     roof   = @{ save = '32-f7-2026-11-17_21h50m55s'; from = 27; seconds = 75; a = @() }
+    # The forest fire at the game's start (the US copy, as the owner plays it, DLSS Quality): standing on
+    # the road before the burning trees; card-bound (the walker waits about a third of each frame).
+    fire   = @{ save = 'akomish-fire-us-2026-12-07'; from = 30; seconds = 75
+                a = @('--game_base_dir="C:\PS4 Dumps\CUSA00223-app"', '--game_patch_dir="C:\PS4 Dumps\CUSA00223-patch"',
+                      '--game_language=17', '--game_voice_language=1', '--dlc_dir="C:\PS4 Dumps\inFAMOUS_Second_DLC"',
+                      '--dlss=quality') }
 }
 $s = $scenes[$Scene]
 if ($From -le 0) { $From = $s.from }

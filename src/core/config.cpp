@@ -530,6 +530,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.gpu_stage_copy_helper) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_look_counts") {
         return ParseBool(value, &s.gpu_look_counts) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_upload_census") {
+        return ParseBool(value, &s.gpu_upload_census) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_test_uploads") {
+        return ParseU32(value, &s.gpu_test_uploads) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_ask_once" || key == L"gpu_late_done" || key == L"gpu_late_memo") {
         u32 mode = 0;
         if (!ParseU32(value, &mode) || mode > 2) {

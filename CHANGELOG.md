@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 07/12/2026 (night): the guard's city hitches were the PC's; tools for the fire's memory copies
+
+- **The guard** failed twice on 7c61a1d only by "frames over 50 ms after second 40: 3 (at most 1)" (18.11: 52/65/69 ms at 100/134/170 s; 18.19: 81/59/54 ms at 75/116/116 s), with none of the port's own parts in them (no pipelines, translation, textures or card wait; they fall where the game loads new compute programs while walking). The same city run, the published build 3004148 (which passed the guard at 17.28) and the new one in turn, twice each (`local\handoff\work\city-hitch-ab.ps1`): 3004148 had 1 and 2 such frames, the new build 0 and 0. So they are the PC's or the game's, not this change.
+- **New test switches** for the Julgador's questions about the fire's ~2,250 pages (9 MB) copied to the card a frame: `gpu_upload_census` (a line a frame: pages taken to the card, how many unchanged since last taken, how many of a page's 64 lines of 64 bytes changed; keeps a copy of each page) and `gpu_test_uploads` (test only, pictures WRONG: 1 = the written pages are not copied, 2 = and the barriers around the copy left out; for what the copies cost the card on a replay). Both off; nothing changes for players.
+- **`tools\speed.ps1 -Scene fire`**: the forest fire (save `akomish-fire-us-2026-12-07`, US copy, DLSS Quality), measured from 30 to 75 s.
+- `tools\draw_spray_badges.ps1`: the bare symbols' frame named as in `prompt_pictures.cpp` (`kBareUnit`, `kBareLeft`, `kBareTop`; the Julgador). The pictures are the same.
+
 ## 07/12/2026 (night): the drag plate in the owner's arrangement
 
 - **The owner** moved the pieces himself on a design canvas (the block, the mouse, the four arrows) and said "o mouse e a seta eu acho que ficou no lugar correto", the T smaller than his placeholder, and for the Xbox-style controller "o analógico mais o botão view" with the stick where the mouse is.

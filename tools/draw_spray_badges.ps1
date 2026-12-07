@@ -141,7 +141,8 @@ function Symbol([string]$what, [float]$x0, [float]$y0, [float]$x1, [float]$y1) {
         # pair. Drawn in a fixed frame whatever the box: $u is the key block's body height,
         # ($fx, $fy) the pair's top left; ComposeScannerPlate (src\gpu\prompt_pictures.cpp) lays the
         # picture by the same frame (kBareUnit, kBareLeft, kBareTop), so keep both in step.
-        $u = $N * 0.62; $fx = $N * 0.246; $fy = $N * 0.06
+        $kBareUnit = 0.62; $kBareLeft = 0.246; $kBareTop = 0.06 # the same names and values as in prompt_pictures.cpp
+        $u = $N * $kBareUnit; $fx = $N * $kBareLeft; $fy = $N * $kBareTop
         $cs = $u * 0.59
         Cross $g ($fx + $u * 0.23 + $cs / 2) ($fy + $cs / 2) $cs
         if ($what -eq 'mouse') {
