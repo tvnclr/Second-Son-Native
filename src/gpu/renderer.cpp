@@ -3808,6 +3808,45 @@ void EndCopyRun(State& s) {
                              &after, 0, nullptr, 0, nullptr);
 }
 
+// gpu_quad_strips: whether the draw's pixel program may read a flat input (the value of a triangle's
+// first corner): an input the registers mark flat (0x191 + n, bit 10, for the attributes the
+// rasteriser hands over, 0x1B6 bits 0..5) or a v_interp_mov_f32 anywhere in its code (VINTRP, op 2;
+// the code is read word by word up to s_endpgm, once per program address: a literal that looks like
+// one only makes the answer "yes", which keeps the old path).
+bool PixelReadsFlat(const State& s) {
+    const u32 inputs = s.ctx[0x1B6] & 0x3F;
+    for (u32 n = 0; n < inputs && n < 32; ++n) {
+        if ((s.ctx[0x191 + n] & 0x400) != 0) {
+            return true;
+        }
+    }
+    const u64 program = (static_cast<u64>(s.sh[Pm4::kShPgmLoPs]) << 8) |
+                        (static_cast<u64>(s.sh[Pm4::kShPgmLoPs + 1] & 0xFF) << 40);
+    static std::unordered_map<u64, bool> known;
+    const auto [it, fresh] = known.try_emplace(program, true);
+    if (fresh) {
+        constexpr u32 kMostWords = 1u << 16;
+        for (u32 n = 0; n < kMostWords; ++n) {
+            const u64 at = program + 4ull * n;
+            if ((at & 0xFFF) == 0 || n == 0) {
+                if (!Kernel::Memory::Readable(at, 4)) {
+                    break; // unread code: the answer stays "yes"
+                }
+            }
+            u32 word;
+            std::memcpy(&word, reinterpret_cast<const void*>(at), 4);
+            if ((word >> 26) == 0x32 && ((word >> 16) & 3) == 2) {
+                break; // v_interp_mov_f32: "yes"
+            }
+            if (word == 0xBF810000u) { // s_endpgm: no flat read in the code
+                it->second = false;
+                break;
+            }
+        }
+    }
+    return it->second;
+}
+
 bool ExpandIndirectQuads(State& s, u64 index_address, u32 index_bytes) {
     EndCopyRun(s);
     s.quad_draw_args.clear();
@@ -13378,13 +13417,18 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
         if (s.indirect_args != 0) { // the card makes the triangles from counts only it knows
             // gpu_quad_strips (07/12/2026): the game's particles are indirect draws of ONE quad (an index
             // buffer of 4) with the instance count written by the card. Drawn as a strip of the quad's
-            // corners as a strip (two triangles, the game's own), the card reads the game's own arguments and
+            // corners (two triangles, the game's own), the card reads the game's own arguments and
             // nothing has to be made first: the expansion's dispatch ended the drawing scope for each draw
             // (218 a frame in the forest fire, 121 for 121 draws in one 480x270 pass). Only when the
-            // arguments the game's memory holds say 4 indices from index 0 for every draw of the call.
+            // arguments the game's memory holds say 4 indices from index 0 for every draw of the call
+            // (read only where the game's memory is readable and inside the card's copy), and when the
+            // pixel program reads no flat input: the strip's first triangle takes its flat values from
+            // corner 3, the game's from corner 0 (the Julgador, 07/12/2026).
             static const bool strips = Config::Get().gpu_quad_strips;
             if (strips && s.indirect_indexed && index_count == 4 && index_address != 0) {
-                bool fits = s.indirect_args >= s.memory_base;
+                const u64 span = static_cast<u64>(s.indirect_count - 1) * s.indirect_stride + 12;
+                bool fits = s.indirect_args >= s.memory_base && s.indirect_args + span <= s.memory_base + s.memory_size &&
+                            Kernel::Memory::Readable(s.indirect_args, span) && !PixelReadsFlat(s);
                 for (u32 n = 0; fits && n < s.indirect_count; ++n) {
                     u32 words[3];
                     std::memcpy(words, reinterpret_cast<const void*>(s.indirect_args + static_cast<u64>(n) *

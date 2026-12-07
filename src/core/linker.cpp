@@ -483,7 +483,9 @@ void PatchGameFxaa(Modules::Module* module) {
 // returns true, else up or down from its GPU timers (table 0x800aaa900: 1.0, 0.5, 0.25). In the port
 // the level stays 0 (the forest fire, 07/12/2026, read live), where the PS4 may well step up: the
 // fire's full-size sprites cost 4.8 ms of the card at 1080 lines. The test's `je` becomes two nops,
-// so the level is always set, to this value (the immediate of the `mov` that follows). The same
+// so the level is always set, to this value (the immediate of the `mov` that follows). This also
+// overrides the game's own choice of full size: the call before the test returns the byte at
+// 0x800e16bb9, and when it is set the game keeps full size (what sets it is not known). The same
 // sites another port's speed mode uses (facts, local\analysis\pesquisa-2026-11-14\framemap.txt 7).
 void PatchParticleSize(Modules::Module* module) {
     const u32 level = Config::Get().particle_size;
@@ -1265,10 +1267,10 @@ void CloseParticleFrame() {
     line += text;
     // The particle manager (eboot data 0x7d3eb10, update 1.07, EU and US alike) keeps at +0xca0 the size
     // the game draws its particles at (0 full, then half, quarter), chosen from its GPU timers; the word
-    // at 0x7d3cea8 is its step-up hysteresis (other ports' notes; read only, 07/12/2026).
+    // at 0x7d3cea8 counts the frames the step ran (other ports' notes called it a hysteresis; read only, 07/12/2026).
     const u32 size_level = *reinterpret_cast<const volatile u32*>(AddrSpace::kImageBase + 0x7d3eb10 + 0xca0);
-    const u32 hysteresis = *reinterpret_cast<const volatile u32*>(AddrSpace::kImageBase + 0x7d3cea8);
-    std::snprintf(text, sizeof(text), "; particle size level %u (word at +0x7d3cea8: %#x)", size_level, hysteresis);
+    const u32 step_frames = *reinterpret_cast<const volatile u32*>(AddrSpace::kImageBase + 0x7d3cea8);
+    std::snprintf(text, sizeof(text), "; particle size level %u (word at +0x7d3cea8: %#x)", size_level, step_frames);
     line += text;
     LOG_INFO("game.particles", "particle waits, mean/max per frame over %u frames (late read %s)%s", p.frames,
              p.late ? "on" : "off", line.c_str());

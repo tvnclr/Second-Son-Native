@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 07/12/2026 (afternoon): the Julgador's points on the strips and the particle size
+
+- **The strips' reading of the game's arguments** (`src\gpu\renderer.cpp`, `DrawOne`): the arguments are read on the processor only when the whole span lies inside the card's copy of the game's memory and `Kernel::Memory::Readable` says so; else the quads are expanded as before (the old path never read them on the processor).
+- **Flat inputs**: the strip's first triangle takes the values of a flat input from corner 3, the game's from corner 0. New `PixelReadsFlat`: the strip path is taken only when the pixel program reads no flat input (no input marked flat in `0x191 + n` bit 10 for the inputs `0x1B6` hands over, and no `v_interp_mov_f32` in its code, scanned once per program address up to `s_endpgm`; a word that only looks like one keeps the old path). The fire's particle programs read none: on the fire replay the scopes ended by the expansion stay at 1 a frame and the picture is the same as before the strips (worst tile 0.01).
+- **Notes corrected**: the word at `0x807d3cea8` is a frame counter of the particle-size step, not a hysteresis (comment in `src\core\linker.cpp`). `particle_size` also overrides the game's own "full size" choice: the removed `je` follows a call that returns the byte at `0x800e16bb9`, which forces full size when set (its meaning is not known; the setting stays off by default). The market line of the strips entry and a stray carriage return in the F8 entry were corrected.
+
 ## 07/12/2026 (night): the game's particles drawn as strips (`gpu_quad_strips`): the forest fire from about 67 to 75 FPS
 
 - **Cause, found with a new test switch** (`gpu_scope_end_census=1`: where the drawing scopes end, by the port's code address, named with `llvm-symbolizer --obj=ssn.exe --inlining`): in the forest fire (the owner's mark `moment-20261207-020347-f82848-fire-road`) 218 of a frame's scopes ended in `ExpandIndirectQuads`. The game draws its particles as **indirect draws of one quad** (an index buffer of 4, the instance count written by the card); the port turned each into triangles with a dispatch on the card first, which ends the drawing scope and adds two barriers, for every draw: a 480x270 particle pass of 121 draws began drawing 121 times.
@@ -13,7 +19,7 @@ One step per entry, with the date.
   - Live, the fire save at DLSS Quality, no limit, two alternating rounds: frames per 5 s 332-340 off, 371-379 on: **about 67.3 -> 75.0 FPS, -1.5 ms a frame**.
   - City (`speed.ps1`, Balanced, 2 rounds): frame 8.97 -> 8.73/8.81 ms, card 6.98 -> 6.77/6.86. Market: 10.03/10.11 -> 9.83/10.03 ms, card 7.57 -> 7.12 (one off run of the city printed no line).
   - Vulkan validation, the fire save 150 s at DLSS Quality: 0 messages.
-- Not checked: the frames over 25 ms in the market with strips (1 and 2 a run, worst 64 ms; 0 without) may be the new strip pipelines made the first time they are needed; they are kept in the player's pipeline list after that. To look at in the next market run.
+- The frames over 25 ms in the market runs with strips (1 and 2 a run, worst 64 ms) are not from the strips (the Julgador, 07/12): all four market runs log 0 pipelines made; one such frame is the game's own time, the other on the compute side.
 - Also: `particle_wait_log` and this entry's census switch are test switches; the census costs nothing when off.
 
 ## 07/12/2026 (night): the particles' drawing size, read and forced (`particle_size`); a small gain in the forest fire
@@ -34,7 +40,7 @@ One step per entry, with the date.
 
 ## 07/12/2026 (night): F8 no longer deletes the replay recordings of the session being played
 
-- **The owner's words** (07/12, after his play session): "Voce não me avisou que tem limite e eu sai apertando assumindo que não tinha, é lógico que vc tem que copiar pra não perder". Each F8 also records the next 8 frames whole for replay (`moment_replay`, ~2 GB); the folder `local\captureseplay-moments` kept only the eight newest, so two of his ten marks of that session aged out before they were copied (they survive only as copies made by hand in `replay-kept`).
+- **The owner's words** (07/12, after his play session): "Voce não me avisou que tem limite e eu sai apertando assumindo que não tinha, é lógico que vc tem que copiar pra não perder". Each F8 also records the next 8 frames whole for replay (`moment_replay`, ~2 GB); the folder `local\captures\replay-moments` kept only the eight newest, so two of his ten marks of that session aged out before they were copied (they survive only as copies made by hand in `replay-kept`).
 - **What is deleted now** (`src\gpu\renderer.cpp`, at the mark): never a recording made by this run of the program, never one younger than three days while the disk has 40 GB free or more; otherwise the eight newest stay, as before. Each deletion is logged (`an old replay recording is deleted: ...`). **With under 12 GB free** the recording is not made: a `health` warning in the log and a notice on screen ("F8 mark kept, but its replay recording was skipped: the disk is almost full"); the mark's pictures and report are kept as always.
 - **Checked** (`out\ring8.log`, save 03, two marks at 35 and 50 s): with 10 empty recordings dated 10 days back, 2 dated now and his 8 real ones in the folder, the run deleted exactly the 10 old ones and kept the 2 recent ones, his 8 and its own 2 (the old rule would have deleted 12, two of them his). Both new recordings complete (`complete: 1`).
 - **Not checked**: the full-disk path (needs a disk under 12 GB free); not in his play copy yet.
