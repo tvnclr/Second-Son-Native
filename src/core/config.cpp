@@ -548,7 +548,7 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.dlss_effect_mask_runs) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_effect_mask_view") {
         return ParseBool(value, &s.dlss_effect_mask_view) ? SetResult::Ok : SetResult::BadValue;
-    } else if (key == L"dlss_test_bias_mask") {
+    } else if (key == L"dlss_test_bias_mask" || key == L"dlss_history_bias") {
         return ParseU32(value, &s.dlss_test_bias_mask) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_test_uploads") {
         return ParseU32(value, &s.gpu_test_uploads) ? SetResult::Ok : SetResult::BadValue;

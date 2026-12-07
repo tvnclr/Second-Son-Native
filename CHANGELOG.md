@@ -2,6 +2,15 @@
 
 One step per entry, with the date.
 
+## 07/12/2026 (night, last): the embers' trails with DLSS are gone
+
+- **The owner** (playing, 07/12 night, the fire road): "ainda tem rastro pra caralho", then "O que eu quero é as particulas deixando de ter rastro, ponto." The game's embers and sparks draw no motion of their own, so DLSS kept their old places in its history and drew long red streaks, dotted "ladders" and arcs behind them.
+- **Fix:** DLSS's bias toward this frame's colour (`pInBiasCurrentColorMask`, bridge interface 4) is now on over the whole picture at half strength by default: setting `dlss_test_bias_mask` (also `dlss_history_bias`) now defaults to **128** (0 = none, as before). One clear of a small one-channel picture a frame.
+- **Why not only where the effects are:** a mask made from the effects' own draws (`dlss_effect_mask`, `src\gpu\effect_mask.cpp`; the lit scene before and after each run of see-through draws, faded and held over frames) did not remove the streaks in any form tried (local, long hold, near-global); only the whole-picture bias did. The effect mask stays in the code as a test switch, off.
+- **Why 128:** at 255 short streaks remained (the game's own motion blur) and DLSS keeps less of its history; at 128 none in the burst pictures.
+- Checked (live, fire save `akomish-fire-us-2026-12-07`, US copy, DLSS Quality, 80 ms bursts): before, long streaks in every frame (`out\em-0-strip.png`); with 128 and with the new default, none (`out\emg-128-strip.png`, `out\emdef-strip.png`). `tools\lights_test.ps1` with 128: PASS (glass 1 jump, roof lamp 0, circled lamp 2; at most 4): the far lights stay steady. `replay.ps1 -Name all -Check`: all 4 the same (roof-balanced, the DLSS one, worst tile 0.03). The guard (`-Shared`): replays, validation (0 messages) and tunnel pass; the city failed once on 2 frames over 50 ms (the PC's hitches, as on 07/12 earlier) and, run again alone, had 0 such frames but ended facing a dark wall ("picture dead", mean 9.9: the walk drifted; the picture itself is right, `out\guard-city-170.png`).
+- Not checked: whether edges shimmer a little more in still scenes (DLSS trusts this frame more); the owner's eye at Balanced on his own save.
+
 ## 07/12/2026 (night, later): the fire's idle card time split
 
 - The Julgador asked to split the card's time between batches before building anything on the drains. With `gpu_times` the uploads' own command buffer now reads the card's clock at its start, after the drain before the copy and after the copy (`TakeSyncTimes`), and the walker's time stamp is taken after the pages are staged (so "waiting for the walker" includes staging).

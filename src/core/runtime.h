@@ -327,8 +327,11 @@ struct Settings {
                                      // values made longer arcs than none): with fade 90 about ten frames
     u32 dlss_effect_mask_runs = 3;   // test: which runs feed the mask (1 before the motion pass, 2 after it)
     bool dlss_effect_mask_view = false; // test: the mask drawn over DLSS's picture (red where DLSS trusts the frame)
-    u32 dlss_test_bias_mask = 0;     // test: DLSS gets a bias-current-colour mask filled with this value (1..255 of
-                                     // 255; 0 = no mask): does trusting this frame remove the effects' trails
+    u32 dlss_test_bias_mask = 128;   // DLSS's bias toward this frame's colour over the whole picture (0..255; 0 = none,
+                                     // as before 07/12/2026): the game's embers and sparks draw no motion, and with
+                                     // none DLSS left long red streaks behind them (the owner, 07/12/2026). 128: no
+                                     // streaks in the fire, far lights still steady (lights_test PASS); 255 left
+                                     // short ones. Key also dlss_history_bias
     u32 gpu_test_uploads = 0;        // test only, the pictures go WRONG: 1 = the game's written pages are not
                                      // copied to the card (one page a batch is), 2 = and the barriers around that
                                      // copy left out too; for what the copies cost the card (replay A/B)

@@ -1215,7 +1215,7 @@ struct State {
     Target* effect_lit = nullptr;
     bool effect_run = false;
     u64 effect_frame = ~0ull, effect_sources_frame = ~0ull;
-    u32 effect_runs = 0;
+    u32 effect_runs = 0, effect_runs_after = 0; // this frame's runs; of them after the motion pass
     // dlss_steady_bloom: the running mean of the lit scene's squares (two pictures in turns: the one
     // written last is steady_index), its root, which the game's bloom reads (the third picture), and
     // the frame they were last brought up to date.
@@ -11950,7 +11950,7 @@ void EffectMaskStartFrame(State& s, VkCommandBuffer commands, Target& mask) {
     }
     mask.fresh = false;
     s.effect_frame = s.frame;
-    s.effect_runs = 0;
+    s.effect_runs = s.effect_runs_after = 0;
 }
 
 // A run of see-through draws into the lit scene begins: the scene as it is now is kept.
@@ -11995,6 +11995,7 @@ void EffectRunBegin(State& s, Target& lit) {
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     s.effect_run = true;
     ++s.effect_runs;
+    s.effect_runs_after += s.upscaler_motion_frame == s.frame ? 1 : 0;
 }
 
 // The run ends (an opaque draw into the scene, a full-screen draw, the motion pass): what it added
@@ -12485,8 +12486,8 @@ bool RunUpscaler(State& s, Target& colour, u32 out_width, u32 out_height) {
     frame.motion_scale_x = sign * static_cast<float>(motion.width);
     frame.motion_scale_y = sign * static_cast<float>(motion.height);
     frame.depth_inverted = 1; // the game's depth is reversed (D32F, the sky is 0)
-    // dlss_test_bias_mask (test, 07/12/2026: the owner's trails behind the fire's embers): the whole mask
-    // at one value, to see whether DLSS's bias toward this frame's colour removes the trails at all.
+    // dlss_test_bias_mask (default 128 since 07/12/2026: the owner's trails behind the fire's embers, which
+    // draw no motion): the whole mask at one value, so DLSS leans toward this frame's colour everywhere.
     static const u32 bias_test = Config::Get().dlss_test_bias_mask;
     if (bias_test != 0 && !fsr) {
         if (s.upscaler_bias == nullptr || s.upscaler_bias->width != colour.width ||
@@ -12513,6 +12514,11 @@ bool RunUpscaler(State& s, Target& colour, u32 out_width, u32 out_height) {
     if (EffectMaskOn(s) && s.upscaler_bias != nullptr && !s.upscaler_bias->fresh && s.effect_mask.Ready(s.g->device) &&
         (s.effect_frame == s.frame || s.effect_frame + 1 == s.frame)) {
         EffectRunEnd(s); // (a run still open: the motion pass did not come)
+        if (s.frame % 300 == 0) {
+            LOG_INFO(kLog, "frame %llu: effect mask: %u runs of see-through draws this frame, %u after the motion pass",
+                     s.frame, s.effect_frame == s.frame ? s.effect_runs : 0u,
+                     s.effect_frame == s.frame ? s.effect_runs_after : 0u);
+        }
         commands = Direct(s);
         if (s.effect_frame != s.frame) { // no effect this frame: last frame's places, faded
             EffectMaskStartFrame(s, commands, *s.upscaler_bias);
