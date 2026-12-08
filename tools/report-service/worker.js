@@ -17,12 +17,36 @@
 //   DELETE /admin/report/<id>
 //
 // <id> is 32 hex characters chosen by the sender.
+//
+// Updates (08/12/2026; the owner: friends only for now, the repository stays private): the launcher of
+// a package reads the update list and downloads the zip of its edition here
+// (launcher\SecondSonLauncher\Core\Updates.cs). Anyone with the address (it is only inside the
+// packages) can read them; only the holder of ADMIN_KEY can put or remove them (tools\update-publish.ps1).
+//   GET    /update/list                 the update list (JSON)
+//   GET    /update/file/<name>          a zip, its parts joined
+//   PUT    /admin/update/part/<name>/<n>  one part of a zip (n = 0..15), at most 24 MiB
+//   POST   /admin/update/file/<name>    {"parts": n, "size": bytes}: the zip is complete
+//   DELETE /admin/update/file/<name>
+//   PUT    /admin/update/list           the update list (at most 64 KiB of JSON)
+// The zips take room of the free plan's 1 GB: the reports' waiting room shrinks by as much.
 
 const PART_LIMIT = 21 * 1024 * 1024; // the launcher cuts at 20 MiB; a KV value holds 25 MiB
 const MAX_PARTS = 8; // 160 MiB a report at most
 const ROOM_LIMIT = 800 * 1024 * 1024; // of the free plan's 1 GB
 const PER_SENDER_A_DAY = 10;
 const KEEP_SECONDS = 30 * 24 * 3600;
+const UPDATE_PART_LIMIT = 24 * 1024 * 1024;
+const UPDATE_MAX_PARTS = 16;
+const ALL_ROOM = 980 * 1024 * 1024; // reports and update zips together, under the free plan's 1 GB
+const NAME = "[A-Za-z0-9._-]{1,80}";
+
+// The update zips kept: {name: {parts, size}}.
+async function updateFiles(env) {
+  const value = await env.REPORTS.get("upd:files", { type: "json" });
+  return value && typeof value === "object" ? value : {};
+}
+
+const updateBytes = (files) => Object.values(files).reduce((sum, f) => sum + (f.size || 0), 0);
 
 const json = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -66,7 +90,7 @@ function admin(request, env) {
   return typeof key === "string" && key.length >= 24 && sameText(given, key);
 }
 
-async function handle(request, env) {
+async function handle(request, env, ctx) {
   const url = new URL(request.url);
   const path = url.pathname;
   if (path === "/" && request.method === "GET") return json({ service: "ssn-reports", ok: true });
@@ -81,7 +105,8 @@ async function handle(request, env) {
     const reports = await finished(env);
     if (reports.some((r) => r.id === id)) return json({ error: "already sent" }, 409);
     const waiting = reports.reduce((sum, r) => sum + (r.size || 0), 0);
-    if (waiting + size > ROOM_LIMIT) return json({ error: "full" }, 507);
+    const room = Math.min(ROOM_LIMIT, ALL_ROOM - updateBytes(await updateFiles(env)));
+    if (waiting + size > room) return json({ error: "full" }, 507);
     const day = Date.now() - 24 * 3600 * 1000;
     if (reports.filter((r) => r.sender === sender && r.received > day).length >= PER_SENDER_A_DAY) {
       return json({ error: "too many today" }, 429);
@@ -135,8 +160,89 @@ async function handle(request, env) {
     return json({ ok: true, id });
   }
 
+  if (path === "/update/list" && request.method === "GET") {
+    const list = await env.REPORTS.get("upd:list");
+    return list === null
+      ? json({ error: "no update list" }, 404)
+      : new Response(list, { headers: { "content-type": "application/json", "cache-control": "no-store" } });
+  }
+  match = path.match(new RegExp(`^/update/file/(${NAME})$`));
+  if (match && request.method === "GET") {
+    const name = match[1];
+    const file = (await updateFiles(env))[name];
+    if (!file) return json({ error: "no such file" }, 404);
+    // The parts one after the other into one answer; the waiting for KV costs no CPU time.
+    const { readable, writable } = new TransformStream();
+    const send = (async () => {
+      try {
+        for (let n = 0; n < file.parts; n++) {
+          const part = await env.REPORTS.get(`upd:part:${name}:${n}`, { type: "stream" });
+          if (part === null) throw new Error(`part ${n} missing`);
+          await part.pipeTo(writable, { preventClose: true });
+        }
+        await writable.close();
+      } catch (error) {
+        await writable.abort(error);
+      }
+    })();
+    ctx.waitUntil(send);
+    return new Response(readable, {
+      headers: {
+        "content-type": "application/zip",
+        "content-length": String(file.size),
+        "content-disposition": `attachment; filename="${name}"`,
+      },
+    });
+  }
+
   if (path.startsWith("/admin/")) {
     if (!admin(request, env)) return json({ error: "no" }, 403);
+    match = path.match(new RegExp(`^/admin/update/part/(${NAME})/([0-9]|1[0-5])$`));
+    if (match && request.method === "PUT") {
+      const size = Number(request.headers.get("content-length"));
+      if (!Number.isInteger(size) || size < 1 || size > UPDATE_PART_LIMIT) return json({ error: "size" }, 413);
+      await env.REPORTS.put(`upd:part:${match[1]}:${match[2]}`, request.body, { metadata: { size } });
+      return json({ ok: true });
+    }
+    match = path.match(new RegExp(`^/admin/update/file/(${NAME})$`));
+    if (match && request.method === "POST") {
+      const name = match[1];
+      const said = await request.json();
+      const count = Number(said.parts);
+      if (!Number.isInteger(count) || count < 1 || count > UPDATE_MAX_PARTS) return json({ error: "parts" }, 400);
+      let total = 0;
+      for (let n = 0; n < count; n++) {
+        const part = await env.REPORTS.getWithMetadata(`upd:part:${name}:${n}`, { type: "stream" });
+        if (part.value === null) return json({ error: "part missing", part: n }, 400);
+        await part.value.cancel();
+        total += part.metadata?.size ?? 0;
+      }
+      if (said.size !== total) return json({ error: "parts do not add up" }, 400);
+      const files = await updateFiles(env);
+      files[name] = { parts: count, size: total };
+      await env.REPORTS.put("upd:files", JSON.stringify(files));
+      return json({ ok: true, files });
+    }
+    if (match && request.method === "DELETE") {
+      const name = match[1];
+      const files = await updateFiles(env);
+      for (let n = 0; n < UPDATE_MAX_PARTS; n++) await env.REPORTS.delete(`upd:part:${name}:${n}`);
+      delete files[name];
+      await env.REPORTS.put("upd:files", JSON.stringify(files));
+      return json({ ok: true, files });
+    }
+    if (path === "/admin/update/files" && request.method === "GET") return json({ files: await updateFiles(env) });
+    if (path === "/admin/update/list" && request.method === "PUT") {
+      const text = await request.text();
+      if (text.length > 64 * 1024) return json({ error: "size" }, 413);
+      try {
+        JSON.parse(text);
+      } catch {
+        return json({ error: "not json" }, 400);
+      }
+      await env.REPORTS.put("upd:list", text);
+      return json({ ok: true });
+    }
     if (path === "/admin/list" && request.method === "GET") return json({ reports: await finished(env) });
     match = path.match(/^\/admin\/part\/([0-9a-f]{32})\/([0-7])$/);
     if (match && request.method === "GET") {
@@ -161,9 +267,9 @@ async function handle(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try {
-      return await handle(request, env);
+      return await handle(request, env, ctx);
     } catch (error) {
       return json({ error: "internal", what: String(error && error.message ? error.message : error).slice(0, 200) }, 500);
     }
