@@ -12846,7 +12846,7 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
     // last places there: the owner, 07/12/2026). Not for the bloom: the glow of lamps standing against
     // the sky (the rooftop's light rig) would blink again.
     s.steady.Draw(commands, slot, to.layer_views[0], root.layer_views[0], VkExtent2D{to.width, to.height}, weight,
-                  sign, sign, which == 1 && Config::Get().dlss_steady_sky);
+                  sign, sign, which == 1 && Config::Get().dlss_steady_sky, Config::Get().dlss_steady_ghosts);
     MoveTo(commands, to, ReadLayout(to));
     MoveTo(commands, root, ReadLayout(root));
     // The pass bound its own pipeline and set: the draws' state is set again (as after DLSS).

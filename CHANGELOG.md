@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 08/12/2026 (afternoon): the neon's and the smoke's light no longer stays on the trees
+
+- **The owner:** "o neon ficava nas árvores que estavam indo aparecendo, até uma hora ele estabilizar ... todas as luzes claras estão ficando nas árvores. Elas não ficam no céu, elas só ficam nas árvores." He found that turning off "steady far lights" (`dlss_steady_bloom=0`) removed it.
+- **Cause:** the steady mean of the bloom's and the depth of field's input (`src\gpu\steady_blend.cpp`, about 16 frames, each pixel followed by the scene's motion) keeps lights that the hero carries with him (the neon, the smoke), which keep their place on the screen and draw no motion. While the camera moves, the history follows the scenery under them, so a quarter of their light was left on the trees for some 30 frames. The sky already took each frame as it is (`dlss_steady_sky`).
+- **Fix:** setting `dlss_steady_ghosts` (on). The history's alpha keeps how often the pixel was well above its mean (twice it, running mean with 1/8 of the new frame); where the picture moves (over 0.05 of a pixel a frame), the frame is well under the mean (half) and being above it has been rare (under 0.05), the frame is taken as it is and the mean starts again. Standing still nothing changes: the first version did it everywhere and the lamp the owner circled at the Poem Tree corner blinked (lights test: 64 jumps, 2 without it).
+- Checked: `tools\lights_test.ps1 -Shared` PASS (glass 0, roof lamp 0, circled 2 jumps; the test has a `-Shared` switch now); replays: three same, roof-balanced 1 tile at 0.10 (the tolerance). On paper (a simulation of the rule): a light that passed is gone after about 7 frames instead of 30. Not checked: the trails themselves live (recordings start from an empty mean, so a replay cannot show them): the owner's eye.
+
 ## 08/12/2026 (morning): release 0.2.0, updates through the receiver
 
 - **The owner:** "publica tudo desde depois da 0.1.2 como 0.2.0" and, on where updates live: "Ja dei a permissão pra alguns amigos, mas n quero abrir pra publico ainda". **Release v0.2.0** (pre-release on the private repository, commit db233c3): the two zips, both with `update-service.txt`; the notes in both languages are the update list's too.

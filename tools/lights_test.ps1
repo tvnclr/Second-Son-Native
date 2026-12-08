@@ -8,7 +8,8 @@
 #
 #   .\tools\lights_test.ps1                       # the three parts, one run each (about 2.5 minutes)
 #   .\tools\lights_test.ps1 -A '--dlss_steady_focus=0'   # extra settings (the proof that it fails)
-param([string[]]$A = @(), [string]$Exe = "build\RelWithDebInfo\ssn.exe", [int]$Allowed = 4)
+#   .\tools\lights_test.ps1 -Shared               # beside a remote-screen program (picture test, not speed)
+param([string[]]$A = @(), [string]$Exe = "build\RelWithDebInfo\ssn.exe", [int]$Allowed = 4, [switch]$Shared)
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $parts = [ordered]@{
@@ -20,7 +21,7 @@ $failed = 0
 foreach ($name in $parts.Keys) {
     $x, $y, $w, $h = $parts[$name]
     $tag = "lights-$name"
-    & (Join-Path $PSScriptRoot 'shots.ps1') -Save '10-f7-2026-11-16_00h59m46s' -Seconds 48 -At 44 -Name $tag -Exe $Exe `
+    & (Join-Path $PSScriptRoot 'shots.ps1') -Save '10-f7-2026-11-16_00h59m46s' -Seconds 48 -At 44 -Name $tag -Exe $Exe -Shared:$Shared `
         -A (@('--display=2', '--sound=0', '--dlss=balanced', "--gpu_watch_x=$x", "--gpu_watch_y=$y", "--gpu_watch_w=$w",
               "--gpu_watch_h=$h") + $A) *> "out\$tag-run.log"
     if (-not (Test-Path "out\$tag.log")) { "${name}: NOT RUN (see out\$tag-run.log)"; exit 3 }

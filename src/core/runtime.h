@@ -334,6 +334,10 @@ struct Settings {
     bool dlss_steady_sky = true;     // with dlss_steady_bloom: where the scene's depth is the sky's, the running means
                                      // take the frame as it is (false: as before 07/12/2026, when smoke and sparks seen
                                      // against the sky left a trail of their last places)
+    bool dlss_steady_ghosts = true;  // with dlss_steady_bloom: where the picture moves, a light that passed a pixel
+                                     // once (the hero's neon and smoke, which draw no motion) is not kept in the running
+                                     // means; standing still nothing changes, so far lamps stay steady (owner,
+                                     // 08/12/2026: "ficava nas arvores")
     u32 dlss_test_bias_mask = 128;   // DLSS's bias toward this frame's colour over the whole picture (0..255; 0 = none,
                                      // as before 07/12/2026): the game's embers and sparks draw no motion, and with
                                      // none DLSS left long red streaks behind them (the owner, 07/12/2026). 128: no

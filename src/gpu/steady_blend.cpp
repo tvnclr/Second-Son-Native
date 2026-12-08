@@ -13,7 +13,7 @@ namespace {
 constexpr VkFormat kFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 
 struct Push {
-    float weight, scale_x, scale_y, width, height, sky_fresh;
+    float weight, scale_x, scale_y, width, height, sky_fresh, ghosts;
 };
 
 std::vector<u32> Triangle() {
@@ -66,9 +66,9 @@ std::vector<u32> Fragment() {
     m.Decorate(output, spv::DecorationLocation, {0});
     const Id root = m.Global(t_vec4, spv::StorageClassOutput);
     m.Decorate(root, spv::DecorationLocation, {1});
-    const Id t_push = m.Struct({t_float, t_float, t_float, t_float, t_float, t_float});
+    const Id t_push = m.Struct({t_float, t_float, t_float, t_float, t_float, t_float, t_float});
     m.Decorate(t_push, spv::DecorationBlock);
-    for (u32 i = 0; i < 6; ++i) {
+    for (u32 i = 0; i < 7; ++i) {
         m.MemberDecorate(t_push, i, spv::DecorationOffset, {4 * i});
     }
     const Id push = m.Global(t_push, spv::StorageClassPushConstant);
@@ -125,8 +125,7 @@ std::vector<u32> Fragment() {
     const Id sky = m.Op(spv::OpLogicalAnd, m.Bool(), {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(5), m.ConstF(0.5f)}),
                                                       m.Op(spv::OpFOrdLessThanEqual, m.Bool(), {deepest, m.ConstF(0.0f)})});
     const Id fresh_here = m.Op(spv::OpLogicalOr, m.Bool(), {speed_bad, sky});
-    const Id weight = m.Op(spv::OpSelect, t_float, {fresh_here, m.ConstF(1.0f), clamped});
-    const Id weights = m.Op(spv::OpCompositeConstruct, t_vec4, {weight, weight, weight, weight});
+    const Id moving_weight = m.Op(spv::OpSelect, t_float, {fresh_here, m.ConstF(1.0f), clamped});
     const Id t_bvec4 = m.Vector(m.Bool(), 4);
     const Id none = m.ConstComposite(t_vec4, {m.ConstF(0.0f), m.ConstF(0.0f), m.ConstF(0.0f), m.ConstF(0.0f)});
     const Id now_bad = m.Op(spv::OpLogicalOr, t_bvec4, {m.Op(spv::OpIsNan, t_bvec4, {now}),
@@ -141,14 +140,56 @@ std::vector<u32> Fragment() {
     const Id before_bad = m.Op(spv::OpLogicalOr, t_bvec4, {m.Op(spv::OpIsNan, t_bvec4, {before}),
                                                           m.Op(spv::OpIsInf, t_bvec4, {before})});
     const Id kept = m.Op(spv::OpSelect, t_vec4, {before_bad, squared, before});
-    const Id mean = m.Ext(GLSLstd450FMix, t_vec4, {kept, squared, weights});
+    // Lights that passed once (dlss_steady_ghosts; the owner, 08/12/2026: the neon's and the smoke's
+    // light "ficava nas árvores ... até uma hora ele estabilizar"). A far lamp the jitter shows one
+    // frame in two to ten comes back above its mean again and again; a passing light (smoke, sparks,
+    // the neon, which draw no motion) is above it once and then gone, and the mean kept a quarter of
+    // it for some 30 frames. The history's alpha keeps how often the pixel was well above its mean
+    // (a running mean of 0 or 1, 1/8 of the new frame); where the frame is well below the mean and
+    // that has been rare (under 0.05: one event about seven frames ago), the frame is taken as it is
+    // and the mean starts again from it. Measured on paper: lamps shown one frame in 2 to 10 keep
+    // their steady value; a passing light is gone after 7 frames instead of 30 or more.
+    const auto brightest = [&](Id v) {
+        const Id r = m.Op(spv::OpCompositeExtract, t_float, {v, 0u});
+        const Id g = m.Op(spv::OpCompositeExtract, t_float, {v, 1u});
+        const Id b = m.Op(spv::OpCompositeExtract, t_float, {v, 2u});
+        return m.Ext(GLSLstd450NMax, t_float, {m.Ext(GLSLstd450NMax, t_float, {r, g}), b});
+    };
+    const Id mean_was = brightest(kept);
+    const Id now_sq = brightest(squared);
+    const Id up = m.Op(spv::OpSelect, t_float, {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {now_sq, m.Op(spv::OpFMul, t_float, {mean_was, m.ConstF(2.0f)})}),
+                                                m.ConstF(1.0f), m.ConstF(0.0f)});
+    const Id before_a = m.Op(spv::OpCompositeExtract, t_float, {before, 3u});
+    const Id before_a_bad = m.Op(spv::OpLogicalOr, m.Bool(), {m.Op(spv::OpIsNan, m.Bool(), {before_a}),
+                                                             m.Op(spv::OpIsInf, m.Bool(), {before_a})});
+    const Id often_was = m.Ext(GLSLstd450NClamp, t_float, {m.Op(spv::OpSelect, t_float, {before_a_bad, up, before_a}),
+                                                           m.ConstF(0.0f), m.ConstF(1.0f)});
+    const Id moving_full = m.Op(spv::OpFOrdGreaterThanEqual, m.Bool(), {moving_weight, m.ConstF(1.0f)});
+    const Id often = m.Op(spv::OpSelect, t_float, {moving_full, up, m.Ext(GLSLstd450FMix, t_float, {often_was, up, m.ConstF(0.125f)})});
+    // Only where the picture moves: the trails come from lights that keep their place on the screen
+    // (the hero's own neon and smoke) while the scenery under them moves, and the history follows
+    // the scenery. Standing still, a far lamp the jitter shows one frame in ten or more fell under
+    // the 0.05 between its showings and the reset made it blink (lights test, the circled lamp: 2
+    // jumps without the rule, 64 with it everywhere).
+    const Id scene_moves = m.Op(spv::OpFOrdGreaterThan, m.Bool(), {speed, m.ConstF(0.05f)});
+    const Id ghost = m.Op(spv::OpLogicalAnd, m.Bool(),
+                          {m.Op(spv::OpLogicalAnd, m.Bool(), {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(6), m.ConstF(0.5f)}), scene_moves}),
+                           m.Op(spv::OpLogicalAnd, m.Bool(),
+                                {m.Op(spv::OpFOrdLessThan, m.Bool(), {now_sq, m.Op(spv::OpFMul, t_float, {mean_was, m.ConstF(0.5f)})}),
+                                 m.Op(spv::OpFOrdLessThan, m.Bool(), {often, m.ConstF(0.05f)})})});
+    const Id weight = m.Op(spv::OpSelect, t_float, {ghost, m.ConstF(1.0f), moving_weight});
+    const Id weights = m.Op(spv::OpCompositeConstruct, t_vec4, {weight, weight, weight, weight});
+    const Id mean = m.Op(spv::OpCompositeInsert, t_vec4, {often, m.Ext(GLSLstd450FMix, t_vec4, {kept, squared, weights}), 3u});
     const Id full_weight = m.Op(spv::OpFOrdGreaterThanEqual, m.Bool(), {weight, m.ConstF(1.0f)});
     const Id full_weights = m.Op(spv::OpCompositeConstruct, t_bvec4,
                                  {full_weight, full_weight, full_weight, full_weight});
     const Id use_current = m.Op(spv::OpLogicalOr, t_bvec4, {full_weights, before_bad});
     const Id rms = m.Ext(GLSLstd450Sqrt, t_vec4, {m.Ext(GLSLstd450NMax, t_vec4, {mean, none})});
     m.Store(output, mean);
-    m.Store(root, m.Op(spv::OpSelect, t_vec4, {use_current, current, rms}));
+    // The alpha is the frame's own (the history's alpha holds the count above, not a mean).
+    const Id shown = m.Op(spv::OpSelect, t_vec4, {use_current, current, rms});
+    m.Store(root, m.Op(spv::OpCompositeInsert, t_vec4,
+                       {m.Op(spv::OpCompositeExtract, t_float, {current, 3u}), shown, 3u}));
     m.Do(spv::OpReturn, {});
     m.EndFunction();
     m.EntryPoint(spv::ExecutionModelFragment, main, "main");
@@ -289,7 +330,7 @@ void SteadyBlend::SetSources(u32 slot, const VkImageView views[4], const VkImage
 }
 
 void SteadyBlend::Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkExtent2D extent,
-                       float weight, float scale_x, float scale_y, bool sky_fresh) const {
+                       float weight, float scale_x, float scale_y, bool sky_fresh, bool ghosts) const {
     VkRenderingAttachmentInfo attachments[2]{};
     for (u32 i = 0; i < 2; ++i) {
         attachments[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
@@ -306,7 +347,7 @@ void SteadyBlend::Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkI
     const VkViewport viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f,
                               1.0f};
     const Push push{weight, scale_x, scale_y, static_cast<float>(extent.width), static_cast<float>(extent.height),
-                    sky_fresh ? 1.0f : 0.0f};
+                    sky_fresh ? 1.0f : 0.0f, ghosts ? 1.0f : 0.0f};
     Vk::vkCmdBeginRendering(commands, &rendering);
     Vk::vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &sets_[slot], 0, nullptr);

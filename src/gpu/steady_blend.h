@@ -40,8 +40,9 @@ public:
     // Draws the mean of capped squares into `mean` and its square root into `root`. When there is
     // no history or the weight reaches 1, `root` uses the current nonnegative pixel directly.
     // `sky_fresh`: where the depth is the sky's, the weight is 1 (dlss_steady_sky).
+    // `ghosts`: a light that passed once is not kept (dlss_steady_ghosts).
     void Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkExtent2D extent, float weight,
-              float scale_x, float scale_y, bool sky_fresh) const;
+              float scale_x, float scale_y, bool sky_fresh, bool ghosts) const;
 
 private:
     bool tried_ = false;
