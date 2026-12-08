@@ -21,7 +21,8 @@ PLACAS NVIDIA: os arquivos do DLSS não vêm neste zip (licença da NVIDIA). O
 launcher oferece "Baixar da NVIDIA" (63 MB, do GitHub oficial da NVIDIA). Sem eles
 o jogo usa o FSR.
 
-A história inteira pode ser jogada, da abertura aos créditos finais.
+O jogo inteiro já foi completado no port em 100%: todas as missões principais
+e secundárias, os extras (DLC) incluídos, até os créditos finais.
 
 AINDA NÃO TEM: troféus (nos planos, no fim da lista).
 

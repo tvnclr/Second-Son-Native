@@ -12,7 +12,7 @@
 <p align="center">
   <img alt="Platform: Windows 10 and 11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4"/>
   <img alt="Graphics: Vulkan 1.3" src="https://img.shields.io/badge/graphics-Vulkan%201.3-AC162C"/>
-  <img alt="Status: the whole story played" src="https://img.shields.io/badge/status-the%20whole%20story%20played-2E8B57"/>
+  <img alt="Status: 100% completed" src="https://img.shields.io/badge/status-100%25%20completed-2E8B57"/>
   <img alt="Languages: English and Português" src="https://img.shields.io/badge/languages-English%20%7C%20Portugu%C3%AAs-4C9A2A"/>
   <a href="LICENSE"><img alt="License: GPL 3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"/></a>
 </p>
@@ -160,7 +160,7 @@ The file holds the port's record of that session, your F8 marks, what you wrote,
 
 ## Status
 
-- [x] The whole story, from the opening to the end credits (played through on 08/12/2026)
+- [x] The whole game at 100%: every main and side mission and everything else in the game, the add-ons (DLC) included, to the end credits (completed on 08/12/2026)
 - [x] New game, saves, sound, films
 - [x] Launcher with first-start setup, both copies of the game, languages and add-ons
 - [x] Keyboard and mouse, Xbox-style and PlayStation controllers

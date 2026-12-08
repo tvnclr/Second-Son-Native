@@ -12,7 +12,7 @@
 <p align="center">
   <img alt="Plataforma: Windows 10 e 11" src="https://img.shields.io/badge/plataforma-Windows%2010%20%7C%2011-0078D4"/>
   <img alt="Gráficos: Vulkan 1.3" src="https://img.shields.io/badge/gr%C3%A1ficos-Vulkan%201.3-AC162C"/>
-  <img alt="Estado: história inteira jogada" src="https://img.shields.io/badge/estado-hist%C3%B3ria%20inteira%20jogada-2E8B57"/>
+  <img alt="Estado: 100% completo" src="https://img.shields.io/badge/estado-100%25%20completo-2E8B57"/>
   <img alt="Idiomas: English e Português" src="https://img.shields.io/badge/idiomas-English%20%7C%20Portugu%C3%AAs-4C9A2A"/>
   <a href="LICENSE"><img alt="Licença: GPL 3.0" src="https://img.shields.io/badge/licen%C3%A7a-GPL--3.0-blue"/></a>
 </p>
@@ -160,7 +160,7 @@ O arquivo leva o registro do port daquela sessão, as suas marcas com F8, o que 
 
 ## Estado
 
-- [x] A história inteira, da abertura aos créditos finais (zerado em 08/12/2026)
+- [x] O jogo inteiro em 100%: todas as missões principais e secundárias e tudo o mais do jogo, os extras (DLC) incluídos, até os créditos finais (completo em 08/12/2026)
 - [x] Novo jogo, saves, som, filmes
 - [x] Launcher com primeiros passos, as duas cópias do jogo, idiomas e extras
 - [x] Teclado e mouse, controles de estilo Xbox e de PlayStation
