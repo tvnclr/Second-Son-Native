@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 08/12/2026 (morning): release 0.2.0, updates through the receiver
+
+- **The owner:** "publica tudo desde depois da 0.1.2 como 0.2.0" and, on where updates live: "Ja dei a permissão pra alguns amigos, mas n quero abrir pra publico ainda". **Release v0.2.0** (pre-release on the private repository, commit db233c3): the two zips, both with `update-service.txt`; the notes in both languages are the update list's too.
+- **Updates through the reports' receiver** (`tools\report-service\worker.js`): `GET /update/list` and `GET /update/file/<name>` for the launchers (anyone with the address, which is only inside the packages), admin addresses to put and remove them, the zips counted in the free plan's 1 GB (the reports' room shrinks by as much). `tools\update-publish.ps1 -Version x.y.z` uploads. Checked: the Worker's update addresses on a fake KV in Node (parts joined byte for byte, 403 without the key, 404 for a missing file). **Not yet:** the receiver still runs its old code (the new code must be put in the Cloudflare dashboard), so 0.2.0 is not on it and no real download was tested.
+
 ## 08/12/2026 (morning, last): the launcher offers new versions
 
 - **The owner:** "Deixa ele avisar ... ele pode pedir permissão pra atualizar pro usuário, com botões de ignorar, atualizar e ver o changelog. Changelog que deve, claro, ter uma opção de saida pra ou ignorar ou atualizar. O de atualizar tem que ser um botão do tema do launcher, o outro cinza".
