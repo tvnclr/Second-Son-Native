@@ -160,7 +160,7 @@ The file holds the port's record of that session, your F8 marks, what you wrote,
 
 ## Status
 
-- [x] The whole game at 100%: every main and side mission and everything else in the game, the add-ons (DLC) included, to the end credits (completed on 08/12/2026)
+- [x] The whole game at 100%: every main and side mission and everything else in the game, the add-ons (DLC) included, to the end credits
 - [x] New game, saves, sound, films
 - [x] Launcher with first-start setup, both copies of the game, languages and add-ons
 - [x] Keyboard and mouse, Xbox-style and PlayStation controllers
