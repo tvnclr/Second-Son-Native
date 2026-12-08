@@ -21,6 +21,8 @@ NVIDIA CARDS: DLSS's files are not in this zip (NVIDIA's licence). The launcher
 offers "Download from NVIDIA" (63 MB, from NVIDIA's own GitHub). Without them the
 game uses FSR.
 
+The whole story can be played, from the opening to the end credits.
+
 NOT YET IN: trophies (planned, last on the list).
 
 IN THE GAME

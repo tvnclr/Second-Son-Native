@@ -12,7 +12,7 @@
 <p align="center">
   <img alt="Platform: Windows 10 and 11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4"/>
   <img alt="Graphics: Vulkan 1.3" src="https://img.shields.io/badge/graphics-Vulkan%201.3-AC162C"/>
-  <img alt="Status: playable, in development" src="https://img.shields.io/badge/status-playable%2C%20in%20development-E0452B"/>
+  <img alt="Status: the whole story played" src="https://img.shields.io/badge/status-the%20whole%20story%20played-2E8B57"/>
   <img alt="Languages: English and Português" src="https://img.shields.io/badge/languages-English%20%7C%20Portugu%C3%AAs-4C9A2A"/>
   <a href="LICENSE"><img alt="License: GPL 3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"/></a>
 </p>
@@ -135,7 +135,7 @@ On an Xbox-style controller the touch pad is the View button (hold it and move t
 
 ## Known problems
 
-- Only about 60% of the story has been played in the port. The rest runs but has not been checked.
+- At night, lights (neon signs, street lamps, the neon powers, shell casings) can leave a glowing trail over dark scenery while the camera moves. Smaller since 0.2.1; being worked on.
 - No trophies yet. The game asks for them and the port only answers yes: nothing shows when you earn one, and nothing is kept. They are planned, but last on the list: nothing else in the port depends on them.
 - FSR 4 is in but could not be tried: there is no AMD card on the development PC. If it misbehaves on yours, choose FSR 3.1 in the launcher (Settings → Screen and picture → FSR version) and tell us.
 - NVIDIA's frame generation only generates while the game window has the keyboard focus.
@@ -160,12 +160,12 @@ The file holds the port's record of that session, your F8 marks, what you wrote,
 
 ## Status
 
-- [x] The whole opening, new game, saves, sound, films
+- [x] The whole story, from the opening to the end credits (played through on 08/12/2026)
+- [x] New game, saves, sound, films
 - [x] Launcher with first-start setup, both copies of the game, languages and add-ons
 - [x] Keyboard and mouse, Xbox-style and PlayStation controllers
 - [x] DLSS, FSR 4 and 3.1, frame generation, no frame limit
 - [x] Download packages that run from any folder
-- [ ] The second half of the story checked from start to end
 - [ ] 144 frames a second without frame generation
 - [ ] FSR 4 confirmed on a real AMD card
 - [ ] Trophies (planned, last on the list): a notice when you earn one, the list, kept between sessions

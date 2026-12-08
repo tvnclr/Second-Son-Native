@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 08/12/2026 (afternoon): the whole game played through in the port
+
+- **The owner:** "eu zerei, então ta FUNCIONANDO em 100% do jogo", with a picture of the end credits at 144 FPS. His running session's log loads `msn_credits_good` (the good-karma ending) after 20,733 s (5 h 45 min), US copy, DLSS Quality, no frame limit.
+- Docs: `README.md` and `README.pt-BR.md` (badge "the whole story played", the 60% line replaced by the night light trails as a known problem, the status list), `docs/DEVELOPMENT.md` (current state, milestone 4 done), `docs/package/README.txt` and `LEIAME.txt` (the whole story can be played).
+
 ## 08/12/2026 (late morning): release 0.2.1
 
 - **The owner:** "Se passar, publica com 0.2.1". Guard PASS (08.35, `-Shared`), then **release v0.2.1** (pre-release, commit 35ada72, the two zips) and the update list on the receiver now says 0.2.1 (the 0.2.0 zips removed there): launchers from 0.2.0 on offer it by themselves.

@@ -12,7 +12,7 @@
 <p align="center">
   <img alt="Plataforma: Windows 10 e 11" src="https://img.shields.io/badge/plataforma-Windows%2010%20%7C%2011-0078D4"/>
   <img alt="Gráficos: Vulkan 1.3" src="https://img.shields.io/badge/gr%C3%A1ficos-Vulkan%201.3-AC162C"/>
-  <img alt="Estado: jogável, em desenvolvimento" src="https://img.shields.io/badge/estado-jog%C3%A1vel%2C%20em%20desenvolvimento-E0452B"/>
+  <img alt="Estado: história inteira jogada" src="https://img.shields.io/badge/estado-hist%C3%B3ria%20inteira%20jogada-2E8B57"/>
   <img alt="Idiomas: English e Português" src="https://img.shields.io/badge/idiomas-English%20%7C%20Portugu%C3%AAs-4C9A2A"/>
   <a href="LICENSE"><img alt="Licença: GPL 3.0" src="https://img.shields.io/badge/licen%C3%A7a-GPL--3.0-blue"/></a>
 </p>
@@ -135,7 +135,7 @@ Num controle de estilo Xbox o touchpad é o botão View (segure e mova o analóg
 
 ## Problemas conhecidos
 
-- Só uns 60% da história foram jogados no port. O resto roda, mas não foi conferido.
+- De noite, as luzes (letreiros de neon, postes, os poderes de neon, cápsulas de bala) podem deixar um rastro de brilho sobre o cenário escuro enquanto a câmera se mexe. Menor desde a 0.2.1; em andamento.
 - Ainda não há troféus. O jogo pede e o port só responde que sim: nada aparece quando você ganha um, e nada fica guardado. Eles estão nos planos, mas no fim da lista: nenhuma outra parte do port depende deles.
 - O FSR 4 já entrou, mas não pôde ser testado: não há placa AMD no PC de desenvolvimento. Se ele der problema na sua, escolha FSR 3.1 no launcher (Ajustes → Tela e imagem → Versão do FSR) e nos avise.
 - A geração de quadros da NVIDIA só gera enquanto a janela do jogo está com o foco do teclado.
@@ -160,12 +160,12 @@ O arquivo leva o registro do port daquela sessão, as suas marcas com F8, o que 
 
 ## Estado
 
-- [x] Toda a abertura, novo jogo, saves, som, filmes
+- [x] A história inteira, da abertura aos créditos finais (zerado em 08/12/2026)
+- [x] Novo jogo, saves, som, filmes
 - [x] Launcher com primeiros passos, as duas cópias do jogo, idiomas e extras
 - [x] Teclado e mouse, controles de estilo Xbox e de PlayStation
 - [x] DLSS, FSR 4 e 3.1, geração de quadros, sem limite de quadros
 - [x] Pacotes de download que rodam de qualquer pasta
-- [ ] A segunda metade da história conferida do começo ao fim
 - [ ] 144 quadros por segundo sem geração de quadros
 - [ ] FSR 4 confirmado numa placa AMD de verdade
 - [ ] Troféus (nos planos, no fim da lista): aviso ao ganhar, a lista, e guardados entre as sessões
