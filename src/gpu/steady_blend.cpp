@@ -13,7 +13,7 @@ namespace {
 constexpr VkFormat kFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 
 struct Push {
-    float weight, scale_x, scale_y, width, height;
+    float weight, scale_x, scale_y, width, height, sky_fresh;
 };
 
 std::vector<u32> Triangle() {
@@ -44,15 +44,18 @@ std::vector<u32> Triangle() {
     return m.Assemble();
 }
 
-// mean = mix(before(uv - motion(uv).xy * scale), min(now(uv), 250) squared, weight); root = sqrt(mean)
+// mean = mix(before(uv - motion(uv).xy * scale), min(now(uv), 250) squared, weight); root = sqrt(mean).
+// Where the scene's depth is the sky's (0: nothing drawn there), the weight is 1: no light of the
+// scene lies there to keep steady, and the smoke and sparks seen against the sky (which draw no
+// motion) left the trail of their last 16 places there (the owner, 07/12/2026; push member 5 = 1).
 std::vector<u32> Fragment() {
     using Spirv::Id;
     Spirv::Module m;
     const Id t_float = m.Float(), t_vec2 = m.Vector(t_float, 2), t_vec4 = m.Vector(t_float, 4);
     const Id t_image = m.Type(spv::OpTypeImage, {t_float, spv::Dim2D, 0, 0, 0, 1, spv::ImageFormatUnknown});
     const Id t_sampler = m.Type(spv::OpTypeSampledImage, {t_image});
-    Id sources[3];
-    for (u32 i = 0; i < 3; ++i) {
+    Id sources[4];
+    for (u32 i = 0; i < 4; ++i) {
         sources[i] = m.Global(t_sampler, spv::StorageClassUniformConstant);
         m.Decorate(sources[i], spv::DecorationDescriptorSet, {0});
         m.Decorate(sources[i], spv::DecorationBinding, {i});
@@ -63,9 +66,9 @@ std::vector<u32> Fragment() {
     m.Decorate(output, spv::DecorationLocation, {0});
     const Id root = m.Global(t_vec4, spv::StorageClassOutput);
     m.Decorate(root, spv::DecorationLocation, {1});
-    const Id t_push = m.Struct({t_float, t_float, t_float, t_float, t_float});
+    const Id t_push = m.Struct({t_float, t_float, t_float, t_float, t_float, t_float});
     m.Decorate(t_push, spv::DecorationBlock);
-    for (u32 i = 0; i < 5; ++i) {
+    for (u32 i = 0; i < 6; ++i) {
         m.MemberDecorate(t_push, i, spv::DecorationOffset, {4 * i});
     }
     const Id push = m.Global(t_push, spv::StorageClassPushConstant);
@@ -97,7 +100,32 @@ std::vector<u32> Fragment() {
     // review, R3; NClamp would have turned it into 0, the history kept unchanged).
     const Id speed_bad = m.Op(spv::OpLogicalOr, m.Bool(), {m.Op(spv::OpIsNan, m.Bool(), {speed}),
                                                           m.Op(spv::OpIsInf, m.Bool(), {speed})});
-    const Id weight = m.Op(spv::OpSelect, t_float, {speed_bad, m.ConstF(1.0f), clamped});
+    // The sky: the scene's depth (reversed, the sky at 0) read at this pixel.
+    const Id t_int = m.Int(), t_ivec2 = m.Vector(t_int, 2);
+    const Id texel = m.Op(spv::OpConvertFToS, t_ivec2,
+                          {m.Op(spv::OpFMul, t_vec2, {uv, m.Op(spv::OpCompositeConstruct, t_vec2, {pushed(3), pushed(4)})})});
+    // The sky only where this pixel and its eight neighbours all are (the largest depth of the nine
+    // is 0): a light or an edge standing against the sky moves by up to half a pixel with DLSS's
+    // shift, so its pixels are the sky's in some frames; next to it they stay averaged.
+    const Id depth_image = m.Op(spv::OpImage, t_image, {m.Load(t_sampler, sources[3])});
+    const Id last = m.Op(spv::OpCompositeConstruct, t_ivec2,
+                         {m.Op(spv::OpISub, t_int, {m.Op(spv::OpConvertFToS, t_int, {pushed(3)}), m.ConstI(1)}),
+                          m.Op(spv::OpISub, t_int, {m.Op(spv::OpConvertFToS, t_int, {pushed(4)}), m.ConstI(1)})});
+    const Id zero2 = m.ConstComposite(t_ivec2, {m.ConstI(0), m.ConstI(0)});
+    Id deepest = m.ConstF(0.0f);
+    for (s32 dy = -1; dy <= 1; ++dy) {
+        for (s32 dx = -1; dx <= 1; ++dx) {
+            const Id offset = m.ConstComposite(t_ivec2, {m.ConstI(dx), m.ConstI(dy)});
+            const Id at = m.Ext(GLSLstd450SClamp, t_ivec2, {m.Op(spv::OpIAdd, t_ivec2, {texel, offset}), zero2, last});
+            const Id value = m.Op(spv::OpCompositeExtract, t_float,
+                                  {m.Op(spv::OpImageFetch, t_vec4, {depth_image, at, spv::ImageOperandsLodMask, m.ConstI(0)}), 0u});
+            deepest = m.Ext(GLSLstd450NMax, t_float, {deepest, value});
+        }
+    }
+    const Id sky = m.Op(spv::OpLogicalAnd, m.Bool(), {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(5), m.ConstF(0.5f)}),
+                                                      m.Op(spv::OpFOrdLessThanEqual, m.Bool(), {deepest, m.ConstF(0.0f)})});
+    const Id fresh_here = m.Op(spv::OpLogicalOr, m.Bool(), {speed_bad, sky});
+    const Id weight = m.Op(spv::OpSelect, t_float, {fresh_here, m.ConstF(1.0f), clamped});
     const Id weights = m.Op(spv::OpCompositeConstruct, t_vec4, {weight, weight, weight, weight});
     const Id t_bvec4 = m.Vector(m.Bool(), 4);
     const Id none = m.ConstComposite(t_vec4, {m.ConstF(0.0f), m.ConstF(0.0f), m.ConstF(0.0f), m.ConstF(0.0f)});
@@ -164,16 +192,17 @@ bool SteadyBlend::Ready(VkDevice device) {
     tried_ = true;
     device_ = device;
     constexpr VkDescriptorType kType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    const VkDescriptorSetLayoutBinding bindings[3] = {{0, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+    const VkDescriptorSetLayoutBinding bindings[4] = {{0, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                                                       {1, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-                                                      {2, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
-    const VkDescriptorSetLayoutCreateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 3,
+                                                      {2, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                                                      {3, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+    const VkDescriptorSetLayoutCreateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 4,
                                                     bindings};
     VkSamplerCreateInfo sampler_info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sampler_info.magFilter = sampler_info.minFilter = VK_FILTER_LINEAR;
     sampler_info.addressModeU = sampler_info.addressModeV = sampler_info.addressModeW =
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    const VkDescriptorPoolSize count{kType, static_cast<u32>(3 * sets_.size())};
+    const VkDescriptorPoolSize count{kType, static_cast<u32>(4 * sets_.size())};
     const VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0,
                                                 static_cast<u32>(sets_.size()), 1, &count};
     if (!Check(Vk::vkCreateDescriptorSetLayout(device, &set_info, nullptr, &set_layout_), "descriptor layout")) {
@@ -248,19 +277,19 @@ bool SteadyBlend::Ready(VkDevice device) {
     return pipeline_ != VK_NULL_HANDLE;
 }
 
-void SteadyBlend::SetSources(u32 slot, const VkImageView views[3], const VkImageLayout layouts[3]) {
-    const VkDescriptorImageInfo images[3] = {{sampler_, views[0], layouts[0]}, {sampler_, views[1], layouts[1]},
-                                             {sampler_, views[2], layouts[2]}};
-    VkWriteDescriptorSet writes[3];
-    for (u32 i = 0; i < 3; ++i) {
+void SteadyBlend::SetSources(u32 slot, const VkImageView views[4], const VkImageLayout layouts[4]) {
+    const VkDescriptorImageInfo images[4] = {{sampler_, views[0], layouts[0]}, {sampler_, views[1], layouts[1]},
+                                             {sampler_, views[2], layouts[2]}, {sampler_, views[3], layouts[3]}};
+    VkWriteDescriptorSet writes[4];
+    for (u32 i = 0; i < 4; ++i) {
         writes[i] = VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets_[slot], i, 0, 1,
                                          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &images[i]};
     }
-    Vk::vkUpdateDescriptorSets(device_, 3, writes, 0, nullptr);
+    Vk::vkUpdateDescriptorSets(device_, 4, writes, 0, nullptr);
 }
 
 void SteadyBlend::Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkExtent2D extent,
-                       float weight, float scale_x, float scale_y) const {
+                       float weight, float scale_x, float scale_y, bool sky_fresh) const {
     VkRenderingAttachmentInfo attachments[2]{};
     for (u32 i = 0; i < 2; ++i) {
         attachments[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
@@ -276,7 +305,8 @@ void SteadyBlend::Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkI
     rendering.pColorAttachments = attachments;
     const VkViewport viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f,
                               1.0f};
-    const Push push{weight, scale_x, scale_y, static_cast<float>(extent.width), static_cast<float>(extent.height)};
+    const Push push{weight, scale_x, scale_y, static_cast<float>(extent.width), static_cast<float>(extent.height),
+                    sky_fresh ? 1.0f : 0.0f};
     Vk::vkCmdBeginRendering(commands, &rendering);
     Vk::vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &sets_[slot], 0, nullptr);

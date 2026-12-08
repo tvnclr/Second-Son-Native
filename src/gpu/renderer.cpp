@@ -12799,7 +12799,9 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
         return nullptr;
     }
     Target& motion = *s.upscaler_motion;
-    if (lit.layer_views.empty() || motion.layer_views.empty() || !s.steady.Ready(s.g->device)) {
+    if (lit.layer_views.empty() || motion.layer_views.empty() || s.upscaler_depth == nullptr ||
+        s.upscaler_depth_view == VK_NULL_HANDLE || s.upscaler_depth->width != lit.width ||
+        s.upscaler_depth->height != lit.height || !s.steady.Ready(s.g->device)) {
         return nullptr;
     }
     const bool fresh = c.mean[0] == nullptr || c.mean[0]->width != lit.width || c.mean[0]->height != lit.height;
@@ -12819,20 +12821,25 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
     MoveTo(commands, lit, ReadLayout(lit));
     MoveTo(commands, before, ReadLayout(before));
     MoveTo(commands, motion, ReadLayout(motion));
+    MoveTo(commands, *s.upscaler_depth, ReadLayout(*s.upscaler_depth));
     Target& root = *c.mean[2];
     MoveTo(commands, to, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, false);
     MoveTo(commands, root, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, false);
     to.fresh = root.fresh = false;
     const u32 slot = which * 4 + static_cast<u32>(s.frame & 3); // the commands of four frames ago have run
-    const VkImageView views[3] = {lit.layer_views[0], before.layer_views[0], motion.layer_views[0]};
-    const VkImageLayout layouts[3] = {ReadLayout(lit), ReadLayout(before), ReadLayout(motion)};
+    const VkImageView views[4] = {lit.layer_views[0], before.layer_views[0], motion.layer_views[0], s.upscaler_depth_view};
+    const VkImageLayout layouts[4] = {ReadLayout(lit), ReadLayout(before), ReadLayout(motion), ReadLayout(*s.upscaler_depth)};
     s.steady.SetSources(slot, views, layouts);
     // The game's motion values are this frame's place minus the previous frame's, as a part of the
     // picture (RunUpscaler).
     const float sign = Config::Get().dlss_motion_flip ? -1.0f : 1.0f;
     const float weight = follows ? 1.0f / static_cast<float>(std::max<u32>(1, Config::Get().dlss_steady_bloom)) : 1.0f;
+    // dlss_steady_sky: for the depth of field's copy, where the depth is the sky's, the frame as it is
+    // (the smoke and the sparks seen against the sky, which draw no motion, left the trail of their
+    // last places there: the owner, 07/12/2026). Not for the bloom: the glow of lamps standing against
+    // the sky (the rooftop's light rig) would blink again.
     s.steady.Draw(commands, slot, to.layer_views[0], root.layer_views[0], VkExtent2D{to.width, to.height}, weight,
-                  sign, sign);
+                  sign, sign, which == 1 && Config::Get().dlss_steady_sky);
     MoveTo(commands, to, ReadLayout(to));
     MoveTo(commands, root, ReadLayout(root));
     // The pass bound its own pipeline and set: the draws' state is set again (as after DLSS).

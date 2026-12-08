@@ -2,6 +2,15 @@
 
 One step per entry, with the date.
 
+## 07/12/2026 (night): smoke and sparks against the sky no longer smear with DLSS
+
+- **The owner** (playing, two F8 marks, the smoke drain on a roof in the forest fire): "parece que buga a textura quando você tá olhando pro céu, de baixo pra cima ... quando eu fui sugar as fumaças ... quando ainda é uma árvore ... fica uma partícula completinha".
+- **Cause:** not DLSS's own history and not the trails fix. The depth of field's half-size copy reads the running mean of the lit scene over about 16 frames (`dlss_steady_focus`, there to keep far lamps steady). Smoke and sparks draw no motion, so the mean kept their last places: where the depth of field blurs (the far distance, the sky) the smoke came out as a flat vertically smeared sheet and each spark as a dotted line of its last places. In front of trees (not blurred) they looked right. Found on the recording of his mark (`local\captures\replay-kept\sky-smoke-2026-12-07`): `--dlss_steady_focus=0` alone gives the same puffy smoke and single sparks as DLSS off; the history bias (0, 128, 255) changes nothing there.
+- **Fix:** `dlss_steady_sky` (default on; off = as before): for the depth of field's copy only, where the scene's depth is the sky's at the pixel and its eight neighbours (`src\gpu\steady_blend.cpp`, the kept scene depth is a fourth source), the frame is taken as it is. Lights and edges standing against the sky keep the mean next to them (they move up to half a pixel with DLSS's shift); the bloom's mean is unchanged (with it the rooftop rig's lamps changed).
+- Ruled out on the way (live, test builds not kept): no shift at all, no sharper textures, the history bias. Fine horizontal stripes seen in the test window's pictures were the 1920x1080 picture made smaller for the 1280x720 test window, not in his own 1920x1080 marks.
+- Checked: the recording: puffy smoke, the dotted spark lines gone (`out\replay-sky-dof-3x3.png`), 0 validation messages; `lights_test.ps1`: PASS (glass 0, roof lamp 0, circled lamp 2 jumps); `replay.ps1 -Name all -Check`: three the same, roof-balanced changed a little at the far roofline's sky (worst tile 0.45, looked at, accepted); the guard (`-Shared`): PASS.
+- Not checked: the owner's eye in the game; smoke and sparks against far buildings (not sky) are still averaged there.
+
 ## 07/12/2026 (night, last): the embers' trails with DLSS are gone
 
 - **The owner** (playing, 07/12 night, the fire road): "ainda tem rastro pra caralho", then "O que eu quero é as particulas deixando de ter rastro, ponto." The game's embers and sparks draw no motion of their own, so DLSS kept their old places in its history and drew long red streaks, dotted "ladders" and arcs behind them.

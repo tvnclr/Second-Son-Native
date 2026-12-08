@@ -34,12 +34,14 @@ public:
     bool Ready(VkDevice device);
     // One of eight slots (four frames of two chains): the caller uses a slot again only when the
     // commands that used it have run.
-    // The three pictures read: the lit scene now, the mean before, the motion values; each with its layout.
-    void SetSources(u32 slot, const VkImageView views[3], const VkImageLayout layouts[3]);
+    // The four pictures read: the lit scene now, the mean before, the motion values, the scene's depth
+    // (a depth view, reversed: the sky at 0); each with its layout.
+    void SetSources(u32 slot, const VkImageView views[4], const VkImageLayout layouts[4]);
     // Draws the mean of capped squares into `mean` and its square root into `root`. When there is
     // no history or the weight reaches 1, `root` uses the current nonnegative pixel directly.
+    // `sky_fresh`: where the depth is the sky's, the weight is 1 (dlss_steady_sky).
     void Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkExtent2D extent, float weight,
-              float scale_x, float scale_y) const;
+              float scale_x, float scale_y, bool sky_fresh) const;
 
 private:
     bool tried_ = false;

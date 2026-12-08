@@ -327,6 +327,9 @@ struct Settings {
                                      // values made longer arcs than none): with fade 90 about ten frames
     u32 dlss_effect_mask_runs = 3;   // test: which runs feed the mask (1 before the motion pass, 2 after it)
     bool dlss_effect_mask_view = false; // test: the mask drawn over DLSS's picture (red where DLSS trusts the frame)
+    bool dlss_steady_sky = true;     // with dlss_steady_bloom: where the scene's depth is the sky's, the running means
+                                     // take the frame as it is (false: as before 07/12/2026, when smoke and sparks seen
+                                     // against the sky left a trail of their last places)
     u32 dlss_test_bias_mask = 128;   // DLSS's bias toward this frame's colour over the whole picture (0..255; 0 = none,
                                      // as before 07/12/2026): the game's embers and sparks draw no motion, and with
                                      // none DLSS left long red streaks behind them (the owner, 07/12/2026). 128: no
