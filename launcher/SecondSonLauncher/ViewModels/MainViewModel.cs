@@ -142,6 +142,28 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
             GameRunner.OpenFolder(AppPaths.ProfilesDir(TitleId));
         });
         RefreshSaves();
+        _ = OfferUpdateAsync();
+    }
+
+    /// A newer version, when this copy knows where to look (Core\Updates): offered once the window
+    /// is up, not during the first-start setup or a game, and not again after Ignore for that version.
+    async Task OfferUpdateAsync()
+    {
+        if (!Updates.Available)
+            return;
+        var update = await Updates.CheckAsync();
+        for (var tries = 0; tries < 50 && Application.Current?.MainWindow is not { IsLoaded: true }; tries++)
+            await Task.Delay(100);
+        if (update == null || update.Version == _settings.IgnoredUpdate || ShowSetup || IsPlaying ||
+            Application.Current?.MainWindow is not { IsLoaded: true } owner)
+            return;
+        var window = new UpdateWindow(update) { Owner = owner };
+        window.ShowDialog();
+        if (window.Ignored)
+        {
+            _settings.IgnoredUpdate = update.Version;
+            _settings.Save();
+        }
     }
 
     /// Opens a folder the player chose, only when it is there (Open folder must not make the game's folder).

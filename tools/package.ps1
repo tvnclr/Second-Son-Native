@@ -12,7 +12,14 @@
 #                                                # (their licence: docs\release.md). Without them the
 #                                                # launcher offers to fetch them from NVIDIA.
 #   -From <folder>   take the port from another build folder
-param([Parameter(Mandatory)][string]$Version, [switch]$Nvidia, [string]$From = "")
+#   -Notes <file>    the notes the launcher's update offer shows ("See what changed"): a text file
+#                    with an English part, a line "---", and the Portuguese part
+#
+# Updates (08/12/2026): when local\update-service.json exists ({"list": "<https address of the
+# update list>", "downloads": "<https address the zips will be found under>"}), both packages carry
+# update-service.txt (the list's address) and out\release\latest.json is the update list to put at
+# that address once the zips are uploaded (launcher\SecondSonLauncher\Core\Updates.cs).
+param([Parameter(Mandatory)][string]$Version, [switch]$Nvidia, [string]$From = "", [string]$Notes = "")
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -85,6 +92,11 @@ $made = @()
 # address, and only in the testers' package. The key in the same file never leaves local\.
 $service = Join-Path $root "local\report-service.json"
 $address = if (Test-Path $service) { (Get-Content $service -Raw | ConvertFrom-Json).url } else { "" }
+$updateService = Join-Path $root "local\update-service.json"
+$update = if (Test-Path $updateService) { Get-Content $updateService -Raw | ConvertFrom-Json } else { $null }
+$updateFile = Join-Path $app "update-service.txt"
+if (Test-Path $updateFile) { Remove-Item $updateFile }
+if ($update -and $update.list) { Set-Content $updateFile $update.list -NoNewline }
 foreach ($edition in "release", "testers") {
     Set-Content (Join-Path $app "edition.txt") $edition -NoNewline
     $serviceFile = Join-Path $app "report-service.txt"
@@ -99,3 +111,25 @@ foreach ($edition in "release", "testers") {
 }
 Remove-Item $stage -Recurse -Force
 foreach ($zip in $made) { "{0}  {1:N1} MB" -f $zip, ((Get-Item $zip).Length / 1MB) }
+
+# The update list for this version (the launcher compares its version with "version").
+$notesEn = ""; $notesPt = ""
+if ($Notes -ne "") {
+    $text = Get-Content $Notes -Raw -Encoding UTF8
+    $parts = $text -split "(?m)^---\s*$", 2
+    $notesEn = $parts[0].Trim()
+    $notesPt = if ($parts.Count -gt 1) { $parts[1].Trim() } else { "" }
+}
+$base = if ($update -and $update.downloads) { ([string]$update.downloads).TrimEnd('/') } else { "<downloads>" }
+$entry = {
+    param($zip)
+    [ordered]@{ url = "$base/$((Split-Path $zip -Leaf))"; sha256 = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+                size = (Get-Item $zip).Length }
+}
+$list = [ordered]@{
+    version = $Version; date = (Get-Date -Format 'yyyy-MM-dd'); notes_en = $notesEn; notes_pt = $notesPt
+    release = & $entry $made[0]; testers = & $entry $made[1]
+}
+$listFile = Join-Path $out "latest.json"
+[IO.File]::WriteAllText($listFile, ($list | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $false))
+"$listFile (the update list; " + $(if ($update) { "put it at $($update.list))" } else { "no local\update-service.json: the packages do not look for updates)" })

@@ -67,3 +67,19 @@ Checked on 05/12/2026: a 21 MiB two-part file sent with curl, listed, fetched id
 4. The session's `session.txt` must say exit code 0 and 0 error lines, and the log must name the package's own `assets\` and `local\`.
 
 Done on 05/12/2026 with version 0.1.0: the EU copy for 7 minutes (first start: prepared in 24 s) and the US copy with one mark and a report, both exit code 0, 0 error lines.
+
+## Updates (08/12/2026)
+
+The launcher of a package offers a newer version by itself (`launcher\SecondSonLauncher\Core\Updates.cs`): Ignore, See what changed, Update. It reads an **update list** at the address in `update-service.txt` beside it:
+
+```json
+{ "version": "0.1.3", "date": "2026-12-08", "notes_en": "...", "notes_pt": "...",
+  "release": { "url": "https://.../SecondSon-0.1.3-win64.zip", "sha256": "...", "size": 126407729 },
+  "testers": { "url": "https://.../SecondSon-0.1.3-win64-testers.zip", "sha256": "...", "size": 126407912 } }
+```
+
+- `tools\package.ps1 -Version x.y.z -Notes <file>` writes it as `out\release\latest.json` (the notes file: English, a line `---`, Portuguese). With `local\update-service.json` (`{"list": "<https address of latest.json>", "downloads": "<https address the zips are under>"}`) the packages carry `update-service.txt` and the list has the real addresses; without it, no package looks for updates.
+- To release: upload the two zips under `downloads`, then replace the list at `list` (the list last: a player never sees a version whose zip is not there yet).
+- Update: the zip of the copy's edition goes to `local\updates`, is checked against its SHA-256 and unpacked; `local\updates\apply.ps1` copies it over the folder after the launcher closes and opens the new launcher (log `local\updates\apply.log`). `local\` is never touched. "Ignore" keeps `IgnoredUpdate` in `local\launcher.json`; a later version is offered again.
+- Test without a server: `SECONDSON_UPDATE_URL=<local path of a list>` (the list's `url`s may be local paths too).
+- Where the list and the zips live is the owner's choice (the repository is private: its releases are not downloadable by players).

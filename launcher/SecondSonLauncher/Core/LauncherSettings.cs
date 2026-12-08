@@ -117,6 +117,8 @@ public sealed class LauncherSettings
     /// setup existed (a player who already has the launcher does not see it); false only for a new
     /// file (Load).
     public bool SetupDone { get; set; } = true;
+    /// The newer version the player chose to ignore (Updates): not offered again; a later one is.
+    public string? IgnoredUpdate { get; set; }
 
     /// The choices that belong to one copy of the game, by its title id (CUSA00004 EU, CUSA00223 US):
     /// each copy carries its own languages and add-ons, and a player may switch between them.
