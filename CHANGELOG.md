@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 08/12/2026 (late morning): release 0.2.1
+
+- **The owner:** "Se passar, publica com 0.2.1". Guard PASS (08.35, `-Shared`), then **release v0.2.1** (pre-release, commit 35ada72, the two zips) and the update list on the receiver now says 0.2.1 (the 0.2.0 zips removed there): launchers from 0.2.0 on offer it by themselves.
+
 ## 08/12/2026 (late morning): the neon's glow no longer stays behind in blocks
 
 - **The owner**, after the first fix (f5ff975): "não mudou. Ta mel,hor, mas acontece. só ta mais quadrado, mais o rastro fica aparente nos postes além do neon verde", with a video and a picture of a green block left beside the neon tube while he ran along the street.
