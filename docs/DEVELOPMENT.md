@@ -10,6 +10,8 @@ The game's original code runs directly on the PC's processor. This project provi
 
 ## Current state
 
+**08/12 (morning).** An F8 mark no longer slows the rest of the session: its replay recording left `gpu_save` set, and every later frame waited for the card (about 10 -> 14 ms a frame in the city). Fixed in `src\core\replay.cpp`; see the CHANGELOG.
+
 **05/12 (night, later).** NVIDIA's DLSS files are not in the packages any more (their licence); the launcher fetches them from NVIDIA's GitHub on a click. Releases v0.1.0 to v0.3.0 were deleted for carrying them; the numbering starts again at 0.1.0. See [release.md](release.md).
 
 **05/12 (night).** A testers' package sends its report with one button (**Send report**) to a receiver of the owner's (a Cloudflare Worker, free plan); `tools\reports.ps1` fetches the reports into `local\logs\friends`. Details in [release.md](release.md).

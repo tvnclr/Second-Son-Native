@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 08/12/2026 (morning): the game no longer slows down after an F8 mark
+
+- **The owner:** "ele tava rodando muito bem e agora caiu pra 60. Parece que eu joguei por um tempo e o FPS começou a cair" (and on 07/12: after two F8 marks "o FPS desce pra caralho"). Not a leak: his logs show the time spent waiting for the card jumping at the first F8 of every session and staying there until the game closed (04:01 session 0.1 -> 3.5 ms a frame, 01.46 session 2 -> 8-11 ms).
+- **Cause:** each F8 also records the next 8 frames for replay (`moment_replay`). For its proof picture the recorder set `gpu_save` to its last frame and never put it back; with `gpu_save` set the renderer stops ending frames without waiting for the card (`FrameAhead` in `src\gpu\renderer.cpp`), so every later frame waited for the card's whole frame.
+- **Fix** (`src\core\replay.cpp`): once that picture is saved, `gpu_save` and `gpu_frame_at` go back to what they were (log: "the recording's picture of frame N is saved: gpu_save back to 0"). A value given on the command line is left alone.
+- Checked (live, city save 10, DLSS Quality, F8 at second 40, `-Shared`): before, after the mark 3.7 ms waiting and 14.5 ms a frame (`out\f8a.log`); with `--moment_replay=0` 0.0 and about 10; now 0.8 ms waiting and 9.9 ms a frame (`out\f8d.log`), the recording and its picture still made (`gpu-5149.png`).
+- Not checked: a long session of his with several marks.
+
 ## 08/12/2026: release 0.1.2, and a small "DLSS on / off" notice
 
 - **Release v0.1.2** (pre-release, commit 1fe5db3; the owner chose a new number over replacing 0.1.1): the two zips (`tools\package.ps1 -Version 0.1.2`, no NVIDIA files, 120.5 MB each). Checked: `version.txt` names 1fe5db3 with no local changes; `ssn.exe`, `ssn_dlss.dll`, `ssn_fsr.dll` are byte for byte the build that passed the guard at 21.42; the packaged launcher's first-start steps (`launcher\shot.ps1 -Packaged`, step 4 offers NVIDIA's download). Not run: a play from the unpacked zip (the owner's launcher was open).

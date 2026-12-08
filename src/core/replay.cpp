@@ -56,6 +56,14 @@ std::atomic<bool> g_requested{false};
 std::mutex g_request_lock;
 std::wstring g_request_folder;
 u32 g_request_frames = 0;
+// The proof picture of a recording made while running (replay_live_picture): gpu_save and
+// gpu_frame_at are set for its last frame and put back once that frame has gone. Left set, the
+// renderer kept waiting for every frame's end (no PresentAhead: about 3.5 ms more a frame in the
+// city) until the program closed: the slowdown after each F8 the owner saw on 07-08/12/2026.
+bool g_picture_restore = false;
+u64 g_picture_frame = 0;
+u32 g_picture_old_save = 0;
+u32 g_picture_old_frame_at = 0;
 
 std::wstring Folder(const std::wstring& name) {
     std::filesystem::path path = name;
@@ -602,9 +610,16 @@ void Start() {
 
     r.start_frame = Gpu::Renderer::CurrentFrame();
     r.frames = frames;
-    if (c.replay_live_picture) { // the picture of the last frame, for the proof (replay shows the same)
+    if (c.replay_live_picture && (c.gpu_save == 0 || g_picture_restore)) { // the picture of the last frame, for the
+                                                                             // proof (replay shows the same)
+        if (!g_picture_restore) { // a mark's picture still pending: its old values stay the ones to put back
+            g_picture_old_save = c.gpu_save;
+            g_picture_old_frame_at = c.gpu_frame_at;
+        }
+        g_picture_frame = r.start_frame + r.frames - 1;
+        g_picture_restore = true;
         Config::Apply(L"gpu_frame_at", L"0");
-        Config::Apply(L"gpu_save", std::to_wstring(r.start_frame + r.frames - 1));
+        Config::Apply(L"gpu_save", std::to_wstring(g_picture_frame));
     }
     const char* families[] = {"keyboard", "sony", "xbox"};
     std::string header = "Second Son Native replay recording\n";
@@ -686,6 +701,14 @@ void OnEventEnd() {
 
 void OnFlip() {
     g_flip_seen.store(true, std::memory_order_relaxed);
+    if (g_picture_restore && !Playing() &&
+        Gpu::Renderer::CurrentFrame() > g_picture_frame + std::max(1u, Config::Get().gpu_save_burst)) {
+        g_picture_restore = false; // the proof picture is saved: the frame's end goes ahead again
+        Config::Apply(L"gpu_save", std::to_wstring(g_picture_old_save));
+        Config::Apply(L"gpu_frame_at", std::to_wstring(g_picture_old_frame_at));
+        LOG_INFO(kLog, "the recording's picture of frame %llu is saved: gpu_save back to %u", g_picture_frame,
+                 g_picture_old_save);
+    }
     if (Recording()) {
         ++Rec().flips;
     } else if (Playing()) {
