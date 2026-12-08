@@ -140,53 +140,61 @@ std::vector<u32> Fragment() {
     const Id before_bad = m.Op(spv::OpLogicalOr, t_bvec4, {m.Op(spv::OpIsNan, t_bvec4, {before}),
                                                           m.Op(spv::OpIsInf, t_bvec4, {before})});
     const Id kept = m.Op(spv::OpSelect, t_vec4, {before_bad, squared, before});
-    // Lights that passed once (dlss_steady_ghosts; the owner, 08/12/2026: the neon's and the smoke's
-    // light "ficava nas árvores ... até uma hora ele estabilizar"). A far lamp the jitter shows one
-    // frame in two to ten comes back above its mean again and again; a passing light (smoke, sparks,
-    // the neon, which draw no motion) is above it once and then gone, and the mean kept a quarter of
-    // it for some 30 frames. The history's alpha keeps how often the pixel was well above its mean
-    // (a running mean of 0 or 1, 1/8 of the new frame); where the frame is well below the mean and
-    // that has been rare (under 0.05: one event about seven frames ago), the frame is taken as it is
-    // and the mean starts again from it. Measured on paper: lamps shown one frame in 2 to 10 keep
-    // their steady value; a passing light is gone after 7 frames instead of 30 or more.
-    const auto brightest = [&](Id v) {
-        const Id r = m.Op(spv::OpCompositeExtract, t_float, {v, 0u});
-        const Id g = m.Op(spv::OpCompositeExtract, t_float, {v, 1u});
-        const Id b = m.Op(spv::OpCompositeExtract, t_float, {v, 2u});
-        return m.Ext(GLSLstd450NMax, t_float, {m.Ext(GLSLstd450NMax, t_float, {r, g}), b});
-    };
-    const Id mean_was = brightest(kept);
-    const Id now_sq = brightest(squared);
-    const Id up = m.Op(spv::OpSelect, t_float, {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {now_sq, m.Op(spv::OpFMul, t_float, {mean_was, m.ConstF(2.0f)})}),
-                                                m.ConstF(1.0f), m.ConstF(0.0f)});
-    const Id before_a = m.Op(spv::OpCompositeExtract, t_float, {before, 3u});
-    const Id before_a_bad = m.Op(spv::OpLogicalOr, m.Bool(), {m.Op(spv::OpIsNan, m.Bool(), {before_a}),
-                                                             m.Op(spv::OpIsInf, m.Bool(), {before_a})});
-    const Id often_was = m.Ext(GLSLstd450NClamp, t_float, {m.Op(spv::OpSelect, t_float, {before_a_bad, up, before_a}),
-                                                           m.ConstF(0.0f), m.ConstF(1.0f)});
-    const Id moving_full = m.Op(spv::OpFOrdGreaterThanEqual, m.Bool(), {moving_weight, m.ConstF(1.0f)});
-    const Id often = m.Op(spv::OpSelect, t_float, {moving_full, up, m.Ext(GLSLstd450FMix, t_float, {often_was, up, m.ConstF(0.125f)})});
-    // Only where the picture moves: the trails come from lights that keep their place on the screen
-    // (the hero's own neon and smoke) while the scenery under them moves, and the history follows
-    // the scenery. Standing still, a far lamp the jitter shows one frame in ten or more fell under
-    // the 0.05 between its showings and the reset made it blink (lights test, the circled lamp: 2
-    // jumps without the rule, 64 with it everywhere).
-    const Id scene_moves = m.Op(spv::OpFOrdGreaterThan, m.Bool(), {speed, m.ConstF(0.05f)});
-    const Id ghost = m.Op(spv::OpLogicalAnd, m.Bool(),
-                          {m.Op(spv::OpLogicalAnd, m.Bool(), {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(6), m.ConstF(0.5f)}), scene_moves}),
-                           m.Op(spv::OpLogicalAnd, m.Bool(),
-                                {m.Op(spv::OpFOrdLessThan, m.Bool(), {now_sq, m.Op(spv::OpFMul, t_float, {mean_was, m.ConstF(0.5f)})}),
-                                 m.Op(spv::OpFOrdLessThan, m.Bool(), {often, m.ConstF(0.05f)})})});
-    const Id weight = m.Op(spv::OpSelect, t_float, {ghost, m.ConstF(1.0f), moving_weight});
+    // Lights the mean kept where they no longer are (dlss_steady_ghosts; the owner, 08/12/2026: the
+    // neon's, the smoke's and the street lamps' light "ficava nas árvores ... até uma hora ele
+    // estabilizar", his video of 11:11). Where the scenery behind a light moves less than the light
+    // (a lamp in front of far trees, the hero's own neon and smoke, which draw no motion), the history
+    // read from the scenery's last place still holds the light, and the mean kept it for some 30
+    // frames. While the picture moves, the history is held within the darkest and brightest of this
+    // frame at the pixel and the four pixels beside it (at this picture's own spacing), as every
+    // temporal filter does; fully from 0.05 of a pixel a frame on, not at all under 0.01 (far scenery
+    // moves about 0.2 of a pixel a frame while the hero runs past it; a first version with the 3x3
+    // neighbours and full only from 0.15 still left a faint glow beside the neon, the owner: "Aparece,
+    // mas de leve"). Standing still nothing
+    // changes: a far lamp the jitter shows one frame in ten is missing from the whole neighbourhood in
+    // the other nine, and holding it there made the lamp the owner circled blink (lights test: 64
+    // jumps). A first try (08/12 morning) dropped a pixel's mean when it fell under half and had
+    // rarely been above twice it: a street lamp's light that had just arrived counted as "often
+    // above" and still left trails.
+    Id low = 0, high = 0;
+    for (s32 dy = -1; dy <= 1; ++dy) {
+        for (s32 dx = -1; dx <= 1; ++dx) {
+            if (dx != 0 && dy != 0) {
+                continue;  // the four beside it only: the corners kept a light one pixel off
+            }
+            Id value = squared;
+            if (dx != 0 || dy != 0) {
+                const Id step = m.Op(spv::OpCompositeConstruct, t_vec2,
+                                     {m.Op(spv::OpFDiv, t_float, {m.ConstF(static_cast<float>(dx)), pushed(3)}),
+                                      m.Op(spv::OpFDiv, t_float, {m.ConstF(static_cast<float>(dy)), pushed(4)})});
+                const Id beside = sample(0, m.Op(spv::OpFAdd, t_vec2, {uv, step}));
+                const Id beside_bad = m.Op(spv::OpLogicalOr, t_bvec4, {m.Op(spv::OpIsNan, t_bvec4, {beside}),
+                                                                    m.Op(spv::OpIsInf, t_bvec4, {beside})});
+                const Id beside_held = m.Ext(GLSLstd450NMin, t_vec4,
+                                           {m.Ext(GLSLstd450NMax, t_vec4, {m.Op(spv::OpSelect, t_vec4, {beside_bad, none, beside}), none}), most});
+                value = m.Op(spv::OpFMul, t_vec4, {beside_held, beside_held});
+            }
+            low = low ? m.Ext(GLSLstd450NMin, t_vec4, {low, value}) : value;
+            high = high ? m.Ext(GLSLstd450NMax, t_vec4, {high, value}) : value;
+        }
+    }
+    const Id held_kept = m.Ext(GLSLstd450NClamp, t_vec4, {kept, low, high});
+    const Id hold = m.Ext(GLSLstd450SmoothStep, t_float, {m.ConstF(0.01f), m.ConstF(0.05f), speed});
+    const Id hold_on = m.Op(spv::OpLogicalAnd, m.Bool(),
+                            {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(6), m.ConstF(0.5f)}),
+                             m.Op(spv::OpLogicalNot, m.Bool(), {speed_bad})});
+    const Id amount = m.Op(spv::OpSelect, t_float, {hold_on, hold, m.ConstF(0.0f)});
+    const Id used = m.Ext(GLSLstd450FMix, t_vec4, {kept, held_kept, m.Op(spv::OpCompositeConstruct, t_vec4, {amount, amount, amount, amount})});
+    const Id weight = moving_weight;
     const Id weights = m.Op(spv::OpCompositeConstruct, t_vec4, {weight, weight, weight, weight});
-    const Id mean = m.Op(spv::OpCompositeInsert, t_vec4, {often, m.Ext(GLSLstd450FMix, t_vec4, {kept, squared, weights}), 3u});
+    const Id mean = m.Ext(GLSLstd450FMix, t_vec4, {used, squared, weights});
     const Id full_weight = m.Op(spv::OpFOrdGreaterThanEqual, m.Bool(), {weight, m.ConstF(1.0f)});
     const Id full_weights = m.Op(spv::OpCompositeConstruct, t_bvec4,
                                  {full_weight, full_weight, full_weight, full_weight});
     const Id use_current = m.Op(spv::OpLogicalOr, t_bvec4, {full_weights, before_bad});
     const Id rms = m.Ext(GLSLstd450Sqrt, t_vec4, {m.Ext(GLSLstd450NMax, t_vec4, {mean, none})});
     m.Store(output, mean);
-    // The alpha is the frame's own (the history's alpha holds the count above, not a mean).
+    // The alpha is the frame's own.
     const Id shown = m.Op(spv::OpSelect, t_vec4, {use_current, current, rms});
     m.Store(root, m.Op(spv::OpCompositeInsert, t_vec4,
                        {m.Op(spv::OpCompositeExtract, t_float, {current, 3u}), shown, 3u}));

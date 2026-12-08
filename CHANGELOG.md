@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 08/12/2026 (late morning): the neon's glow no longer stays behind in blocks
+
+- **The owner**, after the first fix (f5ff975): "não mudou. Ta mel,hor, mas acontece. só ta mais quadrado, mais o rastro fica aparente nos postes além do neon verde", with a video and a picture of a green block left beside the neon tube while he ran along the street.
+- **Cause:** not only the hero's own lights. Wherever the scenery behind a light moves less than the light (the building's neon in front of far trees and sky, street lamps), the history read from the scenery's last place still holds the light. The first fix's test ("rarely above twice its mean") let a light that had just arrived count as often above, so those trails stayed.
+- **Fix** (`src\gpu\steady_blend.cpp`, same setting `dlss_steady_ghosts`): while the picture moves, the history is held within the darkest and brightest of this frame at the pixel and the four beside it (the usual temporal-filter clamp), fully from 0.05 of a pixel a frame, not at all under 0.01. Standing still nothing changes. The history's alpha no longer holds a count. A middle version (3x3 neighbours, full only from 0.15) still left a faint glow, the owner: "Aparece, mas de leve".
+- Checked: his own 45 s run past the neon (session 08.23.01, made for this test) replayed from his saves with his input tape (`local\test-saves\neon-move-us-2026-12-08`), one picture a second: with the rule off a green block beside the neon at 30 s and 36 s; with the final rule none found in the moving part (pictures `out\neonmv-g0-*`, `-g2-*`). Lights test PASS (glass 0, roof 0, circled 2). Replays: four same. Not checked: his eye on the final version.
+
 ## 08/12/2026 (afternoon): the neon's and the smoke's light no longer stays on the trees
 
 - **The owner:** "o neon ficava nas árvores que estavam indo aparecendo, até uma hora ele estabilizar ... todas as luzes claras estão ficando nas árvores. Elas não ficam no céu, elas só ficam nas árvores." He found that turning off "steady far lights" (`dlss_steady_bloom=0`) removed it.
