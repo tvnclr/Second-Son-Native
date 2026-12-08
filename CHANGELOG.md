@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 08/12/2026: release 0.1.2, and a small "DLSS on / off" notice
+
+- **Release v0.1.2** (pre-release, commit 1fe5db3; the owner chose a new number over replacing 0.1.1): the two zips (`tools\package.ps1 -Version 0.1.2`, no NVIDIA files, 120.5 MB each). Checked: `version.txt` names 1fe5db3 with no local changes; `ssn.exe`, `ssn_dlss.dll`, `ssn_fsr.dll` are byte for byte the build that passed the guard at 21.42; the packaged launcher's first-start steps (`launcher\shot.ps1 -Packaged`, step 4 offers NVIDIA's download). Not run: a play from the unpacked zip (the owner's launcher was open).
+- **The owner:** "coloca um aviso quando o dlss desligar e ligar, sempre, mas pequeno em algum canto da tela, só pra eu saber se ta funcionando ou não". Setting `upscaler_status_notice` (on): once DLSS (or FSR) has made a picture, a small notice at the top right of the game's window, under the FPS meter, says "DLSS on" or "DLSS off" each time it starts or stops completing the frames (films and loading screens have no 3D scene and go without it), after 20 frames in a row the other way. `Host::Notice::ShowSmall` (`src\host\notice.cpp`): smaller letters, never replaces a notice or a hint still shown (so "DLSS stopped working" is not covered by it).
+- Guard (`-Shared`) for this build: the full run at 02.30 passed everything but the city's frames over 50 ms (635, with Parsec connected and Discord open; the notice was asked once and not shown); the city alone again at 02.39: 0 such frames, PASS. Published with `-SkipGuard` for that reason (both runs together cover the same build).
+- Checked: a live run (`--notice_at=1`): "frame 2696: DLSS on (small notice)", the box 81x30 at 1196,45 of a 1296x759 window. Not checked: its look on his screen; the "off" case live (same code path).
+
 ## 07/12/2026 (night): smoke and sparks against the sky no longer smear with DLSS
 
 - **The owner** (playing, two F8 marks, the smoke drain on a roof in the forest fire): "parece que buga a textura quando você tá olhando pro céu, de baixo pra cima ... quando eu fui sugar as fumaças ... quando ainda é uma árvore ... fica uma partícula completinha".

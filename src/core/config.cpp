@@ -550,6 +550,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.dlss_effect_mask_view) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_steady_sky") {
         return ParseBool(value, &s.dlss_steady_sky) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"upscaler_status_notice") {
+        return ParseBool(value, &s.upscaler_status_notice) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_test_bias_mask" || key == L"dlss_history_bias") {
         return ParseU32(value, &s.dlss_test_bias_mask) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_test_uploads") {

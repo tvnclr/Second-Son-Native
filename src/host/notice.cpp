@@ -18,23 +18,27 @@ constexpr UINT kMessageShow = WM_APP + 1;
 constexpr UINT kMessageHide = WM_APP + 2;
 constexpr UINT_PTR kHideTimer = 1, kFocusTimer = 2;
 bool g_wanted = false, g_hint = false; // the window's thread only: something is to be shown; it is a hint
+bool g_shown_small = false;             // the window's thread only: what is shown is a small notice
+HFONT g_small_font = nullptr;           // the window's thread only
 
 std::mutex g_lock;
 std::wstring g_text; // waiting to be shown when the window is made (g_pending)
 bool g_pending = false;
 unsigned g_milliseconds = 2500; // 0: a hint (no time limit, near the bottom)
+bool g_small = false;           // waiting: a small notice (ShowSmall)
 HWND g_hwnd = nullptr; // set once by the window thread, under g_lock
 
 // Lays the box out for the text and puts it near the top of the game's window, in the middle.
-void Place(HWND hwnd, const std::wstring& text, bool hint) {
+void Place(HWND hwnd, const std::wstring& text, bool hint, bool small = false) {
     HDC dc = GetDC(hwnd);
-    HFONT font = reinterpret_cast<HFONT>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    HFONT font = small && g_small_font != nullptr ? g_small_font
+                                                  : reinterpret_cast<HFONT>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     HGDIOBJ old = SelectObject(dc, font);
     RECT measure{0, 0, 2000, 0};
     DrawTextW(dc, text.c_str(), -1, &measure, DT_CALCRECT | DT_NOPREFIX);
     SelectObject(dc, old);
     ReleaseDC(hwnd, dc);
-    const int width = measure.right + 48, height = measure.bottom + 28;
+    const int width = measure.right + (small ? 24 : 48), height = measure.bottom + (small ? 12 : 28);
     RECT game{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
     if (const HWND owner = static_cast<HWND>(Window::Handle()); owner != nullptr) {
         GetWindowRect(owner, &game);
@@ -43,12 +47,15 @@ void Place(HWND hwnd, const std::wstring& text, bool hint) {
     // the bottom right of the OPTIONS page); a notice at the top left, under the game's own meter
     // (owner, 26/11/2026: not in the middle of the picture, where it was until then).
     const int game_width = game.right - game.left, game_height = game.bottom - game.top;
-    const int x = game.left + game_width * 68 / 1000;
-    const int y = hint ? game.top + game_height * 873 / 1000 : game.top + game_height * 250 / 1000;
+    // A small notice: at the top right, under the FPS meter (owner, 08/12/2026: "pequeno em algum canto").
+    const int x = small ? game.right - game_width * 15 / 1000 - width : game.left + game_width * 68 / 1000;
+    const int y = small  ? game.top + game_height * 60 / 1000
+                  : hint ? game.top + game_height * 873 / 1000
+                         : game.top + game_height * 250 / 1000;
     LOG_INFO("host.notice", "%s shown at %d,%d (%dx%d) of the game's window, which is %dx%d", hint ? "hint" : "notice",
              x - game.left, y - game.top, width, height, game_width, game_height);
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    HRGN round = CreateRoundRectRgn(0, 0, width + 1, height + 1, 14, 14);
+    HRGN round = CreateRoundRectRgn(0, 0, width + 1, height + 1, small ? 8 : 14, small ? 8 : 14);
     SetWindowRgn(hwnd, round, TRUE); // the window owns the region from here
     InvalidateRect(hwnd, nullptr, TRUE);
 }
@@ -58,16 +65,22 @@ LRESULT CALLBACK NoticeProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     case kMessageShow: {
         std::wstring text;
         unsigned ms = 2500;
+        bool small = false;
         {
             std::lock_guard guard(g_lock);
             text = g_text;
             ms = g_milliseconds;
+            small = g_small;
         }
+        if (small && g_wanted && !g_shown_small) {
+            return 0; // a notice or a hint is shown: the small one gives way
+        }
+        g_shown_small = small;
         SetWindowTextW(hwnd, text.c_str());
         // Asked for while the game was in front, but shown a moment later: if another program
         // came in front in between, it stays put away and the focus timer shows it with the game.
         if (Window::Focused() || Config::Get().notice_at != 0) {
-            Place(hwnd, text, ms == 0);
+            Place(hwnd, text, ms == 0, small);
         }
         if (ms != 0) {
             SetTimer(hwnd, kHideTimer, ms, nullptr);
@@ -101,7 +114,7 @@ LRESULT CALLBACK NoticeProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
             } else if (in_front && !IsWindowVisible(hwnd)) {
                 wchar_t shown[512];
                 GetWindowTextW(hwnd, shown, static_cast<int>(std::size(shown)));
-                Place(hwnd, shown, g_hint); // where the game's window is now
+                Place(hwnd, shown, g_hint, g_shown_small); // where the game's window is now
             }
         }
         return 0;
@@ -121,10 +134,13 @@ LRESULT CALLBACK NoticeProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         DeleteObject(back);
         wchar_t text[512];
         GetWindowTextW(hwnd, text, static_cast<int>(std::size(text)));
-        HGDIOBJ old = SelectObject(dc, reinterpret_cast<HFONT>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)));
+        HGDIOBJ old = SelectObject(dc, g_shown_small && g_small_font != nullptr
+                                           ? g_small_font
+                                           : reinterpret_cast<HFONT>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)));
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(255, 255, 255));
-        RECT inside{area.left + 24, area.top + 14, area.right - 24, area.bottom - 14};
+        const int pad_x = g_shown_small ? 12 : 24, pad_y = g_shown_small ? 6 : 14;
+        RECT inside{area.left + pad_x, area.top + pad_y, area.right - pad_x, area.bottom - pad_y};
         DrawTextW(dc, text, -1, &inside, DT_CENTER | DT_NOPREFIX);
         SelectObject(dc, old);
         EndPaint(hwnd, &paint);
@@ -162,6 +178,8 @@ DWORD WINAPI NoticeThread(void*) {
         look.lfQuality = CLEARTYPE_QUALITY;
         wcscpy_s(look.lfFaceName, L"Bahnschrift SemiBold");
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(CreateFontIndirectW(&look)));
+        look.lfHeight = -15;
+        g_small_font = CreateFontIndirectW(&look);
     }
     {
         std::lock_guard guard(g_lock);
@@ -195,7 +213,8 @@ void Start() {
 
 } // namespace
 
-void Show(const wchar_t* text, unsigned milliseconds) {
+namespace {
+void ShowAny(const wchar_t* text, unsigned milliseconds, bool small) {
     // Only over the game: not while another program is in front.
     // (notice_at: a test run's window is not in front, and its notice is shown all the same.)
     if (text == nullptr || (!Window::Focused() && Config::Get().notice_at == 0)) {
@@ -205,12 +224,22 @@ void Show(const wchar_t* text, unsigned milliseconds) {
     std::lock_guard guard(g_lock);
     g_text = text;
     g_milliseconds = milliseconds;
+    g_small = small;
     if (g_hwnd == nullptr) {
         g_pending = true; // the window thread shows it once its window is there
         return;
     }
     // Posted: the caller (a game thread reading the controller) never waits for the window.
     PostMessageW(g_hwnd, kMessageShow, 0, 0);
+}
+} // namespace
+
+void Show(const wchar_t* text, unsigned milliseconds) {
+    ShowAny(text, milliseconds, false);
+}
+
+void ShowSmall(const wchar_t* text, unsigned milliseconds) {
+    ShowAny(text, milliseconds == 0 ? 2500 : milliseconds, true);
 }
 
 void ShowHint(const wchar_t* text) {

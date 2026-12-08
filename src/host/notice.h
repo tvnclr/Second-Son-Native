@@ -10,6 +10,11 @@ namespace Host::Notice {
 // thread.
 void Show(const wchar_t* text, unsigned milliseconds = 2500);
 
+// A small notice in smaller letters at the top right of the game's window, under the FPS meter
+// (the upscaler's state: "DLSS on", "DLSS off"). It never replaces a notice or a hint still shown.
+// Any thread.
+void ShowSmall(const wchar_t* text, unsigned milliseconds = 2500);
+
 // A hint that stays until HideHint, at the bottom left of the game's window (the OPTIONS page's
 // "F1 Keyboard controls"). A timed notice shown meanwhile replaces it. Any thread.
 void ShowHint(const wchar_t* text);

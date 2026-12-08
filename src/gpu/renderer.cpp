@@ -1229,6 +1229,10 @@ struct State {
         u64 frame = ~0ull;
         u64 source = 0; // the lit scene (its address) the mean of this frame was made from
     } steady_chain[2];
+    // upscaler_status_notice: what the small notice last said (0 nothing yet, 1 on, 2 off) and for
+    // how many frames in a row the upscaler's state has been the other one.
+    u32 upscaler_status = 0;
+    u32 upscaler_status_frames = 0;
     // Draws over the scene at full size (UpscalerOverlay): the scene picture the last pass scales, a
     // depth picture of the full size for those draws, the frame the scene was written whole after
     // the motion pass (the anti-aliasing), the frame and answer of the per-frame decisions, and the
@@ -19615,6 +19619,23 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
     if (s.moment_frame == s.frame) { // F8: what this frame drew, while its counts are still here
         WriteMoment(s);
         s.moment_frame = 0;
+    }
+    // upscaler_status_notice (owner, 08/12/2026: "coloca um aviso quando o dlss desligar e ligar,
+    // sempre, mas pequeno em algum canto da tela, só pra eu saber se ta funcionando ou não"): once
+    // the upscaler has made a picture, a small notice at the top right each time it starts or stops
+    // completing the frames (films and loading screens have no 3D scene and go without it), after 20
+    // frames in a row the other way so a single frame does not flash it.
+    if (Config::Get().upscaler_status_notice && s.upscaler_frames > 0) {
+        const u32 now = s.upscaler_frame == s.frame ? 1u : 2u;
+        if (now == s.upscaler_status) {
+            s.upscaler_status_frames = 0;
+        } else if (++s.upscaler_status_frames >= 20 || s.upscaler_status == 0) {
+            s.upscaler_status = now;
+            s.upscaler_status_frames = 0;
+            const bool fsr = UsesFsr(s);
+            Host::Notice::ShowSmall(now == 1 ? (fsr ? L"FSR on" : L"DLSS on") : (fsr ? L"FSR off" : L"DLSS off"), 2500);
+            LOG_INFO(kLog, "frame %llu: %s %s (small notice)", s.frame, fsr ? "FSR" : "DLSS", now == 1 ? "on" : "off");
+        }
     }
     s.frame += 1;
     if (Config::Get().moment_report) { // F8 since the last frame: the next frame is the one reported

@@ -62,6 +62,8 @@ struct Settings {
     std::wstring gpu_name;       // the graphics card to use: the first one whose name holds this text, upper or
                                  // lower case alike ("4060" picks "NVIDIA GeForce RTX 4060"); empty, or no card
                                  // with that name: a separate card before one built into the processor
+    bool upscaler_status_notice = true; // a small notice at the top right each time DLSS (or FSR) starts or stops
+                                        // completing the frames ("DLSS on", "DLSS off")
     bool show_fps = false;       // the game's frames a second, drawn in the top right corner of the window's
                                  // picture (the same number as in the window's title)
     u32 display = 0;             // which screen the window opens on: 0 = primary, n = n-th from the left
