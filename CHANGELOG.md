@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 08/12/2026 (morning, later): a frame generation notice, both notices in the launcher, the fire in the guard
+
+- **The owner:** "Tem como ligar e desligar o aviso de dlss, colocar um outro aviso junto a ele de framegen desligavel e ligavel pelo launcher dependendo de qual framegen vc ta usando". Setting `frame_generation_notice` (on): with frame generation chosen, the same small notice at the top right says "DLSS Frame Gen on" or "FSR Frame Gen on" when the window shows at least 1.15 times the game's own frames (the FPS meter's counts, every half second), and "off" after 60 frames the other way. When the upscaler's and frame generation's states change together, one notice says both ("DLSS on  |  FSR Frame Gen on"). The DLSS notice was already FSR's too ("FSR on" / "FSR off").
+- **Launcher**, INTERFACE: two new switches, "DLSS / FSR notice" and "Frame generation notice" (on by default; off passes `--upscaler_status_notice=0` / `--frame_generation_notice=0`). The FPS meter's switch was already there ("Show frames a second").
+- **The guard** (`tools\guard.ps1`) has a fifth part, `fire` (the owner: "Você não consegue colocar o do fogo junto aí pra justamente testar se trava"): his forest-fire save of 07/12 (`akomish-fire-us-2026-12-07`), 100 s, DLSS Quality, camera turning; it must reach the end with no stall, a live picture, at most one frame over 50 ms after second 35 and at most `-WhiteMost` white stand-ins.
+- Checked: a live run with FSR frame generation (`out\fgn.log`): "FSR Frame Gen off" during the load, then "DLSS on  |  FSR Frame Gen off" and "DLSS on  |  FSR Frame Gen on" once the kit added pictures (120 shown, 90 the game's); the launcher builds. Not checked: the notice with DLSS Frame Generation (it makes pictures only for a window with the focus; the test window has none), the launcher's switches by hand.
+
 ## 08/12/2026 (morning): the game no longer slows down after an F8 mark
 
 - **The owner:** "ele tava rodando muito bem e agora caiu pra 60. Parece que eu joguei por um tempo e o FPS começou a cair" (and on 07/12: after two F8 marks "o FPS desce pra caralho"). Not a leak: his logs show the time spent waiting for the card jumping at the first F8 of every session and staying there until the game closed (04:01 session 0.1 -> 3.5 ms a frame, 01.46 session 2 -> 8-11 ms).

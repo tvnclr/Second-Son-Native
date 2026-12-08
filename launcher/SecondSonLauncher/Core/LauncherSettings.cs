@@ -63,6 +63,10 @@ public sealed class LauncherSettings
     public bool Sound { get; set; } = true;
     /// The frames-a-second number in the top right corner of the game's picture.
     public bool ShowFps { get; set; } = true;
+    /// The small "DLSS on" / "DLSS off" (or FSR) notice at the top right (--upscaler_status_notice).
+    public bool UpscalerNotice { get; set; } = true;
+    /// The same small notice for frame generation, "DLSS Frame Gen on" / "off" (--frame_generation_notice).
+    public bool FrameGenerationNotice { get; set; } = true;
 
     // The settings below go to the port only when they differ from its own default (GameRunner),
     // so that each starts at the port's default.

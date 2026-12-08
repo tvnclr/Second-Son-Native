@@ -151,6 +151,14 @@
                                    Description="{core:T En='A small number in the top right corner of the game.', Pt='Um número pequeno no canto superior direito do jogo.'}">
                         <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding ShowFps}"/>
                     </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='DLSS / FSR notice', Pt='Aviso do DLSS / FSR'}"
+                                   Description="{core:T En='A small &quot;DLSS on&quot; or &quot;DLSS off&quot; (or FSR) in the top right corner each time it starts or stops.', Pt='Um &quot;DLSS on&quot; ou &quot;DLSS off&quot; (ou FSR) pequeno no canto superior direito cada vez que ele liga ou desliga.'}">
+                        <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding UpscalerNotice}"/>
+                    </ui:SettingRow>
+                    <ui:SettingRow Title="{core:T En='Frame generation notice', Pt='Aviso da geração de quadros'}"
+                                   Description="{core:T En='The same small notice for frame generation (DLSS or FSR, the one chosen above), when it starts or stops adding pictures.', Pt='O mesmo aviso pequeno para a geração de quadros (DLSS ou FSR, a escolhida acima), quando ela começa ou para de criar quadros.'}">
+                        <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding FrameGenerationNotice}"/>
+                    </ui:SettingRow>
                     <ui:SettingRow Title="{core:T En='Button pictures', Pt='Imagens dos botões'}"
                                    Description="{core:T En='The buttons the game shows in its hints. Automatic follows the keyboard or the controller you used last.', Pt='Os botões que o jogo mostra nas dicas. Automático segue o teclado ou o controle que você usou por último.'}">
                         <ComboBox ItemsSource="{Binding ButtonPictureFamilies}" SelectedValuePath="Value" SelectedValue="{Binding ButtonPictures}"/>

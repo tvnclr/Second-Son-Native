@@ -564,6 +564,32 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         }
     }
 
+    public bool UpscalerNotice
+    {
+        get => _settings.UpscalerNotice;
+        set
+        {
+            if (value != _settings.UpscalerNotice)
+            {
+                _settings.UpscalerNotice = value;
+                Saved();
+            }
+        }
+    }
+
+    public bool FrameGenerationNotice
+    {
+        get => _settings.FrameGenerationNotice;
+        set
+        {
+            if (value != _settings.FrameGenerationNotice)
+            {
+                _settings.FrameGenerationNotice = value;
+                Saved();
+            }
+        }
+    }
+
     public bool Sound
     {
         get => _settings.Sound;
@@ -1512,7 +1538,7 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
     void Saved()
     {
         _settings.Save();
-        RaiseAll(nameof(Display), nameof(Fullscreen), nameof(Upscaler), nameof(Sharpness), nameof(FrameLimit), nameof(Sound), nameof(ShowFps),
+        RaiseAll(nameof(Display), nameof(Fullscreen), nameof(Upscaler), nameof(Sharpness), nameof(FrameLimit), nameof(Sound), nameof(ShowFps), nameof(UpscalerNotice), nameof(FrameGenerationNotice),
                  nameof(UpscalerModes), nameof(UpscalerMode), nameof(Upscaling), nameof(UpscalingOff),
                  nameof(FrameGeneration), nameof(CanChangeFrameGeneration), nameof(FrameGenerationDescription),
                  nameof(DlssChosen), nameof(Gamma), nameof(DlssPreset), nameof(FsrVersion), nameof(FsrInUse), nameof(SceneHeight),

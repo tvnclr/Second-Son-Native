@@ -57,6 +57,11 @@ public static class GameRunner
                 break;
         }
         args.Add("--frame_generation=" + s.SelectedFrameGeneration);
+        // The notices only when turned off: on is the port's default.
+        if (!s.UpscalerNotice)
+            args.Add("--upscaler_status_notice=0");
+        if (!s.FrameGenerationNotice)
+            args.Add("--frame_generation_notice=0");
         args.AddRange(PictureArguments(s));
         // Both folders as the launcher found them: the port does not look for the update itself, and
         // local\ssn.cfg's update may be of the other copy.

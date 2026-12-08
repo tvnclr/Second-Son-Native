@@ -64,6 +64,8 @@ struct Settings {
                                  // with that name: a separate card before one built into the processor
     bool upscaler_status_notice = true; // a small notice at the top right each time DLSS (or FSR) starts or stops
                                         // completing the frames ("DLSS on", "DLSS off")
+    bool frame_generation_notice = true; // with frame_generation: the same small notice, "DLSS Frame Gen on" or "off"
+                                         // (FSR too) as the kit starts or stops adding pictures (owner, 08/12/2026)
     bool show_fps = false;       // the game's frames a second, drawn in the top right corner of the window's
                                  // picture (the same number as in the window's title)
     u32 display = 0;             // which screen the window opens on: 0 = primary, n = n-th from the left

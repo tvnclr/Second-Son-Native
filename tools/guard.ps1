@@ -3,12 +3,15 @@
 # reaches the owner's play copy (launcher\publish.ps1). The owner: "eu sinto que cada acerto que
 # aparece, um 15 passos atrás acontecem" - most problems were found by him after they reached him.
 #
-#   .\tools\guard.ps1 [-Shared] [-Minutes 3] [-Skip replays,validation,tunnel,city]
+#   .\tools\guard.ps1 [-Shared] [-Minutes 3] [-Skip replays,validation,tunnel,fire,city]
 #
-# Checks (about 15 minutes; windows on monitor 2; the US copy, as the owner plays):
+# Checks (about 17 minutes; windows on monitor 2; the US copy, as the owner plays):
 #   replays     tools\replay.ps1 -Name all -Check: the four recordings "same"
 #   validation  city save, 75 s, --vk_validation=1, frame generation off: 0 messages
 #   tunnel      tunnel with combat, save 06, --gpu_sync_gap=2 (the freeze test of 19/11): reaches the end
+#   fire        the forest fire at the game's start (the owner's save of 07/12, the heaviest scene for the
+#               card, the first a new player meets), DLSS Quality, camera turning: reaches the end, no
+#               long frame after it loaded, picture alive, white stand-ins under -WhiteMost
 #   city        city save walking, DLSS Quality + DLSS frame generation, -Minutes long: the card's
 #               memory stays under what Windows allows, no long frame after the save loaded, no more
 #               textures reading the white stand-in than -WhiteMost, no stall, frame generation kept
@@ -20,6 +23,7 @@
 # the city run's window is brought to the front every 5 s, because DLSS frame generation makes no
 # frame for a window without the focus (the Julgador, 05/12/2026: every earlier run left it untested).
 param([switch]$Shared, [int]$Minutes = 3, [string[]]$Skip = @(), [int]$WhiteMost = 24, [int]$LoadedBy = 40,
+      [int]$FireLoadedBy = 35,
       [string[]]$More = @(), [switch]$Focus)
 
 $ErrorActionPreference = 'Stop'
@@ -61,6 +65,7 @@ $base = @($us) + @('--display=2', '--sound=0') + @($More)
 $walk = '--pad_walk=40', '--pad_turn=45', '--pad_turn_every=7'
 $city = '10-f7-2026-11-16_00h59m46s'
 $tunnel = '06-f7-2026-11-16_00h22m01s'
+$fire = 'akomish-fire-us-2026-12-07'
 
 function Run-Game($name, $save, $seconds, $at, $more, [switch]$Front) {
     $shotsArgs = @{ Save = $save; Seconds = $seconds; At = $at; Name = $name; A = ($base + $more) }
@@ -151,7 +156,22 @@ if ($Skip -notcontains 'tunnel') {
     Picture-Check 'tunnel' 'out\guard-tunnel-85.png'
 }
 
-# 4. City walk with frame generation
+# 4. The forest fire (the owner, 08/12/2026: "Você não consegue colocar o do fogo junto aí pra
+# justamente testar se trava, se tem algum BO?")
+if ($Skip -notcontains 'fire') {
+    $log = Run-Game 'guard-fire' $fire 100 @(90) @('--dlss=quality', '--pad_turn=45', '--pad_turn_every=7')
+    Common-Checks 'fire' $log 90
+    Picture-Check 'fire' 'out\guard-fire-90.png'
+    $hitches = & python tools\hitches.py --from_second $FireLoadedBy $log 2>&1 | Out-String
+    $over = [regex]::Match($hitches, '(\d+) frames over 50 ms')
+    $long = if ($over.Success) { [int]$over.Groups[1].Value } else { -1 }
+    Note 'fire' ($long -ge 0 -and $long -le 1) "frames over 50 ms after second ${FireLoadedBy}: $long (at most 1)"
+    $w = Last-Match $log 'reads of the white stand-in by (\d+) textures'
+    $white = if ($w) { [int]$w.Groups[1].Value } else { -1 }
+    Note 'fire' ($white -ge 0 -and $white -le $WhiteMost) "textures read as the white stand-in: $white (at most $WhiteMost)"
+}
+
+# 5. City walk with frame generation
 if ($Skip -notcontains 'city') {
     $seconds = [Math]::Max(90, 60 * $Minutes)
     # -Focus also plays the city full screen (1920x1080 on monitor 2, as the owner plays): DLSS's output and
