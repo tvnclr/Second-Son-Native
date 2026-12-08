@@ -160,7 +160,7 @@ O arquivo leva o registro do port daquela sessão, as suas marcas com F8, o que 
 
 ## Estado
 
-- [x] O jogo inteiro em 100%: todas as missões principais e secundárias e tudo o mais do jogo, os extras (DLC) incluídos, até os créditos finais (completo em 08/12/2026)
+- [x] O jogo inteiro em 100%: todas as missões principais e secundárias e tudo o mais do jogo, os extras (DLC) incluídos, até os créditos finais
 - [x] Novo jogo, saves, som, filmes
 - [x] Launcher com primeiros passos, as duas cópias do jogo, idiomas e extras
 - [x] Teclado e mouse, controles de estilo Xbox e de PlayStation
