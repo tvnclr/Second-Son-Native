@@ -18,7 +18,7 @@ $headers = @{ Authorization = "Bearer $($config.admin_key)" }
 $out = Join-Path $root "out\release"
 $listFile = Join-Path $out "latest.json"
 $list = Get-Content $listFile -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($list.version -ne $Version) { throw "out\release\latest.json is for $($list.version), not $Version: run tools\package.ps1 -Version $Version first" }
+if ($list.version -ne $Version) { throw "out\release\latest.json is for $($list.version), not ${Version}: run tools\package.ps1 -Version $Version first" }
 
 $names = @()
 foreach ($edition in "release", "testers") {
