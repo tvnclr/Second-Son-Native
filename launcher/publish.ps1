@@ -57,8 +57,13 @@ elseif (Test-Path $projectIcon) {
 }
 
 $staging = Join-Path ([IO.Path]::GetTempPath()) "SecondSon-launcher-publish"
+# The launcher's number (the corner of its window) is the newest release's (the owner, 08/12/2026: his
+# copy said v0.1.1 after 0.2.0 was out): the newest vX.Y.Z tag, fetched first (gh makes the tags on GitHub).
+git -C $root fetch -q --tags origin 2>$null
+$tag = git -C $root tag --list 'v*' --sort=-v:refname | Select-Object -First 1
+$versionArg = if ($tag -match '^v(\d+\.\d+\.\d+)$') { "-p:Version=$($Matches[1])" } else { "-p:Version=0.0.0" }
 dotnet publish $project -c Release -r win-x64 --self-contained false `
-    -p:PublishSingleFile=true -p:DebugType=none -o $staging -nologo -v q
+    -p:PublishSingleFile=true -p:DebugType=none $versionArg -o $staging -nologo -v q
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 New-Item -ItemType Directory -Force $play | Out-Null
