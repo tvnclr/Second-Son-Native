@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 09/12/2026: cache writes, step 3 of 4: the bundle of translations is only appended to
+
+- **Cause:** `local\cache\<name>\translations\prepared_<stamp>.bin` (1.1 GB) was written whole whenever a start added a translation or left some of it unused (`added != 0 || left != 0`): a short test trimmed it, the next long session grew it back, and a run with the game's other copy read it as empty and wrote it again.
+- **Format version 2** (`src\gpu\renderer.cpp`: `LoadBundle`, `WriteBundle`, `AddBundled`, `BundleEntryCheck`): each entry carries a 32-bit check of its kind, size, key and record. A version 1 file counts as absent.
+- **Writing is appending:** only the entries that are new to the file (those counted as "new to the bundle") go at the end of its last whole entry. Unused entries never cause a write; there is no trimming. A file that is not there is made whole (`.part`, then renamed), and only then are the bundles of other translators removed.
+- **Reading** stops at the first entry that is not whole or fails its check, logs how many bytes it left out, and remembers where the last whole entry ends: the next append starts there. Reading never writes.
+- The `disk:` line also says whether the bundle was made in this run. Known and left as it is (outside the specification): the file's header still names the game's folders, so a run with the other copy of the game finds it "absent" and makes it whole again, once per switch. Acceptance tests: with step 4.
+
 ## 09/12/2026: cache writes, step 2 of 4: the driver's pipeline cache is written once
 
 - **Cause of most of the wear:** `<user_dir>\gpu\driver_cache.bin` (462 MB in the play folder, 1.36 GB in the test folder) was written whole at the end of every start's preparation and again every 1800 frames in which any pipeline had been made (`SaveDriverCacheLater`): five times in a 100-second test.

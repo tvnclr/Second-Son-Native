@@ -6881,6 +6881,7 @@ struct DiskWrites {
     std::atomic<u64> driver_bytes{0}, bundle_bytes{0};
     std::atomic<u32> driver_writes{0}, bundle_writes{0};
     std::atomic<bool> base_written{false}; // the driver cache's base was written in this run (KeepDriverCacheBase)
+    std::atomic<bool> bundle_created{false}; // the bundle's file was made in this run (WriteBundle)
 };
 DiskWrites g_disk;
 
@@ -7140,15 +7141,23 @@ void RunPremadeJob(State& s, const std::wstring& path) {
 // the next start reads them all at once, instead of translating each one or opening a file for
 // it. Taken from and added to only while the preparation runs (`collecting`). The records are
 // those of the translations' own files (SSNV, SSNT; compute programs: ComputeRecordOf).
-//   0 "SSNB", version   8 TranslatorStamp   16 a hash of the game's folders and gpu_spirv_salt
+//   0 "SSNB", version (2)   8 TranslatorStamp   16 a hash of the game's folders and gpu_spirv_salt
 //   24: entries: kind (4 bytes: 0 vertex, 1 pixel, 2 compute, 3 a recipe's two translation keys,
-//   by the recipe's name), the record's bytes (4), its key (8), the record
+//   by the recipe's name), the record's bytes (4), its key (8), a check of those three and of the
+//   record (4 bytes: BundleEntryCheck), the record
+// The file only grows: a start appends the entries that are new to it (WriteBundle) and writes
+// nothing else; the entries a start did not use stay in it. Until 09/12/2026 the whole file was
+// written again whenever a start used another set of entries, 1.1 GB at nearly every start
+// (CHANGELOG 09/12/2026). Do not bring a rewrite or a trimming back.
 struct TranslationBundle {
     std::mutex mutex;
     bool collecting = false;
-    std::unordered_map<u64, std::vector<u8>> have[4]; // read from the file
-    std::unordered_map<u64, std::vector<u8>> used[4]; // used by this preparation: the next file
-    u32 added = 0;                                    // of those, the ones that were not in the file
+    std::unordered_map<u64, std::vector<u8>> have[4]; // read from the file and not asked for yet
+    std::unordered_map<u64, std::vector<u8>> used[4]; // used by this preparation
+    std::vector<std::pair<u32, u64>> fresh;           // of those, the ones the file does not hold (kind, key)
+    u32 added = 0;                                    // how many those are
+    u64 valid_end = 0; // where the file's last whole entry ends: new entries go there. 0: no file of
+                       // this version, translator and game folders, and the next write makes one
 };
 
 TranslationBundle& Bundle() {
@@ -7156,7 +7165,7 @@ TranslationBundle& Bundle() {
     return bundle;
 }
 
-// A record of the bundle (it goes into the next one too). False: not there, or not collecting.
+// A record of the bundle. False: not there, or not collecting.
 bool TakeBundled(u32 kind, u64 key, std::vector<u8>* record) {
     TranslationBundle& b = Bundle();
     std::lock_guard guard(b.mutex);
@@ -7177,11 +7186,22 @@ bool TakeBundled(u32 kind, u64 key, std::vector<u8>* record) {
     return true;
 }
 
+// A record made by this preparation: new to the file unless the file holds its key already (then
+// the file's stays, and nothing is appended for it).
 void AddBundled(u32 kind, u64 key, const std::vector<u8>& record) {
     TranslationBundle& b = Bundle();
     std::lock_guard guard(b.mutex);
-    if (b.collecting && key != 0 && b.used[kind].emplace(key, record).second) {
+    if (!b.collecting || key == 0) {
+        return;
+    }
+    if (const auto had = b.have[kind].find(key); had != b.have[kind].end()) {
+        b.used[kind].emplace(key, std::move(had->second));
+        b.have[kind].erase(had);
+        return;
+    }
+    if (b.used[kind].emplace(key, record).second) {
         ++b.added;
+        b.fresh.emplace_back(kind, key);
     }
 }
 
@@ -10083,7 +10103,9 @@ std::wstring BundlePath() {
 }
 
 constexpr u32 kBundleMagic = 0x424E5353; // "SSNB"
+constexpr u32 kBundleVersion = 2; // 2 (09/12/2026): every entry carries a check. A version 1 file counts as absent
 constexpr size_t kBundleHeader = 24;
+constexpr size_t kBundleEntryHead = 20; // kind, bytes, key, check
 
 // The game's folders and gpu_spirv_salt: a bundle made for others is not read.
 u64 BundleMark() {
@@ -10093,41 +10115,66 @@ u64 BundleMark() {
                config.gpu_spirv_salt);
 }
 
-// Reads the last preparation's bundle and starts collecting (TakeBundled, AddBundled).
+// The 32-bit check of an entry: of its kind, its record's size, its key and the record.
+u32 BundleEntryCheck(u32 kind, u32 bytes, u64 key, const u8* record) {
+    u64 hash = Mix(Mix(Mix(0xCBF29CE484222325ull ^ 0x42, kind), bytes), key);
+    hash = Mix(hash, BlockHash(record, bytes));
+    return static_cast<u32>(hash ^ (hash >> 32));
+}
+
+// Reads the bundle and starts collecting (TakeBundled, AddBundled). The reading stops at the
+// first entry that is not whole or whose check fails (a run killed while it appended, a damaged
+// file) and remembers where the last whole entry ends; it never writes. A file over 2 GiB cannot
+// be read here and counts as absent.
 void LoadBundle() {
     TranslationBundle& b = Bundle();
     std::vector<u8> file;
     u32 entries = 0;
-    if (ReadWhole(BundlePath(), &file, (2ull << 30) - 1) && file.size() >= kBundleHeader) {
+    u64 valid_end = 0;
+    const bool read = ReadWhole(BundlePath(), &file, (2ull << 30) - 1);
+    if (read && file.size() >= kBundleHeader) {
         u32 head[2];
         u64 stamp = 0, mark = 0;
         std::memcpy(head, file.data(), 8);
         std::memcpy(&stamp, file.data() + 8, 8);
         std::memcpy(&mark, file.data() + 16, 8);
-        if (head[0] == kBundleMagic && head[1] == 1 && stamp == TranslatorStamp() && mark == BundleMark()) {
+        if (head[0] == kBundleMagic && head[1] == kBundleVersion && stamp == TranslatorStamp() && mark == BundleMark()) {
             std::lock_guard guard(b.mutex);
             size_t at = kBundleHeader;
-            while (file.size() - at >= 16) {
-                u32 kind = 0, bytes = 0;
+            while (file.size() - at >= kBundleEntryHead) {
+                u32 kind = 0, bytes = 0, check = 0;
                 u64 key = 0;
                 std::memcpy(&kind, file.data() + at, 4);
                 std::memcpy(&bytes, file.data() + at + 4, 4);
                 std::memcpy(&key, file.data() + at + 8, 8);
-                if (kind >= std::size(b.have) || file.size() - at - 16 < bytes) {
+                std::memcpy(&check, file.data() + at + 16, 4);
+                if (kind >= std::size(b.have) || key == 0 || file.size() - at - kBundleEntryHead < bytes ||
+                    check != BundleEntryCheck(kind, bytes, key, file.data() + at + kBundleEntryHead)) {
                     break;
                 }
-                const auto from = file.begin() + static_cast<std::ptrdiff_t>(at + 16);
+                const auto from = file.begin() + static_cast<std::ptrdiff_t>(at + kBundleEntryHead);
                 b.have[kind].emplace(key, std::vector<u8>(from, from + bytes));
-                at += 16 + static_cast<size_t>(bytes);
+                at += kBundleEntryHead + static_cast<size_t>(bytes);
                 ++entries;
             }
+            valid_end = at;
         }
     }
     std::lock_guard guard(b.mutex);
     b.collecting = true;
     b.added = 0;
+    b.fresh.clear();
+    b.valid_end = valid_end;
     LOG_INFO(kLog, "start: %u translations of the last preparation read (%llu MiB)", entries,
              static_cast<unsigned long long>(file.size() >> 20));
+    if (read && valid_end == 0) {
+        LOG_INFO(kLog, "start: the bundle file is of another version, translator, game folder or gpu_spirv_salt: it "
+                       "counts as absent");
+    } else if (valid_end != 0 && valid_end != file.size()) {
+        LOG_WARN(kLog, "start: the bundle's last %llu bytes are not whole entries and were left out; new entries are "
+                       "written from byte %llu on",
+                 static_cast<unsigned long long>(file.size() - valid_end), static_cast<unsigned long long>(valid_end));
+    }
 }
 
 // Whether the bundle holds this record (not taken: the preparation takes it later).
@@ -10137,23 +10184,23 @@ bool InBundle(u32 kind, u64 key) {
     return b.have[kind].count(key) != 0 || b.used[kind].count(key) != 0;
 }
 
-// Stops collecting; the bundle is written again when this preparation used something it did not
-// hold, or left some of it unused. Returns how many records were new.
+// Stops collecting, and appends to the bundle the entries that are new to it, from the end of
+// its last whole entry on. A file that is not there (or counts as absent: LoadBundle) is made
+// whole, under another name first; the bundles of other translators are removed only then.
+// Nothing is written when nothing is new: what this start did not use stays in the file.
+// Returns how many entries were new.
 u32 WriteBundle() {
     TranslationBundle& b = Bundle();
     std::lock_guard guard(b.mutex);
     b.collecting = false;
-    size_t left = 0;
-    for (const auto& have : b.have) {
-        left += have.size();
-    }
     const u32 added = b.added;
-    if (added != 0 || left != 0) {
+    if (added != 0) {
         std::error_code ignored;
         std::filesystem::create_directories(CacheFolder() + L"\\translations", ignored);
         const std::wstring path = BundlePath(), partial = path + L".part";
-        const HANDLE file = CreateFileW(partial.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        const bool create = b.valid_end == 0;
+        const HANDLE file = CreateFileW((create ? partial : path).c_str(), GENERIC_WRITE, 0, nullptr,
+                                        create ? CREATE_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         bool whole = file != INVALID_HANDLE_VALUE;
         u64 file_bytes = 0;
         const auto write = [&](const void* data, size_t bytes) {
@@ -10161,41 +10208,66 @@ u32 WriteBundle() {
             whole = whole && WriteFile(file, data, static_cast<DWORD>(bytes), &written, nullptr) && written == bytes;
             file_bytes += written;
         };
-        const u32 head[2] = {kBundleMagic, 1};
-        const u64 stamp = TranslatorStamp(), mark = BundleMark();
-        write(head, sizeof(head));
-        write(&stamp, 8);
-        write(&mark, 8);
-        for (u32 kind = 0; kind < std::size(b.used); ++kind) {
-            for (const auto& [key, record] : b.used[kind]) {
-                const u32 entry[2] = {kind, static_cast<u32>(record.size())};
-                write(entry, sizeof(entry));
-                write(&key, 8);
-                write(record.data(), record.size());
-            }
+        if (create) {
+            const u32 head[2] = {kBundleMagic, kBundleVersion};
+            const u64 stamp = TranslatorStamp(), mark = BundleMark();
+            write(head, sizeof(head));
+            write(&stamp, 8);
+            write(&mark, 8);
+        } else if (whole) {
+            LARGE_INTEGER to;
+            to.QuadPart = static_cast<LONGLONG>(b.valid_end);
+            whole = SetFilePointerEx(file, to, nullptr, FILE_BEGIN) != 0;
+        }
+        for (const auto& [kind, key] : b.fresh) {
+            const std::vector<u8>& record = b.used[kind].at(key);
+            const u32 bytes = static_cast<u32>(record.size());
+            const u32 check = BundleEntryCheck(kind, bytes, key, record.data());
+            u8 head[kBundleEntryHead];
+            std::memcpy(head, &kind, 4);
+            std::memcpy(head + 4, &bytes, 4);
+            std::memcpy(head + 8, &key, 8);
+            std::memcpy(head + 16, &check, 4);
+            write(head, sizeof(head));
+            write(record.data(), record.size());
         }
         if (file != INVALID_HANDLE_VALUE) {
+            if (!create && whole) {
+                whole = SetEndOfFile(file) != 0; // what a killed run left after the last whole entry goes
+            }
             CloseHandle(file);
         }
         g_disk.bundle_bytes.fetch_add(file_bytes, std::memory_order_relaxed);
         g_disk.bundle_writes.fetch_add(1, std::memory_order_relaxed);
-        if (whole && MoveFileExW(partial.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-            // The bundles of other translators are of no more use.
-            std::error_code error;
-            for (const auto& entry : std::filesystem::directory_iterator(CacheFolder() + L"\\translations", error)) {
-                const std::wstring name = entry.path().filename().native();
-                if (name.rfind(L"prepared_", 0) == 0 && entry.path().native() != path) {
-                    std::filesystem::remove(entry.path(), error);
+        if (create) {
+            g_disk.bundle_created.store(true, std::memory_order_relaxed);
+            if (whole && MoveFileExW(partial.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                LOG_INFO(kLog, "start: the bundle of translations was made: %u entries, %llu MiB", added,
+                         static_cast<unsigned long long>(file_bytes >> 20));
+                // The bundles of other translators are of no more use.
+                std::error_code error;
+                for (const auto& entry : std::filesystem::directory_iterator(CacheFolder() + L"\\translations", error)) {
+                    const std::wstring name = entry.path().filename().native();
+                    if (name.rfind(L"prepared_", 0) == 0 && entry.path().native() != path) {
+                        std::filesystem::remove(entry.path(), error);
+                    }
                 }
+            } else {
+                DeleteFileW(partial.c_str());
+                LOG_WARN(kLog, "start: the bundle of translations could not be written to %ls", path.c_str());
             }
+        } else if (whole) {
+            LOG_INFO(kLog, "start: %u new translations appended to the bundle: %llu KiB from byte %llu on", added,
+                     static_cast<unsigned long long>(file_bytes >> 10), static_cast<unsigned long long>(b.valid_end));
         } else {
-            LOG_WARN(kLog, "start: the bundle of translations could not be written to %ls", path.c_str());
+            LOG_WARN(kLog, "start: the new translations could not be appended to %ls", path.c_str());
         }
     }
     for (u32 kind = 0; kind < std::size(b.used); ++kind) {
         b.have[kind].clear();
         b.used[kind].clear();
     }
+    b.fresh.clear();
     return added;
 }
 
@@ -18304,11 +18376,12 @@ void LogReport() {
     }
     // What this run wrote to the disk (the test scripts read this line: tools\disk_budget.ps1).
     LOG_INFO(kLog, "disk: %llu MiB written by the process since it started; driver cache: %.1f MiB in %u write(s), "
-                   "base written in this run: %s; bundle: %.1f MiB in %u write(s)",
+                   "base written in this run: %s; bundle: %.1f MiB in %u write(s), created in this run: %s",
              (ProcessWriteBytes() - g_process_written_at_start) >> 20,
              static_cast<double>(g_disk.driver_bytes.load()) / (1024.0 * 1024.0), g_disk.driver_writes.load(),
              g_disk.base_written.load() ? "yes" : "no",
-             static_cast<double>(g_disk.bundle_bytes.load()) / (1024.0 * 1024.0), g_disk.bundle_writes.load());
+             static_cast<double>(g_disk.bundle_bytes.load()) / (1024.0 * 1024.0), g_disk.bundle_writes.load(),
+             g_disk.bundle_created.load() ? "yes" : "no");
     s.textures.LogReport();
 }
 const int g_report = (Runtime::AddShutdownReport(&LogReport), 0);
