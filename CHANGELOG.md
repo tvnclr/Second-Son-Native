@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 09/12/2026: cache writes, step 2 of 4: the driver's pipeline cache is written once
+
+- **Cause of most of the wear:** `<user_dir>\gpu\driver_cache.bin` (462 MB in the play folder, 1.36 GB in the test folder) was written whole at the end of every start's preparation and again every 1800 frames in which any pipeline had been made (`SaveDriverCacheLater`): five times in a 100-second test.
+- **Now a base of two files, written in one place** (`src\gpu\renderer.cpp`: `OpenDriverCache`, `KeepDriverCacheBase`, `WriteWholeFlushed`, `BlockHash`): `driver_cache.bin` and `driver_cache.meta` (text, under 4 KiB: the translator's stamp, how many compute programs and recipes the start that wrote it had prepared, the blob's size, a 64-bit hash of it). The base is valid only with both files, this translator's stamp, the size and hash matching, and the blob's Vulkan header naming this card and driver; anything else and the cache starts empty, the old blob not handed to the driver (an old file without a `.meta` is replaced at the first start).
+- **The one write:** at the end of `PrepareAtStart`, only when there is no valid base or this start prepared 256 or more compute programs and recipes over the base's count. At most once a run; never while the game runs, never at shutdown. The blob first (`.part`, flushed, renamed), its `.meta` after. `SaveDriverCacheLater`, the `s.frame % 1800` block, `cache_saved_made` and the unconditional write are gone; nothing else calls `vkGetPipelineCacheData` with a data pointer.
+- The `disk:` line also says whether the base was written in this run. Acceptance tests: with step 4 (below, when it lands).
+
 ## 09/12/2026: cache writes, step 1 of 4: what the port writes to the disk is measured
 
 - **The owner** (his SSD's wear went from 21% to 24% in 386 powered hours, 11.7 TB written since 20/11): "Isso definitivamente tem cheiro de culpa sua. Por que?", then a closed specification of the fix in four items; this is item 1, the measuring, before any other change.

@@ -873,11 +873,12 @@ struct State {
     // The records of earlier runs wait behind live jobs (under jobs_lock).
     std::deque<std::wstring> premade_jobs;
     std::atomic<u32> premade_made{0}, shared_ready{0}, premade_listed{0}, premade_kept{0};
-    // The driver's pipeline cache, kept in <user_dir>\gpu between runs (OpenDriverCache), and how
-    // many pipelines had been made when it was last written (SaveDriverCache).
+    // The driver's pipeline cache, kept in <user_dir>\gpu between runs (OpenDriverCache): whether
+    // the start read a valid base, and how many compute programs and recipes the start that wrote
+    // that base had prepared (KeepDriverCacheBase).
     VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
-    u32 cache_saved_made = 0;
-    std::atomic<bool> cache_saving{false};
+    bool cache_base_valid = false;
+    u64 cache_base_prepared = 0;
     // The lists of pipelines (gpu/pipeline_list.h): the names of the recipes they held at the start
     // and of those added since (NoteRecipe), and the code the store holds (StoreCode; the kind's
     // letter mixed in). Both on the game's thread.
@@ -6879,6 +6880,7 @@ std::wstring CacheFolder() { return Config::Get().root_dir + L"\\local\\cache\\"
 struct DiskWrites {
     std::atomic<u64> driver_bytes{0}, bundle_bytes{0};
     std::atomic<u32> driver_writes{0}, bundle_writes{0};
+    std::atomic<bool> base_written{false}; // the driver cache's base was written in this run (KeepDriverCacheBase)
 };
 DiskWrites g_disk;
 
@@ -9763,12 +9765,91 @@ void WriteListed() {
     }).detach();
 }
 
-// The driver's pipeline cache (VkPipelineCache), kept in <user_dir>\gpu\driver_cache.bin: what the
-// driver made in earlier runs is found there, so a start after the first makes its pipelines
-// quickly (the drivers also keep caches of their own; this one works the same on every card).
-// The kept data are handed over only when their header names this card, its driver's cache
-// version (VkPipelineCacheHeaderVersionOne: size, version, vendor, device, the cache's UUID).
+// The driver's pipeline cache (VkPipelineCache), kept between runs as a BASE of two files in
+// <user_dir>\gpu: driver_cache.bin (the blob the driver gave) and driver_cache.meta (a few lines
+// of text: the translator's stamp, how many compute programs and recipes the start that wrote it
+// had prepared, the blob's size and a 64-bit hash of it). A start after the first finds there
+// what the driver made before and makes its pipelines quickly (the drivers also keep caches of
+// their own; this one works the same on every card).
+//
+// The base is valid only when both files are there, the stamp is this translator's, the size and
+// the hash are the blob's, and the blob's header names this card and its driver's cache version
+// (VkPipelineCacheHeaderVersionOne: size, version, vendor, device, the cache's UUID). Anything
+// else (a blob without its .meta too): the cache starts empty and the old blob is not handed to
+// the driver.
+//
+// It is written in ONE place, the end of the start's preparation (KeepDriverCacheBase), at most
+// once a run, never while the game runs and never at shutdown; nothing else may call
+// vkGetPipelineCacheData with a data pointer. Until 09/12/2026 it was written whole at every
+// start and again every 1800 frames in which a pipeline had been made: 6.8 GB in one 100-second
+// test (CHANGELOG 09/12/2026). Do not bring back a write by a count of frames, by time or by the
+// count of pipelines made in the run, nor a setting that turns one on.
 std::wstring DriverCachePath() { return PipelineList::PlayerFolder() + L"\\driver_cache.bin"; }
+std::wstring DriverCacheMetaPath() { return PipelineList::PlayerFolder() + L"\\driver_cache.meta"; }
+
+// The base is written again only when a start prepares this many more compute programs and
+// recipes than the start that wrote it (the owner's number, 09/12/2026: not to be changed without
+// his word).
+constexpr u64 kDriverCacheGrowth = 256;
+
+// A 64-bit hash of a large block, 32 bytes a step (the base's blob, the bundle's records: a
+// gigabyte in a fraction of a second). It tells a damaged or cut file from a whole one; it is
+// not a cryptographic hash.
+u64 BlockHash(const u8* bytes, size_t count) {
+    constexpr u64 kStep = 0x9E3779B97F4A7C15ull;
+    u64 lanes[4] = {0x243F6A8885A308D3ull, 0x13198A2E03707344ull, 0xA4093822299F31D0ull, 0x082EFA98EC4E6C89ull};
+    size_t at = 0;
+    for (; at + 32 <= count; at += 32) {
+        u64 words[4];
+        std::memcpy(words, bytes + at, sizeof(words));
+        for (u32 lane = 0; lane < 4; ++lane) {
+            lanes[lane] = std::rotl((lanes[lane] ^ words[lane]) * kStep, 29);
+        }
+    }
+    u64 hash = (static_cast<u64>(count) + 1) * kStep;
+    for (const u64 lane : lanes) {
+        hash = (hash ^ lane) * kStep;
+        hash ^= hash >> 31;
+    }
+    for (; at < count; ++at) {
+        hash = (hash ^ bytes[at]) * 0x100000001B3ull;
+    }
+    return hash ^ (hash >> 29);
+}
+
+struct DriverCacheMeta {
+    u64 stamp = 0, prepared = 0, bytes = 0, hash = 0;
+};
+
+// One "name value" line of driver_cache.meta.
+bool MetaNumber(const std::string& text, const char* name, int base, u64* value) {
+    const std::string key = std::string("\n") + name + " ";
+    const size_t at = text.find(key);
+    if (at == std::string::npos) {
+        return false;
+    }
+    const char* from = text.c_str() + at + key.size();
+    char* end = nullptr;
+    *value = std::strtoull(from, &end, base);
+    return end != from;
+}
+
+// driver_cache.meta (at most 4 KiB of text):
+//   SSN driver cache base 1
+//   stamp <TranslatorStamp, 16 hex digits>
+//   prepared <compute programs + recipes of the start that wrote the base>
+//   bytes <the size of driver_cache.bin>
+//   hash <BlockHash of driver_cache.bin, 16 hex digits>
+bool ReadDriverCacheMeta(DriverCacheMeta* meta) {
+    std::vector<u8> file;
+    if (!ReadWhole(DriverCacheMetaPath(), &file, 4096)) {
+        return false;
+    }
+    const std::string text(file.begin(), file.end());
+    return text.rfind("SSN driver cache base 1", 0) == 0 && MetaNumber(text, "stamp", 16, &meta->stamp) &&
+           MetaNumber(text, "prepared", 10, &meta->prepared) && MetaNumber(text, "bytes", 10, &meta->bytes) &&
+           MetaNumber(text, "hash", 16, &meta->hash);
+}
 
 void OpenDriverCache(State& s) {
     if (s.pipeline_cache != VK_NULL_HANDLE || Config::Get().user_dir.empty()) {
@@ -9777,21 +9858,35 @@ void OpenDriverCache(State& s) {
     VkPhysicalDeviceProperties properties{};
     Vk::vkGetPhysicalDeviceProperties(s.g->physical, &properties);
     std::vector<u8> data;
-    const bool read = ReadWhole(DriverCachePath(), &data, (2ull << 30) - 1);
-    bool fits = false;
-    if (read && data.size() >= 16 + VK_UUID_SIZE) {
-        u32 head[4];
-        std::memcpy(head, data.data(), sizeof(head));
-        fits = head[0] >= 16 + VK_UUID_SIZE && head[0] <= data.size() && head[1] == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
-               head[2] == properties.vendorID && head[3] == properties.deviceID &&
-               std::memcmp(data.data() + 16, properties.pipelineCacheUUID, VK_UUID_SIZE) == 0;
+    DriverCacheMeta meta;
+    const char* without = nullptr; // why there is no valid base
+    if (!ReadDriverCacheMeta(&meta)) {
+        without = "no driver_cache.meta that can be read";
+    } else if (meta.stamp != TranslatorStamp()) {
+        without = "the kept one is of another translator";
+    } else if (!ReadWhole(DriverCachePath(), &data, (2ull << 30) - 1)) {
+        without = "driver_cache.bin cannot be read";
+    } else if (data.size() != meta.bytes || BlockHash(data.data(), data.size()) != meta.hash) {
+        without = "driver_cache.bin is not the blob its .meta describes";
+    } else {
+        u32 head[4] = {};
+        if (data.size() >= 16 + VK_UUID_SIZE) {
+            std::memcpy(head, data.data(), sizeof(head));
+        }
+        const bool fits = head[0] >= 16 + VK_UUID_SIZE && head[0] <= data.size() &&
+                          head[1] == VK_PIPELINE_CACHE_HEADER_VERSION_ONE && head[2] == properties.vendorID &&
+                          head[3] == properties.deviceID &&
+                          std::memcmp(data.data() + 16, properties.pipelineCacheUUID, VK_UUID_SIZE) == 0;
+        if (!fits) {
+            without = "the kept one is of another card or driver";
+        }
     }
     VkPipelineCacheCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-    info.initialDataSize = fits ? data.size() : 0;
-    info.pInitialData = fits ? data.data() : nullptr;
+    info.initialDataSize = without == nullptr ? data.size() : 0;
+    info.pInitialData = without == nullptr ? data.data() : nullptr;
     VkResult result = Vk::vkCreatePipelineCache(s.g->device, &info, nullptr, &s.pipeline_cache);
-    if (result != VK_SUCCESS && fits) {
-        fits = false;
+    if (result != VK_SUCCESS && without == nullptr) {
+        without = "the driver did not take the kept one";
         info.initialDataSize = 0;
         info.pInitialData = nullptr;
         result = Vk::vkCreatePipelineCache(s.g->device, &info, nullptr, &s.pipeline_cache);
@@ -9802,23 +9897,57 @@ void OpenDriverCache(State& s) {
                  Vk::ResultName(result));
         return;
     }
-    if (fits) {
-        LOG_INFO(kLog, "the driver's pipeline cache of earlier runs: %llu KiB", static_cast<unsigned long long>(data.size() >> 10));
+    s.cache_base_valid = without == nullptr;
+    s.cache_base_prepared = s.cache_base_valid ? meta.prepared : 0;
+    if (s.cache_base_valid) {
+        LOG_INFO(kLog, "the driver's pipeline cache of earlier runs: %llu KiB (the base of a start that prepared %llu "
+                       "compute programs and recipes)",
+                 static_cast<unsigned long long>(data.size() >> 10), static_cast<unsigned long long>(meta.prepared));
     } else {
-        LOG_INFO(kLog, "the driver's pipeline cache starts empty%s",
-                 read ? " (the kept one is of another card or driver)" : "");
+        LOG_INFO(kLog, "the driver's pipeline cache starts empty (%s)", without);
     }
 }
 
-u32 PipelinesMade(const State& s) {
-    return s.made.load(std::memory_order_relaxed) + s.prepared_made.load(std::memory_order_relaxed) +
-           s.premade_made.load(std::memory_order_relaxed) + s.compute_translated;
+// A whole file by way of <path>.part: written, flushed to the disk, then given its name. A run
+// killed on the way leaves the old file or a .part, never half a file under the name.
+bool WriteWholeFlushed(const std::wstring& path, const void* data, size_t bytes) {
+    const std::wstring partial = path + L".part";
+    const HANDLE file = CreateFileW(partial.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                                    nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    bool whole = true;
+    const u8* from = static_cast<const u8*>(data);
+    for (size_t at = 0; whole && at < bytes;) {
+        const DWORD piece = static_cast<DWORD>(std::min<size_t>(bytes - at, 64u << 20));
+        DWORD written = 0;
+        whole = WriteFile(file, from + at, piece, &written, nullptr) && written == piece;
+        at += written;
+    }
+    whole = whole && FlushFileBuffers(file);
+    CloseHandle(file);
+    if (!whole) {
+        DeleteFileW(partial.c_str());
+        return false;
+    }
+    return MoveFileExW(partial.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 
-void SaveDriverCache(State& s) {
-    if (s.pipeline_cache == VK_NULL_HANDLE) {
+// The base's one write, at the end of the start's preparation (PrepareAtStart), and only when
+// there is no valid base, or this start prepared kDriverCacheGrowth more compute programs and
+// recipes than the start that wrote the base. `prepared`: the two counts of the "start:
+// preparing" line, added. The blob first, its .meta after: a run killed between the two leaves a
+// blob the old .meta does not describe, which the next start does not take.
+void KeepDriverCacheBase(State& s, u64 prepared) {
+    static bool written = false; // at most once a run
+    if (s.pipeline_cache == VK_NULL_HANDLE || written) {
         return;
     }
+    if (s.cache_base_valid && prepared < s.cache_base_prepared + kDriverCacheGrowth) {
+        return; // the base stands
+    }
+    written = true;
     std::vector<u8> data;
     VkResult result = VK_INCOMPLETE;
     for (u32 attempt = 0; attempt < 3 && result == VK_INCOMPLETE; ++attempt) { // it may grow meanwhile
@@ -9835,24 +9964,34 @@ void SaveDriverCache(State& s) {
     }
     std::error_code ignored;
     std::filesystem::create_directories(PipelineList::PlayerFolder(), ignored);
-    g_disk.driver_bytes.fetch_add(data.size(), std::memory_order_relaxed);
+    char meta[200];
+    const int meta_bytes = std::snprintf(meta, sizeof(meta),
+                                         "SSN driver cache base 1\nstamp %016llx\nprepared %llu\nbytes %llu\nhash %016llx\n",
+                                         static_cast<unsigned long long>(TranslatorStamp()),
+                                         static_cast<unsigned long long>(prepared),
+                                         static_cast<unsigned long long>(data.size()),
+                                         static_cast<unsigned long long>(BlockHash(data.data(), data.size())));
     g_disk.driver_writes.fetch_add(1, std::memory_order_relaxed);
-    if (!WriteWhole(DriverCachePath(), data.data(), data.size())) {
-        LOG_WARN(kLog, "the driver's pipeline cache could not be written to %ls", DriverCachePath().c_str());
-    }
-}
-
-// Now and then (OnFlip): written again by a helper when pipelines were made since.
-void SaveDriverCacheLater(State& s) {
-    const u32 made = PipelinesMade(s);
-    if (s.pipeline_cache == VK_NULL_HANDLE || made == s.cache_saved_made || s.cache_saving.exchange(true)) {
+    g_disk.driver_bytes.fetch_add(data.size() + static_cast<size_t>(meta_bytes), std::memory_order_relaxed);
+    g_disk.base_written.store(true, std::memory_order_relaxed);
+    if (!WriteWholeFlushed(DriverCachePath(), data.data(), data.size()) ||
+        !WriteWholeFlushed(DriverCacheMetaPath(), meta, static_cast<size_t>(meta_bytes))) {
+        LOG_WARN(kLog, "start: the driver's pipeline cache base could not be written to %ls", DriverCachePath().c_str());
         return;
     }
-    s.cache_saved_made = made;
-    std::thread([&s] {
-        SaveDriverCache(s);
-        s.cache_saving.store(false);
-    }).detach();
+    if (s.cache_base_valid) {
+        LOG_INFO(kLog, "start: the driver's pipeline cache base was written: %llu MiB (%llu compute programs and "
+                       "recipes prepared, %llu or more over the old base's %llu)",
+                 static_cast<unsigned long long>(data.size() >> 20), static_cast<unsigned long long>(prepared),
+                 static_cast<unsigned long long>(kDriverCacheGrowth),
+                 static_cast<unsigned long long>(s.cache_base_prepared));
+    } else {
+        LOG_INFO(kLog, "start: the driver's pipeline cache base was written: %llu MiB (%llu compute programs and "
+                       "recipes prepared; there was no valid base)",
+                 static_cast<unsigned long long>(data.size() >> 20), static_cast<unsigned long long>(prepared));
+    }
+    s.cache_base_valid = true;
+    s.cache_base_prepared = prepared;
 }
 
 // The recipes of both lists, each once (the shipped list first), and the names of the code in the
@@ -10447,8 +10586,7 @@ void PrepareAtStart(State& s, const std::vector<Prepared*>& compute, const std::
     StartCounts counts;
     PrepareGraphics(s, recipes, &counts);
     const u32 added = WriteBundle();
-    SaveDriverCache(s);
-    s.cache_saved_made = PipelinesMade(s);
+    KeepDriverCacheBase(s, compute.size() + recipes.size()); // the base's one write, when it is due
     Host::ProgressWindow::Close();
     LOG_INFO(kLog, "start: prepared in %.1f s (compute programs %.1f s): %u compute pipelines made, %u failed; %zu "
                    "recipes of pipelines (%zu not read, %zu without their programs' code, %zu with code outside its "
@@ -18165,10 +18303,11 @@ void LogReport() {
                  c.left_textures, c.left_lockstep, c.probe_ms);
     }
     // What this run wrote to the disk (the test scripts read this line: tools\disk_budget.ps1).
-    LOG_INFO(kLog, "disk: %llu MiB written by the process since it started; driver cache: %.1f MiB in %u write(s); "
-                   "bundle: %.1f MiB in %u write(s)",
+    LOG_INFO(kLog, "disk: %llu MiB written by the process since it started; driver cache: %.1f MiB in %u write(s), "
+                   "base written in this run: %s; bundle: %.1f MiB in %u write(s)",
              (ProcessWriteBytes() - g_process_written_at_start) >> 20,
              static_cast<double>(g_disk.driver_bytes.load()) / (1024.0 * 1024.0), g_disk.driver_writes.load(),
+             g_disk.base_written.load() ? "yes" : "no",
              static_cast<double>(g_disk.bundle_bytes.load()) / (1024.0 * 1024.0), g_disk.bundle_writes.load());
     s.textures.LogReport();
 }
@@ -19593,9 +19732,6 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
     s.record_loads = 0;
     WriteKeptUses(); // gpu_translation_preload: the translations first used in the frame, on the list
     WriteListed();   // the pipelines first met in the frame that no list held, on the player's list
-    if (s.frame % 1800 == 0) {
-        SaveDriverCacheLater(s); // the driver's pipeline cache, when pipelines were made since it was written
-    }
     g_frame_layout_changes = g_frame_read_copies = 0;
     s.frame_submits = 0;
     s.frame_submit_ms = 0;
