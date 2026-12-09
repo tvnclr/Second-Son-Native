@@ -8,6 +8,7 @@ Instructions for any agent working in this repository. Read first: `docs/DEVELOP
 2. **Nothing from the game in the repository.** Executables, disassemblies, data, saves and analyses that contain the game's code stay in `local\`. The one exception, at the owner's request (05/12/2026): screenshots of the port running, in `docs/images`, for the player pages; never a file taken out of the game (textures, art, sound, video).
 3. **Understand before measuring.** First what the game does and asks for (its files, the import census, the run log); measuring only confirms a specific change.
 4. **Documentation is part of the step.** Each step updates `docs/DEVELOPMENT.md` (state and "Next step") and `CHANGELOG.md` (a dated entry); a change a player sees also updates `README.md` and `README.pt-BR.md`, which say the same in English and Portuguese.
+5. **Disk writes are measured.** No file larger than 1 MiB is rewritten whole more than once per run. Code that writes to disk during play states MiB per hour of play in its CHANGELOG entry, read from the `disk:` line.
 
 ## Conventions
 
@@ -37,6 +38,7 @@ python tools\selfdump.py local\game-bin\eboot.bin --report out.md   # census of 
 - Every test run that touches what shows on screen keeps pictures: `.\tools\shots.ps1` (it asks the port's window for its picture; never capture the whole screen, which may have other windows of the owner's).
 - Recorded frames played back without the game (`.\tools\replay.ps1`, recordings in `local\captures\replay\`): the same frames every time, in seconds. After a change of the renderer: `.\tools\replay.ps1 -Name all -Check` (a picture that changed must be looked at; if it is right, `-Accept`). Speed A/B: `-Option <setting> -Values 0,1 -Runs 5` (plays alternate; timing plays take no picture, which would change the walker's path). The game's own time, sound and input are not in a replay: the final number comes from a live run (`tools\speed.ps1`).
 - The game may only write to `local\user\`. The game's folders are read-only.
+- Every run ends with a `disk:` line in the log (what the process wrote, and the driver's pipeline cache and the bundle of translations each). The scripts of `tools\` that start the game read it (`tools\disk_budget.ps1`) and end with `DISK BUDGET EXCEEDED` when the caches wrote over 64 MiB that the log does not explain; `tools\replay.ps1` always passes `--gpu_cache_write=0`. The cache write rules (one write of the driver cache's base, at the end of the start's preparation; the bundle only appended to; no write by frame count, time or pipelines made) are in the comments before `DriverCachePath` and `TranslationBundle` in `src\gpu\renderer.cpp`: the numbers there (256, 64 MiB) change only at the owner's word.
 - There is a ceiling on the memory handed to the game (`AddrSpace::SetCommitLimit`); do not remove it in tests.
 
 ## Git
