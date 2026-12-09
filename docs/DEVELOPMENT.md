@@ -10,6 +10,8 @@ The game's original code runs directly on the PC's processor. This project provi
 
 ## Current state
 
+**09/12: disk writes.** The owner's SSD wore 3% in 19 days; the port's caches were the main writer. Step 1 of 4 (measuring) is in: the shutdown report's `disk:` line gives what the process wrote and what each cache wrote. Before the fix one 100-second test wrote 7.9 GB (the driver's pipeline cache 5 times, 1.36 GB each, and the bundle of translations once, 1.1 GB). Steps 2 to 4 (the driver cache written once, the bundle only appended to, test runs that write no cache) follow; see the CHANGELOG.
+
 **08/12 (afternoon): the whole game completed at 100% in the port.** Every main and side mission and everything else in the game, the add-ons (DLC) included: the save reads "Luz (Herói Verdadeiro) - 100%" (08/12/2026 14:52). The owner reached the end credits (the good-karma ending, `msn_credits_good`) on the US copy with DLSS Quality and no frame limit (one session of 5 h 45 min, 144 FPS on the credits). Milestone 4 below ("the rest of the story") is done. Open from his last days: light trails at night with DLSS (smaller since 0.2.1, `dlss_steady_ghosts`; plan for 09/12 in `local\handoff\work\light-trails-plan-0912.md`), card memory that grows in steps over long sessions (same plan file), the broken spray stencil texture, FPS drops when looking back while a place loads. Releases: v0.2.1 is the newest (the launcher offers updates by itself from 0.2.0 on).
 
 **08/12 (morning).** An F8 mark no longer slows the rest of the session: its replay recording left `gpu_save` set, and every later frame waited for the card (about 10 -> 14 ms a frame in the city). Fixed in `src\core\replay.cpp`; see the CHANGELOG.

@@ -6874,6 +6874,21 @@ u64 RecordHashAt(const std::vector<u8>& record) {
 
 std::wstring CacheFolder() { return Config::Get().root_dir + L"\\local\\cache\\" + Config::Get().gpu_cache_name; }
 
+// What the caches write to the disk, for the shutdown report's "disk:" line (AGENTS.md rule 5):
+// each place that writes a cache file adds to its own pair here.
+struct DiskWrites {
+    std::atomic<u64> driver_bytes{0}, bundle_bytes{0};
+    std::atomic<u32> driver_writes{0}, bundle_writes{0};
+};
+DiskWrites g_disk;
+
+// Everything the process has written so far, by Windows' own count (files, and pipes too).
+u64 ProcessWriteBytes() {
+    IO_COUNTERS io{};
+    return GetProcessIoCounters(GetCurrentProcess(), &io) ? io.WriteTransferCount : 0;
+}
+const u64 g_process_written_at_start = ProcessWriteBytes();
+
 bool WriteWhole(const std::wstring& path, const void* data, size_t bytes);
 
 // Keeps a record for the next runs: written under another name first, so that a run stopped
@@ -9820,6 +9835,8 @@ void SaveDriverCache(State& s) {
     }
     std::error_code ignored;
     std::filesystem::create_directories(PipelineList::PlayerFolder(), ignored);
+    g_disk.driver_bytes.fetch_add(data.size(), std::memory_order_relaxed);
+    g_disk.driver_writes.fetch_add(1, std::memory_order_relaxed);
     if (!WriteWhole(DriverCachePath(), data.data(), data.size())) {
         LOG_WARN(kLog, "the driver's pipeline cache could not be written to %ls", DriverCachePath().c_str());
     }
@@ -9999,9 +10016,11 @@ u32 WriteBundle() {
         const HANDLE file = CreateFileW(partial.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                         FILE_ATTRIBUTE_NORMAL, nullptr);
         bool whole = file != INVALID_HANDLE_VALUE;
+        u64 file_bytes = 0;
         const auto write = [&](const void* data, size_t bytes) {
             DWORD written = 0;
             whole = whole && WriteFile(file, data, static_cast<DWORD>(bytes), &written, nullptr) && written == bytes;
+            file_bytes += written;
         };
         const u32 head[2] = {kBundleMagic, 1};
         const u64 stamp = TranslatorStamp(), mark = BundleMark();
@@ -10019,6 +10038,8 @@ u32 WriteBundle() {
         if (file != INVALID_HANDLE_VALUE) {
             CloseHandle(file);
         }
+        g_disk.bundle_bytes.fetch_add(file_bytes, std::memory_order_relaxed);
+        g_disk.bundle_writes.fetch_add(1, std::memory_order_relaxed);
         if (whole && MoveFileExW(partial.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
             // The bundles of other translators are of no more use.
             std::error_code error;
@@ -18143,6 +18164,12 @@ void LogReport() {
                  c.runnable, c.unsupported, MissingInstructions(s).c_str(), c.left_no_writes, c.left_unknown_place,
                  c.left_textures, c.left_lockstep, c.probe_ms);
     }
+    // What this run wrote to the disk (the test scripts read this line: tools\disk_budget.ps1).
+    LOG_INFO(kLog, "disk: %llu MiB written by the process since it started; driver cache: %.1f MiB in %u write(s); "
+                   "bundle: %.1f MiB in %u write(s)",
+             (ProcessWriteBytes() - g_process_written_at_start) >> 20,
+             static_cast<double>(g_disk.driver_bytes.load()) / (1024.0 * 1024.0), g_disk.driver_writes.load(),
+             static_cast<double>(g_disk.bundle_bytes.load()) / (1024.0 * 1024.0), g_disk.bundle_writes.load());
     s.textures.LogReport();
 }
 const int g_report = (Runtime::AddShutdownReport(&LogReport), 0);

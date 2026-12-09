@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 09/12/2026: cache writes, step 1 of 4: what the port writes to the disk is measured
+
+- **The owner** (his SSD's wear went from 21% to 24% in 386 powered hours, 11.7 TB written since 20/11): "Isso definitivamente tem cheiro de culpa sua. Por que?", then a closed specification of the fix in four items; this is item 1, the measuring, before any other change.
+- **The shutdown report has a `disk:` line** (`src\gpu\renderer.cpp`, `LogReport`): everything the process wrote since it started (Windows' own count, `GetProcessIoCounters`, WriteTransferCount), and the MiB and number of writes of the driver's pipeline cache (`driver_cache.bin`) and of the start's bundle of translations (`prepared_<stamp>.bin`). Each place that writes one of those files adds to its own counter (`g_disk`).
+- **Measured before the fix** (one ordinary test: `tools\shots.ps1`, city save 10, DLSS Balanced, 100 s, `out\disk-before.log`): `disk: 7890 MiB written by the process since it started; driver cache: 6791.1 MiB in 5 write(s); bundle: 1099.0 MiB in 1 write(s)`. The test folder's driver cache is 1.36 GB and was written whole at the end of the start's preparation and again every 1800 frames in which a pipeline had been made; the bundle (1.1 GB) was read as empty, because the run before it used the game's other copy, and written whole again. About 7.9 GB for one 100-second test.
+
 ## 08/12/2026 (afternoon): the whole game completed at 100% in the port
 
 - **The owner:** "eu zerei, então ta FUNCIONANDO em 100% do jogo", with a picture of the end credits at 144 FPS. His running session's log loads `msn_credits_good` (the good-karma ending) after 20,733 s (5 h 45 min), US copy, DLSS Quality, no frame limit. Then: "Deixando claro, TUDO foi feito. Cada secundaria e principal, tudo que tem no jogo. DLC inclusas", with the save list showing "Luz (Herói Verdadeiro) - 100%" (08/12/2026 14:52).
