@@ -36,6 +36,8 @@ for ($run = 1; $run -le $Runs; $run++) {
         --log_file=local\logs\tests\ssn.log --pad_turn=22 --pad_turn_ms=1650 `
         --gpu_watch_x=250 --gpu_watch_y=640 --gpu_watch_w=160 --gpu_watch_h=90 @A > "out\flicker-$run.out" 2>&1
     Copy-Item local\logs\tests\ssn.log "out\flicker-$run.log" -Force
+    & (Join-Path $PSScriptRoot 'disk_budget.ps1') -Log "out\flicker-$run.log" # the run's disk budget
+    if ($LASTEXITCODE -eq 9) { exit 9 }
     $lines = python tools\watch_dips.py "out\flicker-$run.log"
     $code = $LASTEXITCODE
     "run ${run}: " + ($lines | Select-Object -First 1)

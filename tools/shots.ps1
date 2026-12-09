@@ -211,3 +211,7 @@ $gamma = (Select-String -LiteralPath "out\$Name.log" -Pattern 'VideoOut gamma ap
 if ($gamma) { "VideoOut gamma used: $($gamma -join ', ')" }
 else { "VideoOut gamma unavailable in the run log" }
 "exit $($game.ExitCode) (2 is the normal end by the time limit)"
+# The run's disk budget (tools\disk_budget.ps1): cache writes over 64 MiB that the log does not
+# explain end the script with an error.
+& (Join-Path $PSScriptRoot 'disk_budget.ps1') -Log "out\$Name.log"
+if ($LASTEXITCODE -eq 9) { exit 9 }

@@ -9967,6 +9967,10 @@ void KeepDriverCacheBase(State& s, u64 prepared) {
     if (s.cache_base_valid && prepared < s.cache_base_prepared + kDriverCacheGrowth) {
         return; // the base stands
     }
+    if (!Config::Get().gpu_cache_write) {
+        LOG_INFO(kLog, "start: the driver's pipeline cache base is due and was not written (gpu_cache_write=0)");
+        return;
+    }
     written = true;
     std::vector<u8> data;
     VkResult result = VK_INCOMPLETE;
@@ -10194,7 +10198,9 @@ u32 WriteBundle() {
     std::lock_guard guard(b.mutex);
     b.collecting = false;
     const u32 added = b.added;
-    if (added != 0) {
+    if (added != 0 && !Config::Get().gpu_cache_write) {
+        LOG_INFO(kLog, "start: %u new translations were not written to the bundle (gpu_cache_write=0)", added);
+    } else if (added != 0) {
         std::error_code ignored;
         std::filesystem::create_directories(CacheFolder() + L"\\translations", ignored);
         const std::wstring path = BundlePath(), partial = path + L".part";

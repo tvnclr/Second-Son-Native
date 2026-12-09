@@ -35,6 +35,8 @@ foreach ($name in $names) {
     # A refused run (card busy) leaves no new picture: never compare one left by an earlier run.
     Remove-Item "out\$tag-$($s.at).png" -ErrorAction SilentlyContinue
     & (Join-Path $PSScriptRoot 'shots.ps1') -Save $s.save -Seconds $s.seconds -At $s.at -Name $tag -Exe $Exe -A $runArgs *> "out\$tag-run.log"
+    $budget = Select-String -LiteralPath "out\$tag-run.log" -Pattern 'DISK BUDGET EXCEEDED' | Select-Object -First 1
+    if ($budget) { $budget.Line; exit 9 } # the run's disk budget (tools\disk_budget.ps1)
     $picture = "out\$tag-$($s.at).png"
     if (-not (Test-Path $picture)) { "${name}: NOT RUN (no picture; see out\$tag-run.log)"; $worst = [Math]::Max($worst, 2); continue }
     $kept = Join-Path $refs "$name.png"
@@ -44,6 +46,8 @@ foreach ($name in $names) {
         $learnRuns = @(); $learned = ''
         for ($r = 2; $r -le $Runs; $r++) {
             & (Join-Path $PSScriptRoot 'shots.ps1') -Save $s.save -Seconds $s.seconds -At $s.at -Name "$tag-l$r" -Exe $Exe -A $runArgs *> "out\$tag-l$r-run.log"
+            $budget = Select-String -LiteralPath "out\$tag-l$r-run.log" -Pattern 'DISK BUDGET EXCEEDED' | Select-Object -First 1
+            if ($budget) { $budget.Line; exit 9 }
             if (Test-Path "out\$tag-l$r-$($s.at).png") { $learnRuns += "out\$tag-l$r-$($s.at).png" }
         }
         if ($learnRuns.Count -gt 0) { $learned = python (Join-Path $PSScriptRoot 'picture_compare.py') --learn $kept $tiles @learnRuns }

@@ -101,8 +101,12 @@ for ($r = 1; $r -le $Runs; $r++) {
         }
         $exe = if ($Exes.Count -gt 0) { $Exes[[int]$v.Substring(1)] } else { 'build\RelWithDebInfo\ssn.exe' }
         $tag = if ($Option) { "$Option=$v" } elseif ($Exes.Count -gt 0) { $exe } else { 'run' }
+        # A replay writes no cache (--gpu_cache_write=0, always: a build from before 09/12/2026 does not
+        # know the setting and stops; such builds wrote the caches whole in every run). Each run keeps
+        # its own log (date and time in the name: one run's log used to replace the last one's).
+        $log = "out\replay-$Name-$r-$($v -replace '[^\w]', '')-$(Get-Date -Format 'yyyyMMdd-HHmmss').log"
         $runArgs = @("--replay=$from", '--window=1', '--display=2', '--sound=0', '--timeout_seconds=120',
-                     "--log_file=out\replay-$Name-$r-$($v -replace '[^\w]', '').log") + $More
+                     '--gpu_cache_write=0', "--log_file=$log") + $More
         if ($Option) { $runArgs += "--$Option=$v" }
         if ($Picture) {
             $runArgs += '--replay_picture=1'
@@ -116,6 +120,9 @@ for ($r = 1; $r -le $Runs; $r++) {
         # The whole output first: cutting the pipeline short (Select-Object -First) stops the program.
         $output = & $exe @runArgs 2>&1
         $code = $LASTEXITCODE
+        # The run's disk budget (tools\disk_budget.ps1): a replay that wrote the caches is an error.
+        $budget = & (Join-Path $PSScriptRoot 'disk_budget.ps1') -Log $log
+        if ($LASTEXITCODE -eq 9) { $budget; exit 9 }
         $line = $output | Where-Object { "$_" -like 'replay: frame*' } | Select-Object -First 1
         if ($Check) {
             $verdict = Test-ReplayComparison $code $line (Join-Path $folder 'ref.png') $shot "out\replay-$Name-check-sheet.png"
@@ -127,7 +134,7 @@ for ($r = 1; $r -le $Runs; $r++) {
             "$($Name): $($verdict.Note)"
             exit $verdict.Code
         }
-        if (-not $line) { "${tag} run ${r}: NO RESULT (exit $code; see out\replay-$Name-$r-*.log)"; continue }
+        if (-not $line) { "${tag} run ${r}: NO RESULT (exit $code; see $log)"; continue }
         $m = [regex]::Match("$line", 'frame ([\d.]+) ms, walker ([\d.]+) ms')
         $frame = [double]$m.Groups[1].Value; $walker = [double]$m.Groups[2].Value
         if (-not $results.ContainsKey($tag)) { $results[$tag] = @() }

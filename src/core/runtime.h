@@ -401,6 +401,10 @@ struct Settings {
                                       // every pipeline of the lists (gpu/pipeline_list.h) is translated and made
                                       // on all processors, with a progress window (0: by the helper threads while
                                       // the game runs, as before 21/11/2026; for quick test runs)
+    bool gpu_cache_write = true;      // 0: the run writes neither the driver's pipeline cache base
+                                      // (<user_dir>\gpu\driver_cache.bin and .meta) nor the start's bundle of
+                                      // translations (prepared_<stamp>.bin); it still reads them. For test
+                                      // runs: tools\replay.ps1 always passes it
     std::wstring pipeline_list_out; // a tool: the player's list of pipelines (<user_dir>\gpu\pipelines.bin) is
                                     // merged into this file (assets\pipelines.bin, shipped), then the program ends
     bool gpu_draw_hold = true;      // a frame with many draws left out (their pipelines are being made:

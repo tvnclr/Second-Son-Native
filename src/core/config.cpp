@@ -706,6 +706,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_pack_programs) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_prepare_at_start") {
         return ParseBool(value, &s.gpu_prepare_at_start) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_cache_write") {
+        return ParseBool(value, &s.gpu_cache_write) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pipeline_list_out") {
         s.pipeline_list_out = ResolvePath(value);
     } else if (key == L"gpu_draw_hold") {

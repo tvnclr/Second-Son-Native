@@ -85,6 +85,7 @@ for ($r = 1; $r -le $Rounds; $r++) {
         $shot = [int]($From + ($Seconds - $From) / 2)
         $out = .\tools\shots.ps1 -Shared:$Shared -Save $s.save -At $shot -Seconds $Seconds -Name $run -A $a -Exe $exe
         if ("$out" -match 'NOT RUN') { $out | Select-Object -First 1; return }
+        if ("$out" -match 'DISK BUDGET EXCEEDED') { $out | Where-Object { "$_" -match 'DISK BUDGET EXCEEDED' }; exit 9 }
         Show-Run "out\$run.log" $run
     }
 }

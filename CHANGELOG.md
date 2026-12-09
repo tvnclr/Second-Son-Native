@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 09/12/2026: cache writes, step 4 of 4: test runs write no cache, and every test reads its disk budget
+
+- **Setting `gpu_cache_write`** (on; `src\core\runtime.h`, `config.cpp`): with 0 the run writes neither `driver_cache.bin` / `.meta` nor `prepared_<stamp>.bin` (it still reads them; the log says when a write was due and not made).
+- **`tools\replay.ps1` always passes `--gpu_cache_write=0`**, and each run keeps its own log (`out\replay-<name>-<run>-<value>-<date>-<time>.log`: one run's log used to replace the last one's). A build from before today does not know the setting and stops, so `-Exes` with such a build no longer works.
+- **`tools\disk_budget.ps1`** (new) reads a log's `disk:` line and ends with exit code 9 and `DISK BUDGET EXCEEDED` when the caches wrote more than 64 MiB without the log saying the base was written or the bundle made in that run. `shots.ps1`, `flicker_test.ps1` and `replay.ps1` (the scripts that start `ssn.exe`) call it; `speed.ps1`, `pictures.ps1`, `lights_test.ps1` and `guard.ps1`, which run the game through `shots.ps1`, stop on it too.
+
 ## 09/12/2026: cache writes, step 3 of 4: the bundle of translations is only appended to
 
 - **Cause:** `local\cache\<name>\translations\prepared_<stamp>.bin` (1.1 GB) was written whole whenever a start added a translation or left some of it unused (`added != 0 || left != 0`): a short test trimmed it, the next long session grew it back, and a run with the game's other copy read it as empty and wrote it again.

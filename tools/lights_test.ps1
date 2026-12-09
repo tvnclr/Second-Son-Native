@@ -25,6 +25,8 @@ foreach ($name in $parts.Keys) {
         -A (@('--display=2', '--sound=0', '--dlss=balanced', "--gpu_watch_x=$x", "--gpu_watch_y=$y", "--gpu_watch_w=$w",
               "--gpu_watch_h=$h") + $A) *> "out\$tag-run.log"
     if (-not (Test-Path "out\$tag.log")) { "${name}: NOT RUN (see out\$tag-run.log)"; exit 3 }
+    $budget = Select-String -LiteralPath "out\$tag-run.log" -Pattern 'DISK BUDGET EXCEEDED' | Select-Object -First 1
+    if ($budget) { $budget.Line; exit 9 } # the run's disk budget (tools\disk_budget.ps1)
     $line = python (Join-Path $PSScriptRoot 'light_flips.py') "out\$tag.log" 25 $Allowed
     $code = $LASTEXITCODE
     "${name}: $line"

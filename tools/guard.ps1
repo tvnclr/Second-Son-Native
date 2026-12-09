@@ -110,6 +110,7 @@ function Run-Game($name, $save, $seconds, $at, $more, [switch]$Front) {
     $out = & .\tools\shots.ps1 @shotsArgs 2>&1 | Out-String
     if ($job) { Stop-Job $job; Remove-Job $job -Force }
     if ($out -match 'NOT RUN') { throw "guard stopped: $($out.Trim())" }
+    if ($out -match '(DISK BUDGET EXCEEDED[^\r\n]*)') { throw "guard stopped: $($Matches[1])" } # tools\disk_budget.ps1
     return "out\$name.log"
 }
 
