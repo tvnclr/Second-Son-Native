@@ -156,6 +156,7 @@ $work = @(
     @{ Name = 'local\play';         Do = { Copy-Tree 'local\play' } },
     @{ Name = 'local\pgo';          Do = { Copy-Tree 'local\pgo' } },
     @{ Name = 'local\guard';        Do = { Copy-Tree 'local\guard' } },
+    @{ Name = 'local\progress';     Do = { Copy-Tree 'local\progress' } },  # the speed numbers and the owner's page (10/12/2026)
     @{ Name = 'local\refs';         Do = { Copy-Tree 'local\refs' } },
     @{ Name = 'local\tools';        Do = { Copy-Tree 'local\tools' } },
     @{ Name = 'local\dlss';         Do = { Copy-Tree 'local\dlss' } },

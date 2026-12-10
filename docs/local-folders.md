@@ -70,6 +70,7 @@ How the report reads it: for each item, the FIRST row whose path matches (a `*` 
 | `local\game-bin` | dir | PERMANENT | | by hand | `eboot.bin`, `libc.prx`, `libSceFios2.prx` of update 1.07 |
 | `local\play` | dir | PERMANENT | | `launcher\publish.ps1` | the owner's play copy: the launcher and the port it starts |
 | `local\pgo` | dir | PERMANENT | | `tools\pgo.ps1` | the profile `build.ps1` builds with |
+| `local\progress` | dir | PERMANENT | | `tools\speed.ps1`, `tools\owner-page.ps1` | `speed.csv` (every speed measurement, written by the tool) and `painel.html` (the owner's page, made again by `build.ps1` and `speed.ps1`) |
 | `local\guard` | dir | PERMANENT | | `tools\guard.ps1` | results of the guard |
 | `local\refs` | dir | PERMANENT | | by hand | feedback notes |
 | `local\tools` | dir | PERMANENT | | by hand | scripts in use that are not versioned (`record-all.ps1` remakes the replay recordings, `speed-progress-xlsx.py` and `-check.py` make the owner's speed spreadsheet) and tools of the legacy build (save capture, icon) |

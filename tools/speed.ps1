@@ -19,9 +19,13 @@
 #   roof    save 32 (44%), a rooftop at sunset with the city far below; measured from 27.
 #
 # Uses tools\shots.ps1 (one picture of the port's window per run, at the middle of the measure).
+# Every run's numbers go by themselves into local\progress\speed.csv (date, commit, scene, settings,
+# ms a frame, FPS, card, walker, game), and the owner's page is made again (tools\owner-page.ps1):
+# nobody writes speed numbers by hand (AGENTS.md rule 8). -FromLog <log> reads a run that already
+# happened (no game): its row goes into the file the same way.
 param([ValidateSet('city', 'turn', 'tunnel', 'market', 'roof', 'fire')][string]$Scene = 'city', [string]$Option = '', [string[]]$Values = @('0', '1'),
       [int]$Rounds = 1, [int]$Seconds = 0, [double]$From = 0, [int]$Hitch = 25, [int]$Display = 2,
-      [string]$Name = '', [string[]]$More = @(), [switch]$Shared, [string[]]$Exes = @())
+      [string]$Name = '', [string[]]$More = @(), [switch]$Shared, [string[]]$Exes = @(), [string]$FromLog = '')
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $scenes = @{
@@ -46,8 +50,36 @@ if (-not $Name) { $Name = "speed-$Scene" }
 if (-not $Option) { $Values = @('') }
 if ($Exes.Count -gt 0 -and $Option) { 'Use -Option or -Exes, not both'; return }
 
+# The settings that change the numbers, read from the run's own log (the judge, 10/12/2026: rows with
+# different settings must not be drawn as one line): the upscaler and its mode, frame generation.
+function Settings-Of([string]$Log) {
+    $parts = @()
+    $up = Select-String -LiteralPath $Log -Pattern '(DLSS|FSR)\S* is ready.*?mode (\w+)' | Select-Object -First 1
+    $parts += if ($up) { "$($up.Matches[0].Groups[1].Value) $($up.Matches[0].Groups[2].Value)" } else { "no upscaler" }
+    if (Select-String -LiteralPath $Log -Pattern 'frame generation (is )?(on|running|started)' -Quiet) { $parts += "frame generation" }
+    $parts -join ', '
+}
+
+# One measured run into local\progress\speed.csv (made with its header the first time).
+function Add-SpeedRow([string]$Log, [double]$Ms, [double]$Card, [double]$Walker, [double]$Game, [string]$Settings) {
+    $csv = Join-Path $root "local\progress\speed.csv"
+    New-Item -ItemType Directory -Force (Split-Path $csv) | Out-Null
+    if (-not (Test-Path -LiteralPath $csv)) {
+        [IO.File]::WriteAllText($csv, "date,commit,scene,settings,frame_ms,fps,card_ms,walker_ms,game_ms,source,change`n", [Text.UTF8Encoding]::new($false))
+    }
+    $when = (Get-Item -LiteralPath $Log).LastWriteTime
+    $Settings = ((Settings-Of $Log) + $(if ($Settings) { "; $Settings" })).Trim()
+    # The build measured: the newest commit made before the run (the log does not name it).
+    $commit = (git -C $root log -1 --format=%h --before=$($when.ToString('yyyy-MM-ddTHH:mm:ss')) 2>$null)
+    $quote = { param($v) '"' + ("$v" -replace '"', '""') + '"' }
+    $line = @($when.ToString('yyyy-MM-dd HH:mm'), $commit, $Scene, (& $quote $Settings), ('{0:F2}' -f $Ms), ('{0:F0}' -f (1000 / $Ms)),
+              ('{0:F2}' -f $Card), ('{0:F2}' -f $Walker), ('{0:F2}' -f $Game), 'speed.ps1', (& $quote (Split-Path $Log -Leaf))) -join ','
+    [IO.File]::AppendAllText($csv, $line + "`n", [Text.UTF8Encoding]::new($false))
+    "  -> local\progress\speed.csv: $Scene $('{0:F2}' -f $Ms) ms ($('{0:F0}' -f (1000 / $Ms)) FPS), commit $commit"
+}
+
 # One run's summary from its log.
-function Show-Run([string]$Log, [string]$Label) {
+function Show-Run([string]$Log, [string]$Label, [string]$Settings = '') {
     $rows = Select-String -Path $Log -Pattern 'pace: the last 50 frames' | ForEach-Object {
         if ($_.Line -match '^\[\s*([\d.]+)\].*took ([\d.]+) ms each.*?: ([\d.]+) ms of card work.*?submissions spent ([\d.]+) ms.*?so ([\d.-]+) ms were') {
             [pscustomobject]@{ t = [double]$Matches[1]; ms = [double]$Matches[2]; card = [double]$Matches[3]
@@ -64,6 +96,8 @@ function Show-Run([string]$Log, [string]$Label) {
     "{0}: {1} reports after second {2}; frame {3:N2} ms (card {4:N2}, walker {5:N2}, game {6:N2}); {7} frames over {8} ms (worst {9})" -f `
         $Label, $n, $From, ($rows | Measure-Object ms -Average).Average, ($rows | Measure-Object card -Average).Average,
         ($rows | Measure-Object walker -Average).Average, ($rows | Measure-Object game -Average).Average, $k, $Hitch, $worst
+    Add-SpeedRow $Log ($rows | Measure-Object ms -Average).Average ($rows | Measure-Object card -Average).Average `
+        ($rows | Measure-Object walker -Average).Average ($rows | Measure-Object game -Average).Average $Settings
     Select-String -Path $Log -Pattern 'pace, finding written pages: (.*)' | Select-Object -Last 1 |
         ForEach-Object { '  pages: ' + $_.Matches[0].Groups[1].Value }
     # --gpu_overlap_log=1: the game's waits for the GPU and the walker's busy time (the last line).
@@ -72,6 +106,12 @@ function Show-Run([string]$Log, [string]$Label) {
         ForEach-Object { '  overlap: ' + $_.Matches[0].Groups[1].Value }
 }
 
+$ownerPage = Join-Path $PSScriptRoot "owner-page.ps1"
+if ($FromLog) {
+    Show-Run $FromLog (Split-Path $FromLog -Leaf)
+    & $ownerPage | Select-Object -Last 1
+    return
+}
 $builds = @(if ($Exes.Count -gt 0) { $Exes } else { 'build\RelWithDebInfo\ssn.exe' })
 if ($Exes.Count -gt 0) { $Values = @(0..($Exes.Count - 1) | ForEach-Object { "e$_" }) }
 for ($r = 1; $r -le $Rounds; $r++) {
@@ -84,6 +124,8 @@ for ($r = 1; $r -le $Rounds; $r++) {
         $out = .\tools\shots.ps1 -Shared:$Shared -Save $s.save -At $shot -Seconds $Seconds -Name $run -A $a -Exe $exe
         if ("$out" -match 'NOT RUN') { $out | Select-Object -First 1; return }
         if ("$out" -match 'DISK BUDGET EXCEEDED') { $out | Where-Object { "$_" -match 'DISK BUDGET EXCEEDED' }; exit 9 }
-        Show-Run "out\$run.log" $run
+        $settings = (@($(if ($Option) { "--$Option=$v" }), $(if ($Exes.Count -gt 0) { $exe })) + $More | Where-Object { $_ }) -join ' '
+        Show-Run "out\$run.log" $run $settings
     }
 }
+& $ownerPage | Select-Object -Last 1
