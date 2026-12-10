@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 10/12/2026: disk clean-up, task 4: applied again with the corrected rule for local\handoff\work
+
+- At the owner's word ("Sim, roda"), after the correction of the same day (a `.log` inside `work\` does not count as one that names).
+- **`-Apply`** (`local\logs\housekeeping\2026-12-10_17-08-54.txt`; no game open, the backup of 16:47 `OK`, no UNKNOWN row): moved 103 items, 972 files, 0.17 GB, all of `local\handoff\work`, into the batch `local\quarantine\2026-12-10` (its `manifest.txt` got a third section). Nothing else had crossed the 14-day line.
+- **Second `-Apply` right after**, the report after (`local\logs\housekeeping\2026-12-10_17-12-24.txt`): `applied: nothing to move (0 items)`; 175 old items of `work\` (1.24 GB) stay because a file names them.
+- **Checked:** OWNER and PERMANENT, the same 34 rows with the same items and files before (`2026-12-10_17-04-06.txt`) and after; the 199 items of `local\handoff\disk-cleanup-task4-in-use.md` all still in `local\handoff\work`; the backup at 17:12 `OK` (the 103 items had been copied at 16:47 and stay in the backup). The build, the replays and the interpreter's unit test were not run again: this run moved only drafts of `local\handoff\work`, which no build or test reads.
+
 ## 10/12/2026: disk clean-up, task 4: a .log file inside local\handoff\work no longer counts as one that names (report only)
 
 - **The owner's correction** ("CORREÇÃO DO ITEM 2.2 DA DECISÃO 3.3 (TAREFA 4)"): inside `local\handoff\work`, a `.log` file does not count as one that names another item; the search outside `work\` and the other items that stay are unchanged.
