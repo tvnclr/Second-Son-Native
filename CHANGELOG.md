@@ -2,6 +2,48 @@
 
 One step per entry, with the date.
 
+## 10/12/2026: disk clean-up, task 1 of 5: backup of local\
+
+- **The owner's closed specification** ("FAXINA DE DISCO — TAREFA 1 DE 5: BACKUP"): a script that copies the parts of `local\` that cannot be made again to another disk, only copying, never moving or deleting, and a daily scheduled task.
+- **`tools\backup-local.ps1`** (new). The destination is read from `local\backup.json` (not versioned; on the owner's PC `F:\Backup\Second-Son-Native`, a 1 TB HDD). It copies, keeping each file's path under the project's root: `local\captures\replay-kept`, `replay`, `owner-videos`, the F8 marks (`local\captures\moment-*` files and folders, `local\logs\**\moment-*`), `local\user` (without `gpu\driver_cache.bin`, `gpu\driver_cache.meta` and `*.part`), `save-backups`, `test-saves`, `analysis`, `names`, `game-bin`, `play`, `pgo`, `guard`, `refs`, `tools`, `dlss`, `button-icons`, `legacy-tools`, `docs-antigos`, `m1-reports`, `local\handoff` without `work`, the loose files of `local\`, and `AGENTS.local.md` / `CLAUDE.local.md`. Robocopy with `/E /XJ /R:1 /W:1` only: no `/MIR`, `/PURGE`, `/MOV` or `/MOVE`; only new or changed files are copied, and a file that leaves the project stays in the backup. An unreachable disk or folder, or a missing `backup.json`, ends the run with an error and writes nowhere else. Log of each run in `local\logs\backup\<date_time>.log`: files and MB copied per folder, last line `OK` or `FALHOU`. No file's content is read or shown (the loose files include `report-service-key.txt`).
+- **Scheduled task "SSN Local Backup"**: daily at 06:30, "run as soon as possible after a missed start" on, the current user, no elevation (`Limited`), started through `conhost.exe --headless` so that no window opens.
+- **Disk:** the first copy wrote 75.3 GB to F: (the HDD, not the SSD); after that only what changed. It reads from C:, it writes nothing there except its log of a few KB.
+- **Acceptance (all passed):**
+  - 3.1, first full copy: 22,659 files, 75.28 GB (80,831,376,007 bytes) in 10 min 29 s, log `local\logs\backup\2026-12-10_01-50-11.log`, OK. Source against backup per folder (`local\handoff\work\backup-local-compare.ps1`, counting the source by the list's rules on its own, and checking each file's size and time):
+
+    | Folder | Files at source | GB at source | Files in backup | GB in backup |
+    |---|---|---|---|---|
+    | `local\captures\replay-kept` | 210 | 55.671 | 210 | 55.671 |
+    | `local\captures\replay` | 35 | 8.457 | 35 | 8.457 |
+    | `local\captures\owner-videos` | 6 | 0.128 | 6 | 0.128 |
+    | `local\captures\moment-*` | 17,603 | 7.304 | 17,603 | 7.304 |
+    | `local\logs\**\moment-*` | 687 | 2.941 | 687 | 2.941 |
+    | `local\user` (as listed) | 2,488 | 0.022 | 2,488 | 0.022 |
+    | `local\save-backups` | 6 | 0.000 | 6 | 0.000 |
+    | `local\test-saves` | 904 | 0.266 | 904 | 0.266 |
+    | `local\analysis` | 77 | 0.313 | 77 | 0.313 |
+    | `local\names` | 2 | 0.017 | 2 | 0.017 |
+    | `local\game-bin` | 3 | 0.017 | 3 | 0.017 |
+    | `local\play` | 18 | 0.082 | 18 | 0.082 |
+    | `local\pgo` | 2 | 0.001 | 2 | 0.001 |
+    | `local\guard` | 24 | 0.000 | 24 | 0.000 |
+    | `local\refs` | 8 | 0.001 | 8 | 0.001 |
+    | `local\tools` | 3 | 0.000 | 3 | 0.000 |
+    | `local\dlss` | 1 | 0.055 | 1 | 0.055 |
+    | `local\button-icons` | 236 | 0.001 | 236 | 0.001 |
+    | `local\legacy-tools` | 2 | 0.000 | 2 | 0.000 |
+    | `local\docs-antigos` | 55 | 0.001 | 55 | 0.001 |
+    | `local\m1-reports` | 1 | 0.000 | 1 | 0.000 |
+    | `local\handoff` (no `work`) | 274 | 0.003 | 274 | 0.003 |
+    | `local\` loose files | 12 | 0.000 | 12 | 0.000 |
+    | `AGENTS.local.md`, `CLAUDE.local.md` | 2 | 0.000 | 2 | 0.000 |
+    | **total** | **22,659** | **75.280** | **22,659** | **75.280** |
+
+  - 3.2, a second run right after: 0 files copied, 2 s, OK (`2026-12-10_02-00-58.log`).
+  - 3.3, the scheduled task started by hand once: result 0, a new log ending with OK (`2026-12-10_02-01-04.log`), 0 windows became visible while it ran (`local\handoff\work\backup-task-watch.ps1`; its control, a console started the same way without `--headless`, was seen at once).
+  - Before the real run, on a made-up project in the temp folder (`local\handoff\work\backup-local-test.ps1`, 13 checks PASS): every listed file copied and nothing else (the driver cache, `*.part`, `handoff\work`, `replay-moments`, logs that are not marks all left out), the key file's content in no output or log, a changed file copied again, a deleted source file and folder still in the backup, an unreachable drive and a missing `backup.json` ending with FALHOU and nothing written. The same first run also under Windows PowerShell 5.1: OK.
+- Not checked: the 06:30 start itself and a start after a night with the PC off (the task's setting is on; the first real one is the morning of 10/12).
+
 ## 10/12/2026: release 0.1.0b replaced by this build (same name)
 
 - **The owner:** "Sim, publica", then "apaga o 0.1.0b e coloca esse no lugar dele". The release v0.1.0b of 09/12 (tag at 8e59a65) and its tag were deleted from GitHub; the build of commit 392f279 (the entry below: no 2 GB recording per F8 in a testers' package) is now **v0.1.0b**, the only release, marked latest. `ssn.exe` is the same file as before (SHA-256 A119C336...); only the launcher and the notes differ.
