@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 09/12/2026 (night): F8 in the public edition: checked, already off
+
+- **The owner:** "desliga o F8 por padrão na versão pública". It already is, so nothing was changed: the port acts on F8 only with `moment_report` (`src\host\window.cpp`; the port's default is off), and the launcher passes `--moment_report=1` only when its edition is not `release` (`Core\GameRunner.cs`, `AppPaths.Testers`). The public zip of 0.1.0b has `edition.txt` = `release`, the testers' one `testers`.
+- Checked in two runs (the fire save, US copy, F8 sent to the port's window at second 32): with `--moment_report=1 --moment_replay=0` the mark was written (253 files, 110.8 MB: so the key press arrives); with the public edition's arguments (no `moment_report`) nothing was written: 0 files, 0 folders, 0 log lines, `disk: process 2 MiB`.
+- F8 stays on in the testers' edition and in the developer's play folder, where each mark is about 111 MB plus the recording of 8 frames (`moment_replay`, 1.7 to 2.5 GB): whether that recording stays on by default there is the owner's call.
+
 ## 09/12/2026 (night): the old releases deleted, this build released as 0.1.0b
 
 - **The owner:** "E apaga as builds do github, ESSA agora é a 0.1.0b". The five releases on GitHub (v0.1.0, v0.1.1, v0.1.2, v0.2.0, v0.2.1: all with the cache writing that wore the disk) and their tags were deleted. **Release v0.1.0b** (commit 8e59a65, the two zips; its `ssn.exe` is the cache-writes build the guard ran, the one in the play folder) is the only one, marked as the latest, so the README's download link has something to give.
