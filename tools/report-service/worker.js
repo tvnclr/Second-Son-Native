@@ -37,7 +37,8 @@
 // that say it is the 0.1.0b fix, while its zips and their SHA-256 stay 0.1.0b's. After the update the
 // launcher says v=0.1.0 and gets the list as it is, so the offer does not come back. Every other v, and a
 // request without v, gets the list as it is. Once the published version is above 0.2.1 the bridge is
-// not needed and the list goes out as it is to them too.
+// not needed and the list goes out as it is to them too. Never publish a version numbered 0.2.0 or 0.2.1
+// again: the bridge keys on those numbers alone.
 
 const PART_LIMIT = 21 * 1024 * 1024; // the launcher cuts at 20 MiB; a KV value holds 25 MiB
 const MAX_PARTS = 8; // 160 MiB a report at most
@@ -52,12 +53,14 @@ const BRIDGE_FROM = ["0.2.0", "0.2.1"];
 const BRIDGE_VERSION = "0.2.2";
 const BRIDGE_NOTES_EN =
   "This is the 0.1.0b fix, offered as 0.2.2 so that your copy can find it. Your version (0.2.0 or 0.2.1) " +
-  "wrote several GB of caches at every start and wears your SSD; 0.1.0b writes them once. After the " +
-  "update the launcher shows 0.1.0b.";
+  "wrote several GB of caches at every start and wears your SSD; 0.1.0b writes them once. The first start " +
+  "after the update prepares the effects again and writes about 1.5 GB, once. After the update the " +
+  "launcher shows 0.1.0b.";
 const BRIDGE_NOTES_PT =
   "Esta é a correção 0.1.0b, oferecida como 0.2.2 para a sua cópia encontrá-la. A sua versão (0.2.0 ou " +
-  "0.2.1) gravava vários GB de cache a cada início e desgasta o seu SSD; a 0.1.0b grava uma vez só. Depois " +
-  "de atualizar, o launcher mostra 0.1.0b.";
+  "0.2.1) gravava vários GB de cache a cada início e desgasta o seu SSD; a 0.1.0b grava uma vez só. O " +
+  "primeiro início depois de atualizar prepara os efeitos de novo e grava cerca de 1,5 GB, uma vez só. " +
+  "Depois de atualizar, o launcher mostra 0.1.0b.";
 
 // x.y.z as numbers (a letter after it is left out, as the launcher does), or null.
 function versionNumbers(text) {
