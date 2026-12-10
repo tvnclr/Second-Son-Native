@@ -24,7 +24,7 @@
 # third_party\ and the .git, bin, obj and node_modules folders; local\handoff outside work\; the places
 # outside the project listed in local\housekeeping.json (not versioned: { "cite_places": [ { "path":
 # "<folder>", "filter": "<name pattern, default *>", "recurse": true } ] }); and the items of work\ that
-# stay, again and again until the list stops changing. A name of letters only (review, skills) counts
+# stay, again and again until the list stops changing (a .log file inside work\ does not count as one that names). A name of letters only (review, skills) counts
 # only as a path, work\<name>. If any place is missing or a file cannot be read, nothing of
 # local\handoff\work leaves in that run and the report says so.
 #
@@ -184,11 +184,21 @@ if (Test-Path -LiteralPath $workDir -PathType Container) {
         }
     }
     # What each item of work\ cites, then the items that stay cite too, until the list stops changing.
+    # A .log file inside work\ does not cite (the owner's correction of 10/12/2026: Codex's run logs list
+    # the whole folder).
     $citesOf = @{}
+    $fileCites = [Collections.Generic.List[object]]::new()
     foreach ($e in $workEntries) {
         $set = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $files = if ($e -is [IO.DirectoryInfo]) { Get-Files $e.FullName } else { @($e) }
-        Add-Cites $files $set $e.Name
+        foreach ($f in $files) {
+            if ($f.Extension -eq '.log') { continue }
+            $one = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            Add-Cites @($f) $one $e.Name
+            if ($one.Count -eq 0) { continue }
+            $set.UnionWith($one)
+            $fileCites.Add([pscustomobject]@{ Item = $e.Name; File = $f.FullName; Names = $one })
+        }
         $citesOf[$e.Name] = $set
     }
     foreach ($n in $outside) { [void]$work.Keep.Add($n) }
@@ -197,6 +207,15 @@ if (Test-Path -LiteralPath $workDir -PathType Container) {
         $grew = $false
         foreach ($k in @($work.Keep)) { foreach ($c in $citesOf[$k]) { if ($work.Keep.Add($c)) { $grew = $true } } }
     } while ($grew)
+    # Items that stay only because an item of work\ names them, and the files that name most of them.
+    $insideOnly = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($e in $workEntries) {
+        if ($work.Keep.Contains($e.Name) -and -not $outside.Contains($e.Name) -and (Measure-Item $e.FullName).Newest -lt $since) { [void]$insideOnly.Add($e.Name) }
+    }
+    $work | Add-Member InsideOnly $insideOnly
+    $work | Add-Member TopCiters @($fileCites | Where-Object { $work.Keep.Contains($_.Item) } | ForEach-Object {
+        $n = 0; foreach ($x in $_.Names) { if ($insideOnly.Contains($x)) { $n++ } }
+        [pscustomobject]@{ File = $_.File; Count = $n } } | Where-Object Count -gt 0 | Sort-Object Count -Descending | Select-Object -First 10)
 }
 
 # ---- the items: first level of local\, local\captures, local\cache, local\handoff, and out ----
@@ -290,6 +309,10 @@ if (-not $work.Ok) {
     $out.Add(("SEARCH INCOMPLETE: nothing of local\handoff\work leaves in this run ({0:N0} items, {1} GB with no change in {2} days held): {3}" -f $workHeld, (GB $workHeldBytes), $days, ($work.Problems -join "; ")))
 } else {
     $out.Add(("stayed because a file names them: {0:N0} items, {1} GB (with no change in {2} days)" -f $workCited, (GB $workCitedBytes), $days))
+}
+if ($work.Ok -and $work.InsideOnly) {
+    $out.Add(("of them, named only by items of work\ that stay: {0:N0}; the files that name most of them:" -f $work.InsideOnly.Count))
+    foreach ($t in $work.TopCiters) { $out.Add(("  {0,5:N0}  {1}" -f $t.Count, (Rel $t.File))) }
 }
 $workLeaving = @($leaving | Where-Object Row -eq 'local\handoff\work')
 $out.Add(("would leave: {0:N0} items, {1} GB{2}" -f $workLeaving.Count, (GB (($workLeaving | Measure-Object Bytes -Sum).Sum)), $(if ($workLeaving.Count) { ": " + (($workLeaving | Sort-Object Rel | ForEach-Object { Split-Path -Leaf $_.Rel }) -join ", ") } else { "" })))

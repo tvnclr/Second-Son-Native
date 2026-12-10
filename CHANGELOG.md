@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 10/12/2026: disk clean-up, task 4: a .log file inside local\handoff\work no longer counts as one that names (report only)
+
+- **The owner's correction** ("CORREÇÃO DO ITEM 2.2 DA DECISÃO 3.3 (TAREFA 4)"): inside `local\handoff\work`, a `.log` file does not count as one that names another item; the search outside `work\` and the other items that stay are unchanged.
+- **`tools\housekeeping.ps1`**: the `.log` files of `work\` items are left out when it collects what each item names. The report's `work\` section now also says how many of the items that stay are named only by items of `work\`, and the 10 files that name most of them (with how many each names). `docs\local-folders.md` says so in the rule's paragraph.
+- **Checked in a throwaway folder** (the tests of before again, all as before, and two more): an old item named only by a `.log` that stays leaves; an old item named only by a script that stays, stays.
+- **Report on the project, no `-Apply`** (`local\logs\housekeeping\2026-12-10_17-04-06.txt`): of `local\handoff\work`'s 958 items, 2,201 text files read; 175 old items (1.24 GB) stay because a file names them, 8 of them named only by items of `work\` (the files that name most: `05-ui-dump-audit.ps1`, `05-ui-dump-audit.txt`, `08-export-diff.py` and `skills\staging\secondson-dlss-picture\NOTES-for-main.md`, 2 each; six more name 1 each); 103 items, 0.17 GB would leave now (Codex's run logs and last messages of tasks 01-39, the 05 frame pictures of streaming, the 13 picture sheets, a few small scripts and outputs of 07, 08, 34, 36, 39). All 199 items of `local\handoff\disk-cleanup-task4-in-use.md` are among those that stay.
+
 ## 10/12/2026: disk clean-up, task 4 of 5: applied; an item of local\handoff\work that another file names stays
 
 - **The owner's decision on item 3.3** ("DECISÃO DO DONO PARA O ITEM 3.3 DA TAREFA 4"): nothing of the four groups of `local\handoff\work` moves and no reference to them is rewritten (the four files moved before stay where they are); a new rule, for `local\handoff\work` only: a first-level item leaves only when nothing in it changed in 14 days AND no file names it.
