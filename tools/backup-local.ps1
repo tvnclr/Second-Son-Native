@@ -124,6 +124,11 @@ $work = @(
     @{ Name = 'local\captures\replay-kept';  Do = { Copy-Tree 'local\captures\replay-kept' } },
     @{ Name = 'local\captures\replay';       Do = { Copy-Tree 'local\captures\replay' } },
     @{ Name = 'local\captures\owner-videos'; Do = { Copy-Tree 'local\captures\owner-videos' } },
+    # Added at the owner's word, task 4 (10/12/2026): the new PERMANENT and OWNER rows of docs\local-folders.md.
+    @{ Name = 'local\captures\reference';      Do = { Copy-Tree 'local\captures\reference' } },
+    @{ Name = 'local\captures\spirv-override'; Do = { Copy-Tree 'local\captures\spirv-override' } },
+    @{ Name = 'local\captures\ps4-compare';    Do = { Copy-Tree 'local\captures\ps4-compare' } },
+    @{ Name = 'local\logs\sessions';           Do = { Copy-Tree 'local\logs\sessions' } },
     # The F8 marks: the files named moment-* at the top of captures, and the folders named so.
     @{ Name = 'local\captures\moment-*'; Do = {
         $captures = Join-Path $local 'captures'

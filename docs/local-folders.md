@@ -13,6 +13,8 @@ Every first-level item of `local\`, `local\captures`, `local\cache` and `local\h
 | SCRATCH | Draft. An item leaves for the quarantine after 14 days without a change (a folder: the date of its newest file). "Leaves as": `item` = the matched item as a whole; `each inside` = each item directly inside the folder. An item of `local\captures` or `local\logs` that holds an F8 mark (`moment-*`) stays (marks of test runs elsewhere, in `out\` or `local\handoff\work`, are not the owner's). |
 | UNKNOWN | Its function is not proven, or a script or the port reads it as input. Never leaves. A question to the owner. |
 
+Where a file lives (the owner's rule, task 4, 10/12/2026): a script still in use lives in `tools\` (versioned) or `local\tools\`; a plan still being followed lives in `local\handoff\`; `local\handoff\work` holds only the drafts of a task, and they leave after 14 days.
+
 Worktrees of the git repository (`git worktree list`; `out\clean` today) never leave; they are only shown in the report.
 
 ## The rows
@@ -25,13 +27,13 @@ How the report reads it: for each item, the FIRST row whose path matches (a `*` 
 | `local\captures\moment-*` | any | OWNER | | the port (F8 with `moment_report`) | the owner's F8 marks: state, draws, pictures, saves, sound |
 | `local\captures\replay-kept` | dir | OWNER | | by hand (copies of `replay-moments`) | the owner's F8 recordings kept for good |
 | `local\captures\owner-videos` | dir | OWNER | | by hand | the owner's videos of the PS4 and the port |
-| `local\captures\replay` | dir | PERMANENT | | `local\handoff\work\record-all.ps1` (the port, `replay_at`) | the four recordings of `tools\replay.ps1 -Check` |
+| `local\captures\replay` | dir | PERMANENT | | `local\tools\record-all.ps1` (the port, `replay_at`) | the four recordings of `tools\replay.ps1 -Check` |
 | `local\captures\replay-moments` | dir | MANAGED | | the port (`moment_replay`) | an F8 mark's 8 whole frames; the port keeps the newest and those of the last 3 days |
-| `local\captures\reference` | dir | UNKNOWN | | `tools\pictures.ps1 -Accept` | the kept pictures `tools\pictures.ps1` compares against (read as input) |
-| `local\captures\spirv-override` | dir | UNKNOWN | | by hand | `cs_<address>.spv` the port reads instead of translating (`gpu_spirv_override`; read as input) |
-| `local\captures\refused-packs` | dir | UNKNOWN | | the port (`scan_translate` census) | code of the programs the translator refuses; `tools\gcndis.py` reads it |
-| `local\captures\shaders` | dir | UNKNOWN | | the port (shader census, `gnm_census.h`) | the game's shader code; `tools\gcndis.py --census` reads it |
-| `local\captures\ps4-compare` | dir | UNKNOWN | | by hand (`frames.ps1` inside it) | frames pulled from the owner's PS4 videos at native size, and the script that pulls them |
+| `local\captures\reference` | dir | PERMANENT | | `tools\pictures.ps1 -Accept` | the kept pictures `tools\pictures.ps1` compares against (read as input) |
+| `local\captures\spirv-override` | dir | PERMANENT | | by hand | `cs_<address>.spv` the port reads instead of translating (`gpu_spirv_override`; read as input) |
+| `local\captures\refused-packs` | dir | SCRATCH | item | the port (`scan_translate` census) | code of the programs the translator refuses; `tools\gcndis.py` reads it |
+| `local\captures\shaders` | dir | SCRATCH | item | the port (shader census, `gnm_census.h`) | the game's shader code; `tools\gcndis.py --census` reads it |
+| `local\captures\ps4-compare` | dir | PERMANENT | | by hand (`frames.ps1` inside it) | frames pulled from the owner's PS4 videos at native size, and the script that pulls them |
 | `local\captures\compute-check` | dir | SCRATCH | item | the port (`compute_check`) | details of compute programs that differ from the interpreter |
 | `local\captures\gcn` | dir | SCRATCH | item | the port (`shader_dump`) | GCN code of translated programs |
 | `local\captures\spirv` | dir | SCRATCH | item | the port (`shader_dump`) | translated SPIR-V, for `spirv-val` |
@@ -53,13 +55,13 @@ How the report reads it: for each item, the FIRST row whose path matches (a `*` 
 | `local\captures\*.png` | file | SCRATCH | item | old test runs and picture tools | loose pictures |
 | `local\cache\compute` | dir | MANAGED | | the port (kept compute programs, translations, pipeline records) | translations: `tools\cache-retire.ps1` (task 2) |
 | `local\cache\*` | dir | SCRATCH | item | the port (`gpu_cache_name=<name>`) | caches of cold test runs |
-| `local\handoff\work` | dir | SCRATCH | each inside | the sessions, Codex | working files of a step |
+| `local\handoff\work` | dir | SCRATCH | each inside | the sessions, Codex | drafts of a task only (a script in use goes to `local\tools`, a plan in use to `local\handoff`) |
 | `local\handoff\answers` | dir | PERMANENT | | Codex | Codex's answers |
 | `local\handoff\judge` | dir | PERMANENT | | the judge session | its brief and verdicts |
 | `local\handoff\map` | dir | PERMANENT | | the sessions | the record of checked answers |
 | `local\handoff\research` | dir | PERMANENT | | the research session | research reports |
 | `local\handoff\tasks` | dir | PERMANENT | | the sessions | Codex's task sheets |
-| `local\handoff\*` | file | PERMANENT | | the sessions | plans, queues, the Codex runner's scripts |
+| `local\handoff\*` | file | PERMANENT | | the sessions | plans in use (`light-trails-plan-0912.md`...), queues, the Codex runner's scripts |
 | `local\user` | dir | OWNER | | the port, the launcher | the owner's saves, settings, controls, the player's pipeline list and driver cache |
 | `local\save-backups` | dir | OWNER | | the launcher (15/11) | saves zipped before a play |
 | `local\test-saves` | dir | PERMANENT | | by hand | fixed saves for tests |
@@ -70,7 +72,7 @@ How the report reads it: for each item, the FIRST row whose path matches (a `*` 
 | `local\pgo` | dir | PERMANENT | | `tools\pgo.ps1` | the profile `build.ps1` builds with |
 | `local\guard` | dir | PERMANENT | | `tools\guard.ps1` | results of the guard |
 | `local\refs` | dir | PERMANENT | | by hand | feedback notes |
-| `local\tools` | dir | PERMANENT | | by hand | tools of the legacy build (save capture, icon) |
+| `local\tools` | dir | PERMANENT | | by hand | scripts in use that are not versioned (`record-all.ps1` remakes the replay recordings, `speed-progress-xlsx.py` and `-check.py` make the owner's speed spreadsheet) and tools of the legacy build (save capture, icon) |
 | `local\dlss` | dir | PERMANENT | | by hand | NVIDIA's `nvngx_dlss.dll` (`dlss_dir`) |
 | `local\button-icons` | dir | PERMANENT | | the icon tools | button icon studies |
 | `local\legacy-tools` | dir | PERMANENT | | by hand | `bench.ps1`, `gputrace.ps1` of the legacy build |
@@ -82,12 +84,12 @@ How the report reads it: for each item, the FIRST row whose path matches (a `*` 
 | `local\quarantine` | dir | MANAGED | | `tools\cache-retire.ps1`, `tools\housekeeping.ps1` | what left, by batch, with `manifest.txt`; emptied only on the owner's order |
 | `local\user-test` | dir | TEST-HOME | | `tools\shots.ps1` and the other test scripts | the test runs' saves and settings |
 | `local\user-acc` | dir | TEST-HOME | | the acceptance tests of 09/12 | the test runs' saves and settings |
-| `local\logs\sessions` | dir | UNKNOWN | | the launcher | the owner's play sessions (log, inputs, his "what I saw" notes); the launcher reads them (keeps 30, Create report) |
-| `local\logs\play` | dir | UNKNOWN | | the launcher, the port | the log of the session being played; the launcher reads it into the session when the game closes |
+| `local\logs\sessions` | dir | OWNER | | the launcher | the owner's play sessions (log, inputs, his "what I saw" notes); the launcher reads them (keeps 30, Create report) |
+| `local\logs\play` | dir | MANAGED | | the launcher, the port | the log of the session being played; the launcher reads it into the session when the game closes |
 | `local\logs` | dir | SCRATCH | each inside | the port, the tools | logs (an item that holds `moment-*` stays) |
 | `local\gpu-audit-before` | dir | SCRATCH | each inside | an audit of 05/12 | pictures before a change |
 | `local\gpu-audit-after` | dir | SCRATCH | each inside | an audit of 05/12 | pictures after a change |
 | `local\*` | file | PERMANENT | | the sessions, the launcher | settings and notes (`ssn.cfg`, `launcher.json`, `backup.json`, release notes...) |
-| `out\release` | dir | UNKNOWN | | `tools\package.ps1` | the release zips and `latest.json`; `tools\update-publish.ps1` reads them |
+| `out\release` | dir | SCRATCH | each inside | `tools\package.ps1` | the release zips and `latest.json`; `tools\update-publish.ps1` reads them |
 | `out` | dir | SCRATCH | each inside | the test scripts, the build checks | test output: logs, pictures, small test programs |
 <!-- registry:end -->

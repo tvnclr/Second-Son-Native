@@ -5,16 +5,29 @@
 # send to the quarantine (14 days without a change); items no row names (UNREGISTERED); the owner's
 # F8 marks; the quarantine's batches; the git worktrees; and tools\cache-retire.ps1's report.
 #
-#   .\tools\housekeeping.ps1
+#   .\tools\housekeeping.ps1           # report only
+#   .\tools\housekeeping.ps1 -Apply    # task 4: moves what the report shows as leaving
 #
-# This script only reads and reports: it has no mode that moves or deletes a file. It writes its
-# report to local\logs\housekeeping\<date_time>.txt and the date to local\housekeeping-last.txt.
-param()
+# Without -Apply it only reads and reports. With -Apply it MOVES (never copies, never deletes) exactly
+# what the report shows as leaving: SCRATCH items with no change in 14 days and UNREGISTERED items with
+# no change in 7 days, into local\quarantine\<yyyy-mm-dd>\ + the item's path from the project's root,
+# after writing the batch's manifest.txt (path, files, MB, why, how to put it back). It never touches
+# OWNER, PERMANENT, MANAGED, TEST-HOME or UNKNOWN rows, nor a git worktree, nor an item already in the
+# batch. Its locks (one failed: nothing is moved): no ssn.exe, ssn_a, ssn_b, ssn_c or shadPS4 open; the
+# newest log of local\logs\backup is under 48 hours old and ends in "OK"; no UNKNOWN row in the
+# registry. It does not call tools\cache-retire.ps1 -Apply. Emptying the quarantine: only on the
+# owner's order naming the batch. The numbers (14 and 7 days, 48 hours) change only at the owner's word.
+#
+# Either way it writes its report to local\logs\housekeeping\<date_time>.txt and the date to
+# local\housekeeping-last.txt.
+param([switch]$Apply)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $days = 14
 $since = (Get-Date).AddDays(-$days)
+$unregisteredDays = 7
+$unregisteredSince = (Get-Date).AddDays(-$unregisteredDays)
 $started = Get-Date
 
 # ---- the registry ----
@@ -123,6 +136,7 @@ foreach ($row in ($rows | Where-Object Class -eq 'SCRATCH')) {
             $rel = Rel $child.FullName
             $own = Find-Row $rel ($child -is [IO.DirectoryInfo]) $row
             if ($null -ne $own -and $own.Class -ne 'SCRATCH') { $staying.Add("$rel ($($own.Class), its own row)"); continue }
+            if ($null -ne $own -and $own.Path -notmatch '\*') { continue } # a SCRATCH row of its own (out\release) decides for it
             Test-Unit $child.FullName $rel $row
         }
     }
@@ -131,7 +145,7 @@ foreach ($row in ($rows | Where-Object Class -eq 'SCRATCH')) {
 # ---- the report ----
 $out = [Collections.Generic.List[string]]::new()
 $out.Add("housekeeping: report of $($started.ToString('yyyy-MM-dd HH:mm')) (registry docs\local-folders.md; SCRATCH leaves after $days days: older than $($since.ToString('yyyy-MM-dd HH:mm')))")
-$out.Add("This report moves and deletes nothing.")
+$out.Add($(if ($Apply) { "Run with -Apply: what leaves is MOVED to the quarantine (section at the end); nothing is deleted." } else { "This report moves and deletes nothing." }))
 $out.Add("")
 $out.Add("== By row")
 $out.Add(("{0,-36} {1,-9} {2,6} {3,11} {4,9} {5,-10}" -f "path", "class", "items", "files", "GB", "newest"))
@@ -153,11 +167,17 @@ foreach ($g in $byRow) {
 $out.Add(("{0,-36} {1,6:N0} items {2,11:N0} files {3,9} GB" -f "total", $leaving.Count, ($leaving | Measure-Object Files -Sum).Sum, (GB ($leaving | Measure-Object Bytes -Sum).Sum)))
 if ($staying.Count -gt 0) { $out.Add("kept although under a SCRATCH row: " + ($staying -join "; ")) }
 $out.Add("")
-$out.Add("== UNREGISTERED (no row in docs\local-folders.md): $($unregistered.Count)")
+$out.Add("== UNREGISTERED (no row in docs\local-folders.md): $($unregistered.Count); one with no change in $unregisteredDays days would leave")
 foreach ($item in $unregistered) {
     $m = Measure-Item $item.Full
     $age = if ($m.Newest -eq [datetime]::MinValue) { "empty" } else { "{0:N0} days old" -f ((Get-Date) - $m.Newest).TotalDays }
-    $out.Add(("  {0}  ({1:N0} files, {2} GB, {3})" -f $item.Rel, $m.Files, (GB $m.Bytes), $age))
+    $goes = ""
+    if (& $isWorktree $item.Full) { $goes = ", a git worktree: stays" }
+    elseif ($m.Newest -lt $unregisteredSince) {
+        $goes = ", would leave"
+        $leaving.Add([pscustomobject]@{ Rel = $item.Rel; Row = "(UNREGISTERED)"; Files = $m.Files; Bytes = $m.Bytes; Newest = $m.Newest })
+    }
+    $out.Add(("  {0}  ({1:N0} files, {2} GB, {3}{4})" -f $item.Rel, $m.Files, (GB $m.Bytes), $age, $goes))
 }
 $out.Add("")
 $out.Add("== UNKNOWN (never leave; questions for the owner)")
@@ -201,6 +221,70 @@ $out.Add("")
 $out.Add("== tools\cache-retire.ps1 (report)")
 foreach ($line in (& (Join-Path $PSScriptRoot "cache-retire.ps1"))) { $out.Add("  $line") }
 $out.Add("")
+
+# ---- -Apply: the locks, the manifest, then the moves ----
+if ($Apply) {
+    $out.Add("== -Apply")
+    $locks = [Collections.Generic.List[string]]::new()
+    $open = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in @('ssn', 'ssn_a', 'ssn_b', 'ssn_c', 'shadPS4') })
+    if ($open.Count -gt 0) { $locks.Add("open now: $(($open | ForEach-Object ProcessName | Sort-Object -Unique) -join ', ')") }
+    $backupLogs = Join-Path $root "local\logs\backup"
+    $lastLog = if (Test-Path -LiteralPath $backupLogs) { [IO.DirectoryInfo]::new($backupLogs).GetFiles('*.log') | Sort-Object LastWriteTime | Select-Object -Last 1 }
+    if ($null -eq $lastLog) { $locks.Add("no backup log in local\logs\backup") }
+    else {
+        $lastLine = @([IO.File]::ReadAllLines($lastLog.FullName) | Where-Object { $_.Trim() -ne '' }) | Select-Object -Last 1
+        if (((Get-Date) - $lastLog.LastWriteTime).TotalHours -ge 48) { $locks.Add("the last backup log ($($lastLog.Name)) is 48 hours old or older") }
+        if ("$lastLine".Trim() -ne 'OK') { $locks.Add("the last backup log ($($lastLog.Name)) does not end in OK") }
+    }
+    $unknown = @($rows | Where-Object Class -eq 'UNKNOWN')
+    if ($unknown.Count -gt 0) { $locks.Add("UNKNOWN rows in the registry: $(($unknown | ForEach-Object Path) -join ', ')") }
+    if ($locks.Count -gt 0) {
+        $out.Add("NOT APPLIED: " + ($locks -join "; ") + "; nothing was moved")
+    } elseif ($leaving.Count -eq 0) {
+        $out.Add("applied: nothing to move (0 items)")
+    } else {
+        $batch = Join-Path $root ("local\quarantine\" + (Get-Date -Format 'yyyy-MM-dd'))
+        New-Item -ItemType Directory -Force $batch | Out-Null
+        $manifest = Join-Path $batch "manifest.txt"
+        $text = [Text.StringBuilder]::new()
+        [void]$text.AppendLine("Batch moved by tools\housekeeping.ps1 -Apply at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') (registry docs\local-folders.md)")
+        [void]$text.AppendLine("Each item keeps its path from the project's root under $(Rel $batch)\.")
+        [void]$text.AppendLine("Why: a SCRATCH row's item with no change in $days days, or an UNREGISTERED item with no change in $unregisteredDays days (the date of its newest file).")
+        [void]$text.AppendLine("To put one back (no game open), in PowerShell from the project's root: Move-Item -LiteralPath '$(Rel $batch)\<path>' -Destination '<path>'")
+        [void]$text.AppendLine("Emptying this batch: only on the owner's order naming it.")
+        [void]$text.AppendLine("")
+        [void]$text.AppendLine(("{0,-70} {1,9} {2,11}  {3}" -f "path", "files", "MB", "why"))
+        foreach ($l in ($leaving | Sort-Object Rel)) {
+            $why = if ($l.Row -eq '(UNREGISTERED)') { "UNREGISTERED" } else { "SCRATCH row $($l.Row)" }
+            [void]$text.AppendLine(("{0,-70} {1,9:N0} {2,11:N1}  {3}, newest file {4}" -f $l.Rel, $l.Files, ($l.Bytes / 1MB), $why, (Day $l.Newest)))
+        }
+        [void]$text.AppendLine("")
+        [IO.File]::AppendAllText($manifest, $text.ToString(), [Text.UTF8Encoding]::new($false))
+        $moved = 0; $movedFiles = 0L; $movedBytes = 0L
+        $notMoved = [Collections.Generic.List[string]]::new()
+        foreach ($l in $leaving) {
+            $from = Join-Path $root $l.Rel
+            $to = Join-Path $batch $l.Rel
+            # Checked again just before the move: a worktree, a non-SCRATCH row, an item already in the batch.
+            if (& $isWorktree $from) { $notMoved.Add("$($l.Rel): a git worktree"); continue }
+            $isDir = [IO.Directory]::Exists($from)
+            $own = Find-Row $l.Rel $isDir
+            if ($null -ne $own -and $own.Class -ne 'SCRATCH' -and $l.Row -eq '(UNREGISTERED)') { $notMoved.Add("$($l.Rel): row $($own.Path) is $($own.Class)"); continue }
+            if ((Test-Path -LiteralPath $to)) { $notMoved.Add("$($l.Rel): already in the batch"); continue }
+            try {
+                New-Item -ItemType Directory -Force (Split-Path -Parent $to) | Out-Null
+                if ($isDir) { [IO.Directory]::Move($from, $to) } else { [IO.File]::Move($from, $to) }
+                $moved++; $movedFiles += $l.Files; $movedBytes += $l.Bytes
+            } catch { $notMoved.Add("$($l.Rel): $($_.Exception.Message)") }
+        }
+        $line = "moved: {0:N0} items, {1:N0} files, {2} GB into {3}" -f $moved, $movedFiles, (GB $movedBytes), (Rel $batch)
+        if ($notMoved.Count -gt 0) { $line += "; not moved ($($notMoved.Count)): " + ($notMoved -join "; ") }
+        [IO.File]::AppendAllText($manifest, $line + [Environment]::NewLine + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+        $out.Add($line)
+        $out.Add("manifest: $(Rel $manifest)")
+    }
+    $out.Add("")
+}
 $out.Add(("took {0:N0} s" -f ((Get-Date) - $started).TotalSeconds))
 
 $folder = Join-Path $root "local\logs\housekeeping"
