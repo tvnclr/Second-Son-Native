@@ -2,6 +2,19 @@
 
 One step per entry, with the date.
 
+## 10/12/2026: disk clean-up, task 3 of 5: the register of the folders, and a report
+
+- **The owner's closed specification** ("FAXINA DE DISCO — TAREFA 3 DE 5: REGISTRO DAS PASTAS E RELATÓRIO"): nothing moved or deleted; a register and a report.
+- **`docs\local-folders.md`** (new): one row per first-level item of `local\`, `local\captures`, `local\cache` and `local\handoff`, and one for `out\`: who writes it, what for, its class (OWNER, PERMANENT, MANAGED, TEST-HOME, SCRATCH, UNKNOWN, with the owner's lists), and for SCRATCH what leaves (the item, or each item inside). The first row that matches decides; a `*` matches inside one level only.
+- Before a folder was taken as SCRATCH its name was looked for in `tools\`, `build.ps1`, `src\` (and `launcher\`): the ones a script or the port reads as input are UNKNOWN: `local\captures\reference` (`tools\pictures.ps1` compares against it), `local\captures\spirv-override` (the port reads it with `gpu_spirv_override`), `local\captures\refused-packs` and `local\captures\shaders` (`tools\gcndis.py` reads them), `local\logs\sessions` and `local\logs\play` (the launcher reads them), `out\release` (`tools\update-publish.ps1` reads it). `local\captures\ps4-compare` is UNKNOWN too: no tool names it, but it holds the script that pulls the PS4 frames and those frames.
+- **`tools\housekeeping.ps1`** (new, report only: it has no mode that moves or deletes). Per row: class, items, files, GB, newest file; SCRATCH items with no change in 14 days (what would leave; an item of `local\captures` or `local\logs` that holds an F8 mark stays); UNREGISTERED items; the owner's F8 marks; the quarantine's batches; the git worktrees; and `tools\cache-retire.ps1`'s report. It writes `local\logs\housekeeping\<date_time>.txt` and `local\housekeeping-last.txt`. About 11 s.
+- **Acceptance (all passed):**
+  - 3.1: UNREGISTERED = 0 (`local\logs\housekeeping\` report of 02:2x).
+  - 3.2: 8 UNKNOWN rows, each with a question to the owner (in the summary to him).
+  - 3.3: files of `local\` and `out\` before 620,374 and 26,285; after 620,375 and 26,285: the one more is the report the script writes (`local\housekeeping-last.txt` was there from the first run, written over).
+- **What the report says would leave** (14 days, 10/12 02:3x): 5,266 items, 56,234 files, 11.68 GB: `out\` 4,904 items 7.09 GB; `local\captures` 1.4 GB of texture dumps (`tex-*`), 0.67 GB of frame bursts (16/11), 0.57 GB `textures`, 0.29 GB loose pictures, 0.2 GB walks; `local\handoff\work` 221 items, 1.34 GB; `local\cache` cold-test caches 0.13 GB; 2 old logs. The F8 marks: 118 (10.24 GB with their files), the oldest of 28/11. The quarantine: one batch, 2026-12-10, 15.93 GB (task 2). Worktrees: this folder, `out\clean`, `ssn-ab-old`, `ssn-secundario`.
+- Seen: `local\handoff\work` holds scripts the work still uses (`record-all.ps1` remakes the replay recordings, `speed-progress-xlsx*.py` makes the owner's speed spreadsheet, the `skills` and `secundario` folders, the light-trails plan); as SCRATCH they leave after 14 days without a change. Told to the owner for task 4.
+
 ## 10/12/2026: disk clean-up, task 2 of 5: the cache of translations
 
 - **The owner's closed specification** ("FAXINA DE DISCO — TAREFA 2 DE 5: CACHE DE TRADUÇÕES"): only `local\cache\compute\translations`; nothing deleted, what leaves is moved to a quarantine with a manifest; the translation files keep their names, format and folder so that older builds still find theirs.

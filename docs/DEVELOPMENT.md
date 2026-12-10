@@ -106,6 +106,10 @@ The compute programs the game has used are kept in `local\cache\compute\` (each 
 
 `local\` is not versioned and holds things that cannot be made again (the owner's kept recordings and F8 marks, saves, analyses, plans). `.\tools\backup-local.ps1` copies them to the folder named in `local\backup.json` (`{ "destination": "..." }`; on the owner's PC `F:\Backup\Second-Son-Native`), keeping each file's path under the project's root. It only copies new or changed files and never moves or deletes anything, in the project or in the backup. The scheduled task **SSN Local Backup** runs it every day at 06:30 (as soon as possible after a missed start; current user; no window). Each run's log is in `local\logs\backup\`, the last line `OK` or `FALHOU`. The list of what is copied is in the script and changes only at the owner's word. The first copy was 75.3 GB (CHANGELOG 10/12).
 
+### What is kept on disk (10/12/2026)
+
+Every first-level item of `local\`, `local\captures`, `local\cache`, `local\handoff`, and `out\`, has a row in [local-folders.md](local-folders.md): who writes it, what for, its class (OWNER, PERMANENT, MANAGED, TEST-HOME, SCRATCH, UNKNOWN). `.\tools\housekeeping.ps1` reports on it (only reports: what SCRATCH would send to the quarantine after 14 days, UNREGISTERED items, the F8 marks, the quarantine's batches, the worktrees, the cache of translations) and keeps its report in `local\logs\housekeeping\`. Old translations: `.\tools\cache-retire.ps1`. Nothing is deleted; the quarantine (`local\quarantine\<date>\`, with `manifest.txt`) is emptied only on the owner's order.
+
 ## How to build
 
 Needs Visual Studio 2022 (C++ tools) and LLVM (clang-cl).
