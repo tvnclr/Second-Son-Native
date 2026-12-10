@@ -22,6 +22,12 @@
 param([Parameter(Mandatory)][string]$Version, [switch]$Nvidia, [string]$From = "", [string]$Notes = "")
 
 $ErrorActionPreference = "Stop"
+# A version is X.Y.Z, or X.Y.Z with one letter after it ("0.1.0b", the owner, 09/12/2026). .NET takes
+# only the numbers as the launcher's version; the whole name is its informational version (the corner
+# of its window), and goes into version.txt, the zips' names and the update list. The launcher's
+# update check compares the numbers only: a letter alone never makes a version newer.
+if ($Version -notmatch '^(\d+\.\d+\.\d+)([a-z]?)$') { throw "The version must be X.Y.Z or X.Y.Z and one letter, not '$Version'." }
+$numbers = $Matches[1]
 $root = Split-Path -Parent $PSScriptRoot
 $build = if ($From -ne "") { (Resolve-Path $From).Path } else { Join-Path $root "build\RelWithDebInfo" }
 $out = Join-Path $root "out\release"
@@ -38,7 +44,8 @@ $launcherOut = Join-Path $stage "launcher"
 $icon = Join-Path $root "launcher\SecondSonLauncher\app.ico"
 if (Test-Path $icon) { Remove-Item $icon }   # game art never goes into a package
 dotnet publish $project -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true `
-    -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none "-p:Version=$Version" `
+    -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none `
+    "-p:Version=$numbers" "-p:InformationalVersion=$Version" `
     -o $launcherOut -nologo -v q
 if ($LASTEXITCODE -ne 0) { throw "The launcher did not build." }
 Copy-Item (Join-Path $launcherOut "SecondSon.exe") $app

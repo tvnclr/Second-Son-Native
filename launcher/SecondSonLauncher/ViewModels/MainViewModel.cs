@@ -219,7 +219,12 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         get
         {
             var port = File.Exists(AppPaths.PortExe) ? File.GetLastWriteTime(AppPaths.PortExe).ToString("dd/MM HH:mm") : "?";
-            return "v" + Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) + "\n" + port;
+            // The release's own name, which may end in a letter ("0.1.0b": the informational version,
+            // set by tools\package.ps1 and launcher\publish.ps1), without anything after a "+".
+            var assembly = Assembly.GetExecutingAssembly();
+            var name = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            name = string.IsNullOrEmpty(name) ? assembly.GetName().Version?.ToString(3) : name.Split('+')[0];
+            return "v" + name + "\n" + port;
         }
     }
 

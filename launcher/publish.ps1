@@ -61,9 +61,14 @@ $staging = Join-Path ([IO.Path]::GetTempPath()) "SecondSon-launcher-publish"
 # copy said v0.1.1 after 0.2.0 was out): the newest vX.Y.Z tag, fetched first (gh makes the tags on GitHub).
 git -C $root fetch -q --tags origin 2>$null
 $tag = git -C $root tag --list 'v*' --sort=-v:refname | Select-Object -First 1
-$versionArg = if ($tag -match '^v(\d+\.\d+\.\d+)$') { "-p:Version=$($Matches[1])" } else { "-p:Version=0.0.0" }
+# A release may be named X.Y.Z with one letter after it ("v0.1.0b", the owner, 09/12/2026): .NET takes
+# only the numbers as the program's version, and the whole name as its informational version, which
+# the corner shows.
+$versionArgs = if ($tag -match '^v(\d+\.\d+\.\d+)([a-z]?)$') {
+    @("-p:Version=$($Matches[1])", "-p:InformationalVersion=$($Matches[1])$($Matches[2])")
+} else { @("-p:Version=0.0.0", "-p:InformationalVersion=0.0.0") }
 dotnet publish $project -c Release -r win-x64 --self-contained false `
-    -p:PublishSingleFile=true -p:DebugType=none $versionArg -o $staging -nologo -v q
+    -p:PublishSingleFile=true -p:DebugType=none @versionArgs -o $staging -nologo -v q
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 New-Item -ItemType Directory -Force $play | Out-Null
