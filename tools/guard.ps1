@@ -59,8 +59,8 @@ function Untested($check, $text) {
     $line
 }
 
-$us = '--game_base_dir="C:\PS4 Dumps\CUSA00223-app"', '--game_patch_dir="C:\PS4 Dumps\CUSA00223-patch"',
-      '--game_language=17', '--game_voice_language=1', '--dlc_dir="C:\PS4 Dumps\inFAMOUS_Second_DLC"'
+# The US copy, where the launcher has it (tools\us_copy.ps1): the copy the owner plays.
+$us = & .\tools\us_copy.ps1
 $base = @($us) + @('--display=2', '--sound=0') + @($More)
 $walk = '--pad_walk=40', '--pad_turn=45', '--pad_turn_every=7'
 $city = '10-f7-2026-11-16_00h59m46s'

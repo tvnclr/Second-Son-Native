@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 09/12/2026 (night): the US copy's new place, and the guard on the cache-writes build
+
+- **The owner** on the US copy that was missing from `C:\PS4 Dumps`: "Apagada, se tava usando de la?", then extracted it again, one folder deeper: `C:\PS4 Dumps\InFamous\CUSA00223-app`, `...\CUSA00223-patch`, `...\inFAMOUS_Second_DLC`. Its files were not touched; what pointed at the old place was changed instead.
+- **`tools\us_copy.ps1`** (new): the arguments of a test run on the US copy, with the folders the launcher has (`local\launcher.json`: GameFolder, PatchFolder, Copies.CUSA00223.DlcFolder) when it is set to a US copy, else the first place. `tools\guard.ps1` and `tools\speed.ps1` (scene `fire`) take them from it instead of naming the path twice. The launcher's settings on this PC point at the new place (local, not versioned).
+- **Guard on the cache-writes build** (`-Shared`, 22.39, build E45A52BB): replays 4 of 4 same, validation 0 messages, tunnel, fire and city all PASS except one line, `city: frames over 50 ms after second 40: 2 (at most 1)`: frames of 73 ms and 57 ms at 58.6 s and 60.9 s with 0 ms of translating, pipelines, textures or waiting for the card in them (no cause in the port's own counts, as on 07/12 and 08/12). The city alone again at 22.48: 0 such frames, PASS. The guard's first game run (validation) made the bundle again once, 1099 MiB, because the game's folders changed (the known case of a change of copy or of its place); the tunnel, fire and city runs: `driver cache: 0.0 MiB in 0 write(s) ... bundle: 0.0 MiB in 0 write(s)`, 0 to 1 MiB for the whole process. The seven add-ons are found in the new folder. No full-run PASS for this build, so nothing was copied to the play folder.
+
 ## 09/12/2026: cache writes: the nine acceptance tests, and rule 5
 
 All on the build of step 4's commit ("Cache writes 4/4", 0a67724 on `dev`; steps 1 to 4 below). "acc root" = a root of its own for the tests (`--user_dir=local\user-acc --gpu_cache_name=acc`, both empty at the start), city save 10, EU copy. The `disk:` lines are copied from the logs (`out\acc-*.log`).

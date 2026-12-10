@@ -37,9 +37,7 @@ $scenes = @{
     # The forest fire at the game's start (the US copy, as the owner plays it, DLSS Quality): standing on
     # the road before the burning trees; card-bound (the walker waits about a third of each frame).
     fire   = @{ save = 'akomish-fire-us-2026-12-07'; from = 30; seconds = 75
-                a = @('--game_base_dir="C:\PS4 Dumps\CUSA00223-app"', '--game_patch_dir="C:\PS4 Dumps\CUSA00223-patch"',
-                      '--game_language=17', '--game_voice_language=1', '--dlc_dir="C:\PS4 Dumps\inFAMOUS_Second_DLC"',
-                      '--dlss=quality') }
+                a = @(& (Join-Path $PSScriptRoot 'us_copy.ps1')) + @('--dlss=quality') } # the US copy, where the launcher has it
 }
 $s = $scenes[$Scene]
 if ($From -le 0) { $From = $s.from }
