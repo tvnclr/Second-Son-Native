@@ -13,7 +13,7 @@ Every first-level item of `local\`, `local\captures`, `local\cache` and `local\h
 | SCRATCH | Draft. An item leaves for the quarantine after 14 days without a change (a folder: the date of its newest file). "Leaves as": `item` = the matched item as a whole; `each inside` = each item directly inside the folder. An item of `local\captures` or `local\logs` that holds an F8 mark (`moment-*`) stays (marks of test runs elsewhere, in `out\` or `local\handoff\work`, are not the owner's). |
 | UNKNOWN | Its function is not proven, or a script or the port reads it as input. Never leaves. A question to the owner. |
 
-Where a file lives (the owner's rule, task 4, 10/12/2026): a script still in use lives in `tools\` (versioned) or `local\tools\`; a plan still being followed lives in `local\handoff\`; `local\handoff\work` holds only the drafts of a task, and they leave after 14 days.
+`local\handoff\work` (the owner's rule, task 4, 10/12/2026) holds drafts and the evidence that answers, maps, task sheets and skills cite. An item another file names stays; the rest leaves after 14 days without a change. Named means: its name is found in a text file of the project (outside `local\`, `out\`, `build\`, `third_party\` and the `.git`, `bin`, `obj`, `node_modules` folders), of `local\handoff` outside `work\`, of the places outside the project listed in `local\housekeeping.json` (the skills, the memory, the Desktop files), or of an item of `work\` that stays (again until the list stops changing). A name of letters only (`review`, `skills`, `secundario`) counts only as a path, `work\<name>`. A binary file (a NUL in its first 4 KiB) is not read. When the search cannot run whole (a place missing, a file that cannot be read), nothing of `local\handoff\work` leaves in that run and the report says so.
 
 Worktrees of the git repository (`git worktree list`; `out\clean` today) never leave; they are only shown in the report.
 
@@ -55,7 +55,7 @@ How the report reads it: for each item, the FIRST row whose path matches (a `*` 
 | `local\captures\*.png` | file | SCRATCH | item | old test runs and picture tools | loose pictures |
 | `local\cache\compute` | dir | MANAGED | | the port (kept compute programs, translations, pipeline records) | translations: `tools\cache-retire.ps1` (task 2) |
 | `local\cache\*` | dir | SCRATCH | item | the port (`gpu_cache_name=<name>`) | caches of cold test runs |
-| `local\handoff\work` | dir | SCRATCH | each inside | the sessions, Codex | drafts of a task only (a script in use goes to `local\tools`, a plan in use to `local\handoff`) |
+| `local\handoff\work` | dir | SCRATCH | each inside | the sessions, Codex | drafts, and the evidence that answers, maps, task sheets and skills cite: an item another file names stays (the rule above) |
 | `local\handoff\answers` | dir | PERMANENT | | Codex | Codex's answers |
 | `local\handoff\judge` | dir | PERMANENT | | the judge session | its brief and verdicts |
 | `local\handoff\map` | dir | PERMANENT | | the sessions | the record of checked answers |
@@ -89,6 +89,7 @@ How the report reads it: for each item, the FIRST row whose path matches (a `*` 
 | `local\logs` | dir | SCRATCH | each inside | the port, the tools | logs (an item that holds `moment-*` stays) |
 | `local\gpu-audit-before` | dir | SCRATCH | each inside | an audit of 05/12 | pictures before a change |
 | `local\gpu-audit-after` | dir | SCRATCH | each inside | an audit of 05/12 | pictures after a change |
+| `local\housekeeping.json` | file | PERMANENT | | by hand | the places outside the project where `tools\housekeeping.ps1` looks for names of `local\handoff\work` items (`cite_places`: skills, memory, Desktop files); kept out of the versioned script |
 | `local\*` | file | PERMANENT | | the sessions, the launcher | settings and notes (`ssn.cfg`, `launcher.json`, `backup.json`, release notes...) |
 | `out\release` | dir | SCRATCH | each inside | `tools\package.ps1` | the release zips and `latest.json`; `tools\update-publish.ps1` reads them |
 | `out` | dir | SCRATCH | each inside | the test scripts, the build checks | test output: logs, pictures, small test programs |

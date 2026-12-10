@@ -165,6 +165,9 @@ $work = @(
     @{ Name = 'local\m1-reports';   Do = { Copy-Tree 'local\m1-reports' } },
     # Plans, tasks, answers and maps, without the work folder.
     @{ Name = 'local\handoff (no work)'; Do = { Copy-Tree 'local\handoff' @('/XD', (Join-Path $local 'handoff\work')) } },
+    # The work folder whole, at the owner's word after task 4's clean-up (10/12/2026): drafts and the evidence that
+    # answers, maps, task sheets and skills cite.
+    @{ Name = 'local\handoff\work'; Do = { Copy-Tree 'local\handoff\work' } },
     @{ Name = 'local\ (loose files)'; Do = { Copy-Part $local (Join-Path $destination 'local') } },
     @{ Name = 'AGENTS.local.md, CLAUDE.local.md'; Do = { Copy-Part $root $destination @('AGENTS.local.md', 'CLAUDE.local.md') } }
 )

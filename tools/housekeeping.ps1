@@ -18,6 +18,16 @@
 # registry. It does not call tools\cache-retire.ps1 -Apply. Emptying the quarantine: only on the
 # owner's order naming the batch. The numbers (14 and 7 days, 48 hours) change only at the owner's word.
 #
+# local\handoff\work (the owner's rule, task 4 item 3.3): one of its first-level items leaves only when
+# nothing in it changed in 14 days AND no file names it. The search for names reads every text file
+# (a NUL in the first 4 KiB = binary, not read) of: the project outside local\, out\, build\,
+# third_party\ and the .git, bin, obj and node_modules folders; local\handoff outside work\; the places
+# outside the project listed in local\housekeeping.json (not versioned: { "cite_places": [ { "path":
+# "<folder>", "filter": "<name pattern, default *>", "recurse": true } ] }); and the items of work\ that
+# stay, again and again until the list stops changing. A name of letters only (review, skills) counts
+# only as a path, work\<name>. If any place is missing or a file cannot be read, nothing of
+# local\handoff\work leaves in that run and the report says so.
+#
 # Either way it writes its report to local\logs\housekeeping\<date_time>.txt and the date to
 # local\housekeeping-last.txt.
 param([switch]$Apply)
@@ -89,6 +99,106 @@ foreach ($line in (git -C $root worktree list --porcelain 2>$null)) {
 }
 $isWorktree = { param($full) $worktrees -contains $full.TrimEnd('\') -and $full.TrimEnd('\') -ne $root }
 
+# ---- local\handoff\work: which items other files name (the owner's rule of 10/12/2026, task 4 item 3.3) ----
+$work = [pscustomobject]@{ Ok = $true; Problems = [Collections.Generic.List[string]]::new()
+                           Keep = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                           Texts = 0L; Items = 0 }
+$workDir = Join-Path $root "local\handoff\work"
+function Read-Text([string]$path) {
+    # The text of a file, or $null when it is binary (a NUL in its first 4 KiB; UTF-16 with its mark is text).
+    $fs = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+    try {
+        $head = [byte[]]::new(4096)
+        $n = $fs.Read($head, 0, $head.Length)
+        $utf16 = $n -ge 2 -and (($head[0] -eq 0xFF -and $head[1] -eq 0xFE) -or ($head[0] -eq 0xFE -and $head[1] -eq 0xFF))
+        if (-not $utf16 -and [Array]::IndexOf($head, [byte]0, 0, $n) -ge 0) { return $null }
+        $fs.Position = 0
+        $reader = [IO.StreamReader]::new($fs, [Text.UTF8Encoding]::new($false), $true)
+        return $reader.ReadToEnd()
+    } finally { $fs.Dispose() }
+}
+if (Test-Path -LiteralPath $workDir -PathType Container) {
+    $names = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $workEntries = @([IO.DirectoryInfo]::new($workDir).GetFileSystemInfos())
+    foreach ($e in $workEntries) { $names[$e.Name] = $e.Name }
+    $work.Items = $workEntries.Count
+    # Longest first, so that a name inside a longer one does not take its place.
+    $plain = @($names.Keys | Where-Object { $_ -notmatch '^[A-Za-z]+$' } | Sort-Object Length -Descending | ForEach-Object { [regex]::Escape($_) })
+    $words = @($names.Keys | Where-Object { $_ -match '^[A-Za-z]+$' } | Sort-Object Length -Descending | ForEach-Object { [regex]::Escape($_) })
+    $parts = @()
+    if ($plain.Count) { $parts += '(?<![\w.-])(?<n>' + ($plain -join '|') + ')(?![\w-])' }
+    if ($words.Count) { $parts += 'work[\\/]+(?<p>' + ($words -join '|') + ')(?![\w-])' }
+    $citeRegex = [regex]::new(($parts -join '|'), [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
+    $walk = [IO.EnumerationOptions]::new()
+    $walk.RecurseSubdirectories = $true
+    $walk.IgnoreInaccessible = $false
+    $walk.AttributesToSkip = [IO.FileAttributes]::ReparsePoint
+    $walkTop = [IO.EnumerationOptions]::new()
+    $walkTop.IgnoreInaccessible = $false
+    $walkTop.AttributesToSkip = [IO.FileAttributes]::ReparsePoint
+    # The names one set of files cites, into $into; a file that cannot be read makes the search incomplete.
+    function Add-Cites($files, $into, [string]$self = "") {
+        foreach ($f in $files) {
+            $text = $null
+            try { $text = Read-Text $f.FullName } catch { $script:work.Ok = $false; $script:work.Problems.Add("cannot read $($f.FullName): $($_.Exception.Message)"); continue }
+            if ($null -eq $text) { continue }
+            $script:work.Texts++
+            foreach ($m in $script:citeRegex.Matches($text)) {
+                $hit = if ($m.Groups['p'].Success) { $m.Groups['p'].Value } else { $m.Groups['n'].Value }
+                $name = $script:names[$hit]
+                if ($name -ne $self) { [void]$into.Add($name) }
+            }
+        }
+    }
+    function Get-Files([string]$dir, [string]$filter = '*', [bool]$recurse = $true) {
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { $script:work.Ok = $false; $script:work.Problems.Add("place not found: $dir"); return @() }
+        try { @([IO.DirectoryInfo]::new($dir).EnumerateFiles($filter, $(if ($recurse) { $script:walk } else { $script:walkTop }))) }
+        catch { $script:work.Ok = $false; $script:work.Problems.Add("cannot list ${dir}: $($_.Exception.Message)"); @() }
+    }
+    $outside = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    # The project outside local\, out\, build\, third_party\ and the .git, bin, obj, node_modules folders.
+    $skipTop = @('local', 'out', 'build', 'third_party')
+    Add-Cites (Get-Files $root '*' $false) $outside
+    foreach ($d in [IO.DirectoryInfo]::new($root).GetDirectories()) {
+        if ($skipTop -contains $d.Name -or $d.Name -like '.git*' -or ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        $files = Get-Files $d.FullName | Where-Object { $_.FullName.Substring($root.Length) -notmatch '\\(\.git[^\\]*|bin|obj|node_modules)\\' }
+        Add-Cites $files $outside
+    }
+    # local\handoff outside work\.
+    $handoff = Join-Path $root "local\handoff"
+    Add-Cites (Get-Files $handoff '*' $false) $outside
+    foreach ($d in [IO.DirectoryInfo]::new($handoff).GetDirectories()) {
+        if ($d.FullName -eq $workDir -or ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        Add-Cites (Get-Files $d.FullName) $outside
+    }
+    # The places outside the project: local\housekeeping.json.
+    $placesFile = Join-Path $root "local\housekeeping.json"
+    $places = $null
+    try { $places = @((Get-Content -LiteralPath $placesFile -Raw -ErrorAction Stop | ConvertFrom-Json).cite_places) } catch { $places = $null }
+    if ($null -eq $places -or $places.Count -eq 0) { $work.Ok = $false; $work.Problems.Add("local\housekeeping.json is missing or names no cite_places") }
+    else {
+        foreach ($p in $places) {
+            $filter = if ($p.filter) { [string]$p.filter } else { '*' }
+            $recurse = if ($null -ne $p.recurse) { [bool]$p.recurse } else { $true }
+            Add-Cites (Get-Files ([string]$p.path) $filter $recurse) $outside
+        }
+    }
+    # What each item of work\ cites, then the items that stay cite too, until the list stops changing.
+    $citesOf = @{}
+    foreach ($e in $workEntries) {
+        $set = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $files = if ($e -is [IO.DirectoryInfo]) { Get-Files $e.FullName } else { @($e) }
+        Add-Cites $files $set $e.Name
+        $citesOf[$e.Name] = $set
+    }
+    foreach ($n in $outside) { [void]$work.Keep.Add($n) }
+    foreach ($e in $workEntries) { if ((Measure-Item $e.FullName).Newest -ge $since) { [void]$work.Keep.Add($e.Name) } }
+    do {
+        $grew = $false
+        foreach ($k in @($work.Keep)) { foreach ($c in $citesOf[$k]) { if ($work.Keep.Add($c)) { $grew = $true } } }
+    } while ($grew)
+}
+
 # ---- the items: first level of local\, local\captures, local\cache, local\handoff, and out ----
 $items = [Collections.Generic.List[object]]::new()
 $parents = @("local", "local\captures", "local\cache", "local\handoff")
@@ -129,6 +239,7 @@ function Test-Unit($full, [string]$rel, $row) {
         $script:leaving.Add([pscustomobject]@{ Rel = $rel; Row = $row.Path; Files = $m.Files; Bytes = $m.Bytes; Newest = $m.Newest })
     }
 }
+$workCited = 0; $workCitedBytes = 0L; $workHeld = 0; $workHeldBytes = 0L
 foreach ($row in ($rows | Where-Object Class -eq 'SCRATCH')) {
     foreach ($item in $row.Items) {
         if ($row.Leaves -eq 'item') { Test-Unit $item.Full $item.Rel $row; continue }
@@ -137,6 +248,13 @@ foreach ($row in ($rows | Where-Object Class -eq 'SCRATCH')) {
             $own = Find-Row $rel ($child -is [IO.DirectoryInfo]) $row
             if ($null -ne $own -and $own.Class -ne 'SCRATCH') { $staying.Add("$rel ($($own.Class), its own row)"); continue }
             if ($null -ne $own -and $own.Path -notmatch '\*') { continue } # a SCRATCH row of its own (out\release) decides for it
+            if ($row.Path -eq 'local\handoff\work') {
+                $m = Measure-Item $child.FullName
+                if ($m.Newest -lt $since) {
+                    if (-not $work.Ok) { $workHeld++; $workHeldBytes += $m.Bytes; continue }
+                    if ($work.Keep.Contains($child.Name)) { $workCited++; $workCitedBytes += $m.Bytes; continue }
+                }
+            }
             Test-Unit $child.FullName $rel $row
         }
     }
@@ -166,6 +284,15 @@ foreach ($g in $byRow) {
 }
 $out.Add(("{0,-36} {1,6:N0} items {2,11:N0} files {3,9} GB" -f "total", $leaving.Count, ($leaving | Measure-Object Files -Sum).Sum, (GB ($leaving | Measure-Object Bytes -Sum).Sum)))
 if ($staying.Count -gt 0) { $out.Add("kept although under a SCRATCH row: " + ($staying -join "; ")) }
+$out.Add("")
+$out.Add("== local\handoff\work: an item another file names stays ($($work.Items) items; $($work.Texts) text files read)")
+if (-not $work.Ok) {
+    $out.Add(("SEARCH INCOMPLETE: nothing of local\handoff\work leaves in this run ({0:N0} items, {1} GB with no change in {2} days held): {3}" -f $workHeld, (GB $workHeldBytes), $days, ($work.Problems -join "; ")))
+} else {
+    $out.Add(("stayed because a file names them: {0:N0} items, {1} GB (with no change in {2} days)" -f $workCited, (GB $workCitedBytes), $days))
+}
+$workLeaving = @($leaving | Where-Object Row -eq 'local\handoff\work')
+$out.Add(("would leave: {0:N0} items, {1} GB{2}" -f $workLeaving.Count, (GB (($workLeaving | Measure-Object Bytes -Sum).Sum)), $(if ($workLeaving.Count) { ": " + (($workLeaving | Sort-Object Rel | ForEach-Object { Split-Path -Leaf $_.Rel }) -join ", ") } else { "" })))
 $out.Add("")
 $out.Add("== UNREGISTERED (no row in docs\local-folders.md): $($unregistered.Count); one with no change in $unregisteredDays days would leave")
 foreach ($item in $unregistered) {
