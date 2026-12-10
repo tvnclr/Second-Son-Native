@@ -119,40 +119,55 @@ public static class Updates
         Directory.CreateDirectory(UpdatesDir);
         var zip = Path.Combine(UpdatesDir, $"SecondSon-{update.Version}.zip");
         var part = zip + ".part";
-        if (IsLocal(update.Url))
+        // The receiver sometimes ends a download early (10/12/2026: a zip cut short with an answer of
+        // 200, several times in a row): a download that does not match the list's SHA-256 is fetched
+        // again, three tries in all, before the update fails.
+        for (var attempt = 1; ; attempt++)
         {
-            File.Copy(update.Url, part, true);
-            progress?.Report(1);
-        }
-        else
-        {
-            using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
-            using var response = await http.GetAsync(update.Url, HttpCompletionOption.ResponseHeadersRead, cancel);
-            response.EnsureSuccessStatusCode();
-            var total = response.Content.Headers.ContentLength ?? update.Size;
-            await using (var from = await response.Content.ReadAsStreamAsync(cancel))
-            await using (var to = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None))
+            if (IsLocal(update.Url))
             {
-                var buffer = new byte[1 << 20];
-                long done = 0;
-                int read;
-                while ((read = await from.ReadAsync(buffer, cancel)) > 0)
+                File.Copy(update.Url, part, true);
+                progress?.Report(1);
+            }
+            else
+            {
+                using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+                using var response = await http.GetAsync(update.Url, HttpCompletionOption.ResponseHeadersRead, cancel);
+                response.EnsureSuccessStatusCode();
+                var total = response.Content.Headers.ContentLength ?? update.Size;
+                await using (var from = await response.Content.ReadAsStreamAsync(cancel))
+                await using (var to = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
-                    await to.WriteAsync(buffer.AsMemory(0, read), cancel);
-                    done += read;
-                    if (total > 0)
-                        progress?.Report(Math.Min(1.0, (double)done / total));
+                    var buffer = new byte[1 << 20];
+                    long done = 0;
+                    int read;
+                    try
+                    {
+                        while ((read = await from.ReadAsync(buffer, cancel)) > 0)
+                        {
+                            await to.WriteAsync(buffer.AsMemory(0, read), cancel);
+                            done += read;
+                            if (total > 0)
+                                progress?.Report(Math.Min(1.0, (double)done / total));
+                        }
+                    }
+                    catch (Exception e) when (e is IOException or HttpRequestException && attempt < 3)
+                    {
+                        // a connection cut halfway: the check below fails and the next try starts
+                    }
                 }
             }
-        }
-        string hash;
-        await using (var file = File.OpenRead(part))
-            hash = Convert.ToHexString(await SHA256.HashDataAsync(file, cancel)).ToLowerInvariant();
-        if (hash != update.Sha256)
-        {
+            string hash;
+            await using (var file = File.OpenRead(part))
+                hash = Convert.ToHexString(await SHA256.HashDataAsync(file, cancel)).ToLowerInvariant();
+            if (hash == update.Sha256)
+                break;
             File.Delete(part);
-            throw new IOException(Lang.Pick("the download came out different from the published file (checksum)",
-                                            "o download veio diferente do arquivo publicado (verificação)"));
+            if (attempt >= 3)
+                throw new IOException(Lang.Pick("the download came out different from the published file (checksum)",
+                                                "o download veio diferente do arquivo publicado (verificação)"));
+            progress?.Report(0);
+            await Task.Delay(TimeSpan.FromSeconds(2 * attempt), cancel);
         }
         File.Move(part, zip, true);
         var unpacked = Path.Combine(UpdatesDir, update.Version);

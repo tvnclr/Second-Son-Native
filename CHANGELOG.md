@@ -2,6 +2,16 @@
 
 One step per entry, with the date.
 
+## 10/12/2026: the update receiver cuts downloads short; the launcher fetches again; update-publish checks the public download
+
+- **Where from:** the judge's report on c3319de (`local\handoff\judge\2026-12-10 c3319de short waits, and the live update failure.md`, "VERDICT: OK") and its opinion on the two failed live tries of 0.2.2.
+- **What was found:** the receiver (the Cloudflare Worker) often ends a zip download early with an answer of 200: of 8 downloads of the 0.2.2 release zip at 19:00, 7 stopped after 0.1 to 54 MB (curl and PowerShell alike), one was whole; in the minutes before, all had been whole. A launcher then reports a checksum mismatch (or "the response ended prematurely"), as at 18:35. Cause not proven: the Worker joins the zip's KV parts in a stream; Cloudflare's free-plan limits (CPU time of a request) are the likeliest; KV's delay after an upload is another. The zips are not different: every whole download matches.
+- **`launcher\SecondSonLauncher\Core\Updates.cs`**: a download that does not match the list's SHA-256 (or whose connection ends early) is fetched again, three tries in all (2 s and 4 s apart), before the update fails. Reaches players only with the next release: launchers of 0.2.2 and older still stop at the first bad download (pressing Update again tries again).
+- **`tools\update-publish.ps1`**: before the list is put, each zip is downloaded from its public address until it matches its SHA-256 (`Wait-For`, at most 3 minutes), then 60 s more for KV; `-VerifyOnly` runs only that check. Run on 0.2.2 at 18:58: TIMEOUT after 180 s (every download cut short): the check does what it is for, and shows the receiver's state.
+- **`tools\report-service\update-test.mjs serve <port> --cut <n>`**: the first n zip downloads end after 1 MiB.
+- **Checked:** the new launcher (published as a single file like a package's, in a test copy of 0.2.2 whose `version.txt` says 0.2.1) against `serve --cut 2`: two downloads cut, the third whole, update done, `version.txt` 0.2.2, the game ran, no offer after (`out\update-test-022\retry\`). The real 0.2.1 launcher against `serve --cut 1`: "A atualização falhou: The response ended prematurely ..." at the first cut (`out\update-test-022\retry-old\`).
+- **Not done (the owner's call):** the receiver's own fix. The Worker on the air was not to change for 0.2.2; a fix (sending a zip's parts as separate downloads, or the zips from another host) needs him to paste new code. Until then a friend's update may fail and need Update pressed again, perhaps several times.
+
 ## 10/12/2026: 0.2.2 released; v0.1.0b deleted
 
 - **The owner's order** (`local\handoff\release-0.2.2.md`, with his addition: delete v0.1.0b once 0.2.2 is published and checked live). The judge's verdict before publishing: `local\handoff\judge\2026-12-10 aca32f2 044ffdf release 0.2.2 before publishing.md`, "VERDICT: OK".

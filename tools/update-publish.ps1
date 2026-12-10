@@ -5,12 +5,19 @@
 # yet), then removes the zips of older versions.
 #
 #   .\tools\update-publish.ps1 -Version 0.2.0
+#   .\tools\update-publish.ps1 -Version 0.2.0 -VerifyOnly   # only the public download check below
+#
+# Before the list is put (the judge, 10/12/2026, after a launcher saw a checksum mismatch in the
+# first minutes after an upload): each zip is downloaded from its public address until its SHA-256
+# matches (at most 3 minutes), then the script waits 60 s more, because Workers KV takes up to about a
+# minute to show new values everywhere. Only then does a launcher see the new version.
 #
 # Needs local\report-service.json (the receiver's address and key; the key is never printed) and the
 # receiver's code of 08/12/2026 or later (the /update addresses).
-param([Parameter(Mandatory)][string]$Version, [int]$PartMiB = 20)
+param([Parameter(Mandatory)][string]$Version, [int]$PartMiB = 20, [switch]$VerifyOnly)
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "wait.ps1")
 $root = Split-Path -Parent $PSScriptRoot
 $config = Get-Content (Join-Path $root "local\report-service.json") -Raw | ConvertFrom-Json
 $url = $config.url.TrimEnd('/')
@@ -19,6 +26,24 @@ $out = Join-Path $root "out\release"
 $listFile = Join-Path $out "latest.json"
 $list = Get-Content $listFile -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($list.version -ne $Version) { throw "out\release\latest.json is for $($list.version), not ${Version}: run tools\package.ps1 -Version $Version first" }
+
+# Each zip, downloaded from its public address (as a launcher does), must match its SHA-256.
+function Confirm-PublicZips {
+    $temp = Join-Path ([IO.Path]::GetTempPath()) "ssn-update-check.zip"
+    foreach ($edition in "release", "testers") {
+        $public = $list.$edition.url
+        $name = Split-Path $public -Leaf
+        Wait-For "the public download of $name to match its SHA-256 (normally under a minute after the upload)" {
+            try {
+                Invoke-WebRequest -Uri $public -OutFile $temp -UseBasicParsing -TimeoutSec 120
+                (Get-FileHash $temp -Algorithm SHA256).Hash.ToLowerInvariant() -eq $list.$edition.sha256
+            } catch { $false }
+        } -Seconds 180 -PollMs 10000 | Out-Null
+        Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue
+        "${name}: the public download matches its SHA-256"
+    }
+}
+if ($VerifyOnly) { Confirm-PublicZips; return }
 
 $names = @()
 foreach ($edition in "release", "testers") {
@@ -61,6 +86,9 @@ foreach ($edition in "release", "testers") {
     $names += $name
 }
 
+Confirm-PublicZips
+"waiting 60 s more for every place of the receiver's storage to hold the new zips"
+Start-Sleep -Seconds 60
 $text = [IO.File]::ReadAllText($listFile, [Text.Encoding]::UTF8)
 Invoke-RestMethod -Method Put -Uri "$url/admin/update/list" -Headers $headers -Body ([Text.Encoding]::UTF8.GetBytes($text)) `
     -ContentType "application/json" -TimeoutSec 60 | Out-Null
