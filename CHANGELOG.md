@@ -2,6 +2,60 @@
 
 One step per entry, with the date.
 
+## 10/12/2026: disk clean-up, task 2 of 5: the cache of translations
+
+- **The owner's closed specification** ("FAXINA DE DISCO — TAREFA 2 DE 5: CACHE DE TRADUÇÕES"): only `local\cache\compute\translations`; nothing deleted, what leaves is moved to a quarantine with a manifest; the translation files keep their names, format and folder so that older builds still find theirs.
+- **The port** (`src\gpu\renderer.cpp`, `MarkTranslationsUsed`, called first in `StartPrepare`): at the start, with the cache of translations on, it writes the date and time (20 bytes) to `translations\last_used_<stamp>.txt`, only when the file does not hold today's date yet; also with `--gpu_cache_write=0` (a mark of use, not a cache). It moves or deletes no translation. Disk: 20 bytes at most once a day, 0 MiB per hour of play (`disk:` line of test B: 0 MiB).
+- **`tools\cache-retire.ps1`** (new). A stamp is in use when its `used_<stamp>.txt` or `last_used_<stamp>.txt` changed in the last 14 days. Stay: every `vs_`/`ps_` named in the list of a stamp in use, those stamps' lists and marks, every `prepared_*.bin`. Leave: every other `vs_`/`ps_` (named in no list: "no list"), and the lists and marks of the stamps out of use. No parameter: the report. `-Apply`: writes `manifest.txt`, then moves (same drive) into `local\quarantine\<yyyy-mm-dd>\local\cache\compute\translations`; it moves nothing when `ssn`, `ssn_a`, `ssn_b`, `ssn_c` or `shadPS4` is open, when the newest bundle's stamp is not in use, or when no stamp would stay; a file already in the batch is never written over.
+- **The report before `-Apply`** (after test A, which marked today's stamp):
+
+```
+cache-retire: local\cache\compute\translations, 2026-12-10 02:14; a stamp is in use when its list or last_used mark changed in the last 14 days (since 2026-11-26 02:14)
+
+stamp             last used                   files named          MB  files leaving  MB leaving
+ab615a4bf00e8091  2026-12-10 02:13  stays           3,296       216.8              0         0.0
+b695c2eda2806c0c  2026-12-07 17:32  stays           2,972       193.4              0         0.0
+a8bef395cb12650d  2026-12-07 03:32  stays           2,972       193.4              0         0.0
+55bd63f1670bf796  2026-12-04 21:25  stays             373        24.3              0         0.0
+9e2a5a3936bb0cbd  2026-12-04 06:54  stays           2,584       167.7              0         0.0
+737275c1f29a9d33  2026-12-03 10:06  stays           2,575       167.2              0         0.0
+073bc523ab3c3115  2026-12-03 09:57  stays           2,575       167.2              0         0.0
+8062495bb15f18d4  2026-12-03 09:12  stays           2,575       167.2              0         0.0
+82096292605a8527  2026-12-03 06:25  stays           2,441       158.6              0         0.0
+cc1047872a3e0414  2026-12-03 01:25  stays           2,266       147.9              0         0.0
+60eee754c1be68b4  2026-12-03 00:35  stays           2,261       147.5              0         0.0
+689c1c3a5d07edd2  2026-11-29 14:02  stays           2,657       197.6              0         0.0
+a1d8a3e52aa36126  2026-11-21 18:11  leaves         27,998     1,910.0         27,999     1,910.5
+1109897cae2b0eda  2026-11-21 16:54  leaves         10,814       694.2         10,815       694.4
+f9a3c66b1f2fbbc6  2026-11-21 16:04  leaves         28,717     1,896.2         28,718     1,896.7
+2cdc7cba601f83e4  2026-11-21 06:42  leaves          7,762       495.4          7,763       495.5
+cd845555fa1b5d91  2026-11-21 06:25  leaves          1,054        68.8          1,055        68.8
+3cb58073d4a03228  2026-11-21 05:21  leaves          3,614       211.4          3,615       211.5
+0176ddfaeae25ecc  2026-11-21 03:09  leaves          5,429       356.0          5,430       356.1
+03e36e25d2331998  2026-11-21 01:13  leaves          1,734        94.4          1,735        94.4
+173cc407dd9c5273  2026-11-21 00:10  leaves          1,772       109.8          1,773       109.8
+aebfe4d5c8827849  2026-11-20 23:51  leaves          7,710       485.9          7,711       486.1
+be1ca048d926de69  2026-11-20 23:13  leaves          6,206       418.8          6,207       418.9
+no list                             leaves                                   151,664     9,570.9
+
+(a file named by several lists is counted under each list's 'files named', and once under 'leaving': with the newest stamp out of use that names it)
+prepared bundles (all stay): prepared_ab615a4bf00e8091.bin 1,099.0 MB
+in the folder: 284,046 files, 18.91 GB; stamps: 12 in use, 11 out of use
+would stay: 29,561 files, 2.98 GB; would leave: 254,485 files, 15.93 GB
+```
+
+- **Acceptance (all passed):**
+  - 4.1: `translations\` before 284,046 files, 18.91 GB; after 29,561 files, 2.98 GB (of which the bundle 1.1 GB). The batch `local\quarantine\2026-12-10` holds 254,485 files, 15.93 GB, plus its `manifest.txt` (by stamp, the reason, and the one PowerShell line that puts it all back). The move took 197 s.
+  - 4.2: test A and test B are the same run (`tools\shots.ps1 -Shared`, save 10, US copy, DLSS Balanced, 60 s; `out\t2-testA.log`, `out\t2-testB.log`): both "0 translated now" in `start: prepared in` (3.2 s before, 2.4 s after), "3296 of the 3296 this translator used before read ahead" in both; vs_/ps_ files 284,021 before and after A, 29,547 before and after B: none made.
+  - 4.3: `tools\replay.ps1 -Name all -Check`: all four the same (worst tiles 0.02, 0.02, 0.08, 0.01).
+  - 4.4: no `DISK BUDGET EXCEEDED`; both runs `disk: process 0 MiB`, no cache written.
+  - 4.5: `last_used_ab615a4bf00e8091.txt` made by the new build at test A: `2026-12-10 02:13:08` (20 bytes); test B, the same day, did not write it again.
+- Seen in passing, not new: the start's line says "8889 failed" compute pipelines; the same number is in the logs of 09/12 (guard, F8 checks).
+- Questions of section 5, answered to the owner (no change made):
+  - `local\cache\compute\graphics` (pipeline records `<hash>.bin` and their programs `vs_/ps_<hash>.spv`, named by content): with the default options it is **not read** (only with `--gpu_prepare_at_start=0`, `StartPrepare`'s other branch, the helpers make the records found there); it is **still written**: `KeepPipelineRecord` adds a record (and its programs, once each) for every graphics pipeline made during play that is not there yet (2,798 files written since 01/12). Which of its files the current build uses cannot be told safely today: the names are hashes of content, nothing lists the ones a run met (as `used_` does for translations), and file access times are not kept.
+  - One stamp after a whole campaign: no stamp lived through a whole playthrough (the translator changed every few days). The stamps of his last play sessions named 2,972 to 3,296 files, 193 to 217 MB (`used_` lists; his session logs say 3,082 to 3,144 read ahead), plus that stamp's bundle `prepared_<stamp>.bin`, 1.1 GB: about 1.3 GB a version of the port. The two 28,000-file stamps of 21/11 (1.9 GB each) held test runs that translate the whole game.
+  - The port never deletes a translation (`vs_`, `ps_`, `used_`, `last_used_`) of an older version. It does delete one thing of older versions: when it makes a new bundle whole, the other `prepared_*.bin` files (one per older stamp; `WriteBundle`, after "the bundle of translations was made"). A clean-up of old translations in the player's port would go there, or right after `MarkTranslationsUsed` in `StartPrepare`. Not made.
+
 ## 10/12/2026: disk clean-up, task 1 of 5: backup of local\
 
 - **The owner's closed specification** ("FAXINA DE DISCO — TAREFA 1 DE 5: BACKUP"): a script that copies the parts of `local\` that cannot be made again to another disk, only copying, never moving or deleting, and a daily scheduled task.

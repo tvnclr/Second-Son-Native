@@ -7907,12 +7907,14 @@ void CheckPackProgramsNow() {
 }
 
 void StartTranslationPreload();
+void MarkTranslationsUsed();
 bool PrepareOn();
 void OpenDriverCache(State& s);
 std::vector<std::vector<u8>> LoadListed(State& s);
 void PrepareAtStart(State& s, const std::vector<Prepared*>& compute, const std::vector<std::vector<u8>>& recipes);
 
 void StartPrepare(State& s) {
+    MarkTranslationsUsed();    // the day this translator version was last opened (tools\cache-retire.ps1)
     StartTranslationPreload(); // gpu_translation_preload: before any draw asks for a kept translation
     if (!Config::Get().gpu_shader_cache || Config::Get().shader_dump) {
         return;
@@ -8480,6 +8482,45 @@ std::wstring UsedListPath() {
 bool PreloadOn() {
     return Config::Get().gpu_translation_preload && Config::Get().gpu_shader_cache && !Config::Get().shader_dump &&
            !Config::Get().translator_check && TranslatorStamp() != 0;
+}
+
+// The day this translator version was last opened (disk clean-up, task 2, 10/12/2026): at the
+// start, with the cache of translations on, translations\last_used_<stamp>.txt holds the date and
+// time (20 bytes); it is written only when it does not hold today's date yet, so at most once a
+// day. It is a mark of use, not a cache, so gpu_cache_write=0 writes it too. tools\cache-retire.ps1
+// reads it (with used_<stamp>.txt) to tell the stamps in use from the old ones; the port itself
+// never moves or deletes a translation of any version.
+void MarkTranslationsUsed() {
+    const Config::Settings& config = Config::Get();
+    if (!config.gpu_shader_cache || config.shader_dump || TranslatorStamp() == 0) {
+        return;
+    }
+    wchar_t name[64];
+    std::swprintf(name, std::size(name), L"\\translations\\last_used_%016llx.txt",
+                  static_cast<unsigned long long>(TranslatorStamp()));
+    const std::wstring path = CacheFolder() + name;
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    char today[11];
+    std::snprintf(today, sizeof(today), "%04u-%02u-%02u", now.wYear, now.wMonth, now.wDay);
+    std::vector<u8> kept;
+    if (ReadWhole(path, &kept, 64) && kept.size() >= 10 && std::memcmp(kept.data(), today, 10) == 0) {
+        return; // already marked today
+    }
+    char line[24];
+    const int length = std::snprintf(line, sizeof(line), "%s %02u:%02u:%02u\n", today, now.wHour, now.wMinute, now.wSecond);
+    std::error_code error;
+    std::filesystem::create_directories(CacheFolder() + L"\\translations", error);
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        LOG_WARN(kLog, "kept translations: could not mark this translator as used today (error %lu)", GetLastError());
+        return;
+    }
+    DWORD wrote = 0;
+    WriteFile(file, line, static_cast<DWORD>(length), &wrote, nullptr);
+    CloseHandle(file);
+    LOG_INFO(kLog, "kept translations: marked as used today (last_used_%016llx.txt)",
+             static_cast<unsigned long long>(TranslatorStamp()));
 }
 
 void StartTranslationPreload() {
