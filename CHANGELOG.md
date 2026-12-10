@@ -2,6 +2,19 @@
 
 One step per entry, with the date.
 
+## 10/12/2026: 0.2.2 packaged and tested before publishing
+
+- **The owner's order** (`local\handoff\release-0.2.2.md`): today's `dev` after the bridge was removed (aca32f2), packaged as **0.2.2** (release and testers); notes in English and Portuguese (`local\release-notes-0.2.2.txt`): the disk wear fix, 0.2.0 and 0.2.1 should update, the first start after updating writes about 1.5 GB once. Both zips: `version.txt` "0.2.2 ... commit aca32f2", the right `edition.txt`, no NVIDIA file; `out\release\latest.json` is version 0.2.2.
+- **Guard: PASS**, the full run (`local\guard\2026-12-10 18.08.txt`, `-Shared`: Parsec was open; replays, validation, tunnel, fire and city all passed on the first try).
+- **Update tests off the air** (`tools\report-service\update-test.mjs serve 8787` with the 0.2.2 list; `tools\report-service\update-launcher-test.ps1`, which now also takes `-CacheFolder`: the copy's `local\cache` a junction to the project's, so that a test start does not make a 1 GB bundle again, and makes a second start for the disk line). Evidence in `out\update-test-022\`:
+  - `check.txt`: `check 0.2.2`, all 8 versions asked get the 0.2.2 list unchanged.
+  - from 0.2.1 (the real testers' zip, commit 35ada72; `from-021\`): offered 0.2.2 (`1-offer.png`), downloaded, `apply.log` robocopy exit 3 / update done, `version.txt` "0.2.2 (testers), commit aca32f2", no offer after; Play: the game ran 90 s; a second start; opened again: no offer.
+  - from 0.1.0b (the testers' zip of 392f279; `from-010b\`): the same, all passed.
+  - a 0.2.2 copy (`on-022\`): nothing offered in 25 s.
+  - `server.log`: `v=0.2.1` and `v=0.1.0` got 0.2.2 and downloaded its testers' zip; every request after the update said `v=0.2.2`.
+  - Disk (3.3): both the first and the second start after updating wrote `disk: 0 MiB`, driver cache and bundle 0 writes (`ssn.log`, `ssn-second-start.log` in each folder). With the junction the copies used the project's cache; a friend's first start writes about 1.5 GB once (shown before: CHANGELOG entry of the bridge test).
+  - The test folders were removed (the junctions first, with `rmdir`); the project's bundle is still there.
+
 ## 10/12/2026: the receiver's bridge for 0.2.x removed; the fix will ship as a real 0.2.2
 
 - **The owner's new decision** ("PARA O MAIN — DECISÃO NOVA DO DONO: O CONSERTO SAI COMO 0.2.2 DE VERDADE", kept in `local\handoff\release-0.2.2.md`): the version number goes up again and the next release is a real 0.2.2; the bridge of 1a2e4c9 and 5b907d1 never goes on the air (nothing is pasted into Cloudflare).

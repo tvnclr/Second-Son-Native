@@ -11,10 +11,13 @@
 #       -Folder <a new folder outside the project> -ListUrl http://127.0.0.1:8787/update/list `
 #       -Settings local\launcher.json -SavesFolder local\user-test -Expect 0.2.2
 # -SavesFolder: the port's user folder (its saves and driver cache); a test home, never the owner's.
+# -CacheFolder: the copy's local\cache becomes a junction to this folder (the project's local\cache,
+# whose translations the same build already made), so that the test's first start does not make a
+# 1 GB bundle again; remove the junction with `cmd /c rmdir` before deleting the test folder.
 # Windows go to monitor 2. Nothing in the project is written but -Out.
 param([Parameter(Mandatory)][string]$Zip, [Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$ListUrl,
       [Parameter(Mandatory)][string]$Settings, [Parameter(Mandatory)][string]$SavesFolder, [int]$Seconds = 90,
-      [string]$Out = "out\update-test", [int]$Screen = 2, [string]$Expect = "", [switch]$NoOffer)
+      [string]$Out = "out\update-test", [int]$Screen = 2, [string]$Expect = "", [switch]$NoOffer, [string]$CacheFolder = "")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Set-Location $root
@@ -91,6 +94,10 @@ $s.SavesFolder = (Resolve-Path $SavesFolder).Path; $s.AskAfterPlay = $false; $s.
 $s.IgnoredUpdate = $null; $s.SetupDone = $true
 New-Item -ItemType Directory -Force (Join-Path $dir "local") | Out-Null
 $s | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $dir "local\launcher.json") -Encoding utf8
+if ($CacheFolder) {
+    New-Item -ItemType Junction -Path (Join-Path $dir "local\cache") -Target (Resolve-Path $CacheFolder).Path | Out-Null
+    Say "local\cache is a junction to $((Resolve-Path $CacheFolder).Path)"
+}
 
 $env:SECONDSON_UPDATE_URL = $ListUrl
 $first = Start-Process -FilePath $exe.FullName -WorkingDirectory $dir -PassThru
@@ -145,6 +152,24 @@ Copy-Item -LiteralPath $gameLog (Join-Path $Out "ssn.log")
 Select-String -LiteralPath $gameLog -Pattern 'translations of the last preparation|start: prepared|bundle|driver cache|disk:' |
     ForEach-Object { Say ("game log: " + $_.Line.Substring(0, [Math]::Min(260, $_.Line.Length))) }
 Stop-Process -Id $second.Id -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 2
+
+# A second start (the disk line of a start after the first one).
+$again2 = Start-Process -FilePath (Join-Path $dir "SecondSon.exe") -WorkingDirectory $dir -PassThru
+Start-Sleep -Seconds 8
+$play2 = Find-Button $again2.Id @("Jogar", "Play")
+if ($play2) {
+    Press $play2
+    $game2 = $null
+    for ($i = 0; $i -lt 60 -and -not $game2; $i++) { Start-Sleep -Milliseconds 500
+        $game2 = Get-Process ssn -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1 }
+    if ($game2) { $game2.WaitForExit(($Seconds + 600) * 1000) | Out-Null; Start-Sleep -Seconds 5
+        $session2 = Get-ChildItem -LiteralPath (Join-Path $dir "local\logs\sessions") -Directory | Sort-Object LastWriteTime | Select-Object -Last 1
+        Copy-Item -LiteralPath (Join-Path $session2.FullName "ssn.log") (Join-Path $Out "ssn-second-start.log")
+        Select-String -LiteralPath (Join-Path $session2.FullName "ssn.log") -Pattern 'disk:' | ForEach-Object { Say ("second start: " + $_.Line.Substring(0, [Math]::Min(260, $_.Line.Length))) }
+    } else { Say "FAIL: the second start's game did not start" }
+} else { Say "FAIL: no Play button for the second start" }
+Stop-Process -Id $again2.Id -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
 
 $third = Start-Process -FilePath (Join-Path $dir "SecondSon.exe") -WorkingDirectory $dir -PassThru
