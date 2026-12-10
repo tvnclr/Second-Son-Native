@@ -29,6 +29,15 @@
 //   DELETE /admin/update/file/<name>
 //   PUT    /admin/update/list           the update list (at most 64 KiB of JSON)
 // The zips take room of the free plan's 1 GB: the reports' waiting room shrinks by as much.
+//
+// The bridge for 0.2.0 and 0.2.1 (the owner, 10/12/2026): those builds (released 08/12, deleted 09/12)
+// wrote their shader caches again and again and wear their players' SSDs. The fix is 0.1.0b, a lower
+// number, so their launchers never offered it. A launcher sends its version as ?v=x.y.z with the list
+// request (Core\Updates.cs); to v=0.2.0 and v=0.2.1 only, the list goes out as version 0.2.2 with notes
+// that say it is the 0.1.0b fix, while its zips and their SHA-256 stay 0.1.0b's. After the update the
+// launcher says v=0.1.0 and gets the list as it is, so the offer does not come back. Every other v, and a
+// request without v, gets the list as it is. Once the published version is above 0.2.1 the bridge is
+// not needed and the list goes out as it is to them too.
 
 const PART_LIMIT = 21 * 1024 * 1024; // the launcher cuts at 20 MiB; a KV value holds 25 MiB
 const MAX_PARTS = 8; // 160 MiB a report at most
@@ -39,6 +48,40 @@ const UPDATE_PART_LIMIT = 24 * 1024 * 1024;
 const UPDATE_MAX_PARTS = 16;
 const ALL_ROOM = 980 * 1024 * 1024; // reports and update zips together, under the free plan's 1 GB
 const NAME = "[A-Za-z0-9._-]{1,80}";
+const BRIDGE_FROM = ["0.2.0", "0.2.1"];
+const BRIDGE_VERSION = "0.2.2";
+const BRIDGE_NOTES_EN =
+  "This is the 0.1.0b fix, offered as 0.2.2 so that your copy can find it. Your version (0.2.0 or 0.2.1) " +
+  "wrote several GB of caches at every start and wears your SSD; 0.1.0b writes them once. After the " +
+  "update the launcher shows 0.1.0b.";
+const BRIDGE_NOTES_PT =
+  "Esta é a correção 0.1.0b, oferecida como 0.2.2 para a sua cópia encontrá-la. A sua versão (0.2.0 ou " +
+  "0.2.1) gravava vários GB de cache a cada início e desgasta o seu SSD; a 0.1.0b grava uma vez só. Depois " +
+  "de atualizar, o launcher mostra 0.1.0b.";
+
+// x.y.z as numbers (a letter after it is left out, as the launcher does), or null.
+function versionNumbers(text) {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(text ?? ""));
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+const versionBelow = (a, b) => a[0] !== b[0] ? a[0] < b[0] : a[1] !== b[1] ? a[1] < b[1] : a[2] < b[2];
+
+// The list as this launcher gets it (see "The bridge" at the top).
+function listFor(list, asked) {
+  if (!BRIDGE_FROM.includes(asked)) return list;
+  let body;
+  try {
+    body = JSON.parse(list);
+  } catch {
+    return list;
+  }
+  const published = versionNumbers(body && body.version);
+  if (!published || !versionBelow(published, versionNumbers(BRIDGE_VERSION))) return list;
+  body.version = BRIDGE_VERSION;
+  body.notes_en = BRIDGE_NOTES_EN + (body.notes_en ? "\n\n" + body.notes_en : "");
+  body.notes_pt = BRIDGE_NOTES_PT + (body.notes_pt ? "\n\n" + body.notes_pt : "");
+  return JSON.stringify(body);
+}
 
 // The update zips kept: {name: {parts, size}}.
 async function updateFiles(env) {
@@ -164,7 +207,9 @@ async function handle(request, env, ctx) {
     const list = await env.REPORTS.get("upd:list");
     return list === null
       ? json({ error: "no update list" }, 404)
-      : new Response(list, { headers: { "content-type": "application/json", "cache-control": "no-store" } });
+      : new Response(listFor(list, url.searchParams.get("v")), {
+          headers: { "content-type": "application/json", "cache-control": "no-store" },
+        });
   }
   match = path.match(new RegExp(`^/update/file/(${NAME})$`));
   if (match && request.method === "GET") {
