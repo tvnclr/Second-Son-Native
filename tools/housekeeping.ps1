@@ -9,13 +9,17 @@
 #   .\tools\housekeeping.ps1 -Apply                # task 4: moves what the report shows as leaving
 #   .\tools\housekeeping.ps1 -Quick                # task 5: only the UNREGISTERED items' paths, one per
 #                                                   line; measures nothing, writes nothing
-#   .\tools\housekeeping.ps1 -EmptyBatch <date>    # task 5: deletes one quarantine batch, on the owner's
-#                                                   order naming it; the only mode that deletes
+#   .\tools\housekeeping.ps1 -EmptyBatch <date>    # task 5: shows one quarantine batch's files and GB
+#   .\tools\housekeeping.ps1 -EmptyBatch <date> -Files <n>
+#                                                   # deletes it, on the owner's order naming it, when <n>
+#                                                   is the file count just shown; the only mode that deletes
 #
 # -EmptyBatch's locks (one failed: nothing is deleted): the name is exactly a date yyyy-mm-dd; the
 # folder is directly inside local\quarantine (checked by its full path) and is not a link or junction;
-# the batch is at least 7 days old (by its name). It shows the files and GB first, deletes the folder,
-# then keeps its manifest.txt as local\quarantine\emptied-<date>.txt with the date it was emptied.
+# the batch is at least 7 days old (by its name); and -Files repeats the exact count of its files
+# (without -Files it only shows the count: a mistaken command deletes nothing; the judge, 10/12/2026).
+# The record local\quarantine\emptied-<date>.txt (the date, the batch's manifest.txt) is written
+# before the delete, and says at the end whether the delete ended or stopped and what is left.
 #
 # The report also has a "Backup" line: the newest log of local\logs\backup (its date and last line)
 # and whether the scheduled task "SSN Local Backup" exists, with a warning when the log is 48 hours old
@@ -43,7 +47,7 @@
 #
 # Either way it writes its report to local\logs\housekeeping\<date_time>.txt and the date to
 # local\housekeeping-last.txt.
-param([switch]$Apply, [switch]$Quick, [string]$EmptyBatch)
+param([switch]$Apply, [switch]$Quick, [string]$EmptyBatch, [long]$Files = -1)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -70,17 +74,32 @@ if ($PSBoundParameters.ContainsKey('EmptyBatch')) {
     $walkAll = [IO.EnumerationOptions]::new()
     $walkAll.RecurseSubdirectories = $true
     $walkAll.AttributesToSkip = [IO.FileAttributes]::ReparsePoint
-    $files = 0L; $bytes = 0L
-    foreach ($f in $info.EnumerateFiles('*', $walkAll)) { $files++; $bytes += $f.Length }
-    "local\quarantine\${EmptyBatch}: {0:N0} files, {1:N2} GB; deleting" -f $files, ($bytes / 1GB)
+    $fileCount = 0L; $bytes = 0L
+    foreach ($f in $info.EnumerateFiles('*', $walkAll)) { $fileCount++; $bytes += $f.Length }
+    "local\quarantine\${EmptyBatch}: {0:N0} files, {1:N2} GB" -f $fileCount, ($bytes / 1GB)
+    if ($Files -ne $fileCount) {
+        if ($Files -lt 0) { "NOT EMPTIED: nothing was deleted; to delete it, on the owner's order naming it: .\tools\housekeeping.ps1 -EmptyBatch $EmptyBatch -Files $fileCount" }
+        else { "NOT EMPTIED: -Files $Files is not the batch's $fileCount files; nothing was deleted" }
+        exit 1
+    }
     $manifest = Join-Path $batch "manifest.txt"
     $kept = if (Test-Path -LiteralPath $manifest -PathType Leaf) { [IO.File]::ReadAllText($manifest) } else { "(the batch had no manifest.txt)`n" }
-    [IO.Directory]::Delete($batch, $true)
     $record = Join-Path $quarantine "emptied-$EmptyBatch.txt"
-    $head = "Batch local\quarantine\$EmptyBatch emptied by tools\housekeeping.ps1 -EmptyBatch at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'): {0:N0} files, {1:N2} GB deleted. Its manifest.txt follows.`n`n" -f $files, ($bytes / 1GB)
-    [IO.File]::AppendAllText($record, $head + $kept, [Text.UTF8Encoding]::new($false))
-    "emptied; record: local\quarantine\emptied-$EmptyBatch.txt"
-    exit 0
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    # The record first: a delete that stops halfway still leaves what it was deleting.
+    $head = "Batch local\quarantine\${EmptyBatch}: emptying started by tools\housekeeping.ps1 -EmptyBatch at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'): {0:N0} files, {1:N2} GB. Its manifest.txt follows.`n`n" -f $fileCount, ($bytes / 1GB)
+    [IO.File]::AppendAllText($record, $head + $kept + "`n", $utf8)
+    try {
+        [IO.Directory]::Delete($batch, $true)
+        [IO.File]::AppendAllText($record, "emptied at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')`n", $utf8)
+        "emptied; record: local\quarantine\emptied-$EmptyBatch.txt"
+        exit 0
+    } catch {
+        $left = if ([IO.Directory]::Exists($batch)) { @($info.EnumerateFiles('*', $walkAll)).Count } else { 0 }
+        [IO.File]::AppendAllText($record, "STOPPED at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'): $($_.Exception.Message); $left files left`n", $utf8)
+        "EMPTYING STOPPED: $($_.Exception.Message); $left files left; record: local\quarantine\emptied-$EmptyBatch.txt"
+        exit 1
+    }
 }
 $days = 14
 $since = (Get-Date).AddDays(-$days)

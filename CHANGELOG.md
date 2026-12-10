@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 10/12/2026: -EmptyBatch needs the batch's file count, and writes its record first (the judge's findings on task 5)
+
+- **Where from:** the Julgador's report on task 5, `local\handoff\judge\2026-12-10 220c262 disk clean-up task 5.md` ("VERDICT: OK WITH FIXES"), after my slip of running `-EmptyBatch 2026-12-10` on the real batch: only the 7-day lock stopped it, and from 17/12 the same command would have deleted the batch at once (306,277 files, not in the backup).
+- **`tools\housekeeping.ps1 -EmptyBatch <date>`** now only shows the batch's files and GB and the exact command; it deletes only as `-EmptyBatch <date> -Files <n>` with `<n>` the count it just showed. A wrong count deletes nothing. The record `local\quarantine\emptied-<date>.txt` (the date and the batch's `manifest.txt`) is written before the delete, then gets `emptied at ...`, or `STOPPED at ...: <why>; N files left` when the delete stops halfway.
+- **Checked, on fake batches only:** `2000-01-01` with 2 files: without `-Files` and with `-Files 5` nothing deleted (exit 1); with `-Files 2` deleted, the record says "emptying started", the manifest, "emptied at"; `2000-01-02` with one of its 3 files held open: `EMPTYING STOPPED ... 1 files left`, the record says "STOPPED ... 1 files left"; a date that is not there and `..\captures` refused. Fake batches and records removed; the real batch `2026-12-10` still 306,277 files.
+- Not changed (the judge's note 3): `JUDGE:` counts from the newest report's write time.
+
 ## 10/12/2026: the judge's findings on 07-10/12 (correctness fixes)
 
 - **Where from:** the Julgador's four reports of 10/12 on the commits of 07/12 to 3bbfa2e, at the owner's order (`local\handoff\judge\2026-12-10 block a cache writes 2ea3ec3-8cb166f.md`, `... block b US copy 0.1.0b F8 9867b2e-d1e4607.md`, `... block c disk clean-up fd35e7c-3bbfa2e.md`, `... block d work of 07-08.12 9d66db4-ce29b1b.md`). Only the correctness findings are fixed here; the ones that change a rule, a number or the scope are left for the owner (in the summary to him).
