@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 10/12/2026: short waits: tools\wait.ps1, the update test's waits capped, build.ps1 names long waits
+
+- **The owner's order** ("PARA O MAIN — ESPERAS CURTAS"): twice today the main session sat about 10 minutes waiting for something that was not going to happen (at 17:33 a 9.5-minute loop for two judge reports when one came and its message had arrived; at 18:35 `update-launcher-test.ps1`, whose waits went up to 5 and 10 minutes).
+- **`tools\wait.ps1`** (new): `Wait-For <what> { <done> } [-Seconds 60] [-PollMs 500] [-OnTimeout { }]`, the one way a script of `tools\` waits: a ceiling (60 s by default), a line every 15 s with what it waits for and for how long, and past the ceiling `TIMEOUT waiting for <what>`, the `-OnTimeout` block, and an error. Checked: a wait for something that never comes printed at 15 and 30 s, `TIMEOUT ... (32 s)` and ended with an error after 33 s; a wait whose answer is there returns it at once.
+- **`tools\report-service\update-launcher-test.ps1`**: every wait goes through `Wait-For` with its step's time plus a margin: the offer 30 s, the download (about 120 MB) 240 s and it stops at once when the offer's window says the update failed, the new launcher 60 s (then shows `apply.log`), the Play button 20 s, the game's start 30 s, the game's end its time limit plus 60 s. On a timeout it closes the copy's launcher and game.
+- **`build.ps1`**: before its last line, `WAIT: <script> can wait over 120 s (line N) without tools\wait.ps1` for each such script of `tools\` (read from the text: `WaitForExit()` without a ceiling or over 120 s, `Start-Sleep`, `AddMinutes`/`AddSeconds`, `-Timeout`/`-TimeoutSec` and `-lt N ... Start-Sleep -Milliseconds M` loops over 120 s). Today: `tools\reports.ps1`, `tools\shots.ps1`, `tools\update-publish.ps1` (a download, an unbounded `WaitForExit()`, uploads); not changed here. Checked: the test script as it was at 1a2e4c9 is named (line 104). `tools\notes-check.ps1` does not exist yet, so the check is in `build.ps1`.
+- The rule for sessions (never wait for another chat with a loop or a sleep; do the next step that does not depend on it) is in the memory and the skill rules.
+
 ## 10/12/2026: 0.2.2 packaged and tested before publishing
 
 - **The owner's order** (`local\handoff\release-0.2.2.md`): today's `dev` after the bridge was removed (aca32f2), packaged as **0.2.2** (release and testers); notes in English and Portuguese (`local\release-notes-0.2.2.txt`): the disk wear fix, 0.2.0 and 0.2.1 should update, the first start after updating writes about 1.5 GB once. Both zips: `version.txt` "0.2.2 ... commit aca32f2", the right `edition.txt`, no NVIDIA file; `out\release\latest.json` is version 0.2.2.

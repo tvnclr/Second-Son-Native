@@ -75,4 +75,29 @@ try {
         if ($count -gt 0) { "JUDGE: $count commits since the last verdict ($($verdict.LastWriteTime.ToString('yyyy-MM-dd HH:mm')))" }
     }
 } catch { "WARNING: the judge check failed: $($_.Exception.Message)" }
+# Long waits (the owner, 10/12/2026): a script of tools\ that can wait over 120 s without tools\wait.ps1
+# (a ceiling, a line every 15 s, TIMEOUT and an error) gets one line. Read from the script's text.
+try {
+    foreach ($script in Get-ChildItem -LiteralPath (Join-Path $root "tools") -Recurse -Filter *.ps1) {
+        if ($script.Name -eq "wait.ps1") { continue }
+        $text = [IO.File]::ReadAllText($script.FullName)
+        if ($text -match 'wait\.ps1') { continue }
+        $found = $null
+        $n = 0
+        foreach ($line in $text -split "`n") {
+            $n++
+            $long = $false
+            if ($line -match 'WaitForExit\(\s*\)') { $long = $true }
+            elseif ($line -match 'WaitForExit\((\d+)\)' -and [long]$Matches[1] -gt 120000) { $long = $true }
+            elseif ($line -match 'Start-Sleep\s+(-Seconds\s+|-s\s+)?(\d+)\b(?!\s*\*)' -and $line -notmatch 'Milliseconds' -and [long]$Matches[2] -gt 120) { $long = $true }
+            elseif ($line -match 'Start-Sleep\s+-Milliseconds\s+(\d+)' -and [long]$Matches[1] -gt 120000) { $long = $true }
+            elseif ($line -match 'AddMinutes\(([\d.]+)\)' -and [double]$Matches[1] * 60 -gt 120) { $long = $true }
+            elseif ($line -match 'AddSeconds\(([\d.]+)\)' -and [double]$Matches[1] -gt 120) { $long = $true }
+            elseif ($line -match '-Timeout(Sec)?\s+(\d+)' -and [long]$Matches[2] -gt 120) { $long = $true }
+            elseif ($line -match '-lt\s+(\d+).*Start-Sleep\s+-Milliseconds\s+(\d+)' -and [long]$Matches[1] * [long]$Matches[2] -gt 120000) { $long = $true }
+            if ($long) { $found = $n; break }
+        }
+        if ($found) { "WAIT: $($script.FullName.Substring($root.Length + 1)) can wait over 120 s (line $found) without tools\wait.ps1" }
+    }
+} catch { "WARNING: the long-wait check failed: $($_.Exception.Message)" }
 "Build '$Config' OK in $seconds s$note`: $build\ssn.exe"

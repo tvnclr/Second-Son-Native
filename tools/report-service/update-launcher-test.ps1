@@ -19,6 +19,7 @@ param([Parameter(Mandatory)][string]$Zip, [Parameter(Mandatory)][string]$Folder,
       [Parameter(Mandatory)][string]$Settings, [Parameter(Mandatory)][string]$SavesFolder, [int]$Seconds = 90,
       [string]$Out = "out\update-test", [int]$Screen = 2, [string]$Expect = "", [switch]$NoOffer, [string]$CacheFolder = "")
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "..\wait.ps1")
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Set-Location $root
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
@@ -111,21 +112,38 @@ if ($NoOffer) {
     Say ("offer: " + $(if ($none) { "none (right)" } else { "SHOWN (wrong)" }))
     exit $(if ($none) { 0 } else { 1 })
 }
-$offer = $null
-for ($i = 0; $i -lt 120 -and -not $offer; $i++) { Start-Sleep -Milliseconds 500; $offer = Find-Button $first.Id @("Atualizar", "Update") }
-if (-not $offer) { Say "FAIL: no update offer in 60 s"; Stop-Process -Id $first.Id; exit 1 }
+# Every wait has a ceiling of its step's normal time plus a short margin (tools\wait.ps1).
+$cleanup = { Get-Process SecondSon, ssn -ErrorAction SilentlyContinue |
+             Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -ErrorAction SilentlyContinue }
+$gameOf = { Get-Process ssn -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1 }
+$offer = Wait-For "the update offer (normally 2-3 s)" { Find-Button $first.Id @("Atualizar", "Update") } -Seconds 30 -OnTimeout $cleanup
 Start-Sleep -Seconds 1
 Shot $offer.Window "1-offer"
 $title = [Windows.Automation.AutomationElement]::FromHandle($offer.Window).Current.Name
 Say "offer shown (window '$title'); pressing Update"
 Press $offer
-$first.WaitForExit(600000) | Out-Null
+# The download of about 120 MB: seconds from 127.0.0.1, up to about 2 minutes from the receiver. The
+# offer's window shows a failure ("update failed" / "a atualização falhou") without closing: that ends
+# the wait at once.
+$failure = $null
+Wait-For "the old launcher to close after the download (about 120 MB)" {
+    if ($first.HasExited) { return $true }
+    foreach ($window in [BridgeWindows]::Of([uint32]$first.Id)) {
+        $root = [Windows.Automation.AutomationElement]::FromHandle($window)
+        foreach ($text in $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) {
+            if ($text.Current.Name -match 'update failed|atualiza\S* falhou') { $script:failure = $text.Current.Name; return $true }
+        }
+    }
+    $false
+} -Seconds 240 -PollMs 1000 -OnTimeout $cleanup | Out-Null
+if ($failure) { Say "FAIL: the launcher says: $failure"; foreach ($w in [BridgeWindows]::Of([uint32]$first.Id)) { Shot $w "1-failed" }; & $cleanup; exit 1 }
 Say "the old launcher closed (download done)"
-$second = $null
-for ($i = 0; $i -lt 240 -and -not $second; $i++) { Start-Sleep -Milliseconds 500; $second = Launcher-Of $dir }
-if (-not $second) { Say "FAIL: no new launcher in 120 s"; exit 1 }
+$applyLog = Join-Path $dir "local\updates\apply.log"
+$second = Wait-For "the new launcher, opened by apply.ps1 (normally under 10 s)" { Launcher-Of $dir } -Seconds 60 -OnTimeout {
+    if (Test-Path -LiteralPath $applyLog) { Get-Content -LiteralPath $applyLog | ForEach-Object { Say "apply.log: $_" } } else { Say "no apply.log" }
+    & $cleanup }
 Start-Sleep -Seconds 4
-Get-Content -LiteralPath (Join-Path $dir "local\updates\apply.log") | ForEach-Object { Say "apply.log: $_" }
+Get-Content -LiteralPath $applyLog | ForEach-Object { Say "apply.log: $_" }
 $version = Get-Content -LiteralPath (Join-Path $dir "version.txt") -TotalCount 1
 Say "version.txt now: $version"
 if ($Expect -and $version -notmatch ('\s' + [regex]::Escape($Expect) + '\s')) { Say "FAIL: version.txt does not name $Expect" }
@@ -134,16 +152,13 @@ $again = Find-Button $second.Id @("Atualizar", "Update")
 Say ("offer after the update: " + $(if ($again) { "SHOWN (wrong)" } else { "none" }))
 foreach ($w in [BridgeWindows]::Of([uint32]$second.Id)) { Shot $w "2-after-update" }
 
-$play = Find-Button $second.Id @("Jogar", "Play")
-if (-not $play) { Say "FAIL: no Play button"; exit 1 }
+$play = Wait-For "the Play button" { Find-Button $second.Id @("Jogar", "Play") } -Seconds 20 -OnTimeout $cleanup
 Say "pressing Play"
 Press $play
-$game = $null
-for ($i = 0; $i -lt 60 -and -not $game; $i++) { Start-Sleep -Milliseconds 500
-    $game = Get-Process ssn -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1 }
-if (-not $game) { Say "FAIL: the game did not start"; exit 1 }
+$game = Wait-For "the game to start (normally 1-2 s)" $gameOf -Seconds 30 -OnTimeout $cleanup
 Say "the game started (pid $($game.Id)); it ends by itself after $Seconds s"
-$game.WaitForExit(($Seconds + 600) * 1000) | Out-Null
+# The game's own time limit plus its start (under 30 s with a warm cache) and its shutdown.
+Wait-For "the game to end by its $Seconds s limit" { $game.HasExited } -Seconds ($Seconds + 60) -PollMs 1000 -OnTimeout $cleanup | Out-Null
 Say "the game ended"
 Start-Sleep -Seconds 5
 $session = Get-ChildItem -LiteralPath (Join-Path $dir "local\logs\sessions") -Directory | Sort-Object LastWriteTime | Select-Object -Last 1
@@ -156,19 +171,14 @@ Start-Sleep -Seconds 2
 
 # A second start (the disk line of a start after the first one).
 $again2 = Start-Process -FilePath (Join-Path $dir "SecondSon.exe") -WorkingDirectory $dir -PassThru
-Start-Sleep -Seconds 8
-$play2 = Find-Button $again2.Id @("Jogar", "Play")
-if ($play2) {
-    Press $play2
-    $game2 = $null
-    for ($i = 0; $i -lt 60 -and -not $game2; $i++) { Start-Sleep -Milliseconds 500
-        $game2 = Get-Process ssn -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1 }
-    if ($game2) { $game2.WaitForExit(($Seconds + 600) * 1000) | Out-Null; Start-Sleep -Seconds 5
-        $session2 = Get-ChildItem -LiteralPath (Join-Path $dir "local\logs\sessions") -Directory | Sort-Object LastWriteTime | Select-Object -Last 1
-        Copy-Item -LiteralPath (Join-Path $session2.FullName "ssn.log") (Join-Path $Out "ssn-second-start.log")
-        Select-String -LiteralPath (Join-Path $session2.FullName "ssn.log") -Pattern 'disk:' | ForEach-Object { Say ("second start: " + $_.Line.Substring(0, [Math]::Min(260, $_.Line.Length))) }
-    } else { Say "FAIL: the second start's game did not start" }
-} else { Say "FAIL: no Play button for the second start" }
+$play2 = Wait-For "the Play button (second start)" { Find-Button $again2.Id @("Jogar", "Play") } -Seconds 20 -OnTimeout $cleanup
+Press $play2
+$game2 = Wait-For "the second start's game to start" $gameOf -Seconds 30 -OnTimeout $cleanup
+Wait-For "the second start's game to end by its $Seconds s limit" { $game2.HasExited } -Seconds ($Seconds + 60) -PollMs 1000 -OnTimeout $cleanup | Out-Null
+Start-Sleep -Seconds 5
+$session2 = Get-ChildItem -LiteralPath (Join-Path $dir "local\logs\sessions") -Directory | Sort-Object LastWriteTime | Select-Object -Last 1
+Copy-Item -LiteralPath (Join-Path $session2.FullName "ssn.log") (Join-Path $Out "ssn-second-start.log")
+Select-String -LiteralPath (Join-Path $session2.FullName "ssn.log") -Pattern 'disk:' | ForEach-Object { Say ("second start: " + $_.Line.Substring(0, [Math]::Min(260, $_.Line.Length))) }
 Stop-Process -Id $again2.Id -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
 
