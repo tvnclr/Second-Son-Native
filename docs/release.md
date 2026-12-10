@@ -74,6 +74,8 @@ A version is `X.Y.Z`, or `X.Y.Z` and one letter (`0.1.0b`). `tools\package.ps1` 
 
 On 09/12/2026, at the owner's word, the releases v0.1.0 to v0.2.1 and their tags were deleted from GitHub (their cache writing wore the disk: CHANGELOG 09/12) and the fixed build was released as **0.1.0b**, the only release. A launcher of 0.2.0 or 0.2.1 is not offered it (its number is lower): those copies are replaced by hand.
 
+On 10/12/2026, again at his word ("apaga o 0.1.0b e coloca esse no lugar dele"), that release and its tag were deleted and the build of commit 392f279 (a testers' package no longer records 2 GB per F8) was released under the same name, 0.1.0b; the receiver's zips were written over. A copy of the first 0.1.0b is not offered the second (the same number). To replace a release under its own name: `gh release delete <tag> --cleanup-tag --yes`, `tools\package.ps1`, `gh release create <tag> ... --target <commit>`, `tools\update-publish.ps1`.
+
 ## Updates (08/12/2026)
 
 The launcher of a package offers a newer version by itself (`launcher\SecondSonLauncher\Core\Updates.cs`): Ignore, See what changed, Update. It reads an **update list** at the address in `update-service.txt` beside it:

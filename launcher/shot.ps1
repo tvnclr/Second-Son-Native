@@ -151,7 +151,7 @@ if (-not $setup -or $Finish) {
 }
 if ($Play) {
     [void](Invoke-Named "Home")
-    if (-not (Invoke-Named "Jogar")) { [void](Invoke-Named "Play") }
+    [void](Invoke-Any @("Jogar", "Play")) # either language (Invoke-Named also writes a line when it finds none, which an "if" took for true: an English launcher was never started)
     for ($i = 0; $i -lt 50 -and -not (Get-Process ssn -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }
     $game = Get-Process ssn -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -eq $game) { "the game did not start"; Save-Shot "3-after-play" }

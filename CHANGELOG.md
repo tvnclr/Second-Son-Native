@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 10/12/2026: release 0.1.0b replaced by this build (same name)
+
+- **The owner:** "Sim, publica", then "apaga o 0.1.0b e coloca esse no lugar dele". The release v0.1.0b of 09/12 (tag at 8e59a65) and its tag were deleted from GitHub; the build of commit 392f279 (the entry below: no 2 GB recording per F8 in a testers' package) is now **v0.1.0b**, the only release, marked latest. `ssn.exe` is the same file as before (SHA-256 A119C336...); only the launcher and the notes differ.
+- The update receiver serves the new zips under the same names (the old ones were written over) and the new list. A launcher of the first 0.1.0b is **not** offered this one (the same number): a tester who downloaded the testers' zip on 09/12 must download it again. The release page says so.
+- Checked: both zips unpacked outside the project (`edition.txt` release / testers, `version.txt` names commit 392f279, no NVIDIA file, `report-service.txt` only in the testers' one). The real launcher of the testers' zip, with a stand-in for `ssn.exe` that only writes down its command line: Play started it with `--moment_report=1 --moment_replay=0 --input_record=...`, and `session.txt` says the same; its corner says v0.1.0b and no update is offered. GitHub's digests of the two assets and the two zips downloaded back from the receiver (HTTP 200) equal the local files' SHA-256.
+- Not checked: a start of the real game from the unpacked package (the port's half, F8 with these arguments, was checked on 09/12).
+- `launcher\shot.ps1 -Play` never pressed Play on a launcher in English: it tried "Jogar" inside an `if`, and the line the helper writes when it finds no such button counted as true. It now tries both names.
+
 ## 10/12/2026: a downloaded testers' copy no longer records 2 GB per F8
 
 - **The owner**, asked whether the recording of 8 frames per mark should go in the testers' zip too: "Os dois gigas sim, os 111 são importantes". So the mark stays and the recording goes.
@@ -10,7 +18,7 @@ One step per entry, with the date.
 - **Disk, per F8 in a testers' package:** the mark, about 111 MB (unchanged); the recording, 0 (it was 1.7 to 2.5 GB).
 - New test, no game needed: `.\launcher\test-arguments.ps1` loads the launcher's assembly as three kinds of copy (testers' package, release package, the developer's copy) and checks the arguments each hands the port.
 - Checked: the test failed on the old build in exactly one check ("the replay recording of a mark is off"), and passes now (12 checks). The port's half was checked on 09/12 (entry below): with `--moment_report=1 --moment_replay=0` an F8 wrote the mark (253 files, 110.8 MB) and no recording.
-- Not checked: one F8 pressed by hand in an unpacked package. **Not released:** the testers' zip of 0.1.0b that is out was made before this; a new package waits for the owner's order.
+- Not checked: one F8 pressed by hand in an unpacked package. Released the same day, at the owner's order, as the new 0.1.0b (the entry above).
 
 ## 09/12/2026 (night): F8 in the public edition: checked, already off
 
