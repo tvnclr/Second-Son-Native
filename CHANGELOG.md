@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 09/12/2026 (night): the old releases deleted, this build released as 0.1.0b
+
+- **The owner:** "E apaga as builds do github, ESSA agora é a 0.1.0b". The five releases on GitHub (v0.1.0, v0.1.1, v0.1.2, v0.2.0, v0.2.1: all with the cache writing that wore the disk) and their tags were deleted. **Release v0.1.0b** (commit 8e59a65, the two zips; its `ssn.exe` is the cache-writes build the guard ran, the one in the play folder) is the only one, marked as the latest, so the README's download link has something to give.
+- **A version may end in one letter** (`tools\package.ps1`, `launcher\publish.ps1`, the launcher's corner): .NET takes only the numbers as the program's version (0.1.0), and the whole name ("0.1.0b") is its informational version, which the corner shows, and goes into `version.txt`, the zips' names and the update list. `SecondSonLauncher.csproj` says 0.1.0 / 0.1.0b.
+- **The update receiver** has 0.1.0b now (`tools\update-publish.ps1 -Version 0.1.0b`): the list says 0.1.0b, both zips download (200), the 0.2.1 zips were removed (404).
+- **What this means for copies already out:** the launcher's update check compares numbers only and offers only a higher one, so a launcher of 0.2.0 or 0.2.1 is NOT offered 0.1.0b: those copies keep the old cache writing until their owners download 0.1.0b and unzip it over the old folder (the release's text says so). From 0.1.0b on, the next versions are offered as before; a version that differs only in its letter is never offered.
+- Checked: the testers' zip unpacked outside the project and its launcher opened (`launcher\shot.ps1 -Packaged -Finish`, pictures in `out\launcher-010b`): the first-start steps, the home page, the corner "v0.1.0b", "Second Son Native 0.1.0b (testers), commit 8e59a65", no update offer. No NVIDIA file in the zips (Streamline's MIT DLLs and their licence only, as before). Not checked: a game start from the unpacked package (the same `ssn.exe` ran in the acceptance tests and the guard).
+
 ## 09/12/2026 (night): the US copy's new place, and the guard on the cache-writes build
 
 - **The owner** on the US copy that was missing from `C:\PS4 Dumps`: "Apagada, se tava usando de la?", then extracted it again, one folder deeper: `C:\PS4 Dumps\InFamous\CUSA00223-app`, `...\CUSA00223-patch`, `...\inFAMOUS_Second_DLC`. Its files were not touched; what pointed at the old place was changed instead.

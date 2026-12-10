@@ -68,6 +68,12 @@ Checked on 05/12/2026: a 21 MiB two-part file sent with curl, listed, fetched id
 
 Done on 05/12/2026 with version 0.1.0: the EU copy for 7 minutes (first start: prepared in 24 s) and the US copy with one mark and a report, both exit code 0, 0 error lines.
 
+## Version names (09/12/2026)
+
+A version is `X.Y.Z`, or `X.Y.Z` and one letter (`0.1.0b`). `tools\package.ps1` and `launcher\publish.ps1` give .NET the numbers as the launcher's version and the whole name as its informational version (the corner of the window shows that); `version.txt`, the zips and the update list carry the whole name. The launcher's update check reads the numbers only and offers only a higher one: a version that differs from the installed one only in its letter is never offered.
+
+On 09/12/2026, at the owner's word, the releases v0.1.0 to v0.2.1 and their tags were deleted from GitHub (their cache writing wore the disk: CHANGELOG 09/12) and the fixed build was released as **0.1.0b**, the only release. A launcher of 0.2.0 or 0.2.1 is not offered it (its number is lower): those copies are replaced by hand.
+
 ## Updates (08/12/2026)
 
 The launcher of a package offers a newer version by itself (`launcher\SecondSonLauncher\Core\Updates.cs`): Ignore, See what changed, Update. It reads an **update list** at the address in `update-service.txt` beside it:
