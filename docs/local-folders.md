@@ -73,7 +73,7 @@ How the report reads it: for each item, the FIRST row whose path matches (a `*` 
 | `local\progress` | dir | PERMANENT | | `tools\speed.ps1`, `tools\owner-page.ps1` | `speed.csv` (every speed measurement, written by the tool) and `painel.html` (the owner's page, made again by `build.ps1` and `speed.ps1`) |
 | `local\guard` | dir | PERMANENT | | `tools\guard.ps1` | results of the guard |
 | `local\refs` | dir | PERMANENT | | by hand | feedback notes |
-| `local\tools` | dir | PERMANENT | | by hand | scripts in use that are not versioned (`record-all.ps1` remakes the replay recordings, `speed-progress-xlsx.py` and `-check.py` make the owner's speed spreadsheet) and tools of the legacy build (save capture, icon) |
+| `local\tools` | dir | PERMANENT | | by hand | scripts in use that are not versioned (`record-all.ps1` remakes the replay recordings, `speed-progress-xlsx.py` and `-check.py` made the owner's old speed spreadsheet, not kept since 10/12/2026: speed numbers are in `local\progress\speed.csv`) and tools of the legacy build (save capture, icon) |
 | `local\dlss` | dir | PERMANENT | | by hand | NVIDIA's `nvngx_dlss.dll` (`dlss_dir`) |
 | `local\button-icons` | dir | PERMANENT | | the icon tools | button icon studies |
 | `local\legacy-tools` | dir | PERMANENT | | by hand | `bench.ps1`, `gputrace.ps1` of the legacy build |
