@@ -2,6 +2,17 @@
 
 One step per entry, with the date.
 
+## 10/12/2026: 0.2.2 released; v0.1.0b deleted
+
+- **The owner's order** (`local\handoff\release-0.2.2.md`, with his addition: delete v0.1.0b once 0.2.2 is published and checked live). The judge's verdict before publishing: `local\handoff\judge\2026-12-10 aca32f2 044ffdf release 0.2.2 before publishing.md`, "VERDICT: OK".
+- **GitHub:** release **v0.2.2** (target aca32f2, both zips, the text of `local\release-body-0.2.2.md`), Latest. GitHub's SHA-256 of both assets equal the local zips'.
+- **Update receiver:** `tools\update-publish.ps1 -Version 0.2.2`: both zips in parts, the list (version 0.2.2), and the 0.1.0b zips removed. The Worker on the air was not changed. Checked live (`out\update-test-022\live.txt`): `v=0.2.1`, `v=0.1.0`, `v=0.2.0` and `v=0.2.2` all get the 0.2.2 list; both zips downloaded whole, their SHA-256 equal to the list's.
+- **The owner's play copy:** `launcher\publish.ps1` (the guard's PASS of 18.08 for this `ssn.exe`): commit 044ffdf, the same build.
+- **Live check (5.1):** a real 0.2.1 testers' copy talking to the receiver (`out\update-test-022\live-from-021\`): offered 0.2.2, downloaded in about 9 s, `apply.log` robocopy exit 3 / update done, `version.txt` "0.2.2 (testers), commit aca32f2", no offer after; the game ran its 90 s twice, `disk: 0 MiB` both times (cache junction to the project's); reopened: no offer. **Two earlier tries right after publishing failed:** at 18:31 the download finished but no new launcher was seen within 120 s (the test folder was removed before its `apply.log` was read: not known why), and at 18:35 the launcher said "the download came out different from the published file (checksum)"; three downloads of the same address with curl right after matched. Likely the receiver's storage (Workers KV) not yet the same everywhere in the first minutes after an upload (it can take up to about a minute); not proven. The try at 18:50 passed whole.
+- **v0.1.0b deleted** from GitHub with its tag (`gh release delete v0.1.0b --cleanup-tag`): v0.2.2 is the only release.
+- `docs\release.md` and `docs\DEVELOPMENT.md` name 0.2.2 as the current version; the READMEs name no version (they link the latest release).
+- Left for the owner: 0.1.1 and 0.1.2 have no update check (only a download by hand reaches them); copies coming from 0.2.x keep the old translations on disk (several GB never read again).
+
 ## 10/12/2026: short waits: tools\wait.ps1, the update test's waits capped, build.ps1 names long waits
 
 - **The owner's order** ("PARA O MAIN — ESPERAS CURTAS"): twice today the main session sat about 10 minutes waiting for something that was not going to happen (at 17:33 a 9.5-minute loop for two judge reports when one came and its message had arrived; at 18:35 `update-launcher-test.ps1`, whose waits went up to 5 and 10 minutes).
