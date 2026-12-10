@@ -2,7 +2,7 @@
 
 One step per entry, with the date.
 
-## 10/12/2026: update zips come from GitHub; the receiver keeps only the list (list not on the air yet)
+## 10/12/2026: update zips come from GitHub; the receiver keeps only the list
 
 - **The owner's decision** ("PARA O MAIN — DOWNLOAD DA ATUALIZAÇÃO PELO GITHUB"): no new code for Cloudflare, the Worker on the air does not change; the update zips are downloaded from GitHub, which is public now.
 - **Measured before** (`out\update-test-022\cut-downloads.txt`): 10 downloads of the 0.2.2 release zip from the receiver at 19:06, all cut short (0.6 to 2.9 MB in 0.45 to 1.3 s, answer 200). From GitHub the same zips came whole (126,418,507 and 126,418,690 bytes, about 5 s).
@@ -10,7 +10,8 @@ One step per entry, with the date.
 - **`tools\report-service\update-test.mjs serve --as-is`** (the list's addresses left as they are) and `--fail <n>` (n answers of 503 before the body); `update-launcher-test.ps1`: reading the offer's window no longer stops the test when the window closes meanwhile.
 - **The launcher's retries** (for the next release): also when the answer fails before the body (the judge's note 4 on c118ffb). Checked with `serve --fail 1 --cut 1`: a 503, a cut download, then a whole one: updated to 0.2.2 (`out\update-test-022\retry-503\`).
 - **Checked off the air** (item 3, `out\update-test-022\github\`): `check 0.2.2` on the new list: 8 of 8; with the new list served on 127.0.0.1 as it is, a real 0.2.1 testers' copy and a real 0.2.0 one (commit db233c3): offered 0.2.2, downloaded from GitHub (the local server's log has no zip request), `apply.log` update done, `version.txt` "0.2.2 (testers), commit aca32f2", the game ran 30 s twice with `disk: 0 MiB` (cache junction), no offer after. `update-publish.ps1 -VerifyOnly`: both GitHub downloads whole and matching.
-- **Not on the air yet:** the list waits for the judge's verdict; then the live checks (a 0.2.1 copy against the real receiver, each zip 8 times from GitHub) and the receiver's zips are removed.
+- **On the air** (after the judge: `local\handoff\judge\2026-12-10 f365c5c update zips from GitHub.md`, "VERDICT: OK"): `tools\update-publish.ps1 -Version 0.2.2` at 19:16 (both GitHub zips whole and matching, then the list). The live list (`out\update-test-022\github\live-list.txt`): `v=0.2.1`, `v=0.2.0`, `v=0.1.0`, `v=0.2.2` all get 0.2.2 with GitHub's addresses. A real 0.2.1 testers' copy against the real receiver (`out\update-test-022\github\live-from-021\`): offered, downloaded from GitHub in about 4 s, update done, `version.txt` 0.2.2, the game ran 30 s twice with `disk: 0 MiB`, no offer after. Each zip 8 times from GitHub after the list went live: 16 of 16 whole and matching (`github-8x-live.txt`; before it, `github-8x.txt`, also 16 of 16). Then `-RemoveReceiverZips`: the receiver holds no zip.
+- **From the judge's notes:** `docs\release.md` says never to delete or rename the GitHub release the live list points at (new list first, old release after); `worker.js`'s comment no longer says the repository is private (the Worker on the air is unchanged: a comment only); the launcher's retry now disposes a failed answer before the next try (build: 0 errors). Told to the owner: with the repository and the testers' zip public, anyone can find the receiver's address and send reports (its limits: 10 a day per sender, 800 MB waiting, 30 days).
 
 ## 10/12/2026: the update receiver cuts downloads short; the launcher fetches again; update-publish checks the public download
 

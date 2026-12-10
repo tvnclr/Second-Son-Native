@@ -132,7 +132,7 @@ public static class Updates
             else
             {
                 using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
-                HttpResponseMessage response;
+                HttpResponseMessage? response = null;
                 try
                 {
                     response = await http.GetAsync(update.Url, HttpCompletionOption.ResponseHeadersRead, cancel);
@@ -140,11 +140,12 @@ public static class Updates
                 }
                 catch (HttpRequestException) when (attempt < 3)
                 {
+                    response?.Dispose();
                     // no answer, or an error answer, before the body: the next try (the judge, 10/12/2026)
                     await Task.Delay(TimeSpan.FromSeconds(2 * attempt), cancel);
                     continue;
                 }
-                using var answer = response;
+                using var answer = response!;
                 var total = response.Content.Headers.ContentLength ?? update.Size;
                 await using (var from = await response.Content.ReadAsStreamAsync(cancel))
                 await using (var to = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None))

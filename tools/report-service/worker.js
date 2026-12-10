@@ -18,10 +18,12 @@
 //
 // <id> is 32 hex characters chosen by the sender.
 //
-// Updates (08/12/2026; the owner: friends only for now, the repository stays private): the launcher of
-// a package reads the update list and downloads the zip of its edition here
-// (launcher\SecondSonLauncher\Core\Updates.cs). Anyone with the address (it is only inside the
-// packages) can read them; only the holder of ADMIN_KEY can put or remove them (tools\update-publish.ps1).
+// Updates (08/12/2026): the launcher of a package reads the update list here
+// (launcher\SecondSonLauncher\Core\Updates.cs). Since 10/12/2026 the list points at the zips of the
+// GitHub release (the repository is public; this Worker cut most zip downloads short that day), so the
+// /update/file routes below are no longer used. Anyone can read the list; only the holder of ADMIN_KEY
+// can put or remove it (tools\update-publish.ps1). Note: with the repository and the testers' zip
+// public, anyone can find this address and send reports; the limits below are what holds them.
 //   GET    /update/list                 the update list (JSON)
 //   GET    /update/file/<name>          a zip, its parts joined
 //   PUT    /admin/update/part/<name>/<n>  one part of a zip (n = 0..15), at most 24 MiB
