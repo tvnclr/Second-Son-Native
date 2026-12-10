@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 10/12/2026: the receiver's bridge for 0.2.x removed; the fix will ship as a real 0.2.2
+
+- **The owner's new decision** ("PARA O MAIN — DECISÃO NOVA DO DONO: O CONSERTO SAI COMO 0.2.2 DE VERDADE", kept in `local\handoff\release-0.2.2.md`): the version number goes up again and the next release is a real 0.2.2; the bridge of 1a2e4c9 and 5b907d1 never goes on the air (nothing is pasted into Cloudflare).
+- **`tools\report-service\worker.js`**: back to the code of before 1a2e4c9 (no `BRIDGE_*`, no `listFor`): the update list goes out as it is, for any `v`. The history is not rewritten.
+- **The two test scripts stay, renamed and adapted**: `tools\report-service\update-test.mjs` (`check [<version>]`: every `v`, none and an invalid one get the published list exactly, with that version; `serve <port>` as before) and `tools\report-service\update-launcher-test.ps1` (`-Expect <version>`: version.txt must name it; `-NoOffer`: a copy that is the newest is offered nothing).
+- **`docs\release.md`**: the bridge and the "never reuse 0.2.0 or 0.2.1" lines are gone; the numbering rules are in: the number only goes up; the launcher compares only the three numbers, so a new letter alone never makes an offer; 0.1.0b was the last version with a letter.
+- Checked: `node tools\report-service\update-test.mjs check 0.1.0b` on today's list: 8 of 8 get it unchanged.
+
 ## 10/12/2026: the friends' 0.2.0 and 0.2.1 copies are offered the fix (receiver code ready, not on the air yet)
 
 - **The owner's order** ("PARA O MAIN — AMIGOS NA 0.2.0 E 0.2.1 RECEBEM O CONSERTO"), after his "Deveria" to the judge: the builds 0.2.0 and 0.2.1 wear their players' SSDs, and their launchers never offer 0.1.0b (a lower number).

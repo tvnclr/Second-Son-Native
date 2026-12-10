@@ -4,15 +4,17 @@
 # with SECONDSON_UPDATE_URL = -ListUrl, presses Update in the offer, waits for the copy and the new
 # launcher, reads version.txt, presses Play once (the game ends by itself after -Seconds), then opens
 # the launcher again and checks that nothing is offered. Pictures and a log go to -Out.
-#   node tools\report-service\bridge-test.mjs serve 8787      (in another window: the Worker off the air)
-#   .\tools\report-service\bridge-launcher-test.ps1 -Zip out\release\SecondSon-0.2.1-win64-testers.zip `
+# -Expect <version>: version.txt must name it after the update (else FAIL). -NoOffer: a copy that is
+# already the newest: it checks only that nothing is offered (25 s).
+#   node tools\report-service\update-test.mjs serve 8787      (in another window: the Worker off the air)
+#   .\tools\report-service\update-launcher-test.ps1 -Zip out\release\SecondSon-0.2.1-win64-testers.zip `
 #       -Folder <a new folder outside the project> -ListUrl http://127.0.0.1:8787/update/list `
-#       -Settings local\launcher.json -SavesFolder local\user-test
+#       -Settings local\launcher.json -SavesFolder local\user-test -Expect 0.2.2
 # -SavesFolder: the port's user folder (its saves and driver cache); a test home, never the owner's.
 # Windows go to monitor 2. Nothing in the project is written but -Out.
 param([Parameter(Mandatory)][string]$Zip, [Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$ListUrl,
       [Parameter(Mandatory)][string]$Settings, [Parameter(Mandatory)][string]$SavesFolder, [int]$Seconds = 90,
-      [string]$Out = "out\bridge-test", [int]$Screen = 2)
+      [string]$Out = "out\update-test", [int]$Screen = 2, [string]$Expect = "", [switch]$NoOffer)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Set-Location $root
@@ -75,7 +77,7 @@ function Launcher-Of([string]$dir) {
 $Folder = [IO.Path]::GetFullPath($Folder)
 if (Test-Path -LiteralPath $Folder) { throw "the test folder must not exist yet: $Folder" }
 if (($Folder + '\').StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "the test folder must be outside the project" }
-Set-Content -LiteralPath $logFile -Value "bridge launcher test: $Zip, list $ListUrl"
+Set-Content -LiteralPath $logFile -Value "update launcher test: $Zip, list $ListUrl"
 Expand-Archive -LiteralPath $Zip -DestinationPath $Folder
 $exe = Get-ChildItem -LiteralPath $Folder -Recurse -Filter SecondSon.exe | Select-Object -First 1
 $dir = $exe.DirectoryName
@@ -93,6 +95,15 @@ $s | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $dir "local\l
 $env:SECONDSON_UPDATE_URL = $ListUrl
 $first = Start-Process -FilePath $exe.FullName -WorkingDirectory $dir -PassThru
 Say "launcher started (pid $($first.Id))"
+if ($NoOffer) {
+    Start-Sleep -Seconds 25
+    $none = -not (Find-Button $first.Id @("Atualizar", "Update"))
+    foreach ($w in [BridgeWindows]::Of([uint32]$first.Id)) { Shot $w "1-no-offer" }
+    Stop-Process -Id $first.Id -ErrorAction SilentlyContinue
+    $env:SECONDSON_UPDATE_URL = $null
+    Say ("offer: " + $(if ($none) { "none (right)" } else { "SHOWN (wrong)" }))
+    exit $(if ($none) { 0 } else { 1 })
+}
 $offer = $null
 for ($i = 0; $i -lt 120 -and -not $offer; $i++) { Start-Sleep -Milliseconds 500; $offer = Find-Button $first.Id @("Atualizar", "Update") }
 if (-not $offer) { Say "FAIL: no update offer in 60 s"; Stop-Process -Id $first.Id; exit 1 }
@@ -110,6 +121,7 @@ Start-Sleep -Seconds 4
 Get-Content -LiteralPath (Join-Path $dir "local\updates\apply.log") | ForEach-Object { Say "apply.log: $_" }
 $version = Get-Content -LiteralPath (Join-Path $dir "version.txt") -TotalCount 1
 Say "version.txt now: $version"
+if ($Expect -and $version -notmatch ('\s' + [regex]::Escape($Expect) + '\s')) { Say "FAIL: version.txt does not name $Expect" }
 Start-Sleep -Seconds 15
 $again = Find-Button $second.Id @("Atualizar", "Update")
 Say ("offer after the update: " + $(if ($again) { "SHOWN (wrong)" } else { "none" }))
