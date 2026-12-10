@@ -34,6 +34,7 @@
 #include "base/png.h"
 #include "libs/gnm_gpu.h" // particle_timeline: RingEvent
 #include "core/addrspace.h"
+#include "gpu/bundle_limit.h"
 #include "gpu/shader_packs.h"
 #include "host/dlss.h"
 #include "host/upscaler.h"
@@ -7158,6 +7159,7 @@ struct TranslationBundle {
     u32 added = 0;                                    // how many those are
     u64 valid_end = 0; // where the file's last whole entry ends: new entries go there. 0: no file of
                        // this version, translator and game folders, and the next write makes one
+    bool too_big = false; // the file is larger than LoadBundle reads (bundle_limit.h): nothing is written
 };
 
 TranslationBundle& Bundle() {
@@ -10176,7 +10178,10 @@ void LoadBundle() {
     std::vector<u8> file;
     u32 entries = 0;
     u64 valid_end = 0;
-    const bool read = ReadWhole(BundlePath(), &file, (2ull << 30) - 1);
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    const bool too_big = GetFileAttributesExW(BundlePath().c_str(), GetFileExInfoStandard, &info) &&
+                         Gpu::BundleLimit::TooBigToRead((static_cast<u64>(info.nFileSizeHigh) << 32) | info.nFileSizeLow);
+    const bool read = !too_big && ReadWhole(BundlePath(), &file, Gpu::BundleLimit::kMostBytes);
     if (read && file.size() >= kBundleHeader) {
         u32 head[2];
         u64 stamp = 0, mark = 0;
@@ -10210,6 +10215,12 @@ void LoadBundle() {
     b.added = 0;
     b.fresh.clear();
     b.valid_end = valid_end;
+    b.too_big = too_big;
+    if (too_big) {
+        LOG_WARN(kLog, "start: the bundle file is larger than its reader takes (%llu bytes): it is not read, and nothing "
+                       "is written to it",
+                 static_cast<unsigned long long>(Gpu::BundleLimit::kMostBytes));
+    }
     LOG_INFO(kLog, "start: %u translations of the last preparation read (%llu MiB)", entries,
              static_cast<unsigned long long>(file.size() >> 20));
     if (read && valid_end == 0) {
@@ -10241,6 +10252,9 @@ u32 WriteBundle() {
     const u32 added = b.added;
     if (added != 0 && !Config::Get().gpu_cache_write) {
         LOG_INFO(kLog, "start: %u new translations were not written to the bundle (gpu_cache_write=0)", added);
+    } else if (added != 0 && b.too_big) {
+        LOG_WARN(kLog, "start: %u new translations were not written: the bundle is already larger than its reader takes",
+                 added);
     } else if (added != 0) {
         std::error_code ignored;
         std::filesystem::create_directories(CacheFolder() + L"\\translations", ignored);
@@ -10266,7 +10280,21 @@ u32 WriteBundle() {
             to.QuadPart = static_cast<LONGLONG>(b.valid_end);
             whole = SetFilePointerEx(file, to, nullptr, FILE_BEGIN) != 0;
         }
+        // Never past what LoadBundle reads: a larger file would count as absent and be made whole
+        // again at every start (bundle_limit.h).
+        std::vector<u64> sizes;
+        sizes.reserve(b.fresh.size());
         for (const auto& [kind, key] : b.fresh) {
+            sizes.push_back(kBundleEntryHead + b.used[kind].at(key).size());
+        }
+        const size_t fit = Gpu::BundleLimit::EntriesThatFit(create ? kBundleHeader : b.valid_end, sizes.data(), sizes.size());
+        if (fit < sizes.size()) {
+            LOG_WARN(kLog, "start: %zu new translations left out of the bundle: it would pass the %llu bytes its reader "
+                           "takes",
+                     sizes.size() - fit, static_cast<unsigned long long>(Gpu::BundleLimit::kMostBytes));
+        }
+        for (size_t n = 0; n < fit; ++n) {
+            const auto& [kind, key] = b.fresh[n];
             const std::vector<u8>& record = b.used[kind].at(key);
             const u32 bytes = static_cast<u32>(record.size());
             const u32 check = BundleEntryCheck(kind, bytes, key, record.data());

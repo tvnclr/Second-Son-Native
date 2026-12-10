@@ -218,7 +218,7 @@ public static class Updates
             }
             Get-ChildItem -Path (Split-Path $Log -Parent) -Filter 'SecondSon-*.zip' | Remove-Item -Force -ErrorAction SilentlyContinue
         } else {
-            Note "UPDATE FAILED: the old version stays"
+            Note "UPDATE FAILED (robocopy exit $code): some files may already be the new version's; download the update again or unpack the zip over this folder"
         }
         Start-Process -FilePath (Join-Path $To 'SecondSon.exe') -WorkingDirectory $To
         """;

@@ -159,7 +159,15 @@ $worktrees = @()
 foreach ($line in (git -C $root worktree list --porcelain 2>$null)) {
     if ($line -like 'worktree *') { $worktrees += [IO.Path]::GetFullPath($line.Substring(9).Replace('/', '\')) }
 }
-$isWorktree = { param($full) $worktrees -contains $full.TrimEnd('\') -and $full.TrimEnd('\') -ne $root }
+# An item that is a worktree, or holds one anywhere inside it (the judge, 10/12/2026), never leaves.
+$isWorktree = { param($full)
+    $f = $full.TrimEnd('\')
+    foreach ($w in $worktrees) {
+        if ($w -eq $root) { continue }
+        if ($w -eq $f -or $w.StartsWith($f + '\', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    $false
+}
 
 # ---- local\handoff\work: which items other files name (the owner's rule of 10/12/2026, task 4 item 3.3) ----
 $work = [pscustomobject]@{ Ok = $true; Problems = [Collections.Generic.List[string]]::new()
