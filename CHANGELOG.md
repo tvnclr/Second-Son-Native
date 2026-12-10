@@ -2,6 +2,16 @@
 
 One step per entry, with the date.
 
+## 10/12/2026: a downloaded testers' copy no longer records 2 GB per F8
+
+- **The owner**, asked whether the recording of 8 frames per mark should go in the testers' zip too: "Os dois gigas sim, os 111 são importantes". So the mark stays and the recording goes.
+- **What changed:** `Core\GameRunner.cs` adds `--moment_replay=0` when the copy is a package (`AppPaths.Packaged`) of the testers' edition. The developer's own copy, inside the project, is not touched: it keeps the port's default (`moment_replay` on). The release edition is not touched either (it never had F8). Nothing in the port changed.
+- **Why it was weight for nothing there:** the recording goes to `local\captures\replay-moments` and is played back only on the developer's PC (`tools\replay.ps1`); a report packs the session's folder alone (`Core\Reports.cs`), so no recording ever left a tester's PC.
+- **Disk, per F8 in a testers' package:** the mark, about 111 MB (unchanged); the recording, 0 (it was 1.7 to 2.5 GB).
+- New test, no game needed: `.\launcher\test-arguments.ps1` loads the launcher's assembly as three kinds of copy (testers' package, release package, the developer's copy) and checks the arguments each hands the port.
+- Checked: the test failed on the old build in exactly one check ("the replay recording of a mark is off"), and passes now (12 checks). The port's half was checked on 09/12 (entry below): with `--moment_report=1 --moment_replay=0` an F8 wrote the mark (253 files, 110.8 MB) and no recording.
+- Not checked: one F8 pressed by hand in an unpacked package. **Not released:** the testers' zip of 0.1.0b that is out was made before this; a new package waits for the owner's order.
+
 ## 09/12/2026 (night): F8 in the public edition: checked, already off
 
 - **The owner:** "desliga o F8 por padrão na versão pública". It already is, so nothing was changed: the port acts on F8 only with `moment_report` (`src\host\window.cpp`; the port's default is off), and the launcher passes `--moment_report=1` only when its edition is not `release` (`Core\GameRunner.cs`, `AppPaths.Testers`). The public zip of 0.1.0b has `edition.txt` = `release`, the testers' one `testers`.

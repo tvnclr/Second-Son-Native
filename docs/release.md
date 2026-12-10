@@ -9,7 +9,7 @@ How the port reaches a player who is not the developer. Written on 05/12/2026.
 | File (in `out\release`) | Edition | What differs |
 |---|---|---|
 | `SecondSon-<version>-win64.zip` | `release` | Only plays: no F8 marks, no recorded inputs, no question after playing, no report button. |
-| `SecondSon-<version>-win64-testers.zip` | `testers` | Everything the developer's own copy has: F8 marks (`--moment_report=1`), the input tape (`--input_record`), the "what did you see" box, and **Create report**. |
+| `SecondSon-<version>-win64-testers.zip` | `testers` | What a report needs: F8 marks (`--moment_report=1`, about 110 MB a mark), the input tape (`--input_record`), the "what did you see" box, and **Create report**. Not the replay recording of a mark (`--moment_replay=0` since 10/12/2026: 1.7 to 2.5 GB a mark, never part of a report); only the developer's own copy, inside the project, makes it. |
 
 The programs in the two are the same. `edition.txt` beside the launcher tells them apart (`AppPaths.Edition`; no such file, as in the developer's `local\play`, means testers).
 

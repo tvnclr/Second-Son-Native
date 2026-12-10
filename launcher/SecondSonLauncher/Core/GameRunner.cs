@@ -34,6 +34,13 @@ public static class GameRunner
         {
             // F8 in the game saves what the port knows about that moment (a "mark" for the report).
             args.Add("--moment_report=1");
+            // A downloaded copy keeps the mark itself (about 110 MB) and not the 8 whole frames after it
+            // (the port's moment_replay, on by default: 1.7 to 2.5 GB a mark). That recording is played
+            // back only on the developer's PC and is never part of a report (Reports packs the session's
+            // folder alone), so on a tester's disk it was weight for nothing. The developer's own copy,
+            // inside the project, keeps the port's default (owner, 10/12/2026).
+            if (AppPaths.Packaged)
+                args.Add("--moment_replay=0");
             // What the player does is kept (controller states and mouse turns), so that a test can walk
             // where the player walked: the file goes into the session's folder with the log.
             args.Add("--input_record=" + Path.ChangeExtension(AppPaths.PlayLog, ".tape"));
