@@ -81,7 +81,7 @@ How the report reads it: for each item, the FIRST row whose path matches (a `*` 
 | `local\handoff` | dir | PERMANENT | | the sessions | plans, tasks, answers (its rows above) |
 | `local\captures` | dir | PERMANENT | | many | pictures and dumps (its rows above) |
 | `local\cache` | dir | MANAGED | | the port | caches (its rows above) |
-| `local\quarantine` | dir | MANAGED | | `tools\cache-retire.ps1`, `tools\housekeeping.ps1` | what left, by batch, with `manifest.txt`; emptied only on the owner's order |
+| `local\quarantine` | dir | MANAGED | | `tools\cache-retire.ps1`, `tools\housekeeping.ps1` | what left, by batch, with `manifest.txt`; a batch is emptied only by `tools\housekeeping.ps1 -EmptyBatch <date>` on the owner's order, which keeps its manifest as `emptied-<date>.txt` |
 | `local\user-test` | dir | TEST-HOME | | `tools\shots.ps1` and the other test scripts | the test runs' saves and settings |
 | `local\user-acc` | dir | TEST-HOME | | the acceptance tests of 09/12 | the test runs' saves and settings |
 | `local\logs\sessions` | dir | OWNER | | the launcher | the owner's play sessions (log, inputs, his "what I saw" notes); the launcher reads them (keeps 30, Create report) |

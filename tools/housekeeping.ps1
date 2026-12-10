@@ -5,8 +5,21 @@
 # send to the quarantine (14 days without a change); items no row names (UNREGISTERED); the owner's
 # F8 marks; the quarantine's batches; the git worktrees; and tools\cache-retire.ps1's report.
 #
-#   .\tools\housekeeping.ps1           # report only
-#   .\tools\housekeeping.ps1 -Apply    # task 4: moves what the report shows as leaving
+#   .\tools\housekeeping.ps1                       # report only
+#   .\tools\housekeeping.ps1 -Apply                # task 4: moves what the report shows as leaving
+#   .\tools\housekeeping.ps1 -Quick                # task 5: only the UNREGISTERED items' paths, one per
+#                                                   line; measures nothing, writes nothing
+#   .\tools\housekeeping.ps1 -EmptyBatch <date>    # task 5: deletes one quarantine batch, on the owner's
+#                                                   order naming it; the only mode that deletes
+#
+# -EmptyBatch's locks (one failed: nothing is deleted): the name is exactly a date yyyy-mm-dd; the
+# folder is directly inside local\quarantine (checked by its full path) and is not a link or junction;
+# the batch is at least 7 days old (by its name). It shows the files and GB first, deletes the folder,
+# then keeps its manifest.txt as local\quarantine\emptied-<date>.txt with the date it was emptied.
+#
+# The report also has a "Backup" line: the newest log of local\logs\backup (its date and last line)
+# and whether the scheduled task "SSN Local Backup" exists, with a warning when the log is 48 hours old
+# or older, does not end in OK, or the task is missing.
 #
 # Without -Apply it only reads and reports. With -Apply it MOVES (never copies, never deletes) exactly
 # what the report shows as leaving: SCRATCH items with no change in 14 days and UNREGISTERED items with
@@ -24,16 +37,51 @@
 # third_party\ and the .git, bin, obj and node_modules folders; local\handoff outside work\; the places
 # outside the project listed in local\housekeeping.json (not versioned: { "cite_places": [ { "path":
 # "<folder>", "filter": "<name pattern, default *>", "recurse": true } ] }); and the items of work\ that
-# stay, again and again until the list stops changing (a .log file inside work\ does not count as one that names). A name of letters only (review, skills) counts
-# only as a path, work\<name>. If any place is missing or a file cannot be read, nothing of
+# stay, again and again until the list stops changing (a .log file inside work\ does not count as one
+# that names). A name of letters only (review, skills) counts only as a path, work\<name>. If any place is missing or a file cannot be read, nothing of
 # local\handoff\work leaves in that run and the report says so.
 #
 # Either way it writes its report to local\logs\housekeeping\<date_time>.txt and the date to
 # local\housekeeping-last.txt.
-param([switch]$Apply)
+param([switch]$Apply, [switch]$Quick, [string]$EmptyBatch)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+if (([int]$Apply.IsPresent + [int]$Quick.IsPresent + [int]$PSBoundParameters.ContainsKey('EmptyBatch')) -gt 1) {
+    "ERROR: -Apply, -Quick and -EmptyBatch go alone"; exit 1
+}
+
+# ---- -EmptyBatch <date>: delete one quarantine batch (task 5; the only mode that deletes) ----
+if ($PSBoundParameters.ContainsKey('EmptyBatch')) {
+    $quarantine = [IO.Path]::GetFullPath((Join-Path $root "local\quarantine"))
+    $made = [datetime]::MinValue
+    $refuse = $null
+    if ($EmptyBatch -notmatch '^\d{4}-\d{2}-\d{2}$' -or -not [datetime]::TryParseExact($EmptyBatch, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$made)) {
+        $refuse = "the name must be exactly a date yyyy-mm-dd"
+    } else {
+        $batch = [IO.Path]::GetFullPath((Join-Path $quarantine $EmptyBatch))
+        $info = [IO.DirectoryInfo]::new($batch)
+        if ([IO.Path]::GetDirectoryName($batch) -ne $quarantine -or $info.Name -ne $EmptyBatch) { $refuse = "the folder is not directly inside local\quarantine" }
+        elseif (-not $info.Exists) { $refuse = "local\quarantine\$EmptyBatch does not exist" }
+        elseif (($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ([IO.DirectoryInfo]::new($quarantine).Attributes -band [IO.FileAttributes]::ReparsePoint)) { $refuse = "the folder is a link or junction" }
+        elseif (((Get-Date).Date - $made).TotalDays -lt 7) { $refuse = "the batch is less than 7 days old" }
+    }
+    if ($refuse) { "NOT EMPTIED: $refuse; nothing was deleted"; exit 1 }
+    $walkAll = [IO.EnumerationOptions]::new()
+    $walkAll.RecurseSubdirectories = $true
+    $walkAll.AttributesToSkip = [IO.FileAttributes]::ReparsePoint
+    $files = 0L; $bytes = 0L
+    foreach ($f in $info.EnumerateFiles('*', $walkAll)) { $files++; $bytes += $f.Length }
+    "local\quarantine\${EmptyBatch}: {0:N0} files, {1:N2} GB; deleting" -f $files, ($bytes / 1GB)
+    $manifest = Join-Path $batch "manifest.txt"
+    $kept = if (Test-Path -LiteralPath $manifest -PathType Leaf) { [IO.File]::ReadAllText($manifest) } else { "(the batch had no manifest.txt)`n" }
+    [IO.Directory]::Delete($batch, $true)
+    $record = Join-Path $quarantine "emptied-$EmptyBatch.txt"
+    $head = "Batch local\quarantine\$EmptyBatch emptied by tools\housekeeping.ps1 -EmptyBatch at $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'): {0:N0} files, {1:N2} GB deleted. Its manifest.txt follows.`n`n" -f $files, ($bytes / 1GB)
+    [IO.File]::AppendAllText($record, $head + $kept, [Text.UTF8Encoding]::new($false))
+    "emptied; record: local\quarantine\emptied-$EmptyBatch.txt"
+    exit 0
+}
 $days = 14
 $since = (Get-Date).AddDays(-$days)
 $unregisteredDays = 7
@@ -63,6 +111,20 @@ function Find-Row([string]$relative, [bool]$isDir, $except = $null) {
         if ($row.Regex.IsMatch($relative)) { return $row }
     }
     $null
+}
+
+# ---- -Quick: only the UNREGISTERED items' paths (task 5; for build.ps1): no measuring, no writing ----
+if ($Quick) {
+    foreach ($parent in @("local", "local\captures", "local\cache", "local\handoff")) {
+        $dir = Join-Path $root $parent
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
+        foreach ($entry in [IO.DirectoryInfo]::new($dir).EnumerateFileSystemInfos()) {
+            $rel = $entry.FullName.Substring($root.Length + 1)
+            if ($null -eq (Find-Row $rel ($entry -is [IO.DirectoryInfo]))) { $rel }
+        }
+    }
+    if ((Test-Path -LiteralPath (Join-Path $root "out")) -and $null -eq (Find-Row "out" $true)) { "out" }
+    exit 0
 }
 
 # ---- measuring, once per path ----
@@ -283,6 +345,25 @@ foreach ($row in ($rows | Where-Object Class -eq 'SCRATCH')) {
 $out = [Collections.Generic.List[string]]::new()
 $out.Add("housekeeping: report of $($started.ToString('yyyy-MM-dd HH:mm')) (registry docs\local-folders.md; SCRATCH leaves after $days days: older than $($since.ToString('yyyy-MM-dd HH:mm')))")
 $out.Add($(if ($Apply) { "Run with -Apply: what leaves is MOVED to the quarantine (section at the end); nothing is deleted." } else { "This report moves and deletes nothing." }))
+$out.Add("")
+# The backup (task 5): the newest log of local\logs\backup and the scheduled task.
+$backupNote = [Collections.Generic.List[string]]::new()
+$backupDir = Join-Path $root "local\logs\backup"
+$newestLog = if (Test-Path -LiteralPath $backupDir) { [IO.DirectoryInfo]::new($backupDir).GetFiles('*.log') | Sort-Object LastWriteTime | Select-Object -Last 1 }
+$backupText = "no log in local\logs\backup"
+if ($null -eq $newestLog) { $backupNote.Add("no backup log") }
+else {
+    $lastLine = "$(@([IO.File]::ReadAllLines($newestLog.FullName) | Where-Object { $_.Trim() -ne '' }) | Select-Object -Last 1)".Trim()
+    $hours = ((Get-Date) - $newestLog.LastWriteTime).TotalHours
+    $backupText = "newest log $($newestLog.Name) ($($newestLog.LastWriteTime.ToString('yyyy-MM-dd HH:mm')), {0:N0} hours ago), last line: $lastLine" -f $hours
+    if ($hours -ge 48) { $backupNote.Add("the newest log is 48 hours old or older") }
+    if ($lastLine -ne 'OK') { $backupNote.Add("the newest log does not end in OK") }
+}
+$task = Get-ScheduledTask -TaskName 'SSN Local Backup' -ErrorAction SilentlyContinue
+$backupText += $(if ($task) { "; scheduled task 'SSN Local Backup': there" } else { "; scheduled task 'SSN Local Backup': MISSING" })
+if (-not $task) { $backupNote.Add("the scheduled task 'SSN Local Backup' does not exist") }
+$out.Add("== Backup: $backupText")
+if ($backupNote.Count) { $out.Add("!!! BACKUP WARNING: " + ($backupNote -join "; ") + " !!!") }
 $out.Add("")
 $out.Add("== By row")
 $out.Add(("{0,-36} {1,-9} {2,6} {3,11} {4,9} {5,-10}" -f "path", "class", "items", "files", "GB", "newest"))

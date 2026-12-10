@@ -9,6 +9,8 @@ Instructions for any agent working in this repository. Read first: `docs/DEVELOP
 3. **Understand before measuring.** First what the game does and asks for (its files, the import census, the run log); measuring only confirms a specific change.
 4. **Documentation is part of the step.** Each step updates `docs/DEVELOPMENT.md` (state and "Next step") and `CHANGELOG.md` (a dated entry); a change a player sees also updates `README.md` and `README.pt-BR.md`, which say the same in English and Portuguese.
 5. **Disk writes are measured.** No file larger than 1 MiB is rewritten whole more than once per run. Code that writes to disk during play states MiB per hour of play in its CHANGELOG entry, read from the `disk:` line.
+6. **What stays on disk is registered, and nothing is deleted by hand.** A step that starts writing a new first-level item under `local\`, `local\captures`, `local\cache` or `local\handoff` adds its row to `docs/local-folders.md` (who writes it, what for, its class) in the same commit. Nothing under `local\` or `out\` is deleted by a session's own command or by a new script: what has to leave is moved to `local\quarantine` by `tools\housekeeping.ps1 -Apply` or `tools\cache-retire.ps1 -Apply`, and a quarantine batch is emptied only by `tools\housekeeping.ps1 -EmptyBatch <date>`, on the owner's order naming that batch. Not covered: (a) files a script removes as part of its own run, as the test and packaging scripts already do with their own output; (b) what the port or the launcher removes under a MANAGED row; (c) files a step made itself and removes before it ends.
+7. **Every step has a second reader; a big one has two opinions first.** (a) A finished step (what gets a CHANGELOG entry) goes to the judge session: the commit range, what is claimed, where the evidence is. This happens before the owner is told it is done, and before a release or the owner's play copy gets it. The verdict's first line and the report's path go in the summary to the owner. A correctness bug the judge finds is fixed and sent back; only then is the step done. At a pause or the end of a round, everything since the last verdict goes too. (b) Before a big piece of work, and when a big doubt comes up in the middle of one, the judge session (our code and its evidence) and the research session (other ports and outside facts) are asked, each on its own, with the facts and without the main session's conclusion. Big: a new subsystem; memory, threads or a file format; anything that deletes or moves files or writes to disk during play; a release; a change of rule; more than a day of work; two ways forward with a real trade-off. Small fixes are decided alone. (c) None of this needs the owner's word or waits for him: asking them is part of the step. The main session does not sit idle while they read. If a session cannot be reached, a background helper on Opus at high effort gets the same brief (`local\handoff\judge\BRIEF.md`, `local\handoff\research\BRIEF.md`), and the summary says who judged. If the main session and the judge still disagree after one round, the main session takes the way that is easier to undo, writes both views in the CHANGELOG entry and goes on. (d) An order that says "do only what is written" still ends with the judge.
 
 ## Conventions
 
@@ -40,6 +42,21 @@ python tools\selfdump.py local\game-bin\eboot.bin --report out.md   # census of 
 - The game may only write to `local\user\`. The game's folders are read-only.
 - Every run ends with a `disk:` line in the log (what the process wrote, and the driver's pipeline cache and the bundle of translations each). The scripts of `tools\` that start the game read it (`tools\disk_budget.ps1`) and end with `DISK BUDGET EXCEEDED` when the caches wrote over 64 MiB that the log does not explain; `tools\replay.ps1` always passes `--gpu_cache_write=0`. The cache write rules (one write of the driver cache's base, at the end of the start's preparation; the bundle only appended to; no write by frame count, time or pipelines made) are in the comments before `DriverCachePath` and `TranslationBundle` in `src\gpu\renderer.cpp`: the numbers there (256, 64 MiB) change only at the owner's word.
 - There is a ceiling on the memory handed to the game (`AddrSpace::SetCommitLimit`); do not remove it in tests.
+
+## Housekeeping
+
+- The main session starts a working session with `.\tools\housekeeping.ps1` (report only) and tells the owner, in its first summary, if the report shows: an UNREGISTERED item, SCRATCH items past their 14 days, translations of stamps out of use, a quarantine batch older than 30 days, or a backup older than 48 hours or not ended in OK.
+- Moving (`-Apply` of either script) and emptying a batch (`-EmptyBatch`): only on the owner's order.
+- `local\handoff\work` holds drafts and the evidence that answers, maps, tasks and skills name. An item there that another file names stays (the script checks it); the rest leaves after 14 days without a change. A new script of the main session that is meant to be used again goes to `tools\` (nothing personal or from the game in it) or to `local\tools`.
+
+## Review checklist
+
+For whoever reviews a step:
+
+- Does the change write to disk? How much per start and per hour of play (the `disk:` line)? Rule 5.
+- Does it create a folder or a kind of file that stays? Is it in `docs/local-folders.md` with a class? Rule 6.
+- Does it delete anything outside the three cases of rule 6?
+- Is every claim of the CHANGELOG entry backed by a log, a number or a picture that can be opened?
 
 ## Git
 
