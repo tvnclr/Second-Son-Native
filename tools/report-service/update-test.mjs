@@ -6,12 +6,14 @@
 //     asks /update/list with v=0.2.0, 0.2.1, 0.1.0b, 0.1.0, 0.1.2, 0.2.2, none and an invalid one: each must
 //     get the list exactly as published, and its version must be <version> (default: latest.json's);
 //     exit 1 otherwise.
-//   node tools\report-service\update-test.mjs serve <port> [--cut <n>]
+//   node tools\report-service\update-test.mjs serve <port> [--cut <n>] [--fail <n>] [--as-is]
 //     an HTTP server on 127.0.0.1:<port> for a launcher test (SECONDSON_UPDATE_URL=
 //     http://127.0.0.1:<port>/update/list): /update/list goes through worker.js, with the zips'
 //     addresses turned to this server; /update/file/<name> sends out\release\<name>. Every request
 //     is printed. --cut <n>: the first n zip downloads end after 1 MiB, as the receiver sometimes
-//     did on 10/12/2026 (an answer of 200 cut short), to test the launcher's retries.
+//     did on 10/12/2026 (an answer of 200 cut short), to test the launcher's retries. --fail <n>: the
+//     first n zip downloads get an answer of 503 before any body. --as-is: the list's zip addresses
+//     are left as they are (GitHub's, since 10/12/2026), so the launcher downloads from there.
 import { readFileSync, createReadStream, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
@@ -63,8 +65,10 @@ if (mode === "check") {
   const port = Number(process.argv[3] || 8787);
   const cutAt = process.argv.indexOf("--cut");
   let cuts = cutAt > 0 ? Number(process.argv[cutAt + 1] || 0) : 0;
+  const failAt = process.argv.indexOf("--fail");
+  let fails = failAt > 0 ? Number(process.argv[failAt + 1] || 0) : 0;
   const local = JSON.parse(published);
-  for (const edition of ["release", "testers"]) {
+  for (const edition of process.argv.includes("--as-is") ? [] : ["release", "testers"]) {
     local[edition].url = `http://127.0.0.1:${port}/update/file/${path.basename(local[edition].url)}`;
   }
   const list = JSON.stringify(local);
@@ -83,6 +87,13 @@ if (mode === "check") {
     const m = /^\/update\/file\/([A-Za-z0-9._-]{1,80})$/.exec(url.pathname);
     if (m) {
       const file = path.join(release, m[1]);
+      if (fails > 0) {
+        fails--;
+        console.log("  -> 503 before the body");
+        res.writeHead(503);
+        res.end();
+        return;
+      }
       try {
         const size = statSync(file).size;
         res.writeHead(200, { "content-type": "application/zip", "content-length": size });

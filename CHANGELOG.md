@@ -2,6 +2,16 @@
 
 One step per entry, with the date.
 
+## 10/12/2026: update zips come from GitHub; the receiver keeps only the list (list not on the air yet)
+
+- **The owner's decision** ("PARA O MAIN — DOWNLOAD DA ATUALIZAÇÃO PELO GITHUB"): no new code for Cloudflare, the Worker on the air does not change; the update zips are downloaded from GitHub, which is public now.
+- **Measured before** (`out\update-test-022\cut-downloads.txt`): 10 downloads of the 0.2.2 release zip from the receiver at 19:06, all cut short (0.6 to 2.9 MB in 0.45 to 1.3 s, answer 200). From GitHub the same zips came whole (126,418,507 and 126,418,690 bytes, about 5 s).
+- **`tools\update-publish.ps1`** (rewritten): the list's zips point at the GitHub release's assets (`https://github.com/tvnclr/Second-Son-Native/releases/download/v0.2.2/SecondSon-0.2.2-win64.zip` and `...-testers.zip`; the address comes from git's origin), with the same SHA-256 and sizes; each is downloaded from GitHub until it is whole and matches (`Wait-For`, 120 s), and only then the list is put on the receiver. No zip goes to the receiver any more. `-WriteListOnly` (the list for a test), `-VerifyOnly`, `-RemoveReceiverZips`. `out\release\latest.json` now has GitHub's addresses (the old one kept as `out\update-test-022\latest-receiver-urls.json`).
+- **`tools\report-service\update-test.mjs serve --as-is`** (the list's addresses left as they are) and `--fail <n>` (n answers of 503 before the body); `update-launcher-test.ps1`: reading the offer's window no longer stops the test when the window closes meanwhile.
+- **The launcher's retries** (for the next release): also when the answer fails before the body (the judge's note 4 on c118ffb). Checked with `serve --fail 1 --cut 1`: a 503, a cut download, then a whole one: updated to 0.2.2 (`out\update-test-022\retry-503\`).
+- **Checked off the air** (item 3, `out\update-test-022\github\`): `check 0.2.2` on the new list: 8 of 8; with the new list served on 127.0.0.1 as it is, a real 0.2.1 testers' copy and a real 0.2.0 one (commit db233c3): offered 0.2.2, downloaded from GitHub (the local server's log has no zip request), `apply.log` update done, `version.txt` "0.2.2 (testers), commit aca32f2", the game ran 30 s twice with `disk: 0 MiB` (cache junction), no offer after. `update-publish.ps1 -VerifyOnly`: both GitHub downloads whole and matching.
+- **Not on the air yet:** the list waits for the judge's verdict; then the live checks (a 0.2.1 copy against the real receiver, each zip 8 times from GitHub) and the receiver's zips are removed.
+
 ## 10/12/2026: the update receiver cuts downloads short; the launcher fetches again; update-publish checks the public download
 
 - **Where from:** the judge's report on c3319de (`local\handoff\judge\2026-12-10 c3319de short waits, and the live update failure.md`, "VERDICT: OK") and its opinion on the two failed live tries of 0.2.2.

@@ -129,10 +129,12 @@ $failure = $null
 Wait-For "the old launcher to close after the download (about 120 MB)" {
     if ($first.HasExited) { return $true }
     foreach ($window in [BridgeWindows]::Of([uint32]$first.Id)) {
-        $root = [Windows.Automation.AutomationElement]::FromHandle($window)
-        foreach ($text in $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) {
-            if ($text.Current.Name -match 'update failed|atualiza\S* falhou') { $script:failure = $text.Current.Name; return $true }
-        }
+        try { # a window that closes while it is read throws: read it again next time
+            $root = [Windows.Automation.AutomationElement]::FromHandle($window)
+            foreach ($text in $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) {
+                if ($text.Current.Name -match 'update failed|atualiza\S* falhou') { $script:failure = $text.Current.Name; return $true }
+            }
+        } catch { }
     }
     $false
 } -Seconds 240 -PollMs 1000 -OnTimeout $cleanup | Out-Null
