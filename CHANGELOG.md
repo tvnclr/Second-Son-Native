@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the judge's points before publishing 0.5.0 (night, speed, notes)
+
+- The judge's verdict on publishing: `local\handoff\judge\2026-12-11 release 0.5.0.md` ("NOT OK" until five points are shown; no fault in the code).
+- **Point 3** (the new removal of older bundles): its own test, and the bug it found: entry "a copy's own bundle under the second name stays its own".
+- **Point 4, the night with DLSS, 0.2.2's settings against 0.5.0's**: his night run with the tape could not give the same frames twice (the tape drifts: `out\proof\night-pair.png` shows two different moments, so it proves nothing). The same frames come from his night recordings (`replay.ps1 -Picture`, `--dlss_effect_mask=0 --dlss_test_bias_mask=128` against the defaults, `out\proof\night-replays\`): `neon-trees-1` 2 tiles over 0.1 (worst 0.65), `neon-trees-2` 1 tile (0.16), `cutscene-sea-trails` and `turret-trails` the same. A recording is 8 frames from an empty history, so it shows that the night picture barely changes, not how trails behave over seconds; with the mask now only on a few spots at night (`maskview-night-3`), DLSS's history at night is as with 0.2.2 except where the old 128 bias stood everywhere.
+- **Point 5, the barrier's cost live** (`tools\speed.ps1 -Shared -Option gpu_feedback_barrier -Values 0,1 -Rounds 3`, Parsec open, rows in `local\progress\speed.csv`): market 12.18/12.19 ms off against 12.41/12.33 on in rounds 2-3 (round 1 off: 10.99, every part faster: left out), so about +0.18 ms; city 11.24/11.17/11.29 off against 11.47/11.44/11.40 on: +0.20 ms (about 2 FPS at 89). Kept for correctness; the row to narrow it says the numbers.
+- **Notes** (point 6): "the first start prepares again" only from 0.2.0 or 0.2.1 (a 0.2.2 copy read its bundle); "hundreds of MB" instead of "several GB" (the real-copy test removed 410 MiB); the Market wall's posters named. **README** (point 7): the button "from 0.5.0 on". **The killed run** (point 9) again with its output kept (`out\retire-kill-result.txt`: 30,002 planted, killed at 29,939 left, the old marks still there, the next start removed 29,939 in 1.9 s, none left). **A row** for "8313 compute pipelines made, 8889 failed" at every start (point 11).
+
 ## 11/12/2026: a copy's own bundle under the second name stays its own (a bug the bounded-bundles test found)
 
 - **The judge's point 3 of the 0.5.0 verdict**: the new removal of older bundles (a75ab18) had never run. `local\handoff\work\bundle-bound-test.ps1` (a made-up copy of the 0.5.0 zip in a temp folder, this build's `ssn.exe`, the compute records and this translator's translations linked, two planted bundles of this stamp for other folders: A under the first name, two days old; B under the second name, one day old; then two starts with the US copy).
