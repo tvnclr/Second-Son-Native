@@ -17,7 +17,12 @@
 # Windows go to monitor 2. Nothing in the project is written but -Out.
 param([Parameter(Mandatory)][string]$Zip, [Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$ListUrl,
       [Parameter(Mandatory)][string]$Settings, [Parameter(Mandatory)][string]$SavesFolder, [int]$Seconds = 90,
-      [string]$Out = "out\update-test", [int]$Screen = 2, [string]$Expect = "", [switch]$NoOffer, [string]$CacheFolder = "")
+      [string]$Out = "out\update-test", [int]$Screen = 2, [string]$Expect = "", [switch]$NoOffer, [string]$CacheFolder = "",
+      [string]$Hook = "")
+# -Hook <script>: run as `& <script> -Dir <the copy's folder> -Out <Out> -Step <name>` at the steps
+# "before-update" (the copy unpacked, before its launcher opens), "after-first-play" and
+# "after-second-play" (the 4.2c test of a version that deletes files on the player's disk lists the
+# copy's files there).
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "..\wait.ps1")
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -100,6 +105,7 @@ if ($CacheFolder) {
     Say "local\cache is a junction to $((Resolve-Path $CacheFolder).Path)"
 }
 
+if ($Hook) { & $Hook -Dir $dir -Out $Out -Step "before-update" | ForEach-Object { Say "hook: $_" } }
 $env:SECONDSON_UPDATE_URL = $ListUrl
 $first = Start-Process -FilePath $exe.FullName -WorkingDirectory $dir -PassThru
 Say "launcher started (pid $($first.Id))"
@@ -170,6 +176,7 @@ Select-String -LiteralPath $gameLog -Pattern 'translations of the last preparati
     ForEach-Object { Say ("game log: " + $_.Line.Substring(0, [Math]::Min(260, $_.Line.Length))) }
 Stop-Process -Id $second.Id -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
+if ($Hook) { & $Hook -Dir $dir -Out $Out -Step "after-first-play" | ForEach-Object { Say "hook: $_" } }
 
 # A second start (the disk line of a start after the first one).
 $again2 = Start-Process -FilePath (Join-Path $dir "SecondSon.exe") -WorkingDirectory $dir -PassThru
@@ -183,6 +190,7 @@ Copy-Item -LiteralPath (Join-Path $session2.FullName "ssn.log") (Join-Path $Out 
 Select-String -LiteralPath (Join-Path $session2.FullName "ssn.log") -Pattern 'disk:' | ForEach-Object { Say ("second start: " + $_.Line.Substring(0, [Math]::Min(260, $_.Line.Length))) }
 Stop-Process -Id $again2.Id -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
+if ($Hook) { & $Hook -Dir $dir -Out $Out -Step "after-second-play" | ForEach-Object { Say "hook: $_" } }
 
 $third = Start-Process -FilePath (Join-Path $dir "SecondSon.exe") -WorkingDirectory $dir -PassThru
 Start-Sleep -Seconds 25
