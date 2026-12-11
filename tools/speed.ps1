@@ -54,7 +54,7 @@ if ($Exes.Count -gt 0 -and $Option) { 'Use -Option or -Exes, not both'; return }
 # different settings must not be drawn as one line): the upscaler and its mode, frame generation.
 function Settings-Of([string]$Log) {
     $parts = @()
-    $up = Select-String -LiteralPath $Log -Pattern '(DLSS|FSR)\S* is ready.*?mode (\w+)' | Select-Object -First 1
+    $up = Select-String -LiteralPath $Log -Pattern '(DLSS|FSR)\b[^:]*? is ready.*?mode (\w+)' | Select-Object -First 1
     $parts += if ($up) { "$($up.Matches[0].Groups[1].Value) $($up.Matches[0].Groups[2].Value)" } else { "no upscaler" }
     if (Select-String -LiteralPath $Log -Pattern 'frame generation (is )?(on|running|started)' -Quiet) { $parts += "frame generation" }
     $parts -join ', '

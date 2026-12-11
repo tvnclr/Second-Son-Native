@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: release 0.5.2 published
+
+- After the judge's OK (`local\handoff\judge\2026-12-11 release 0.5.2.md`): GitHub release **v0.5.2** (Latest, target 7c6972c); `tools\update-publish.ps1 -Version 0.5.2` (both zips whole from GitHub, then the list). Live: the list for v=0.5.1, 0.5.0, 0.2.2 and 0.1.0b names 0.5.2; a real 0.5.1 testers copy against the live list (`out\update-test-052-live\`) updated from GitHub to "0.5.2 commit 7c6972c", played 40 s, opened again without an offer. Lights test on this build: PASS (glass 0, roof lamp 0, circled 2, all above their floors). The owner's play copy: the same build (guard PASS). The release notes on GitHub say the cost is the same with FSR (the judge's note; the zips' own notes say "with DLSS"). v0.5.1, v0.5.0 and v0.2.2 stay on GitHub.
+- `tools\speed.ps1` now names FSR in the csv's settings column (it read "no upscaler" for FSR runs: the pattern wanted no space after "FSR").
+
 ## 11/12/2026: a cheaper mask tried and dropped (only the runs after the motion pass)
 
 - To make the fire fix cheaper: `--dlss_effect_mask_runs=2` (only blended draws after the motion pass feed the mask; no copies of the scene for the earlier runs). On the fire's recording it removes the dots as the default does, `runs=4` does not (`out\proof\fire-rec\runs-third.png`: default, 2, 4). In the fire it saves 0.21 of the 0.36 ms (6 against 2, three rounds: 14.15, 14.16, 14.18 against 13.96, 13.94, 13.96 ms; `speed.csv`). But the lights test fails with it: the circled light jumps 52 times from second 37 and is below its floor (mean 140.0, floor 143.5), the roof lamp's part loses 1.6 levels (`out\lightsR2-*.log`); the far lamp of the night street 34 dips (`out\streetR2-far_lamp.log`). Why a smaller set of runs covers the far lights when the larger does not is not known (likely the copies split the runs differently). The default stays 6.
