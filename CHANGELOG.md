@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the fire fix is off by default again: it made a far neon edge blink
+
+- The lights test on the rooftop (save 32) with parts placed on the neon (`out\roofneon-boxes.png` shows the first, wrong guess; the second set on the cyan roof edge, the green columns, the right building's edge and the far tower): with `dlss_steady_focus_effects` the cyan roof edge jumps 35 times in 20 s (`out\roofneonB-cyan_roof.log`), without it 0 (`roofneonB0`). The judge's finding 1 on 72c1b06 was right.
+- Tried: only the scene's copies feeding the mask (`--dlss_effect_mask_runs=4`): the neon steady (0 jumps) but the ember dots come back (`out\proof\fire-rec\three-runs4.png`: the embers also come in after the motion pass); taking the frame as it is only where the mask faded below whole (an effect that WAS there): the edge still jumps 15 times (`roofneonD`). Both left in the code as they are harmless with the switch off.
+- **Decision** (the easier one to undo): `dlss_steady_focus_effects` is **off by default**; the fire's streaks stay as in 0.5.0 until a way keeps both (the judge's idea (b): a light counts for the mean only if it was there a jitter round ago). Nothing of this goes into 0.5.1 while it is off.
+
 ## 11/12/2026: the lights test can watch other places
 
 - `tools\lights_test.ps1 -Save <save> -Watch "name=x,y,w,h;..." -Prefix <tag>` (the judge's finding 1 on 72c1b06: far lights under DLSS's effect mask lose the depth of field's mean). First use, the rooftop save 32, three parts guessed from the roof-balanced difference sheet (1230,200; 1700,300; 270,200; 40x30 each): with `dlss_steady_focus_effects` on, 0, 0, 0 jumps; off, 0, 0, 0 (`out\roofneon-*.log`, `out\roofneon0-*.log`). Not shown: that those parts hold the far neon edges (their places were guessed, not checked on a picture), and his night street. Still owed before 0.5.1.

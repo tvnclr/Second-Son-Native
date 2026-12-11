@@ -129,8 +129,13 @@ std::vector<u32> Fragment() {
     // mean kept every place they passed: the depth of field's copy turned the fire's embers into red
     // dots and streaks over the trees (the judge, 11/12/2026, on the fire's recording).
     const Id effect = m.Op(spv::OpCompositeExtract, t_float, {sample(4, uv), 0u});
-    const Id effect_here = m.Op(spv::OpLogicalAnd, m.Bool(), {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(7), m.ConstF(0.5f)}),
-                                                              m.Op(spv::OpFOrdGreaterThanEqual, m.Bool(), {effect, pushed(8)})});
+    // Only where an effect WAS and is no more (the mask faded below whole): an ember's old places. Where
+    // the mask is whole an effect is there now, and a light drawn as an effect in every frame (a far
+    // neon edge's glow) stays averaged: taken as it is, it blinked with the jitter (rooftop, 35 jumps).
+    const Id effect_here = m.Op(spv::OpLogicalAnd, m.Bool(),
+                                {m.Op(spv::OpLogicalAnd, m.Bool(), {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(7), m.ConstF(0.5f)}),
+                                                                   m.Op(spv::OpFOrdGreaterThanEqual, m.Bool(), {effect, pushed(8)})}),
+                                 m.Op(spv::OpFOrdLessThan, m.Bool(), {effect, m.ConstF(0.97f)})});
     const Id fresh_here = m.Op(spv::OpLogicalOr, m.Bool(), {m.Op(spv::OpLogicalOr, m.Bool(), {speed_bad, sky}), effect_here});
     const Id moving_weight = m.Op(spv::OpSelect, t_float, {fresh_here, m.ConstF(1.0f), clamped});
     const Id t_bvec4 = m.Vector(m.Bool(), 4);
