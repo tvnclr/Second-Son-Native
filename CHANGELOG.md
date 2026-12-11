@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the lights test also fails when a light is gone
+
+- The judge's owed item: a light that vanished does not jump, so the jump count alone passed it. `tools\light_flips.py` takes a fourth number, the least mean brightness of the part, prints the part's mean and fails below it ("the light may be gone"). `tools\lights_test.ps1` gives its three parts 90 % of their means on build 3B7B0BD9 (glass 126.8 -> 114, roof lamp 89.0 -> 80, circled 146.0 -> 131); parts given with `-Watch` have no floor unless a fifth number is given.
+- Checked on the logs of the 0.5.1 build: the three parts pass with their floors; the circled part with a floor of 150 fails as it should. Not checked: a live run with a light really gone (none known to cause one).
+
 ## 11/12/2026: release 0.5.1 published
 
 - After the judge's OK (`local\handoff\judge\2026-12-11 release 0.5.1.md`): GitHub release **v0.5.1** (Latest, target 251c926, the two zips and the notes); `tools\update-publish.ps1 -Version 0.5.1` (both zips from GitHub whole with their SHA-256, then the list on the receiver). Live: the list for v=0.5.0, 0.2.2 and 0.1.0b names 0.5.1; a real 0.5.0 testers copy against the live list (`out\update-test-051-live\`) updated from GitHub to "0.5.1 commit 251c926", played 40 s, opened again without an offer. The owner's play copy: the same build. v0.5.0 and v0.2.2 stay on GitHub.

@@ -16,9 +16,11 @@ param([string[]]$A = @(), [string]$Exe = "build\RelWithDebInfo\ssn.exe", [int]$A
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $parts = [ordered]@{
-    glass       = @(843, 225, 117, 100)
-    roof_lamp   = @(1593, 147, 97, 93)
-    circled     = @(760, 292, 20, 20)
+    # x, y, w, h, and the least mean brightness: 90 % of each part's mean on 11/12/2026 (126.8, 89.0,
+    # 146.0), so a light that vanished fails (it does not jump, and the jumps alone passed it)
+    glass       = @(843, 225, 117, 100, 114)
+    roof_lamp   = @(1593, 147, 97, 93, 80)
+    circled     = @(760, 292, 20, 20, 131)
 }
 if ($Watch) { # (not $Parts: PowerShell's names ignore case, and $parts is the table)
     $parts = [ordered]@{}
@@ -26,7 +28,7 @@ if ($Watch) { # (not $Parts: PowerShell's names ignore case, and $parts is the t
 }
 $failed = 0
 foreach ($name in $parts.Keys) {
-    $x, $y, $w, $h = $parts[$name]
+    $x, $y, $w, $h, $least = $parts[$name]
     $tag = "$Prefix-$name"
     & (Join-Path $PSScriptRoot 'shots.ps1') -Save $Save -Seconds 48 -At 44 -Name $tag -Exe $Exe -Shared:$Shared `
         -A (@('--display=2', '--sound=0', '--dlss=balanced', "--gpu_watch_x=$x", "--gpu_watch_y=$y", "--gpu_watch_w=$w",
@@ -34,7 +36,8 @@ foreach ($name in $parts.Keys) {
     if (-not (Test-Path "out\$tag.log")) { "${name}: NOT RUN (see out\$tag-run.log)"; exit 3 }
     $budget = Select-String -LiteralPath "out\$tag-run.log" -Pattern 'DISK BUDGET EXCEEDED' | Select-Object -First 1
     if ($budget) { $budget.Line; exit 9 } # the run's disk budget (tools\disk_budget.ps1)
-    $line = python (Join-Path $PSScriptRoot 'light_flips.py') "out\$tag.log" 25 $Allowed
+    $line = if ($least) { python (Join-Path $PSScriptRoot 'light_flips.py') "out\$tag.log" 25 $Allowed $least }
+            else { python (Join-Path $PSScriptRoot 'light_flips.py') "out\$tag.log" 25 $Allowed }
     $code = $LASTEXITCODE
     "${name}: $line"
     if ($code -ne 0) { $failed++ }
