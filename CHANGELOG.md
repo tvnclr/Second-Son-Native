@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: Open now brought up to date after the day's work
+
+- Closed: "Embers' trails with DLSS", "The DLSS effect mask's cost" and "What the effect mask covers" (the mask is off in `dev`; the ceiling replaces it, its own row). The D.U.P. squares and the Market wall rows say "fixed in 0.5.0" and go to the owner's eye ("se você ainda vir, me avise"); the light-trails row says the fire is fixed in 0.5.2 and the night neon showed no trail three ways, and asks him for an F8 mark if he still sees one; the barrier's cost row says what was tried. `tools\proof.ps1`'s comment says a stretch longer than twenty frames is not flagged (the judge on cfe998d); the ceiling row says what is not covered.
+
 ## 11/12/2026: the drawn pictures measured over his longest recent session
 
 - The row "pictures never freed" asked for a long session first. His session of 08/12 04:01 (53 min 45 s, US copy, DLSS Quality), the 10-second "card memory:" lines: the pictures drawn into grow in steps, 295 → 522 → 653 MiB, as play reaches new places, flat between them; the port's whole use of the card 4767 → 5257 MiB of the 7188 MiB Windows allows. Nothing to free for this card in an hour; the row says what is not measured (a smaller card, a whole playthrough).
