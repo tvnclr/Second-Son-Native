@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: version 0.5.1 made and checked (not published yet)
+
+- **Package**: `tools\package.ps1 -Version 0.5.1 -Notes local\handoff\release-0.5.1-notes.txt` from commit 251c926, build 3B7B0BD9... (a fix: B goes up). Notes: the 0.36 ms DLSS setting off again (with the numbers); the fire's streaks not fixed, said plainly.
+- **Conditions**: guard PASS with -Focus, nothing untested (`local\guard\2026-12-11 10.52.txt`, frame generation 11,729 presents with a generated one); lights test PASS and the rooftop cyan neon part 0 jumps on this build (entry "checks on the code as it ships"); a real **0.5.0** testers copy updated by its own launcher (the first update made by the 0.5.0 launcher) off the air (`out\update-test-051\`): offer, Update, version.txt "0.5.1 commit 251c926", the game played 60 s, a second start (`disk: 1 MiB`), opened again without an offer. Nothing new deletes or moves files. The judge's verdict: asked.
+
 ## 11/12/2026: checks on the code as it ships after the two defaults went off
 
 - The judge on 8da3a93. On this build (both switches off): `replay.ps1 -Name all -Check`: three the same, `roof-balanced` changed back to the picture of before 72c1b06 (12 tiles, worst 1.00, the same tiles as this morning with the sides swapped): looked at and accepted, so the reference is the picture of what ships. Lights test PASS; the rooftop's cyan neon part (`lights_test.ps1 -Save 32-... -Watch "cyan_roof=1150,250,30,24"`): 0 jumps.
