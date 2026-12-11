@@ -40,7 +40,8 @@ std::wstring ParentOf(const std::wstring& path) {
 
 // The project folder is the first folder, going up from the executable, that holds AGENTS.md and
 // src\ (ssn.exe normally sits in <root>\build\<config>\).
-std::wstring FindRoot() {
+std::wstring FindRoot(bool* packaged) {
+    *packaged = false;
     wchar_t buffer[32768];
     const DWORD length = GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(std::size(buffer)));
     if (length == 0 || length >= std::size(buffer)) {
@@ -63,6 +64,7 @@ std::wstring FindRoot() {
     }
     // A packaged copy (a release unpacked anywhere) has no project above it: the program's own
     // folder is the root, and its saves, logs and caches go into local\ beside the program.
+    *packaged = true;
     return ParentOf(buffer);
 }
 
@@ -706,6 +708,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_pack_programs) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_prepare_at_start") {
         return ParseBool(value, &s.gpu_prepare_at_start) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_cache_retire") {
+        return ParseU32(value, &s.gpu_cache_retire) && s.gpu_cache_retire <= 2 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_cache_write") {
         return ParseBool(value, &s.gpu_cache_write) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pipeline_list_out") {
@@ -994,7 +998,7 @@ bool Load(int argc, wchar_t** argv, std::string* error) {
         }
     }
     if (g_settings.root_dir.empty()) {
-        g_settings.root_dir = FindRoot();
+        g_settings.root_dir = FindRoot(&g_settings.packaged);
     }
     if (g_settings.root_dir.empty()) {
         *error = "project folder not found: no folder above the executable holds AGENTS.md and "

@@ -35,6 +35,7 @@
 #include "libs/gnm_gpu.h" // particle_timeline: RingEvent
 #include "core/addrspace.h"
 #include "gpu/bundle_limit.h"
+#include "gpu/translation_retire.h"
 #include "gpu/shader_packs.h"
 #include "host/dlss.h"
 #include "host/upscaler.h"
@@ -7034,9 +7035,14 @@ void KeepProgram(const wchar_t* stage, u64 hash, const std::vector<u32>& words) 
     }
 }
 
-// Keeps the record of a pipeline just made for a draw (a helper thread).
+bool PrepareOn();
+
+// Keeps the record of a pipeline just made for a draw (a helper thread). Only read when the start
+// does not prepare the lists (StartPrepare, gpu_prepare_at_start=0): with the preparation on, as
+// every player has it, the records were written and never read (the judge, 11/12/2026: 5.3 GB on the
+// developer's PC), so they are not written then; the pipeline reaches the next start by the list.
 void KeepPipelineRecord(State& s, const PipelineKey& key, u64 content) {
-    if (content == 0 || !Config::Get().gpu_shader_cache) {
+    if (content == 0 || !Config::Get().gpu_shader_cache || PrepareOn()) {
         return;
     }
     wchar_t name[40];
@@ -7915,7 +7921,103 @@ void OpenDriverCache(State& s);
 std::vector<std::vector<u8>> LoadListed(State& s);
 void PrepareAtStart(State& s, const std::vector<Prepared*>& compute, const std::vector<std::vector<u8>>& recipes);
 
+// A player's copy deletes the kept translations of other translator versions (the owner's order
+// of 11/12/2026: "o jogo deve apagar sozinho ... só apaga dentro da pasta de traduções dele mesmo,
+// nunca fora"). The rule is in gpu/translation_retire.h; here: only a packaged copy (Config's
+// `packaged`: no project folder above the program, so never the developer's PC, where
+// tools\cache-retire.ps1 moves them to the quarantine instead), only with the cache of translations
+// on and written (not a tool run, a replay or gpu_cache_write=0), only the regular files directly in
+// CacheFolder()\translations (no folder, no link, no recursion), before this run writes anything of
+// its own stamp, on the calling thread so that the preparation that follows sees the folder as it is.
+// gpu_cache_retire=0 turns it off, 2 only logs what would go. Writes nothing but the log line.
+void RetireOldTranslations() {
+    const Config::Settings& config = Config::Get();
+    if (config.gpu_cache_retire == 0 || !config.gpu_shader_cache || config.shader_dump || !config.gpu_cache_write ||
+        TranslatorStamp() == 0) {
+        return;
+    }
+    if (!config.packaged) {
+        LOG_INFO(kLog, "kept translations of other versions: not retired in a project copy (tools\\cache-retire.ps1 "
+                       "moves them here)");
+        return;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const std::wstring folder = CacheFolder() + L"\\translations";
+    // A folder on the way that is a link (a test copy whose local\cache points at the project's, as
+    // tools\report-service\update-launcher-test.ps1 -CacheFolder makes it) is not this copy's own:
+    // nothing is deleted through it.
+    for (const std::wstring& on_the_way : {config.root_dir + L"\\local", config.root_dir + L"\\local\\cache", CacheFolder(), folder}) {
+        const DWORD attributes = GetFileAttributesW(on_the_way.c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            LOG_INFO(kLog, "kept translations of other versions: not retired, %ls is a link to another folder",
+                     on_the_way.c_str());
+            return;
+        }
+    }
+    std::vector<std::wstring> names;
+    std::vector<u64> sizes;
+    WIN32_FIND_DATAW found;
+    const HANDLE find = FindFirstFileExW((folder + L"\\*").c_str(), FindExInfoBasic, &found, FindExSearchNameMatch, nullptr,
+                                         FIND_FIRST_EX_LARGE_FETCH);
+    if (find == INVALID_HANDLE_VALUE) {
+        return; // no folder: nothing kept yet
+    }
+    size_t skipped = 0; // folders and links: never looked into, never deleted
+    do {
+        if ((found.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+            if (std::wcscmp(found.cFileName, L".") != 0 && std::wcscmp(found.cFileName, L"..") != 0) {
+                ++skipped;
+            }
+            continue;
+        }
+        names.emplace_back(found.cFileName);
+        sizes.push_back((static_cast<u64>(found.nFileSizeHigh) << 32) | found.nFileSizeLow);
+    } while (FindNextFileW(find, &found));
+    FindClose(find);
+    const Gpu::TranslationRetire::Plan plan = Gpu::TranslationRetire::Choose(names, TranslatorStamp());
+    if (plan.why == nullptr) {
+        LOG_INFO(kLog, "kept translations of other versions: none (%zu files in the folder)", names.size());
+        return;
+    }
+    u64 bytes = 0;
+    for (const auto* list : {&plan.first, &plan.last}) {
+        for (const size_t i : *list) {
+            bytes += sizes[i];
+        }
+    }
+    const size_t total = plan.first.size() + plan.last.size();
+    if (config.gpu_cache_retire == 2) {
+        LOG_INFO(kLog, "kept translations of other versions: %zu files (%.1f MiB) WOULD go because %s; %zu names and %zu "
+                       "folders or links left alone (gpu_cache_retire=2: nothing deleted)",
+                 total, bytes / 1048576.0, plan.why, plan.left_alone, skipped);
+        return;
+    }
+    Host::ProgressWindow::Open(L"Second Son Native");
+    Host::ProgressWindow::Set(L"Removing the visual effects of an older version...", -1.0);
+    size_t removed = 0, failed = 0, done = 0;
+    u64 removed_bytes = 0;
+    for (const auto* list : {&plan.first, &plan.last}) { // the loose files first, the marks last
+        for (const size_t i : *list) {
+            if (DeleteFileW((folder + L"\\" + names[i]).c_str())) {
+                ++removed;
+                removed_bytes += sizes[i];
+            } else if (GetLastError() != ERROR_FILE_NOT_FOUND) {
+                ++failed;
+            }
+            if (++done % 2048 == 0) {
+                Host::ProgressWindow::Set(L"Removing the visual effects of an older version...",
+                                          static_cast<double>(done) / static_cast<double>(total));
+            }
+        }
+    }
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    LOG_INFO(kLog, "kept translations of other versions: %zu files (%.1f MiB) removed because %s, %zu could not be removed, "
+                   "%zu names and %zu folders or links left alone, %zu of this version's marks kept, in %.1f s",
+             removed, removed_bytes / 1048576.0, plan.why, failed, plan.left_alone, skipped, plan.kept_marks, seconds);
+}
+
 void StartPrepare(State& s) {
+    RetireOldTranslations();   // a player's copy: other translator versions' files (before this run writes any)
     MarkTranslationsUsed();    // the day this translator version was last opened (tools\cache-retire.ps1)
     StartTranslationPreload(); // gpu_translation_preload: before any draw asks for a kept translation
     if (!Config::Get().gpu_shader_cache || Config::Get().shader_dump) {
@@ -8490,8 +8592,9 @@ bool PreloadOn() {
 // start, with the cache of translations on, translations\last_used_<stamp>.txt holds the date and
 // time (20 bytes); it is written only when it does not hold today's date yet, so at most once a
 // day. It is a mark of use, not a cache, so gpu_cache_write=0 writes it too. tools\cache-retire.ps1
-// reads it (with used_<stamp>.txt) to tell the stamps in use from the old ones; the port itself
-// never moves or deletes a translation of any version.
+// reads it (with used_<stamp>.txt) to tell the stamps in use from the old ones; in a project copy
+// the port itself never moves or deletes a translation of any version (a player's copy retires
+// other versions' files: RetireOldTranslations).
 void MarkTranslationsUsed() {
     const Config::Settings& config = Config::Get();
     if (!config.gpu_shader_cache || config.shader_dump || TranslatorStamp() == 0) {

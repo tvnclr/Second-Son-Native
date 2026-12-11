@@ -53,7 +53,7 @@ How the report reads it: for each item, the FIRST row whose path matches (a `*` 
 | `local\captures\frame-*` | file | SCRATCH | item | the port (`gpu_trace`) | traces of a frame |
 | `local\captures\cpu-samples.txt` | file | SCRATCH | item | the port (`cpu_samples`) | where the processor's time went |
 | `local\captures\*.png` | file | SCRATCH | item | old test runs and picture tools | loose pictures |
-| `local\cache\compute` | dir | MANAGED | | the port (kept compute programs, translations, pipeline records) | translations: `tools\cache-retire.ps1` (task 2) |
+| `local\cache\compute` | dir | MANAGED | | the port (kept compute programs, translations, pipeline records; `graphics\` only with `gpu_prepare_at_start=0` since 11/12/2026) | translations: `tools\cache-retire.ps1` (task 2) on this PC; in a player's copy the port deletes other translator versions' files itself (11/12/2026, `gpu_cache_retire`) |
 | `local\cache\*` | dir | SCRATCH | item | the port (`gpu_cache_name=<name>`) | caches of cold test runs |
 | `local\handoff\work` | dir | SCRATCH | each inside | the sessions, Codex | drafts, and the evidence that answers, maps, task sheets and skills cite: an item another file names stays (the rule above) |
 | `local\handoff\answers` | dir | PERMANENT | | Codex | Codex's answers |

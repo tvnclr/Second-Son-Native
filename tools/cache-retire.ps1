@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Retires the kept translations of translator versions no longer in use (disk clean-up, task 2,
-# 10/12/2026). Only local\cache\compute\translations; never local\cache\compute\graphics or the
+# 10/12/2026; the developer's PC: a player's copy retires them in the port itself since 11/12/2026). Only local\cache\compute\translations; never local\cache\compute\graphics or the
 # loose .bin files of local\cache\compute. Nothing is deleted: what leaves is MOVED (same drive,
 # nothing written again) to local\quarantine\<yyyy-mm-dd>\local\cache\compute\translations, with a
 # manifest.txt that says what left, why and how to put it back. Emptying the quarantine is the

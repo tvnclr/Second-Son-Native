@@ -22,6 +22,15 @@ if (-not $config.url -or -not $config.admin_key) { throw "local\report-service.j
 $url = $config.url.TrimEnd('/')
 $headers = @{ Authorization = "Bearer $($config.admin_key)" }
 
+# A launcher older than 0.2.0 has no update check (the owner's order of 11/12/2026, 1.1): such a
+# report is the one sign that a friend still plays a copy only a download by hand can update.
+function Old-Copy([string]$version) {
+    if ($version -match '(\d+)\.(\d+)\.(\d+)') {
+        $v = [version]"$($Matches[1]).$($Matches[2]).$($Matches[3])"
+        if ($v -lt [version]"0.2.0") { return "  OLD COPY: $($Matches[0]) has no update check; send the tester local\handoff\friends-message-0.1.x.md" }
+    }
+    ""
+}
 $waiting = @((Invoke-RestMethod -Uri "$url/admin/list" -Headers $headers -TimeoutSec 60).reports)
 if ($waiting.Count -eq 0) { "no reports waiting"; return }
 $total = ($waiting | Measure-Object size -Sum).Sum
@@ -30,6 +39,7 @@ if ($List) {
     foreach ($report in $waiting | Sort-Object received) {
         "  {0}  {1:N1} MB  {2}  ({3})" -f ([DateTimeOffset]::FromUnixTimeMilliseconds($report.received).LocalDateTime.ToString('yyyy-MM-dd HH:mm')),
             ($report.size / 1MB), $report.name, $report.version
+        Old-Copy $report.version
     }
     return
 }
@@ -65,6 +75,7 @@ foreach ($report in $waiting | Sort-Object received) {
     $marks = if ($folder) { @(Get-ChildItem $folder -Filter 'moment-*.txt' | Where-Object Name -match '^moment-\d+\.txt$').Count } else { 0 }
     $note = if ($folder -and (Test-Path (Join-Path $folder 'what-i-saw.txt'))) { "with a note" } else { "no note" }
     "  {0}  {1:N1} MB  {2} mark(s), {3}  ({4})" -f $tag, ($report.size / 1MB), $marks, $note, $report.version
+    Old-Copy $report.version
     if (-not $Keep) {
         [void](Invoke-RestMethod -Method Delete -Uri "$url/admin/report/$($report.id)" -Headers $headers -TimeoutSec 60)
     }

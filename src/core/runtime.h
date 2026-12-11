@@ -13,6 +13,9 @@ namespace Config {
 
 struct Settings {
     std::wstring root_dir;       // project folder (holds local\); found from the executable's place
+    bool packaged = false;       // not a setting: the root is the program's own folder because no project
+                                 // folder (AGENTS.md and src\) is above it, i.e. a player's copy
+                                 // (docs\release.md "It runs from any folder"); false with --root_dir
     std::wstring game_base_dir;  // dump of the base game: the folder holding eboot.bin, art and sce_module
     std::wstring game_patch_dir; // dump of the update, laid over the base game; may be empty
     std::wstring user_dir;       // the only folder the game may write to (saves, settings)
@@ -401,6 +404,10 @@ struct Settings {
                                       // every pipeline of the lists (gpu/pipeline_list.h) is translated and made
                                       // on all processors, with a progress window (0: by the helper threads while
                                       // the game runs, as before 21/11/2026; for quick test runs)
+    u32 gpu_cache_retire = 1;         // a player's copy (packaged) deletes the kept translations of other
+                                      // translator versions at the start, only in its own translations folder
+                                      // (gpu/translation_retire.h; the owner's order of 11/12/2026); 0 off,
+                                      // 2 only logs what would go. Never in a project copy (tools\cache-retire.ps1)
     bool gpu_cache_write = true;      // 0: the run writes neither the driver's pipeline cache base
                                       // (<user_dir>\gpu\driver_cache.bin and .meta) nor the start's bundle of
                                       // translations (prepared_<stamp>.bin); it still reads them. For test
