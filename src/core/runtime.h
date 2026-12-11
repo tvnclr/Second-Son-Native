@@ -355,6 +355,10 @@ struct Settings {
     bool dlss_steady_focus_effects = true; // (on since 11/12/2026 evening, third rule: under the effect mask the depth of field's mean is held within this frame's darkest and brightest around the pixel; the rooftop cyan neon 0 jumps in three runs, the fire's dots gone on its recording; the two earlier rules made the neon blink, 35 and 15 jumps; needs dlss_effect_mask=1) with dlss_steady_focus and the effect mask: the depth of field's running mean
                                            // takes the frame as it is where embers and sparks passed (false: as before
                                            // 11/12/2026, when it turned them into red dots and streaks over the fire's trees)
+    u32 dlss_steady_ceiling = 0;     // test (11/12/2026): the running mean's history held under the brightest this
+                                     // pixel was in both of the last two rounds of the jitter (steady_ceiling.h): far
+                                     // lamps keep their mean, what passed does not. 1 the depth of field's chain, 2
+                                     // the bloom's too; 0 off
     bool dlss_steady_ghosts = true;  // with dlss_steady_bloom: where the picture moves, the running means are held
                                      // within this frame's darkest and brightest at the pixel and beside it, so a light
                                      // that moved on (neon, lamps, the hero's smoke) leaves no trail; standing still

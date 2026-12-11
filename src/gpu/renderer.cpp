@@ -1242,6 +1242,7 @@ struct State {
     bool steady_pictures_off = false;
     struct SteadyChain {
         std::array<std::unique_ptr<Target>, 3> mean;
+        std::array<std::unique_ptr<Target>, 2> rounds; // dlss_steady_ceiling: the rounds' brightest squares, by index
         u32 index = 0;
         u64 frame = ~0ull;
         u64 source = 0; // the lit scene (its address) the mean of this frame was made from
@@ -13322,6 +13323,21 @@ bool AllocateSteadyPictures(State& s, State::SteadyChain& c, const Target& lit) 
         picture = std::move(made);
     }
     c.mean = std::move(pending); // old images may still be in flight
+    // dlss_steady_ceiling: the rounds' brightest squares, two pictures like the mean's (made also with
+    // the ceiling off: the pass always writes them, a third output).
+    {
+        for (auto& picture : c.rounds) {
+            auto made = std::make_unique<Target>();
+            made->width = lit.width;
+            made->height = lit.height;
+            made->format = VK_FORMAT_R16G16B16A16_SFLOAT;
+            if (!CreateTargetImage(s, made.get(), false)) {
+                s.steady_pictures_off = true;
+                return false;
+            }
+            picture = std::move(made);
+        }
+    }
     return true;
 }
 
@@ -13393,10 +13409,25 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
             s.focus_other_address = s.effect_lit != nullptr ? s.effect_lit->address : 0;
         }
     }
-    const VkImageView views[5] = {lit.layer_views[0], before.layer_views[0], motion.layer_views[0], s.upscaler_depth_view,
-                                  effects != nullptr ? effects->layer_views[0] : s.upscaler_depth_view};
-    const VkImageLayout layouts[5] = {ReadLayout(lit), ReadLayout(before), ReadLayout(motion), ReadLayout(*s.upscaler_depth),
-                                      effects != nullptr ? ReadLayout(*effects) : ReadLayout(*s.upscaler_depth)};
+    // dlss_steady_ceiling (1: the depth of field's chain; 2: the bloom's too).
+    static const u32 ceiling_mode = Config::Get().dlss_steady_ceiling;
+    const bool ceiling = ceiling_mode != 0 && (which == 1 || ceiling_mode == 2);
+    Target* rounds_before = c.rounds[c.index].get();
+    Target* rounds_to = c.rounds[c.index ^ 1].get();
+    ClearFresh(commands, *rounds_before);
+    MoveTo(commands, *rounds_before, ReadLayout(*rounds_before));
+    MoveTo(commands, *rounds_to, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, false);
+    rounds_to->fresh = false;
+    // The jitter's round (UpscalerJitter: 8 x (output / render)^2 places, at least 8, frame % places).
+    const float ratio = static_cast<float>(kWidth) / static_cast<float>(lit.width);
+    const u32 places = std::max<u32>(8, static_cast<u32>(std::ceil(8.0f * ratio * ratio)));
+    const bool round_start = s.frame % places == 0;
+    const VkImageView views[6] = {lit.layer_views[0], before.layer_views[0], motion.layer_views[0], s.upscaler_depth_view,
+                                  effects != nullptr ? effects->layer_views[0] : s.upscaler_depth_view,
+                                  rounds_before->layer_views[0]};
+    const VkImageLayout layouts[6] = {ReadLayout(lit), ReadLayout(before), ReadLayout(motion), ReadLayout(*s.upscaler_depth),
+                                      effects != nullptr ? ReadLayout(*effects) : ReadLayout(*s.upscaler_depth),
+                                      ReadLayout(*rounds_before)};
     s.steady.SetSources(slot, views, layouts);
     // The game's motion values are this frame's place minus the previous frame's, as a part of the
     // picture (RunUpscaler).
@@ -13406,11 +13437,13 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
     // (the smoke and the sparks seen against the sky, which draw no motion, left the trail of their
     // last places there: the owner, 07/12/2026). Not for the bloom: the glow of lamps standing against
     // the sky (the rooftop's light rig) would blink again.
-    s.steady.Draw(commands, slot, to.layer_views[0], root.layer_views[0], VkExtent2D{to.width, to.height}, weight,
-                  sign, sign, which == 1 && Config::Get().dlss_steady_sky, Config::Get().dlss_steady_ghosts,
-                  effects != nullptr, std::max(1u, Config::Get().dlss_effect_mask_hold) / 100.0f);
+    s.steady.Draw(commands, slot, to.layer_views[0], root.layer_views[0], rounds_to->layer_views[0],
+                  VkExtent2D{to.width, to.height}, weight, sign, sign, which == 1 && Config::Get().dlss_steady_sky,
+                  Config::Get().dlss_steady_ghosts, effects != nullptr,
+                  std::max(1u, Config::Get().dlss_effect_mask_hold) / 100.0f, ceiling, round_start);
     MoveTo(commands, to, ReadLayout(to));
     MoveTo(commands, root, ReadLayout(root));
+    MoveTo(commands, *rounds_to, ReadLayout(*rounds_to));
     // The pass bound its own pipeline and set: the draws' state is set again (as after DLSS).
     const VkDescriptorSet sets[2] = {MemorySet(s), s.texture_set};
     Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 2, sets, 0, nullptr);

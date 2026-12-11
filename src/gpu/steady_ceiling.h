@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+// The running mean's ceiling (dlss_steady_ceiling, 11/12/2026), written as a plain function so the rule
+// can be tested on made-up series (src/tests/steady_ceiling_test.cpp) before it is a shader
+// (steady_blend.cpp). The research's design, the judge's conditions (local\handoff\research and
+// local\handoff\judge, "steady without mask", 11/12/2026).
+//
+// The problem: with DLSS or FSR a far lamp smaller than a pixel of the small scene is drawn only on
+// some places of the jitter's round; the running mean keeps it steady. Effects that draw no motion
+// (embers, sparks, the hero's neon particles) are kept by the mean at every place they passed: the
+// depth of field showed streaks behind them. Only time tells the two apart: a lamp comes back to its
+// pixel in every round of the jitter, an effect that passed does not.
+//
+// The rule, per pixel (values are the mean's squares): the brightest this pixel was in the round before
+// the last (`older`), in the last whole round (`last`) and so far in this round (`now`). The mean's
+// history may not be brighter than max(this frame's brightest at the pixel and the four beside it,
+// min(last, older)): a light seen in both of the last two whole rounds is a lamp and keeps its mean;
+// one seen in one round only is something that passed, and its old places fall to what is there now.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+namespace Gpu::SteadyCeiling {
+
+struct Pixel {
+    float mean = 0.0f;  // the running mean of squares
+    float older = 0.0f; // the brightest square in the round before the last
+    float last = 0.0f;  // in the last whole round
+    float now = 0.0f;   // so far in this round
+    bool seeded = false;
+};
+
+// One frame: `value` is this frame's value at the pixel, `beside` the brightest of it and the four
+// beside it, `weight` the new frame's weight in the mean, `round_start` true at the first frame of a
+// jitter round. Returns what is shown (the root of the mean). `ceiling_on` false: the mean as before.
+inline float Step(Pixel& p, float value, float beside, float weight, bool round_start, bool ceiling_on = true) {
+    const float squared = value * value;
+    if (!p.seeded) { // a start or a cut: the rounds begin from this frame
+        p.mean = p.older = p.last = p.now = squared;
+        p.seeded = true;
+        return value;
+    }
+    if (round_start) {
+        p.older = p.last;
+        p.last = p.now;
+        p.now = 0.0f;
+    }
+    p.now = std::max(p.now, squared);
+    float history = p.mean;
+    if (ceiling_on) {
+        const float ceiling = std::max(beside * beside, std::min(p.last, p.older));
+        history = std::min(history, ceiling);
+    }
+    p.mean = history + weight * (squared - history);
+    return p.mean > 0.0f ? std::sqrt(p.mean) : 0.0f;
+}
+
+} // namespace Gpu::SteadyCeiling

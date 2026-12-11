@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The running mean's ceiling (src/gpu/steady_ceiling.h) on made-up series, the judge's list of
+// 11/12/2026: lamps of the jitter (1 in 24, 2 in a row, 6 of 24, 1 in 18), passing effects (an ember
+// of one frame, a slow ember of three, a twinkling one, two embers 10 frames apart), a lamp switched
+// off and on, a steady surface, a surface that gets ten times brighter and stays, a flickering flame.
+//   .\tools\check.ps1 -Exe out\t\steady_ceiling_test.exe src\tests\steady_ceiling_test.cpp
+#include "gpu/steady_ceiling.h"
+
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <vector>
+
+using Gpu::SteadyCeiling::Pixel;
+using Gpu::SteadyCeiling::Step;
+
+static int failures = 0;
+static void Check(bool ok, const char* what) {
+    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+    failures += ok ? 0 : 1;
+}
+
+constexpr int kRound = 24;     // the jitter's round at Balanced (renderer.cpp UpscalerJitter: 8 x ratio^2)
+constexpr float kWeight = 1.0f / 16.0f;
+constexpr float kDark = 5.0f;  // the scene behind
+constexpr float kLight = 100.0f;
+
+// A series: value(frame) and beside(frame) (the brightest of the pixel and its four neighbours).
+struct Run {
+    std::vector<float> shown, shown_old;
+};
+static Run Play(int frames, const std::function<float(int)>& value, const std::function<float(int)>& beside) {
+    Run r;
+    Pixel p, q;
+    for (int f = 0; f < frames; ++f) {
+        const bool start = f % kRound == 0;
+        r.shown.push_back(Step(p, value(f), beside(f), kWeight, start, true));
+        r.shown_old.push_back(Step(q, value(f), beside(f), kWeight, start, false));
+    }
+    return r;
+}
+static float Spread(const std::vector<float>& v, int from, int to) { // largest minus smallest
+    float lo = 1e9f, hi = -1e9f;
+    for (int f = from; f < to; ++f) {
+        lo = std::fmin(lo, v[f]);
+        hi = std::fmax(hi, v[f]);
+    }
+    return hi - lo;
+}
+static float Mean(const std::vector<float>& v, int from, int to) {
+    double sum = 0;
+    for (int f = from; f < to; ++f) {
+        sum += v[f];
+    }
+    return static_cast<float>(sum / (to - from));
+}
+// Frames after `from` in which the shown value is above the dark scene by more than `margin`.
+static int Trail(const std::vector<float>& v, int from, float margin = 2.0f) {
+    int n = 0;
+    for (int f = from; f < static_cast<int>(v.size()); ++f) {
+        n += v[f] > kDark + margin ? 1 : 0;
+    }
+    return n;
+}
+
+int main() {
+    const int kFrames = 24 * 40;
+    const int warm = 24 * 12; // two whole rounds, then the mean's memory of the start (15/16 a frame) gone
+    // Lamps of the jitter: the same as the mean without the ceiling, once two rounds have passed.
+    struct Lamp {
+        const char* name;
+        std::function<bool(int)> lit;
+    };
+    const std::vector<Lamp> lamps = {
+        {"lamp 1 in 24", [](int f) { return f % 24 == 7; }},
+        {"lamp 2 in a row of 24", [](int f) { return f % 24 == 7 || f % 24 == 8; }},
+        {"lamp 6 of 24", [](int f) { return f % 4 == 1; }},
+        {"lamp 1 in 18 (a shorter round)", [](int f) { return f % 18 == 5; }},
+    };
+    for (const Lamp& lamp : lamps) {
+        const Run r = Play(kFrames, [&](int f) { return lamp.lit(f) ? kLight : kDark; },
+                           [&](int f) { return lamp.lit(f) ? kLight : kDark; });
+        const float spread = Spread(r.shown, warm, kFrames), spread_old = Spread(r.shown_old, warm, kFrames);
+        const float mean = Mean(r.shown, warm, kFrames), mean_old = Mean(r.shown_old, warm, kFrames);
+        char text[256];
+        std::snprintf(text, sizeof(text), "%s: as steady as without the ceiling (spread %.2f, without %.2f; mean %.2f, without %.2f)",
+                      lamp.name, spread, spread_old, mean, mean_old);
+        Check(std::fabs(spread - spread_old) < 0.01f && std::fabs(mean - mean_old) < 0.01f, text);
+    }
+    // Passing effects: gone from the mean at once after they leave the pixel.
+    struct Pass {
+        const char* name;
+        std::function<bool(int)> lit;
+        int gone_from; // the first frame with nothing there any more
+        int most;      // frames of trail allowed
+    };
+    const std::vector<Pass> passes = {
+        {"an ember of one frame", [](int f) { return f == 200; }, 201, 0},
+        {"a slow ember of three frames", [](int f) { return f >= 200 && f < 203; }, 203, 0},
+        {"a twinkling ember (on, off, on, off, on)", [](int f) { return f == 200 || f == 202 || f == 204; }, 205, 0},
+        {"two embers 10 frames apart", [](int f) { return f == 200 || f == 210; }, 211, 0},
+        {"two embers a round apart (looks like a lamp for one round)", [](int f) { return f == 200 || f == 224; }, 225, 24},
+    };
+    for (const Pass& pass : passes) {
+        const Run r = Play(kFrames, [&](int f) { return pass.lit(f) ? kLight : kDark; },
+                           [&](int f) { return pass.lit(f) ? kLight : kDark; });
+        const int trail = Trail(r.shown, pass.gone_from), trail_old = Trail(r.shown_old, pass.gone_from);
+        char text[256];
+        std::snprintf(text, sizeof(text), "%s: trail %d frames (at most %d; without the ceiling %d)", pass.name, trail,
+                      pass.most, trail_old);
+        Check(trail <= pass.most && trail_old > trail, text);
+    }
+    // A lamp switched off: gone within two rounds (the ceiling falls when two rounds have not seen it).
+    {
+        const auto lit = [](int f) { return f < 240 && f % 24 == 7; };
+        const Run r = Play(kFrames, [&](int f) { return lit(f) ? kLight : kDark; }, [&](int f) { return lit(f) ? kLight : kDark; });
+        int off_in = -1;
+        for (int f = 240; f < kFrames; ++f) {
+            if (r.shown[f] <= kDark + 2.0f) {
+                off_in = f - 232; // frames after its last visit (frame 231)
+                break;
+            }
+        }
+        char text[128];
+        std::snprintf(text, sizeof(text), "a lamp switched off: dark %d frames after its last visit (at most 2 rounds, 48)", off_in);
+        Check(off_in >= 0 && off_in <= 48, text);
+    }
+    // A lamp switched on: steady after two rounds; until then it shows only in its own frames.
+    {
+        const auto lit = [](int f) { return f >= 241 && f % 24 == 7; };
+        const Run r = Play(kFrames, [&](int f) { return lit(f) ? kLight : kDark; }, [&](int f) { return lit(f) ? kLight : kDark; });
+        const float spread = Spread(r.shown, 240 + 24 * 12, kFrames), spread_old = Spread(r.shown_old, 240 + 24 * 12, kFrames);
+        char text[160];
+        std::snprintf(text, sizeof(text), "a lamp switched on: as steady as without the ceiling from 12 rounds on (spread %.2f, without %.2f)",
+                      spread, spread_old);
+        Check(std::fabs(spread - spread_old) < 0.01f, text);
+    }
+    // A steady surface: the same value.
+    {
+        const Run r = Play(kFrames, [](int) { return 50.0f; }, [](int) { return 50.0f; });
+        Check(std::fabs(r.shown.back() - 50.0f) < 0.01f, "a steady surface: 50 stays 50");
+    }
+    // A surface ten times brighter that stays: it follows as fast as without the ceiling.
+    {
+        const auto v = [](int f) { return f < 200 ? 20.0f : 200.0f; };
+        const Run r = Play(kFrames, v, v);
+        bool same = true;
+        for (int f = 0; f < kFrames; ++f) {
+            same = same && std::fabs(r.shown[f] - r.shown_old[f]) < 0.01f;
+        }
+        Check(same, "a surface that gets ten times brighter and stays: the same as without the ceiling");
+    }
+    // A flickering flame (the brightest of its neighbourhood is there every frame): as without the ceiling.
+    {
+        const auto v = [](int f) { return 50.0f + 100.0f * static_cast<float>((f * 7919) % 101) / 100.0f; };
+        const Run r = Play(kFrames, v, [](int) { return 150.0f; });
+        const float diff = std::fabs(Mean(r.shown, warm, kFrames) - Mean(r.shown_old, warm, kFrames));
+        char text[128];
+        std::snprintf(text, sizeof(text), "a flickering flame: mean as without the ceiling (difference %.3f)", diff);
+        Check(diff < 0.01f, text);
+    }
+    std::printf("%d failure(s)\n", failures);
+    return failures == 0 ? 0 : 1;
+}

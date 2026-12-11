@@ -556,6 +556,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.dlss_effect_mask_view) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_steady_sky") {
         return ParseBool(value, &s.dlss_steady_sky) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_steady_ceiling") {
+        return ParseU32(value, &s.dlss_steady_ceiling) && s.dlss_steady_ceiling <= 2 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_steady_ghosts") {
         return ParseBool(value, &s.dlss_steady_ghosts) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"upscaler_status_notice") {

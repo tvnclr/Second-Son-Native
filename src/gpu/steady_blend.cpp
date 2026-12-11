@@ -13,7 +13,7 @@ namespace {
 constexpr VkFormat kFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 
 struct Push {
-    float weight, scale_x, scale_y, width, height, sky_fresh, ghosts, effects, effect_level;
+    float weight, scale_x, scale_y, width, height, sky_fresh, ghosts, effects, effect_level, ceiling, round_start;
 };
 
 std::vector<u32> Triangle() {
@@ -54,8 +54,8 @@ std::vector<u32> Fragment() {
     const Id t_float = m.Float(), t_vec2 = m.Vector(t_float, 2), t_vec4 = m.Vector(t_float, 4);
     const Id t_image = m.Type(spv::OpTypeImage, {t_float, spv::Dim2D, 0, 0, 0, 1, spv::ImageFormatUnknown});
     const Id t_sampler = m.Type(spv::OpTypeSampledImage, {t_image});
-    Id sources[5];
-    for (u32 i = 0; i < 5; ++i) {
+    Id sources[6];
+    for (u32 i = 0; i < 6; ++i) {
         sources[i] = m.Global(t_sampler, spv::StorageClassUniformConstant);
         m.Decorate(sources[i], spv::DecorationDescriptorSet, {0});
         m.Decorate(sources[i], spv::DecorationBinding, {i});
@@ -66,9 +66,12 @@ std::vector<u32> Fragment() {
     m.Decorate(output, spv::DecorationLocation, {0});
     const Id root = m.Global(t_vec4, spv::StorageClassOutput);
     m.Decorate(root, spv::DecorationLocation, {1});
-    const Id t_push = m.Struct({t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float});
+    const Id rounds_out = m.Global(t_vec4, spv::StorageClassOutput);
+    m.Decorate(rounds_out, spv::DecorationLocation, {2});
+    const Id t_push = m.Struct({t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float,
+                                t_float});
     m.Decorate(t_push, spv::DecorationBlock);
-    for (u32 i = 0; i < 9; ++i) {
+    for (u32 i = 0; i < 11; ++i) {
         m.MemberDecorate(t_push, i, spv::DecorationOffset, {4 * i});
     }
     const Id push = m.Global(t_push, spv::StorageClassPushConstant);
@@ -197,7 +200,59 @@ std::vector<u32> Fragment() {
                              m.Op(spv::OpLogicalNot, m.Bool(), {speed_bad})});
     const Id amount = m.Op(spv::OpSelect, t_float,
                            {effect_here, m.ConstF(1.0f), m.Op(spv::OpSelect, t_float, {hold_on, hold, m.ConstF(0.0f)})});
-    const Id used = m.Ext(GLSLstd450FMix, t_vec4, {kept, held_kept, m.Op(spv::OpCompositeConstruct, t_vec4, {amount, amount, amount, amount})});
+    const Id held_used = m.Ext(GLSLstd450FMix, t_vec4, {kept, held_kept, m.Op(spv::OpCompositeConstruct, t_vec4, {amount, amount, amount, amount})});
+    // dlss_steady_ceiling (push 9 on, 10 the first frame of a jitter round; steady_ceiling.h has the rule
+    // as a plain function and its test): the brightest square this pixel had in the round before the
+    // last, in the last whole round and so far in this one (the fourth source, looked up where the
+    // pixel was a frame ago: the largest of the four texels around that place). The history may not be
+    // brighter than max(this frame's brightest at the pixel and the four beside it, min(last, older)): a
+    // lamp the jitter shows once a round is in both rounds and keeps its mean; an ember, a spark or a
+    // particle that passed was in one round only, and its old places fall to what is there now.
+    const auto largest3 = [&](Id v) {
+        return m.Ext(GLSLstd450NMax, t_float,
+                     {m.Ext(GLSLstd450NMax, t_float, {m.Op(spv::OpCompositeExtract, t_float, {v, 0u}),
+                                                      m.Op(spv::OpCompositeExtract, t_float, {v, 1u})}),
+                      m.Op(spv::OpCompositeExtract, t_float, {v, 2u})});
+    };
+    const Id rounds_image = m.Op(spv::OpImage, t_image, {m.Load(t_sampler, sources[5])});
+    const Id corner = m.Op(spv::OpConvertFToS, t_ivec2,
+                           {m.Ext(GLSLstd450Floor, t_vec2,
+                                  {m.Op(spv::OpFSub, t_vec2,
+                                        {m.Op(spv::OpFMul, t_vec2, {was_at, size}),
+                                         m.ConstComposite(t_vec2, {m.ConstF(0.5f), m.ConstF(0.5f)})})})});
+    Id rounds_before = 0;
+    for (s32 dy = 0; dy <= 1; ++dy) {
+        for (s32 dx = 0; dx <= 1; ++dx) {
+            const Id offset = m.ConstComposite(t_ivec2, {m.ConstI(dx), m.ConstI(dy)});
+            const Id at = m.Ext(GLSLstd450SClamp, t_ivec2, {m.Op(spv::OpIAdd, t_ivec2, {corner, offset}), zero2, last});
+            const Id value = m.Op(spv::OpImageFetch, t_vec4, {rounds_image, at, spv::ImageOperandsLodMask, m.ConstI(0)});
+            rounds_before = rounds_before ? m.Ext(GLSLstd450NMax, t_vec4, {rounds_before, value}) : value;
+        }
+    }
+    const Id start = m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(10), m.ConstF(0.5f)});
+    const Id was_older = m.Op(spv::OpCompositeExtract, t_float, {rounds_before, 0u});
+    const Id was_last = m.Op(spv::OpCompositeExtract, t_float, {rounds_before, 1u});
+    const Id was_now = m.Op(spv::OpCompositeExtract, t_float, {rounds_before, 2u});
+    const Id this_square = largest3(squared);
+    // A start or a cut (the weight is 1, no history): the rounds begin from this frame.
+    const Id seed = m.Op(spv::OpFOrdGreaterThanEqual, m.Bool(), {pushed(0), m.ConstF(1.0f)});
+    const Id older = m.Op(spv::OpSelect, t_float, {seed, this_square, m.Op(spv::OpSelect, t_float, {start, was_last, was_older})});
+    const Id last_round = m.Op(spv::OpSelect, t_float, {seed, this_square, m.Op(spv::OpSelect, t_float, {start, was_now, was_last})});
+    const Id this_round = m.Op(spv::OpSelect, t_float,
+                               {seed, this_square,
+                                m.Ext(GLSLstd450NMax, t_float,
+                                      {m.Op(spv::OpSelect, t_float, {start, m.ConstF(0.0f), was_now}), this_square})});
+    m.Store(rounds_out, m.Op(spv::OpCompositeConstruct, t_vec4, {older, last_round, this_round, m.ConstF(0.0f)}));
+    const Id ceiling = m.Ext(GLSLstd450NMax, t_float, {largest3(high), m.Ext(GLSLstd450NMin, t_float, {last_round, older})});
+    const Id history_most = largest3(held_used);
+    const Id over = m.Op(spv::OpFOrdGreaterThan, m.Bool(), {history_most, ceiling});
+    const Id cut = m.Op(spv::OpSelect, t_float,
+                        {over, m.Op(spv::OpFDiv, t_float, {ceiling, m.Ext(GLSLstd450NMax, t_float, {history_most, m.ConstF(1e-20f)})}),
+                         m.ConstF(1.0f)});
+    const Id ceiling_on = m.Op(spv::OpLogicalAnd, m.Bool(), {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(9), m.ConstF(0.5f)}),
+                                                            m.Op(spv::OpLogicalNot, m.Bool(), {speed_bad})});
+    const Id cut_used = m.Op(spv::OpFMul, t_vec4, {held_used, m.Op(spv::OpCompositeConstruct, t_vec4, {cut, cut, cut, cut})});
+    const Id used = m.Op(spv::OpSelect, t_vec4, {ceiling_on, cut_used, held_used});
     const Id weight = moving_weight;
     const Id weights = m.Op(spv::OpCompositeConstruct, t_vec4, {weight, weight, weight, weight});
     const Id mean = m.Ext(GLSLstd450FMix, t_vec4, {used, squared, weights});
@@ -254,18 +309,19 @@ bool SteadyBlend::Ready(VkDevice device) {
     tried_ = true;
     device_ = device;
     constexpr VkDescriptorType kType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    const VkDescriptorSetLayoutBinding bindings[5] = {{0, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+    const VkDescriptorSetLayoutBinding bindings[6] = {{0, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                                                       {1, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                                                       {2, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                                                       {3, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-                                                      {4, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
-    const VkDescriptorSetLayoutCreateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 5,
+                                                      {4, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                                                      {5, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+    const VkDescriptorSetLayoutCreateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 6,
                                                     bindings};
     VkSamplerCreateInfo sampler_info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sampler_info.magFilter = sampler_info.minFilter = VK_FILTER_LINEAR;
     sampler_info.addressModeU = sampler_info.addressModeV = sampler_info.addressModeW =
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    const VkDescriptorPoolSize count{kType, static_cast<u32>(5 * sets_.size())};
+    const VkDescriptorPoolSize count{kType, static_cast<u32>(6 * sets_.size())};
     const VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0,
                                                 static_cast<u32>(sets_.size()), 1, &count};
     if (!Check(Vk::vkCreateDescriptorSetLayout(device, &set_info, nullptr, &set_layout_), "descriptor layout")) {
@@ -307,19 +363,19 @@ bool SteadyBlend::Ready(VkDevice device) {
         raster.lineWidth = 1.0f;
         VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
         samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-        VkPipelineColorBlendAttachmentState attachments[2]{};
+        VkPipelineColorBlendAttachmentState attachments[3]{};
         attachments[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
                                         VK_COLOR_COMPONENT_A_BIT;
-        attachments[1] = attachments[0];
+        attachments[1] = attachments[2] = attachments[0];
         VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        blend.attachmentCount = 2;
+        blend.attachmentCount = 3;
         blend.pAttachments = attachments;
         const VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         const VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, nullptr, 0,
                                                         2, states};
         VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-        const VkFormat formats[2] = {kFormat, kFormat};
-        rendering.colorAttachmentCount = 2;
+        const VkFormat formats[3] = {kFormat, kFormat, kFormat};
+        rendering.colorAttachmentCount = 3;
         rendering.pColorAttachmentFormats = formats;
         VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
         info.pNext = &rendering;
@@ -340,25 +396,25 @@ bool SteadyBlend::Ready(VkDevice device) {
     return pipeline_ != VK_NULL_HANDLE;
 }
 
-void SteadyBlend::SetSources(u32 slot, const VkImageView views[5], const VkImageLayout layouts[5]) {
-    const VkDescriptorImageInfo images[5] = {{sampler_, views[0], layouts[0]}, {sampler_, views[1], layouts[1]},
+void SteadyBlend::SetSources(u32 slot, const VkImageView views[6], const VkImageLayout layouts[6]) {
+    const VkDescriptorImageInfo images[6] = {{sampler_, views[0], layouts[0]}, {sampler_, views[1], layouts[1]},
                                              {sampler_, views[2], layouts[2]}, {sampler_, views[3], layouts[3]},
-                                             {sampler_, views[4], layouts[4]}};
-    VkWriteDescriptorSet writes[5];
-    for (u32 i = 0; i < 5; ++i) {
+                                             {sampler_, views[4], layouts[4]}, {sampler_, views[5], layouts[5]}};
+    VkWriteDescriptorSet writes[6];
+    for (u32 i = 0; i < 6; ++i) {
         writes[i] = VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets_[slot], i, 0, 1,
                                          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &images[i]};
     }
-    Vk::vkUpdateDescriptorSets(device_, 5, writes, 0, nullptr);
+    Vk::vkUpdateDescriptorSets(device_, 6, writes, 0, nullptr);
 }
 
-void SteadyBlend::Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkExtent2D extent,
-                       float weight, float scale_x, float scale_y, bool sky_fresh, bool ghosts, bool effects,
-                       float effect_level) const {
-    VkRenderingAttachmentInfo attachments[2]{};
-    for (u32 i = 0; i < 2; ++i) {
+void SteadyBlend::Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkImageView rounds,
+                       VkExtent2D extent, float weight, float scale_x, float scale_y, bool sky_fresh, bool ghosts,
+                       bool effects, float effect_level, bool ceiling, bool round_start) const {
+    VkRenderingAttachmentInfo attachments[3]{};
+    for (u32 i = 0; i < 3; ++i) {
         attachments[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        attachments[i].imageView = i == 0 ? mean : root;
+        attachments[i].imageView = i == 0 ? mean : i == 1 ? root : rounds;
         attachments[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         attachments[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         attachments[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -366,12 +422,13 @@ void SteadyBlend::Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkI
     VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
     rendering.renderArea.extent = extent;
     rendering.layerCount = 1;
-    rendering.colorAttachmentCount = 2;
+    rendering.colorAttachmentCount = 3;
     rendering.pColorAttachments = attachments;
     const VkViewport viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f,
                               1.0f};
     const Push push{weight, scale_x, scale_y, static_cast<float>(extent.width), static_cast<float>(extent.height),
-                    sky_fresh ? 1.0f : 0.0f, ghosts ? 1.0f : 0.0f, effects ? 1.0f : 0.0f, effect_level};
+                    sky_fresh ? 1.0f : 0.0f, ghosts ? 1.0f : 0.0f, effects ? 1.0f : 0.0f, effect_level,
+                    ceiling ? 1.0f : 0.0f, round_start ? 1.0f : 0.0f};
     Vk::vkCmdBeginRendering(commands, &rendering);
     Vk::vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &sets_[slot], 0, nullptr);

@@ -37,14 +37,19 @@ public:
     // The four pictures read: the lit scene now, the mean before, the motion values, the scene's depth
     // (a depth view, reversed: the sky at 0); each with its layout.
     // The fifth: DLSS's effect mask (one channel, the scene's size; any picture when `effects` is off).
-    void SetSources(u32 slot, const VkImageView views[5], const VkImageLayout layouts[5]);
+    // The sixth: the rounds' brightest squares of the frame before (dlss_steady_ceiling; steady_ceiling.h).
+    void SetSources(u32 slot, const VkImageView views[6], const VkImageLayout layouts[6]);
     // Draws the mean of capped squares into `mean` and its square root into `root`. When there is
     // no history or the weight reaches 1, `root` uses the current nonnegative pixel directly.
     // `sky_fresh`: where the depth is the sky's, the weight is 1 (dlss_steady_sky).
     // `ghosts`: a light that passed once is not kept (dlss_steady_ghosts).
-    // `effects`: where the effect mask is at least `effect_level`, the weight is 1 (dlss_steady_focus_effects).
-    void Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkExtent2D extent, float weight,
-              float scale_x, float scale_y, bool sky_fresh, bool ghosts, bool effects = false, float effect_level = 1.0f) const;
+    // `effects`: under the effect mask (at least `effect_level`) the history is held to this frame's
+    // neighbours (dlss_steady_focus_effects). `rounds` gets this frame's rounds' brightest squares;
+    // `ceiling` holds the history under them (dlss_steady_ceiling), `round_start` at a jitter round's
+    // first frame.
+    void Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkImageView rounds, VkExtent2D extent,
+              float weight, float scale_x, float scale_y, bool sky_fresh, bool ghosts, bool effects, float effect_level,
+              bool ceiling, bool round_start) const;
 
 private:
     bool tried_ = false;
