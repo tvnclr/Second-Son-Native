@@ -16,11 +16,14 @@ param([string[]]$A = @(), [string]$Exe = "build\RelWithDebInfo\ssn.exe", [int]$A
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $parts = [ordered]@{
-    # x, y, w, h, and the least mean brightness: 90 % of each part's mean on 11/12/2026 (126.8, 89.0,
-    # 146.0), so a light that vanished fails (it does not jump, and the jumps alone passed it)
-    glass       = @(843, 225, 117, 100, 114)
-    roof_lamp   = @(1593, 147, 97, 93, 80)
-    circled     = @(760, 292, 20, 20, 131)
+    # x, y, w, h, and the least mean brightness of the part over the run, so a light that vanished
+    # fails (it does not jump, and the jumps alone passed it). Each floor is half way between the part's
+    # mean with its light steady (11/12/2026: 126.8, 89.0, 146.0, the same to 0.1 in three runs) and
+    # its mean with the light there in only some places of the jitter (--dlss_steady_bloom=0: 123.8,
+    # 83.2, 141.6; out\lightsNB-*.log); a light wholly gone is below that.
+    glass       = @(843, 225, 117, 100, 125)
+    roof_lamp   = @(1593, 147, 97, 93, 86)
+    circled     = @(760, 292, 20, 20, 143.5)
 }
 if ($Watch) { # (not $Parts: PowerShell's names ignore case, and $parts is the table)
     $parts = [ordered]@{}
