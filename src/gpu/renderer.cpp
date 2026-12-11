@@ -1195,6 +1195,7 @@ struct State {
     bool late_writes = false;
     u32 frame_late = 0;       // batches sent that way this frame
     u32 frame_late_met = 0;   // times a page the game wrote lay in a buffer such a batch writes
+    u32 pace_met_kind[3] = {}; // of pace_late_met (with the marks kept): batch finished, running older, the newest
     u32 pace_late_met = 0, pace_stage_waits = 0; // the same over the pace's 50 frames; waits for room to stage
     // Over the pace's 50 frames: draws recorded, times the whole dynamic state was set again (about
     // 20 calls each), pipelines bound.
@@ -5413,12 +5414,14 @@ u32 SyncMemory(State& s, VkCommandBuffer into, size_t copy_back_ranges = 0) {
         // bytes of the page would go over the new ones in the card's copy.
         const u64 piece_bytes = 4ull * Gcn::kWrittenPieceWords;
         bool meets = false;
+        size_t met = 0;
         for (size_t i = 0; i < s.late_flags.size() && !meets; ++i) {
             const u64 start = s.late_flags[i].srcOffset / 4 * piece_bytes;
             const u64 end = (s.late_flags[i].srcOffset + s.late_flags[i].size) / 4 * piece_bytes;
             for (const VkBufferCopy& region : regions) {
                 if (region.dstOffset < end && region.dstOffset + region.size > start) {
                     meets = true;
+                    met = i;
                     break;
                 }
             }
@@ -5426,6 +5429,16 @@ u32 SyncMemory(State& s, VkCommandBuffer into, size_t copy_back_ranges = 0) {
         if (meets) {
             ++s.frame_late_met;
             ++s.pace_late_met;
+            // Which batch the first met range belongs to (only with gpu_late_done/memo, which keep the
+            // marks): finished, running but not the newest, or the newest sent (the judge's opinion on
+            // the fire's wait, 11/12/2026: each asks for another fix).
+            const auto& entries = s.late_flag_look.entries;
+            if (entries.size() == s.late_flags.size() && met < entries.size() && entries[met].mark != 0 &&
+                s.timeline != VK_NULL_HANDLE) {
+                const u64 reached = SeqReachedUpTo(s, s.timeline_sent);
+                const u64 mark = entries[met].mark;
+                ++s.pace_met_kind[mark <= reached ? 0 : mark < s.timeline_sent ? 1 : 2];
+            }
             WaitSite site(s, 8);
             FinishAll(s);
         }
@@ -20143,7 +20156,10 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                 LogSyncLookPace(s);
             }
             LOG_INFO(kLog, "pace, full waits inside the looks in 50 frames: %u for a page in a buffer a batch on its way "
-                           "writes, %u for room to stage pages", s.pace_late_met, s.pace_stage_waits);
+                           "writes (its batch: %u finished, %u running not the newest, %u the newest), %u for room "
+                           "to stage pages", s.pace_late_met, s.pace_met_kind[0], s.pace_met_kind[1], s.pace_met_kind[2],
+                     s.pace_stage_waits);
+            s.pace_met_kind[0] = s.pace_met_kind[1] = s.pace_met_kind[2] = 0;
             const u32 looks = s.whole_looks.exchange(0, std::memory_order_relaxed);
             const u64 look_us = s.whole_look_us.exchange(0, std::memory_order_relaxed);
             LOG_INFO(kLog, "pace, the early whole look on its helper: %u looks in 50 frames, %.2f ms each",
