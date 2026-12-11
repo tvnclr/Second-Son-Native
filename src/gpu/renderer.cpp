@@ -717,6 +717,9 @@ struct State {
     std::vector<Gcn::TextureWords> pixel_textures; // PixelFor's scratch
     // Dispatch's scratch, kept from dispatch to dispatch (11/12/2026: about 1,400 dispatches a frame in
     // the fire made and freed these lists each time; the sampler put 0.5 ms a frame in their copies).
+    // Safe only because Dispatch is never entered while another runs (its callers are the packet
+    // handlers of the one packet loop, and nothing it calls walks packets): if that changes, these go
+    // back to locals of Dispatch.
     std::vector<Gcn::TextureWords> dispatch_textures;
     std::vector<Gcn::SamplerWords> dispatch_samplers;
     std::vector<std::array<u32, 4>> dispatch_written;
