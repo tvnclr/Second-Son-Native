@@ -377,6 +377,9 @@ struct Settings {
                                      // copy left out too; for what the copies cost the card (replay A/B)
     u32 gpu_ask_once = 0;           // test: 1 cuts repeated asks, 2 audits with the original questions (04/12:
                                     // the audit found written pages in what it would skip: stays off)
+    bool gpu_late_met_skip = false; // test only, pictures not to be trusted (11/12/2026): the full wait in a look
+                                    // for a page a batch on its way writes is skipped always: the most a fix of that
+                                    // wait could win, and a test that must show the stale pieces
     u32 gpu_late_done = 0;          // test: 1 drops completed flag ranges, 2 peeks and keeps them
     u32 gpu_late_memo = 1;          // a range a batch sent ahead writes is asked about once per call of the
                                     // game's, not at every look (0: every look, as before; 2: peeks and still asks)

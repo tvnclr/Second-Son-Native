@@ -5439,8 +5439,11 @@ u32 SyncMemory(State& s, VkCommandBuffer into, size_t copy_back_ranges = 0) {
                 const u64 mark = entries[met].mark;
                 ++s.pace_met_kind[mark <= reached ? 0 : mark < s.timeline_sent ? 1 : 2];
             }
-            WaitSite site(s, 8);
-            FinishAll(s);
+            static const bool skip = Config::Get().gpu_late_met_skip; // test only
+            if (!skip) {
+                WaitSite site(s, 8);
+                FinishAll(s);
+            }
         }
     }
     if (!s.late_copied.empty()) {
