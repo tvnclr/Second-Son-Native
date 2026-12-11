@@ -343,6 +343,9 @@ struct Settings {
     bool dlss_steady_sky = true;     // with dlss_steady_bloom: where the scene's depth is the sky's, the running means
                                      // take the frame as it is (false: as before 07/12/2026, when smoke and sparks seen
                                      // against the sky left a trail of their last places)
+    bool gpu_feedback_barrier = true; // a draw that reads, in place, a picture an earlier draw of the frame drew into
+                                      // waits for that draw's writes (false: as before 11/12/2026, when the D.U.P.
+                                      // stencil art's decals raced each other: random tiles of wall through the paint)
     bool dlss_effect_mask_copies = true; // the effect mask also follows a draw that copies into the scene another
                                      // picture of the scene's size drawn this frame (the fire's embers come in that
                                      // way); false: as before 11/12/2026

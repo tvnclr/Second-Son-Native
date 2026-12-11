@@ -2,6 +2,18 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: decals that read the picture they draw into wait for the draws before them (the D.U.P. stencil squares); one bundle per game copy
+
+- **The owner's mark** of 08/12/2026 (`local\logs\sessions\2026-12-08 04.01.16\moment-221900-p0.png`, the D.U.P. stencil art in Belltown right after "Arte de estêncil concluída"): a square of brick through the fourth figure's paint.
+- **Before**: his picture (crop `out\proof\dup-squares\mark-wall.png`); the mark's recording (`local\captures\replay-kept\moment-20261208-044022-f221900`) played without the game showed squares too, and **different ones at every play** (`out\proof\dup-squares\fix-run1.png`, `fix-run2.png`, `switches.png`): the frame's commands were the same, so the port raced with itself.
+- **Not the cause** (tried on the recording, a strike each under the owner's rule): the texture's change check sampling too few bytes (the three art textures read back from the card, `local\captures\textures\tex-10b1*.png`, are whole; the denser check was undone); the memory look before every batch, the quiet-texture skip, the steady-texture path, the card's texture unscrambling, card copies, copy-back on the card, a barrier after every dispatch: squares in every play.
+- **Cause**: the stencil art is drawn by decals (pass 9, pixel program `0x10df273900`) that read the G-buffer pictures they draw into (`10f9330000`, `106b6c8000`), in place (`gpu_feedback_loop`), with no barrier between them and the draws before them in the same scope. On the PS4 each decal sees what the earlier ones wrote; here a decal could read a tile before the draw under it had written it, and write the old wall back. With `--gpu_feedback_loop=0` (a copy per pass) the squares went but the fourth figure was lost (the copy is older than the decals before it).
+- **Change** (`renderer.cpp` DrawOne, setting `gpu_feedback_barrier`, on): a draw that reads in place a picture already drawn into in this frame ends the scope and waits for those writes (an image barrier in the feedback-loop layout) before it draws.
+- **After**: three plays of the recording, the same wall every time, no square (`out\proof\dup-squares\fb-wall3.png`); side by side `out\proof\dup-squares\before-after.png` (top: his mark, two plays before; bottom: two plays after).
+- **Cost**: the market recording, 5 plays a side: frame 15.07 -> 15.34 ms, walker 9.63 -> 9.90 ms (about 0.27 ms; the barrier is taken before every such draw, not only where two decals overlap: to narrow later).
+- **One bundle per game copy** (`BundlePath`): the bundle of translations made by the first copy keeps its name, `prepared_<stamp>.bin`; another copy or other game folders keep theirs beside it, `prepared_<stamp>-<mark>.bin`, instead of writing the whole 1.1 GB file again at every switch (the judge's finding on 9867b2e-d1e4607; it happened twice tonight). A new bundle no longer deletes this translator's bundles of other folders. `translation_retire.h` knows the new name (a stamp's bundles for both copies go together when the stamp is old; 27 checks, 0 failures). Checked: US run (made its bundle once, 1099 MiB), EU run, US run again: `bundle 0 MiB in 0 write(s)` on both later runs (`out\bundle-*.log`).
+- Checked: build; `replay.ps1 -Name all -Check` all four the same; a validation run in the city with DLSS (`out\fb-valid.log`): 0 messages. Not checked: the place live with his save (the recording is his exact frames), the guard.
+
 ## 11/12/2026: the judge's fixes to the update button and the old-translations clean-up
 
 - The judge's reports: `local\handoff\judge\2026-12-11 a2f7d84 c9f5907 answers and update button.md` and `... aed573a retire old translations.md` (both "OK WITH FIXES").

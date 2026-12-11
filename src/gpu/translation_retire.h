@@ -12,6 +12,7 @@
 //   used_<stamp>.txt                   what that translator version used (a mark of the version)
 //   last_used_<stamp>.txt              the day that version was last opened (a mark)
 //   prepared_<stamp>.bin               that version's bundle (a mark)
+//   prepared_<stamp>-<mark>.bin        its bundle for other game folders (the other copy; since 11/12/2026)
 //   any of these + ".part"             a write that a stopped run left half done
 //
 // When it fires (one listing of the names, before this run writes anything of its own):
@@ -75,6 +76,17 @@ inline bool Parse(std::wstring_view name, Name* out) {
         {L"used_", L".txt", Kind::Used},        {L"last_used_", L".txt", Kind::LastUsed},
         {L"prepared_", L".bin", Kind::Bundle},
     };
+    // prepared_<stamp>-<16 hex>.bin: the bundle of that stamp for other game folders.
+    constexpr std::wstring_view kHead = L"prepared_", kTail = L".bin";
+    if (name.size() == kHead.size() + 16 + 1 + 16 + kTail.size() && name.substr(0, kHead.size()) == kHead &&
+        name[kHead.size() + 16] == L'-' && name.substr(name.size() - kTail.size()) == kTail) {
+        std::uint64_t other = 0;
+        if (Hex16(name.substr(kHead.size(), 16), &n.number) && Hex16(name.substr(kHead.size() + 17, 16), &other)) {
+            n.kind = Kind::Bundle;
+            *out = n;
+            return true;
+        }
+    }
     for (const Form& form : kForms) {
         if (name.size() == form.head.size() + 16 + form.tail.size() && name.substr(0, form.head.size()) == form.head &&
             name.substr(name.size() - form.tail.size()) == form.tail &&

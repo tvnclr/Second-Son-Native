@@ -712,6 +712,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_pack_programs) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_prepare_at_start") {
         return ParseBool(value, &s.gpu_prepare_at_start) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"gpu_feedback_barrier") {
+        return ParseBool(value, &s.gpu_feedback_barrier) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_effect_mask_copies") {
         return ParseBool(value, &s.dlss_effect_mask_copies) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_cache_retire") {

@@ -775,6 +775,7 @@ struct State {
     // What is being recorded into `commands`.
     bool recording = false; // `commands` is open
     bool in_scope = false;  // inside a rendering scope
+    u64 feedback_barriers = 0; // gpu_feedback_barrier: barriers between draws that read what they draw into
     Scope scope;
     Scope pass_targets;     // of the last draw; a change starts a new pass
     u64 pass = 1;
@@ -10268,11 +10269,38 @@ void OnAllCores(size_t count, const std::function<void(size_t)>& work, const wch
     }
 }
 
+u64 BundleMark();
+
+// The bundle of this translator for these game folders. prepared_<stamp>.bin is the one the first
+// copy of the game made; another copy (EU against US) or other folders keep theirs beside it, as
+// prepared_<stamp>-<mark>.bin, instead of making the 1.1 GB file whole again at every switch (the
+// judge, 10/12/2026: about 2.2 GB a speed round that changed copies; 11/12/2026). Chosen once a run.
 std::wstring BundlePath() {
-    wchar_t name[64];
-    std::swprintf(name, std::size(name), L"\\translations\\prepared_%016llx.bin",
-                  static_cast<unsigned long long>(TranslatorStamp()));
-    return CacheFolder() + name;
+    static const std::wstring path = [] {
+        wchar_t name[96];
+        std::swprintf(name, std::size(name), L"\\translations\\prepared_%016llx.bin",
+                      static_cast<unsigned long long>(TranslatorStamp()));
+        const std::wstring first = CacheFolder() + name;
+        // The first one's header: magic, version, stamp, then the mark of its folders.
+        u8 head[24] = {};
+        DWORD got = 0;
+        const HANDLE file = CreateFileW(first.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            return first; // none yet: this copy makes the first
+        }
+        const bool read = ReadFile(file, head, sizeof(head), &got, nullptr) && got == sizeof(head);
+        CloseHandle(file);
+        u64 mark = 0;
+        std::memcpy(&mark, head + 16, 8);
+        if (!read || mark == BundleMark()) {
+            return first; // this copy's, or unreadable: as before
+        }
+        std::swprintf(name, std::size(name), L"\\translations\\prepared_%016llx-%016llx.bin",
+                      static_cast<unsigned long long>(TranslatorStamp()), static_cast<unsigned long long>(BundleMark()));
+        return CacheFolder() + name;
+    }();
+    return path;
 }
 
 constexpr u32 kBundleMagic = 0x424E5353; // "SSNB"
@@ -10445,11 +10473,14 @@ u32 WriteBundle() {
             if (whole && MoveFileExW(partial.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
                 LOG_INFO(kLog, "start: the bundle of translations was made: %u entries, %llu MiB", added,
                          static_cast<unsigned long long>(file_bytes >> 20));
-                // The bundles of other translators are of no more use.
+                // The bundles of other translators are of no more use; this translator's for other game
+                // folders (BundlePath) stay.
+                wchar_t own[40];
+                std::swprintf(own, std::size(own), L"prepared_%016llx", static_cast<unsigned long long>(TranslatorStamp()));
                 std::error_code error;
                 for (const auto& entry : std::filesystem::directory_iterator(CacheFolder() + L"\\translations", error)) {
                     const std::wstring name = entry.path().filename().native();
-                    if (name.rfind(L"prepared_", 0) == 0 && entry.path().native() != path) {
+                    if (name.rfind(L"prepared_", 0) == 0 && name.rfind(own, 0) != 0 && entry.path().native() != path) {
                         std::filesystem::remove(entry.path(), error);
                     }
                 }
@@ -14784,6 +14815,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
     }
     // The pictures the draw reads as textures have to be in the layout for reading; one that is
     // also drawn into is read from a copy made when the pass starts using it that way.
+    static const bool gpu_feedback_barrier = Config::Get().gpu_feedback_barrier;
     s.pass_reads.clear();
     for (const TextureUse& use : uses) {
         Target& target = *use.target;
@@ -14796,6 +14828,16 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
                 EndScope(s);
                 ClearFresh(Direct(s), target);
                 MoveTo(Direct(s), target, VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT);
+            } else if (gpu_feedback_barrier && target.written_in_frame == s.frame) {
+                // gpu_feedback_barrier: a draw before it drew into this picture: what it wrote must be
+                // there before this draw reads it. Without this, decals that read the picture they
+                // draw into raced the ones drawn just before them, and the D.U.P. stencil art showed
+                // random tiles of the wall through its paint, different at every play (the owner's
+                // mark of 08/12/2026; its recording showed other tiles at each replay).
+                EndScope(s);
+                ImageBarrier(Direct(s), target.image, AspectOf(target), VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT,
+                             VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT);
+                ++s.feedback_barriers;
             }
         } else if (use.while_drawn) {
             if (target.copied_in_pass != s.pass) {

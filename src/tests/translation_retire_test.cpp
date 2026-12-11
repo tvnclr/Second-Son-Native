@@ -36,6 +36,9 @@ int main() {
     Expect(Parse(L"used_" + kNewHex + L".txt", &n) && n.kind == Kind::Used && n.number == kNew, "a used list names its stamp");
     Expect(Parse(L"last_used_" + kNewHex + L".txt", &n) && n.kind == Kind::LastUsed, "a last_used mark");
     Expect(Parse(L"prepared_" + kNewHex + L".bin", &n) && n.kind == Kind::Bundle, "a bundle");
+    Expect(Parse(L"prepared_" + kNewHex + L"-0123456789abcdef.bin", &n) && n.kind == Kind::Bundle && n.number == kNew,
+           "a bundle for other game folders names its stamp");
+    Expect(!Parse(L"prepared_" + kNewHex + L"-0123.bin", &n), "a short second part is not the port's");
     Expect(!Parse(L"vs_0123.bin", &n), "a short hex is not the port's");
     Expect(!Parse(L"vs_0123456789ABCDEF.bin", &n), "capital hex is not the port's (it writes small letters)");
     Expect(!Parse(L"VS_0123456789abcdef.bin", &n), "another case of the head is not the port's");
@@ -73,6 +76,15 @@ int main() {
         const std::vector<std::wstring> names = {L"vs_0000000000000001.bin", L"used_" + kNewHex + L".txt",
                                                  L"last_used_" + kNewHex + L".txt", L"prepared_" + kNewHex + L".bin"};
         Expect(Choose(names, kNew).why == nullptr, "a start of the same version deletes nothing");
+    }
+    // Both copies' bundles of this version: nothing goes; of another version: both go.
+    {
+        const std::vector<std::wstring> names = {L"vs_0000000000000001.bin", L"used_" + kNewHex + L".txt",
+                                                 L"prepared_" + kNewHex + L".bin", L"prepared_" + kNewHex + L"-00000000000000aa.bin"};
+        Expect(Choose(names, kNew).why == nullptr, "this version's bundles for both copies: nothing goes");
+        const std::vector<std::wstring> old = {L"prepared_" + kOldHex + L".bin", L"prepared_" + kOldHex + L"-00000000000000aa.bin"};
+        const Plan plan = Choose(old, kNew);
+        Expect(plan.why != nullptr && plan.last.size() == 2, "another version's bundles for both copies go");
     }
     // The same version after the EU/US switch: the bundle was made again, nothing else changed.
     {
