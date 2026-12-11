@@ -715,6 +715,12 @@ struct State {
     // recording); 6: dispatches; 7: draws in all.
     u64 part_ticks[8] = {};
     std::vector<Gcn::TextureWords> pixel_textures; // PixelFor's scratch
+    // Dispatch's scratch, kept from dispatch to dispatch (11/12/2026: about 1,400 dispatches a frame in
+    // the fire made and freed these lists each time; the sampler put 0.5 ms a frame in their copies).
+    std::vector<Gcn::TextureWords> dispatch_textures;
+    std::vector<Gcn::SamplerWords> dispatch_samplers;
+    std::vector<std::array<u32, 4>> dispatch_written;
+    std::vector<std::pair<u64, u64>> dispatch_back;
     u32 pixel_target_mask = 0; // which sampled slots PixelFor resolved through render targets
     std::vector<u64> pixel_descriptors, vertex_descriptors, compute_descriptors;
     u64 traced_draw = 0;
@@ -12284,6 +12290,8 @@ struct PixelStoreDraw {
 bool PreparePixelStores(State& s, const PixelVariant& pixel, Gcn::ShaderConstants& constants,
                         PixelStoreDraw& store);
 std::vector<std::pair<u64, u64>> WrittenRanges(const State& s, const std::vector<std::array<u32, 4>>& written_buffers);
+void WrittenRangesInto(const State& s, const std::vector<std::array<u32, 4>>& written_buffers,
+                       std::vector<std::pair<u64, u64>>* out);
 
 
 // gpu_probe: copies one pixel of every picture the pass draws into to the probe buffer, to be
@@ -16034,6 +16042,15 @@ bool ProbeCompute(State& s, u64 address, const ComputeProgram& program, const Gc
 // card's copy of the memory: what goes back to the game's pages when the batch ends (Flush).
 std::vector<std::pair<u64, u64>> WrittenRanges(const State& s, const std::vector<std::array<u32, 4>>& written_buffers) {
     std::vector<std::pair<u64, u64>> ranges;
+    WrittenRangesInto(s, written_buffers, &ranges);
+    return ranges;
+}
+
+// The same into a list kept by the caller (cleared first; Dispatch's, so no list is made per dispatch).
+void WrittenRangesInto(const State& s, const std::vector<std::array<u32, 4>>& written_buffers,
+                       std::vector<std::pair<u64, u64>>* out) {
+    std::vector<std::pair<u64, u64>>& ranges = *out;
+    ranges.clear();
     for (const std::array<u32, 4>& w : written_buffers) {
         const u64 base = w[0] | (static_cast<u64>(w[1] & 0xFF) << 32);
         const u32 stride = (w[1] >> 16) & 0x3FFF;
@@ -16046,7 +16063,6 @@ std::vector<std::pair<u64, u64>> WrittenRanges(const State& s, const std::vector
         end = end > s.memory_size ? s.memory_size : end;
         ranges.push_back({start, end});
     }
-    return ranges;
 }
 
 bool PreparePixelStores(State& s, const PixelVariant& pixel, Gcn::ShaderConstants& constants,
@@ -16953,9 +16969,9 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
         return;
     }
     const u32* user_data = &sh[0x240];
-    std::vector<Gcn::TextureWords> textures;
-    std::vector<Gcn::SamplerWords> samplers;
-    std::vector<std::array<u32, 4>> written_buffers;
+    std::vector<Gcn::TextureWords>& textures = s.dispatch_textures; // ReadResources clears them
+    std::vector<Gcn::SamplerWords>& samplers = s.dispatch_samplers;
+    std::vector<std::array<u32, 4>>& written_buffers = s.dispatch_written;
     static const bool slot_report = Config::Get().moment_texture_slots;
     static const bool trace_textures = Config::Get().texture_timeline;
     if (!Gcn::ReadResources(program.info.resources, user_data, &textures, &samplers, &written_buffers,
@@ -17421,7 +17437,8 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
             const std::array<u32, 4>& w = written_buffers[0];
             s.traced_written = w[0] | (static_cast<u64>(w[1] & 0xFF) << 32);
         }
-        const std::vector<std::pair<u64, u64>> back = WrittenRanges(s, written_buffers);
+        std::vector<std::pair<u64, u64>>& back = s.dispatch_back;
+        WrittenRangesInto(s, written_buffers, &back);
         s.copy_back.insert(s.copy_back.end(), back.begin(), back.end()); // back to the game afterwards
         for (const auto& [at, end] : back) { // (start, end)
             MakeResident(s, at, end - at, false, "a compute program's writes"); // gpu_mirror_sparse

@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: dispatches keep their lists instead of making them each time (the fire's walker about 0.35 ms faster)
+
+- Understood first: the sampler on his fire save (`--cpu_samples=3000`, `out\firesamples.log`, `local\captures\cpu-samples.txt`) put about 0.5 ms a frame in the C runtime's copy routines under `Dispatch` (the fire has about 1,400 dispatches a frame): `Gcn::ReadResources` and `WrittenRanges` filled lists made and freed at every dispatch, and the lists grew by copying.
+- Change (`src\gpu\renderer.cpp`): `Dispatch`'s lists of textures, samplers, written buffers and written ranges are kept in the walker's state and only cleared (`ReadResources` clears them; `WrittenRangesInto` for the ranges), as `PixelFor` already did. No change to what is drawn: replay check four the same.
+- Speed, the fire, the build before against this one alternated, three rounds (`speed.csv`): walker 10.14 / 10.32 / 10.42 against 9.83 / 9.93 / 9.90 ms; frame 13.57 (a run with 4 frames over 25 ms) / 13.95 / 13.98 against 13.70 / 13.73 / 13.77 ms. The card (about 11.2 ms) now holds the fire more than the walker, so the frame gains less than the walker.
+
 ## 11/12/2026: the players' pages' known problems brought up to date
 
 - `README.md` and `README.pt-BR.md`, "Known problems": the night light trails now say what was found on 11/12 (none seen in the tests running past neon at night; the fire's ember streaks gone since 0.5.2) and ask for an F8 mark; "the ground can turn white after a long session" is out (the owner closed it on his page, 11/12, item 1.4).
