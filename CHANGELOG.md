@@ -2,6 +2,15 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the fire's ember streaks, a third rule that keeps the far neon steady (on by default)
+
+- The two earlier rules took the frame as it is under DLSS's effect mask in the depth of field's mean; a far neon edge drawn as an effect blinked with the jitter (rooftop cyan part: 35, then 15 jumps). The third rule (`src\gpu\steady_blend.cpp`): under the mask the history is held within this frame's darkest and brightest at the pixel and the four beside it (the hold the mean already uses for ghosts while the picture moves), whatever the speed. An ember's old places have only dark trees around them now; a neon edge there in this frame or one pixel off keeps its mean.
+- **Fire** (recording `moment-20261211-092429-f3422`, deterministic): the red dots over the trees are gone as with the first rule (`out\proof\fire-rec\three-clamp.png`: rows 0.5.1, first rule, third rule). Validation on that recording with the rule on: 0 messages.
+- **Rooftop cyan neon** (save 32, `lights_test.ps1 -Watch "cyan_roof=1150,250,30,24"`, counted from second 37: two runs of the five had a fade to black at 31-35 s that is not the neon): rule on 0, 0, 0 jumps (`roofneonF`, `G`, `H`), off 0 (`G0`); the first rule had 15 in the same window. Green columns and the right building's edge 0.
+- **His night street** (`neon-street-us-2026-12-08`, US copy, standing still, five parts): with the rule red neon 0, lamps 0, white sign 0, far sign 2; without it 0, 0, 1, 0. **A far lamp at the top left blinks in both: 75 and 67 jumps** (`out\streetfx-far_lamp.log`, `out\street0-far_lamp.log`): an existing defect of 0.5.1, not of this rule; a new row in Open now.
+- Defaults: `dlss_effect_mask` and `dlss_steady_focus_effects` on (cost: the mask's 0.36 ms in the fire with DLSS, CHANGELOG "what the DLSS effect mask costs"). On this build: replay check, three the same, `roof-balanced` changed (small far-light glows on the skyline, as at 72c1b06: looked at, accepted); lights test PASS (glass 0, roof lamp 0, circled 2, all above their floors).
+- Not checked: FSR (the mean's mask comes from the DLSS path only); a moving camera through the fire; neon over seconds while running.
+
 ## 11/12/2026: the lights test also fails when a light is gone
 
 - The judge's owed item: a light that vanished does not jump, so the jump count alone passed it. `tools\light_flips.py` takes a fourth number, the least mean brightness of the part, prints the part's mean and fails below it ("the light may be gone"). `tools\lights_test.ps1` gives its three parts 90 % of their means on build 3B7B0BD9 (glass 126.8 -> 114, roof lamp 89.0 -> 80, circled 146.0 -> 131); parts given with `-Watch` have no floor unless a fifth number is given.

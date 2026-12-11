@@ -129,14 +129,14 @@ std::vector<u32> Fragment() {
     // mean kept every place they passed: the depth of field's copy turned the fire's embers into red
     // dots and streaks over the trees (the judge, 11/12/2026, on the fire's recording).
     const Id effect = m.Op(spv::OpCompositeExtract, t_float, {sample(4, uv), 0u});
-    // Only where an effect WAS and is no more (the mask faded below whole): an ember's old places. Where
-    // the mask is whole an effect is there now, and a light drawn as an effect in every frame (a far
-    // neon edge's glow) stays averaged: taken as it is, it blinked with the jitter (rooftop, 35 jumps).
-    const Id effect_here = m.Op(spv::OpLogicalAnd, m.Bool(),
-                                {m.Op(spv::OpLogicalAnd, m.Bool(), {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(7), m.ConstF(0.5f)}),
-                                                                   m.Op(spv::OpFOrdGreaterThanEqual, m.Bool(), {effect, pushed(8)})}),
-                                 m.Op(spv::OpFOrdLessThan, m.Bool(), {effect, m.ConstF(0.97f)})});
-    const Id fresh_here = m.Op(spv::OpLogicalOr, m.Bool(), {m.Op(spv::OpLogicalOr, m.Bool(), {speed_bad, sky}), effect_here});
+    // Not the frame as it is (two tries of 11/12: a far neon edge drawn as an effect blinked with the
+    // jitter, 35 and 15 jumps on the rooftop) but the history held within this frame's darkest and
+    // brightest around the pixel, as the ghosts' hold below does while the picture moves: an ember's
+    // old places have only dark scenery around them now, and a neon edge that is there in this frame
+    // or one pixel off keeps its mean.
+    const Id effect_here = m.Op(spv::OpLogicalAnd, m.Bool(), {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(7), m.ConstF(0.5f)}),
+                                                              m.Op(spv::OpFOrdGreaterThanEqual, m.Bool(), {effect, pushed(8)})});
+    const Id fresh_here = m.Op(spv::OpLogicalOr, m.Bool(), {speed_bad, sky});
     const Id moving_weight = m.Op(spv::OpSelect, t_float, {fresh_here, m.ConstF(1.0f), clamped});
     const Id t_bvec4 = m.Vector(m.Bool(), 4);
     const Id none = m.ConstComposite(t_vec4, {m.ConstF(0.0f), m.ConstF(0.0f), m.ConstF(0.0f), m.ConstF(0.0f)});
@@ -195,7 +195,8 @@ std::vector<u32> Fragment() {
     const Id hold_on = m.Op(spv::OpLogicalAnd, m.Bool(),
                             {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(6), m.ConstF(0.5f)}),
                              m.Op(spv::OpLogicalNot, m.Bool(), {speed_bad})});
-    const Id amount = m.Op(spv::OpSelect, t_float, {hold_on, hold, m.ConstF(0.0f)});
+    const Id amount = m.Op(spv::OpSelect, t_float,
+                           {effect_here, m.ConstF(1.0f), m.Op(spv::OpSelect, t_float, {hold_on, hold, m.ConstF(0.0f)})});
     const Id used = m.Ext(GLSLstd450FMix, t_vec4, {kept, held_kept, m.Op(spv::OpCompositeConstruct, t_vec4, {amount, amount, amount, amount})});
     const Id weight = moving_weight;
     const Id weights = m.Op(spv::OpCompositeConstruct, t_vec4, {weight, weight, weight, weight});

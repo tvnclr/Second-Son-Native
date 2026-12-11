@@ -328,7 +328,7 @@ struct Settings {
                                      // every page taken; slow)
     bool gpu_test_no_exec_select = false; // test only, pictures may go WRONG: no keeping of old register values for
                                      // lanes that are off (gcn_spirv SetV); the most a smarter translation gains
-    bool dlss_effect_mask = false;   // (off again since 11/12/2026: DLSS's current models ignore the buffer, NVIDIA's guide 3.15, and it cost 0.36 ms in the fire; --dlss_effect_mask=1 to give it to preset F or to try dlss_steady_focus_effects; the launcher does not offer it)
+    bool dlss_effect_mask = true;   // (on again since 11/12/2026 evening: dlss_steady_focus_effects reads it to take the fire's ember streaks out; about 0.36 ms in the fire with DLSS. DLSS's current models ignore the buffer itself, NVIDIA's guide 3.15) DLSS's effect mask: where particles and other blended effects drew in this frame or the last few
                                      // fainter, not gone) DLSS trusts this frame where the game's see-through draws (fire, embers, smoke)
                                      // added light before the motion pass: they draw no motion, and DLSS left
                                      // trails behind them (owner, 07/12/2026). 0: no mask, as before
@@ -351,7 +351,7 @@ struct Settings {
     bool dlss_effect_mask_copies = true; // the effect mask also follows a draw that copies into the scene another
                                      // picture of the scene's size drawn this frame (the fire's embers come in that
                                      // way); false: as before 11/12/2026
-    bool dlss_steady_focus_effects = false; // (off until the far neon is steady with it: rooftop cyan edge 35 jumps with the first rule, 15 with the rule now in the code, 11/12; needs dlss_effect_mask=1) with dlss_steady_focus and the effect mask: the depth of field's running mean
+    bool dlss_steady_focus_effects = true; // (on since 11/12/2026 evening, third rule: under the effect mask the depth of field's mean is held within this frame's darkest and brightest around the pixel; the rooftop cyan neon 0 jumps in three runs, the fire's dots gone on its recording; the two earlier rules made the neon blink, 35 and 15 jumps; needs dlss_effect_mask=1) with dlss_steady_focus and the effect mask: the depth of field's running mean
                                            // takes the frame as it is where embers and sparks passed (false: as before
                                            // 11/12/2026, when it turned them into red dots and streaks over the fire's trees)
     bool dlss_steady_ghosts = true;  // with dlss_steady_bloom: where the picture moves, the running means are held
