@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: version 0.5.0 made and checked (not published yet)
+
+- **Package**: `tools\package.ps1 -Version 0.5.0 -Notes local\handoff\release-0.5.0-notes.txt` from commit a75ab18, build EECB9D978D02... (the owner's numbering, `docs\release.md`: new things raise the middle number; 0.3.0 and 0.4.0 were used on 05/12/2026).
+- **The owner's release conditions** (`docs\release.md`, 11/12/2026): (a) **guard PASS** on that build (`local\guard\2026-12-11 08.09.txt`; one item untested as always: DLSS frame generation makes no frame without the window's focus); (b) **a real 0.2.2 copy updates to it and starts the game** (off the air: the list and zips served from `out\release`, `out\update-test-050c\`: offer, Update, version.txt 0.5.0 commit a75ab18, Play, the game ran 70 s, a second start, opened again without an offer); (c) **the clean-up on the player's disk** in that same run: 6,270 files removed (= the log), none outside `translations\`, the look-alikes, the bundle and the records kept, the second start removed nothing, `disk: 0 MiB` in both plays; the killed run and the 0.1.2-by-hand test of the entry before; (d) the judge's verdict on the whole version: asked.
+- A first try of (b) failed with "o download veio diferente do arquivo publicado": the test server had been started before the package was made again and served the old list; started again, it passed. The launcher's check did its job.
+
 ## 11/12/2026: the judge's fixes to the feedback barrier and the per-copy bundles
 
 - The judge's report: `local\handoff\judge\2026-12-11 ad6cd4a feedback barrier and per-copy bundle.md` ("OK WITH FIXES"; he saw the squares before, none after; the three plays after are the same file byte for byte).
