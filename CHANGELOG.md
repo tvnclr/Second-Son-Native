@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the dark frames of one ceiling run not seen again; the fire with FSR and the ceiling; proofs scan their frames
+
+- The judge on 9db99cc: in `out\proof\neon-move-ceil-t9` (build of 9db99cc) frames 283-288 went dark (mean 55, then 37, 20, 20, 25, 42, 53), the no-rule run of the pair did not. The same pair again on the build of 79d022f, twice a side (`local\handoff\work\black-frames-batch.ps1`; every frame's mean brightness from the videos): `bf-ceil-1`, `bf-ceil-2`, `bf-none-1`, `bf-none-2`: no frame far from its neighbours in any (at frame 280: 55.2, 55.3, 54.8, 54.9). Scanned the same way: `night-none/mask/ceil`, `turn3-none/mask/ceil`, `fire-ceil5`, `neon-move-none-t9`: none. One case in nine ceiling runs today, on a build whose rule has changed since; not explained. A row in Open now with the numbers.
+- **`tools\proof.ps1`** now measures every frame's brightness from its video and prints the frames under 0.8 or over 1.25 times both frames two before and two after (also in the README), so a single odd frame is not missed between the kept fifteenths.
+- **The fire with FSR** (the judge: 0.5.2 promised FSR, and its mask is off now): `--dlss=off --fsr=quality`, his settings, ceiling 0 against 1 (`out\proof\fire-fsr-pair.png`, every 18th frame of 90): without the ceiling a long red arc of an ember over the trees in four of five; with it, none. Both runs: no frame far from its neighbours.
+- The ceiling's effect on far neon tubes while moving (the judge's count on the t9 pair, frames 90-135: about a tenth fewer bright green pixels with the ceiling) is a change, not nothing: "it adds no trail" should not be read as "they look the same".
+
 ## 11/12/2026: the ceiling's price narrowed; the night run, three ways on one build; every log says its arguments
 
 - The judge on 570327e: the second largest of four kept two embers at one pixel two or three rounds apart as well. The rule is now **the larger of the middle of the three whole rounds and the smaller of this round and the last** (`steady_ceiling.h`, the shader the same; his suggestion): a light that comes on is still kept from its second visit, a lamp missing a visit keeps its mean, and only two visits exactly a round apart count as a lamp. `src\tests\steady_ceiling_test.cpp`: 22 checks, 0 failures; embers two and three rounds apart at one pixel: trail 0 frames (51 and 50 without the ceiling); a round apart: 50 (its price, as before); a light that comes on: 1 flash; arriving 27 frames; switched off 46. (The far lamp's dip counts of the entries above are one run a side and their spread between runs is at least a factor of two, the judge: not to be quoted either way.)
