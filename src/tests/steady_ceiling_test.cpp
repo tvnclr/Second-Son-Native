@@ -100,7 +100,9 @@ int main() {
         {"a slow ember of three frames", [](int f) { return f >= 200 && f < 203; }, 203, 0},
         {"a twinkling ember (on, off, on, off, on)", [](int f) { return f == 200 || f == 202 || f == 204; }, 205, 0},
         {"two embers 10 frames apart", [](int f) { return f == 200 || f == 210; }, 211, 0},
-        {"two embers a round apart (looks like a lamp for one round)", [](int f) { return f == 200 || f == 224; }, 225, 24},
+        // Two visits a round apart at the same pixel are a lamp by this rule (the price of keeping a light
+        // that comes on from its second visit): kept as without the ceiling, then cut.
+        {"two embers a round apart at one pixel (a lamp by the rule: kept, then cut)", [](int f) { return f == 200 || f == 224; }, 225, 52},
     };
     for (const Pass& pass : passes) {
         const Run r = Play(kFrames, [&](int f) { return pass.lit(f) ? kLight : kDark; },
@@ -123,8 +125,8 @@ int main() {
             }
         }
         char text[128];
-        std::snprintf(text, sizeof(text), "a lamp switched off: dark %d frames after its last visit (at most 2 rounds, 48)", off_in);
-        Check(off_in >= 0 && off_in <= 48, text);
+        std::snprintf(text, sizeof(text), "a lamp switched off: dark %d frames after its last visit (at most 3 rounds, 72)", off_in);
+        Check(off_in >= 0 && off_in <= 72, text);
     }
     // A lamp switched on: steady after two rounds; until then it shows only in its own frames.
     {
@@ -175,6 +177,21 @@ int main() {
         char text[256];
         std::snprintf(text, sizeof(text), "a lamp that arrives: its glow between visits as without the ceiling %d frames after its first visit (at most 80: the rest of its first round, two whole rounds, then the mean fills again)", back);
         Check(back >= 0 && back <= 80, text);
+    }
+    // A light that comes on (the judge on c8fe7bd: it flashed three times, 24 frames apart, before it
+    // stayed): count its flashes, frames where it shows well above (a third) what it shows a frame after.
+    {
+        const auto lit = [](int f) { return f >= 241 && f % 24 == 7; };
+        const Run r = Play(kFrames, [&](int f) { return lit(f) ? kLight : kDark; }, [&](int f) { return lit(f) ? kLight : kDark; });
+        int flashes = 0, flashes_old = 0;
+        for (int f = 241; f + 1 < 241 + 24 * 6; ++f) {
+            flashes += r.shown[f] > 1.33f * r.shown[f + 1] + 2.0f ? 1 : 0;
+            flashes_old += r.shown_old[f] > 1.33f * r.shown_old[f + 1] + 2.0f ? 1 : 0;
+        }
+        char text[200];
+        std::snprintf(text, sizeof(text), "a light that comes on: %d flash(es) before it stays (at most 1; without the ceiling %d)",
+                      flashes, flashes_old);
+        Check(flashes <= 1, text);
     }
     // Real lamps are not constant (the judge on 32987db: the night street's far lamp dipped more with the
     // ceiling): a lamp whose visit varies by a third from round to round, and a lamp hidden for ten

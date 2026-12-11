@@ -14,12 +14,15 @@
 //
 // The rule, per pixel (values are the mean's squares): the brightest this pixel was in each of the last
 // three whole rounds (`oldest`, `older`, `last`) and so far in this round (`now`). The mean's history
-// may not be brighter than max(this frame's brightest at the pixel and the four beside it, the middle of
-// the three rounds): a light seen in two of the last three rounds is a lamp and keeps its mean; one seen
-// in one round only is something that passed, and its old places fall to what is there now. Three
-// rounds and their middle, not two and their smaller (1ecca01): a lamp that misses one visit (rain or
-// a leaf in front of it in that frame) was cut for two rounds (the judge on 32987db; the night street's
-// far lamp dipped more than without any rule).
+// may not be brighter than max(this frame's brightest at the pixel and the four beside it, the second
+// largest of those four): a light seen in two rounds of the four is a lamp and keeps its mean; one seen
+// in one round only is something that passed, and its old places fall to what is there now.
+// - Not two rounds and their smaller (1ecca01): a lamp that misses one visit (rain or a leaf in front of
+//   it in that frame) was cut for two rounds (the judge on 32987db).
+// - This round counts too (the judge on c8fe7bd): a light that comes on is kept from its second visit,
+//   not its third (it flashed three times, 24 frames apart, before it stayed). The price: a spark that
+//   sits on one pixel across a round's end keeps its place for a round, and a lamp switched off fades
+//   out up to three rounds later.
 
 #include <algorithm>
 #include <cmath>
@@ -35,6 +38,11 @@ struct Pixel {
     float now = 0.0f;   // so far in this round
     bool seeded = false;
 };
+
+// The second largest of four (the shader the same: max of the pairwise smaller ones).
+inline float SecondLargest(float a, float b, float c, float d) {
+    return std::max({std::min(a, b), std::min(a, c), std::min(a, d), std::min(b, c), std::min(b, d), std::min(c, d)});
+}
 
 // One frame: `value` is this frame's value at the pixel, `beside` the brightest of it and the four
 // beside it, `weight` the new frame's weight in the mean, `round_start` true at the first frame of a
@@ -55,8 +63,7 @@ inline float Step(Pixel& p, float value, float beside, float weight, bool round_
     p.now = std::max(p.now, squared);
     float history = p.mean;
     if (ceiling_on) {
-        const float middle = std::max(std::min(p.last, p.older), std::min(std::max(p.last, p.older), p.oldest));
-        const float ceiling = std::max(beside * beside, middle);
+        const float ceiling = std::max(beside * beside, SecondLargest(p.now, p.last, p.older, p.oldest));
         history = std::min(history, ceiling);
     }
     p.mean = history + weight * (squared - history);

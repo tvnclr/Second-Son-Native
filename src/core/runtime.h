@@ -356,7 +356,7 @@ struct Settings {
                                            // takes the frame as it is where embers and sparks passed (false: as before
                                            // 11/12/2026, when it turned them into red dots and streaks over the fire's trees)
     u32 dlss_steady_ceiling = 0;     // test (11/12/2026): the running mean's history held under the brightest this
-                                     // pixel was in two of the last three rounds of the jitter (steady_ceiling.h): far
+                                     // pixel was in two rounds of the jitter, this one and the last three (steady_ceiling.h): far
                                      // lamps keep their mean, what passed does not. 1 the depth of field's chain, 2
                                      // the bloom's too; 0 off
     bool dlss_steady_ghosts = true;  // with dlss_steady_bloom: where the picture moves, the running means are held
