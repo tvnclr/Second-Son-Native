@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the fire fix with FSR too
+
+- The judge's owed item 2 on 72c1b06 ("FSR keeps the dots"). The effect mask was made only with DLSS (`EffectMaskOn` refused FSR); the streaks come from the port's own depth-of-field mean, not from the upscaler, so FSR had them too. The mask is now made with FSR as well; FSR is not given it (its frame takes no mask), only the mean reads the faded mask, and the 1-or-0 picture DLSS reads is not made under FSR (`src\gpu\renderer.cpp`).
+- Checked on the fire's recording with `--dlss=off --fsr=quality` (FSR 3.1.6): with the fix off the red dots are there, with it on they are gone (`out\proof\fire-rec\fsr-two.png`); validation 10 messages with the mask and 10 without it (AMD's own runtime, known since 29/11), so none is new. Replay check on the DLSS path: four the same. Not measured: the cost under FSR (the mask's copies as with DLSS, without the 1-or-0 picture).
+
 ## 11/12/2026: the fire's ember streaks, a third rule that keeps the far neon steady (on by default)
 
 - The two earlier rules took the frame as it is under DLSS's effect mask in the depth of field's mean; a far neon edge drawn as an effect blinked with the jitter (rooftop cyan part: 35, then 15 jumps). The third rule (`src\gpu\steady_blend.cpp`): under the mask the history is held within this frame's darkest and brightest at the pixel and the four beside it (the hold the mean already uses for ghosts while the picture moves), whatever the speed. An ember's old places have only dark trees around them now; a neon edge there in this frame or one pixel off keeps its mean.

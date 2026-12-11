@@ -12439,8 +12439,10 @@ bool UpscalerScene(const State& s, const Target& target) {
 // told to trust this frame where the game's see-through draws (blended, no depth written) added
 // light to the lit scene before the motion pass.
 bool EffectMaskOn(const State& s) {
+    // With FSR too since 11/12/2026: FSR is not given the mask, but the depth of field's mean reads it
+    // (dlss_steady_focus_effects), and the fire's ember streaks came from that mean, not the upscaler.
     static const bool on = Config::Get().dlss_effect_mask && Config::Get().dlss_test_bias_mask == 0;
-    return on && !UsesFsr(s) && !s.upscaler_off && Host::Upscaler::Ready(s.upscaler);
+    return on && !s.upscaler_off && Host::Upscaler::Ready(s.upscaler);
 }
 
 // The mask picture (one channel, the scene's size), cleared at the frame's first run.
@@ -13050,7 +13052,10 @@ bool RunUpscaler(State& s, Target& colour, u32 out_width, u32 out_height) {
             EffectMaskStartFrame(s, commands, *s.upscaler_bias);
         }
         Target& bias = *s.upscaler_bias;
-        if (s.effect_binary == nullptr || s.effect_binary->width != bias.width || s.effect_binary->height != bias.height) {
+        if (fsr) {
+            // FSR takes no mask: only the mean reads it (the faded picture, not the 1-or-0 one).
+            MoveTo(commands, bias, ReadLayout(bias));
+        } else if (s.effect_binary == nullptr || s.effect_binary->width != bias.width || s.effect_binary->height != bias.height) {
             auto binary = std::make_unique<Target>();
             binary->width = bias.width;
             binary->height = bias.height;
@@ -13059,7 +13064,7 @@ bool RunUpscaler(State& s, Target& colour, u32 out_width, u32 out_height) {
                 s.effect_binary = std::move(binary);
             }
         }
-        if (s.effect_binary != nullptr && !s.effect_binary->layer_views.empty()) {
+        if (!fsr && s.effect_binary != nullptr && !s.effect_binary->layer_views.empty()) {
             Target& binary = *s.effect_binary;
             MoveTo(commands, bias, ReadLayout(bias));
             MoveTo(commands, binary, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, false);
@@ -13353,8 +13358,8 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
     MoveTo(commands, root, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, false);
     to.fresh = root.fresh = false;
     const u32 slot = which * 4 + static_cast<u32>(s.frame & 3); // the commands of four frames ago have run
-    // dlss_steady_focus_effects: the depth of field's chain takes the frame as it is where DLSS's effect
-    // mask of this frame is (steady_blend.cpp).
+    // dlss_steady_focus_effects: under the effect mask the depth of field's mean is held within this
+    // frame's darkest and brightest around the pixel (steady_blend.cpp); with DLSS or FSR.
     static const bool focus_effects = Config::Get().dlss_steady_focus_effects;
     Target* effects = which == 1 && focus_effects && EffectMaskOn(s) && s.upscaler_bias != nullptr &&
                               !s.upscaler_bias->fresh && !s.upscaler_bias->layer_views.empty() &&
