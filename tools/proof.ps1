@@ -76,20 +76,23 @@ if ($n -gt 0) {
     & $ffmpeg -hide_banner -loglevel error -y -framerate $VideoFps -i (Join-Path $out "f%04d.png") -c:v libx264 -crf 14 `
         -pix_fmt yuv420p (Join-Path $out "video.mp4")
     $note += "video: out\proof\$Name\video.mp4 ($VideoFps pictures a second)"
-    # Frames far darker or brighter than their neighbours (the judge, 11/12/2026: six dark frames were
-    # found only because one of them was a kept fifteenth): the mean brightness of every frame of the
-    # video, and the frames under 0.8 or over 1.25 times both of the frames two before and two after.
+    # Frames far darker or brighter than the frames around them: the mean brightness of every frame of
+    # the video, and the frames under 0.8 or over 1.25 times the middle value of the 41 around (the
+    # judge, 11/12/2026: comparing with the frames two away missed a blackout longer than four frames).
+    # A place to look at, not a finding: on 11/12 such frames were a passer-by in front of the camera.
     Push-Location $out
     & $ffmpeg -hide_banner -loglevel error -i video.mp4 -vf "scale=320:180,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=brightness.txt" -f null - 2>$null
     Pop-Location
     $levels = @([regex]::Matches((Get-Content -LiteralPath (Join-Path $out "brightness.txt") -Raw -ErrorAction SilentlyContinue) + "", 'YAVG=([0-9.]+)') |
                 ForEach-Object { [double]$_.Groups[1].Value })
-    $odd = @(for ($i = 2; $i -lt $levels.Count - 2; $i++) {
-        $near = [Math]::Min($levels[$i - 2], $levels[$i + 2]); $far = [Math]::Max($levels[$i - 2], $levels[$i + 2])
-        if ($levels[$i] -lt 0.8 * $near -or $levels[$i] -gt 1.25 * $far) { "{0} ({1:N1})" -f $i, $levels[$i] }
+    $odd = @(for ($i = 0; $i -lt $levels.Count; $i++) {
+        $from = [Math]::Max(0, $i - 20); $to = [Math]::Min($levels.Count - 1, $i + 20)
+        $around = @($levels[$from..$to] | Sort-Object)
+        $middle = $around[[int]($around.Count / 2)]
+        if ($levels[$i] -lt 0.8 * $middle -or $levels[$i] -gt 1.25 * $middle) { "{0} ({1:N1})" -f $i, $levels[$i] }
     })
-    $note += "frames far from their neighbours' brightness: " + $(if ($odd.Count) { $odd -join ', ' } else { "none" }) + " (of $($levels.Count))"
-    if ($odd.Count) { "proof: frames far from their neighbours' brightness: $($odd -join ', ')" }
+    $note += "frames far from the brightness around them (to look at, not a finding): " + $(if ($odd.Count) { $odd -join ', ' } else { "none" }) + " (of $($levels.Count))"
+    if ($odd.Count) { "proof: frames far from the brightness around them (to look at): $($odd -join ', ')" }
     if ($Crop -ne "") {
         $c = $Crop.Split(',') | ForEach-Object { [int]$_ }
         $cols = [Math]::Min(8, $n); $rows = [Math]::Min(6, [int][Math]::Ceiling($n / [double]$cols))

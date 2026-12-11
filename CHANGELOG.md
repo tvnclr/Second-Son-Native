@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the dark frames were a passer-by; the proof scan looks wider; 0.5.3 waits
+
+- **Correction** of the entry "the dark frames of one ceiling run": the judge looked at frames 281-290 of `out\proof\neon-move-ceil-t9`'s video side by side: a figure in dark clothes walks across in front of the camera (283-288). No defect; its row is out of Open now (and its line for the owner's page with it). The reruns still show that `proof_after_tape` lands runs on the same moment (frame 280: 55.2, 55.3, 54.8, 54.9).
+- **`tools\proof.ps1`'s scan** compares each frame with the middle value of the 41 frames around it (under 0.8 or over 1.25 times): on made-up blackouts of 3, 10 and 12 frames it flags every dark frame (the first rule, frames two away, flagged nothing in a ten-frame one), on the passer-by run frames 283-287; its line now says the frames are a place to look at, not a finding. Four files the batch wrote to the repository's root by a path ffmpeg read wrong were removed (the batch's own, rule 6c) and its path fixed.
+- **0.5.3 waits** (the judge's opinion, taken): for a player it would be 0.5.2 with a quarter of a millisecond back and a light that may flash once, the fourth update prompt today. The ceiling goes out with the next version a player notices; its notes and both READMEs then say a far light that comes on may flash once.
+
 ## 11/12/2026: the dark frames of one ceiling run not seen again; the fire with FSR and the ceiling; proofs scan their frames
 
 - The judge on 9db99cc: in `out\proof\neon-move-ceil-t9` (build of 9db99cc) frames 283-288 went dark (mean 55, then 37, 20, 20, 25, 42, 53), the no-rule run of the pair did not. The same pair again on the build of 79d022f, twice a side (`local\handoff\work\black-frames-batch.ps1`; every frame's mean brightness from the videos): `bf-ceil-1`, `bf-ceil-2`, `bf-none-1`, `bf-none-2`: no frame far from its neighbours in any (at frame 280: 55.2, 55.3, 54.8, 54.9). Four more ceiling runs of the same moment with the new scan of `proof.ps1` (`bf-ceil-3` to `-6`): none of 300 frames in any. Scanned the same way: `night-none/mask/ceil`, `turn3-none/mask/ceil`, `fire-ceil5`, `neon-move-none-t9`: none. One case in nine ceiling runs today, on a build whose rule has changed since; not explained. A row in Open now with the numbers.
