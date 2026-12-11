@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: release 0.5.1 published
+
+- After the judge's OK (`local\handoff\judge\2026-12-11 release 0.5.1.md`): GitHub release **v0.5.1** (Latest, target 251c926, the two zips and the notes); `tools\update-publish.ps1 -Version 0.5.1` (both zips from GitHub whole with their SHA-256, then the list on the receiver). Live: the list for v=0.5.0, 0.2.2 and 0.1.0b names 0.5.1; a real 0.5.0 testers copy against the live list (`out\update-test-051-live\`) updated from GitHub to "0.5.1 commit 251c926", played 40 s, opened again without an offer. The owner's play copy: the same build. v0.5.0 and v0.2.2 stay on GitHub.
+
 ## 11/12/2026: version 0.5.1 made and checked (not published yet)
 
 - **Package**: `tools\package.ps1 -Version 0.5.1 -Notes local\handoff\release-0.5.1-notes.txt` from commit 251c926, build 3B7B0BD9... (a fix: B goes up). Notes: the 0.36 ms DLSS setting off again (with the numbers); the fire's streaks not fixed, said plainly.
