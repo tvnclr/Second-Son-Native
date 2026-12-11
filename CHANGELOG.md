@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: a cheaper mask tried and dropped (only the runs after the motion pass)
+
+- To make the fire fix cheaper: `--dlss_effect_mask_runs=2` (only blended draws after the motion pass feed the mask; no copies of the scene for the earlier runs). On the fire's recording it removes the dots as the default does, `runs=4` does not (`out\proof\fire-rec\runs-third.png`: default, 2, 4). In the fire it saves 0.21 of the 0.36 ms (6 against 2, three rounds: 14.15, 14.16, 14.18 against 13.96, 13.94, 13.96 ms; `speed.csv`). But the lights test fails with it: the circled light jumps 52 times from second 37 and is below its floor (mean 140.0, floor 143.5), the roof lamp's part loses 1.6 levels (`out\lightsR2-*.log`); the far lamp of the night street 34 dips (`out\streetR2-far_lamp.log`). Why a smaller set of runs covers the far lights when the larger does not is not known (likely the copies split the runs differently). The default stays 6.
+
 ## 11/12/2026: version 0.5.2 made and checked (not published yet)
 
 - **What**: the fire's ember streaks gone with DLSS and FSR (a fix: B goes up). Package from commit 7c6972c, build 49873437...: `tools\package.ps1 -Version 0.5.2 -Notes local\handoff\release-0.5.2-notes.txt`. The notes say the cost: about 0.36 ms a frame in the fire with DLSS.
