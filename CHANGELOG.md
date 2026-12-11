@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: what the DLSS effect mask costs
+
+- The judge on 2d5c284: "harmless" was not shown. `tools\speed.ps1 -Shared -Scene fire -Option dlss_effect_mask -Values 0,1 -Rounds 3` (DLSS Quality, his fire save, build of 15f2a7c): off 13.73 / 13.76 / 13.75 ms, on 14.12 / 14.11 / 14.11 ms: **+0.36 ms** every round (card +0.26, walker about +0.34), well outside the spread (0.03). In 0.5.0 that buys nothing on the transformer presets; in `dev` the depth-of-field fix of the fire's streaks needs the mask. A row in "Open now" to make it cheaper.
+
 ## 11/12/2026: the judge's first fixes on the depth-of-field mean (validation; what is still owed)
 
 - The judge: `local\handoff\judge\2026-12-11 72c1b06 fire dof mean.md` ("OK WITH FIXES": the streaks are gone on the recording and in both live runs; no code fault).
