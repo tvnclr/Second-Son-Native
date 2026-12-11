@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the judge's fixes to the fire proof; every test run names its build
+
+- The judge's report: `local\handoff\judge\2026-12-11 d40acd2 fire streaks proof.md` ("OK WITH FIXES": the streaks seen in the "before"; the "after" better, not gone; no code fault).
+- **A like-for-like "after"** (finding 1): the first "after" (`fire-after-1`) had made the bundle again at its start, so its frames were 14 s younger in the scene. `out\proof\fire-after-2`: the same frames as the "before" (3453-3542 against 3464-3553; DLSS ready at 1.7 s in both; no bundle written). My count of strongly red pixels over the trees: before 309 a frame, after 234 (the earlier 82 was the younger scene). By eye (`out\proof\fire-compare\before-after2-sky.png`): the thick bright lines of the "before" are faint dotted lines in the "after". So: **fainter, fewer in the brightest part, not gone**; "about a quarter" was wrong and is withdrawn (Open now and the `runtime.h` comment say "fewer and fainter").
+- **Which build made a run** (finding 2): `tools\shots.ps1` writes `out\<Name>.build` (the build hash of `tools\build_hash.ps1`, the time of `ssn.exe`, the commit and "+ local changes" when `src` has any); `tools\proof.ps1` copies it into each proof's README.
+- **Disk** (finding 5): `tools\proof.ps1` keeps, after the video and the strip, only the first frame, every 15th and the last (`-KeepAll` keeps them all); `proof_frames` at most 300. The bundle rewrites between the two game copies are fixed (entry "one bundle per game copy").
+- The judge's finding 6 (another game run during the proof) was a misreading: `out\a66-city.*` are files of 04/12/2026 at 06:56-06:58, not of tonight.
+
 ## 11/12/2026: decals that read the picture they draw into wait for the draws before them (the D.U.P. stencil squares); one bundle per game copy
 
 - **The owner's mark** of 08/12/2026 (`local\logs\sessions\2026-12-08 04.01.16\moment-221900-p0.png`, the D.U.P. stencil art in Belltown right after "Arte de estêncil concluída"): a square of brick through the fourth figure's paint.

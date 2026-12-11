@@ -253,7 +253,7 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
     } else if (key == L"proof_at") {
         return ParseU32(value, &s.proof_at) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"proof_frames") {
-        return ParseU32(value, &s.proof_frames) && s.proof_frames <= 1200 ? SetResult::Ok : SetResult::BadValue;
+        return ParseU32(value, &s.proof_frames) && s.proof_frames <= 300 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"moment_at") {
         return ParseU32(value, &s.moment_at) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"cloth_step_log_at") {

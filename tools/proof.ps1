@@ -11,7 +11,10 @@
 # -Settings "<arguments>": instead of his newest session's. Exit code as tools\shots.ps1.
 param([Parameter(Mandatory)][string]$Save, [Parameter(Mandatory)][string]$Name, [int]$At = 30, [int]$Frames = 90,
       [int]$Seconds = 0, [string[]]$A = @(), [string]$Settings = "", [string]$Crop = "", [int]$Display = 0,
-      [string]$Exe = "build\RelWithDebInfo\ssn.exe", [switch]$Shared, [int]$VideoFps = 30)
+      [string]$Exe = "build\RelWithDebInfo\ssn.exe", [switch]$Shared, [int]$VideoFps = 30, [switch]$KeepAll)
+# -Display 0 is the main screen: tonight's only one (11/12/2026); with the owner at the PC use 2, and
+# know that -Focus brings the window to the front every 2 s. After the video and the strip only a few
+# frames stay (the first, every 15th, the last) unless -KeepAll: 90 PNG frames are about 500 MB.
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -66,6 +69,7 @@ $n = 0
 foreach ($file in $ordered) { Move-Item $file.FullName (Join-Path $out ("f{0:D4}.png" -f $n)); $n++ }
 $note += "pictures: $n of $Frames (out\proof\$Name\f0000.png ...)"
 Copy-Item "out\proof-$Name.log" (Join-Path $out "ssn.log")
+if (Test-Path "out\proof-$Name.build") { $note += Get-Content "out\proof-$Name.build" }
 $focus = Select-String -LiteralPath (Join-Path $out "ssn.log") -Pattern 'proof: frames' | Select-Object -First 1
 if ($focus) { $note += $focus.Line.Trim() }
 if ($n -gt 0) {
@@ -82,6 +86,14 @@ if ($n -gt 0) {
             (Join-Path $out "crop.mp4")
         $note += "crop ${Crop}: out\proof\$Name\strip.png (the first $($cols * $rows) frames), crop.mp4 (2x)"
     }
+}
+if (-not $KeepAll -and $n -gt 2) {
+    # This script's own frames (AGENTS.md rule 6a): the video and the strip hold them all.
+    $dropped = 0
+    for ($i = 1; $i -lt $n - 1; $i++) {
+        if ($i % 15 -ne 0) { Remove-Item -LiteralPath (Join-Path $out ("f{0:D4}.png" -f $i)); $dropped++ }
+    }
+    $note += "frames kept: f0000, every 15th, the last ($dropped others removed after the video; -KeepAll keeps them)"
 }
 $note | Set-Content -LiteralPath (Join-Path $out "README.txt") -Encoding utf8
 "proof: $n picture(s) in out\proof\$Name"

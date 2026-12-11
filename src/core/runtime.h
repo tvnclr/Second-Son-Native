@@ -328,8 +328,8 @@ struct Settings {
                                      // every page taken; slow)
     bool gpu_test_no_exec_select = false; // test only, pictures may go WRONG: no keeping of old register values for
                                      // lanes that are off (gcn_spirv SetV); the most a smarter translation gains
-    bool dlss_effect_mask = true;    // (on since 11/12/2026, with the scene's copies and the running means kept free of the
-                                     // effects: the fire's streaks about a third of before) DLSS trusts this frame where the game's see-through draws (fire, embers, smoke)
+    bool dlss_effect_mask = true;    // (on since 11/12/2026, with dlss_effect_mask_copies: the fire's streaks fewer and
+                                     // fainter, not gone) DLSS trusts this frame where the game's see-through draws (fire, embers, smoke)
                                      // added light before the motion pass: they draw no motion, and DLSS left
                                      // trails behind them (owner, 07/12/2026). 0: no mask, as before
     u32 dlss_effect_mask_low = 4;   // percent of a pixel's brightness an effect added from which the mask starts,

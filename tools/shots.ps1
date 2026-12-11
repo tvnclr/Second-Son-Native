@@ -143,6 +143,10 @@ $saveDir = if (Test-Path "local\test-saves\$Save\$title") { "local\test-saves\$S
 Copy-Item "$saveDir\*" $user -Recurse -Force -ErrorAction Stop
 $arguments = @("--window=1", "--gpu_view=1", "--timeout_seconds=$Seconds", "--user_dir=local\user-test",
                "--log_file=local\logs\tests\ssn.log") + $A
+# Which build made this run (the judge, 11/12/2026: evidence must be tied to the build it is cited for).
+$exeDir = Split-Path -Parent (Resolve-Path $Exe)
+"build $(& (Join-Path $PSScriptRoot 'build_hash.ps1') -Dir $exeDir) (ssn.exe of $((Get-Item $Exe).LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))), commit $(git -C $root rev-parse --short HEAD) $(if (git -C $root status --porcelain -- src) { '+ local changes' })" |
+    Set-Content -LiteralPath "out\$Name.build" -Encoding utf8
 $game = Start-Process -FilePath $Exe -ArgumentList $arguments -PassThru -NoNewWindow `
     -RedirectStandardOutput "out\$Name.out" -RedirectStandardError "out\$Name.err"
 $started = Get-Date
