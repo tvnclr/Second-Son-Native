@@ -1230,6 +1230,9 @@ struct State {
     u64 effect_frame = ~0ull, effect_sources_frame = ~0ull;
     u32 effect_runs = 0, effect_runs_after = 0; // this frame's runs; of them after the motion pass
     u64 effect_other_draws = 0; // see-through draws into a scene picture other than the one this frame's mask follows
+    // The depth of field's frames with the effect mask (dlss_steady_focus_effects), by where the mask was
+    // tied: to the lit scene the mean reads, to another picture (the last such address kept), or none.
+    u64 focus_tied_scene = 0, focus_tied_other = 0, focus_no_mask = 0, focus_other_address = 0;
     // dlss_steady_bloom: the running mean of the lit scene's squares (two pictures in turns: the one
     // written last is steady_index), its root, which the game's bloom reads (the third picture), and
     // the frame they were last brought up to date.
@@ -13380,6 +13383,16 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
     if (effects != nullptr) {
         MoveTo(commands, *effects, ReadLayout(*effects));
     }
+    if (which == 1 && focus_effects && EffectMaskOn(s)) {
+        if (effects == nullptr) {
+            ++s.focus_no_mask;
+        } else if (s.effect_lit == &lit) {
+            ++s.focus_tied_scene;
+        } else {
+            ++s.focus_tied_other;
+            s.focus_other_address = s.effect_lit != nullptr ? s.effect_lit->address : 0;
+        }
+    }
     const VkImageView views[5] = {lit.layer_views[0], before.layer_views[0], motion.layer_views[0], s.upscaler_depth_view,
                                   effects != nullptr ? effects->layer_views[0] : s.upscaler_depth_view};
     const VkImageLayout layouts[5] = {ReadLayout(lit), ReadLayout(before), ReadLayout(motion), ReadLayout(*s.upscaler_depth),
@@ -18697,6 +18710,15 @@ void LogReport() {
     }
     LOG_INFO(kLog, "frames whose end did not wait for the card (only for the frame before): %llu of %llu",
              s.frames_ahead, s.total_frames);
+    if (s.focus_tied_scene + s.focus_tied_other + s.focus_no_mask != 0) {
+        // The judge, 11/12/2026: whether a run's effect mask lay on the picture the depth of field reads.
+        LOG_INFO(kLog, "effect mask for the depth of field: %llu frames tied to the lit scene it reads, %llu tied to "
+                       "another picture (the last at %#llx), %llu without a mask; %llu blended draws into another "
+                       "scene picture left out of the mask",
+                 static_cast<unsigned long long>(s.focus_tied_scene), static_cast<unsigned long long>(s.focus_tied_other),
+                 static_cast<unsigned long long>(s.focus_other_address), static_cast<unsigned long long>(s.focus_no_mask),
+                 static_cast<unsigned long long>(s.effect_other_draws));
+    }
     LOG_INFO(kLog, "compute: %llu dispatches run; %u programs translated, %u not; %.0f ms of the game's "
                    "thread spent making their pipelines",
              s.total_dispatches, s.compute_translated, s.compute_failed, s.compute_create_ms);

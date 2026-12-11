@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: where the effect mask is tied, over every recording of his marks
+
+- The judge on 99fad0a: the 10-second line never prints in a recording of 8 frames. The end-of-run report now says, for the depth of field's frames, how many had a mask tied to the lit scene it reads, how many tied to another picture, and how many blended draws were left out (`src\gpu\renderer.cpp`, counters only). Every recording in `local\captures\replay-kept` and `replay-moments` played once (`local\handoff\work\mask-tie-survey.ps1`, `out\mask-tie-survey.txt`, build B2412596):
+  - **tied to the lit scene** (the fix applies): the fire (`moment-20261211-092429`), the fire road, the cut-scenes (`turret-trails`, `cutscene-sea-trails`, the 08/12 14:15 marks), the daytime city marks of 02/12-04/12, `sky-smoke`;
+  - **tied to another picture** (`0x10fb130000`; the fix does nothing there): every night neon place (`neon-trees-1/2/3`, `neon-dots`, the 08/12 07:32-09:12 and 13:55-13:59 marks), the 03/12 10:15 and 07/12 02:53-03:09 marks;
+  - six recordings without an upscaler or a mask (no line).
+  So the judge's case (a), a lit-scene tie with far lamps glowing after the motion pass, was not met in any recording (the night places all tie elsewhere); case (b) is real: at night, effects that draw no motion (sparks, the hero's neon particles) are not in the mask, and their streaks in the depth of field's mean stay as in 0.5.1. Pictures of six lit-scene places: `out\tied-scene-places.png`.
+
 ## 11/12/2026: the feedback-loop barrier counted against the game's own flushes (no change to what is drawn)
 
 - Before narrowing `gpu_feedback_barrier` (about 0.18 ms in the market), the judge and the research were asked (`local\handoff\judge\2026-12-11 opinion feedback barrier.md`, `local\handoff\research\2026-12-11 feedback barrier.md`). The judge: "not written since the last wait" skips almost nothing (every in-place reader of the owner's frame also writes the picture); the research: other ports put no barrier between such draws at all (that is the race we had), and the cheapest legal idea is a barrier only where the game's own stream flushes the colour cache between the writer and the reader, as the PS4 itself would need.
