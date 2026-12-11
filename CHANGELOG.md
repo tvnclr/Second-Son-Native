@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: version 0.5.2 made and checked (not published yet)
+
+- **What**: the fire's ember streaks gone with DLSS and FSR (a fix: B goes up). Package from commit 7c6972c, build 49873437...: `tools\package.ps1 -Version 0.5.2 -Notes local\handoff\release-0.5.2-notes.txt`. The notes say the cost: about 0.36 ms a frame in the fire with DLSS.
+- **FSR's cost and neon** (the judge on 9188172): the fire with `--dlss=off --fsr=quality`, mask off/on alternated, three rounds: 13.32, 13.35, 13.30 against 13.68, 13.69, 13.67 ms (card 10.62 against 10.85): the same +0.36 ms as with DLSS (`local\progress\speed.csv`, 12:02 to 12:08; the csv's label says "no upscaler" because it reads `--dlss=off`, the logs say "FSR upscaler in use: FSR 3.1.6"). The rooftop cyan neon with FSR Balanced: 0 jumps from second 37 (`out\roofneonFSR-cyan_roof.log`).
+- **Conditions**: guard PASS with -Focus, nothing untested (`local\guard\2026-12-11 11.52.txt`, 11,727 presents with a generated frame); a real **0.5.1** testers copy that first played 70 s with its own ssn.exe (its own bundle and translations, the judge's note on 0.5.1; hook `local\handoff\work\play-old-hook.ps1`), then updated by its launcher off the air (`out\update-test-052\`): version.txt "0.5.2 commit 7c6972c"; the first start read 0.5.1's bundle (14,332 translations) and appended the 2,640 the short old play had not made (81 MiB, one write); the game played 60 s; a second start wrote 0 MiB; opened again without an offer. Nothing new deletes or moves files. The judge's verdict: asked.
+
 ## 11/12/2026: the fire fix checked live and on the committed build; the lights test's floors set from what each light is worth
 
 - The judge on a0dfe10 and 5656892. **Live fire, his conditions** (`tools\proof.ps1`, save `akomish-fire-us-2026-12-07`, his settings of 08/12, DLSS Quality, fullscreen 1920x1080, 90 frames from second 40, twice; build 49873437, commit 9188172, defaults, no switch): no streak over the trees in the 14 kept frames (`out\proof\fire-third-strips.png`), and at full size in eight of them no small dark or white dot over the trees either (`out\proof\fire-third-zoom.png`, `-zoom2.png`); the first rule's runs had some in both. Not looked at: the 76 frames of each run not kept (the videos are there).
