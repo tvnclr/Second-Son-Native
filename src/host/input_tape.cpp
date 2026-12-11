@@ -86,6 +86,15 @@ Tape& GetTape() {
     static Tape tape;
     return tape;
 }
+} // namespace
+
+u64 CameraMs() {
+    Tape& t = GetTape();
+    std::lock_guard guard(t.lock);
+    return t.camera_ms;
+}
+
+namespace {
 
 std::atomic<s32> g_mouse_dx{0}, g_mouse_dy{0};
 std::atomic<bool> g_replaying{false};

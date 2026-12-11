@@ -22,5 +22,8 @@ void Pass(Gamepad::State* state);
 void NoteMouse(s32 dx, s32 dy);
 // True while a replay is feeding the game (the hands are ignored).
 bool Replaying();
+// When the game's camera first ran in this run (milliseconds since the start; 0: not yet, or no tape):
+// the moment the tape's times count from (proof_after_tape).
+u64 CameraMs();
 
 } // namespace Host::InputTape

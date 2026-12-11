@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the ceiling on by default, the effect mask off (dev only, not released); a proof by the tape's clock
+
+- **Defaults** (the judge's word on 971a4b2: in `dev`, no version and no play copy until the night while moving is shown): `dlss_steady_ceiling` 1, `dlss_effect_mask` off, `dlss_steady_focus_effects` off (0.5.2's rule needs the mask). The fire's streaks go by the ceiling, about 0.24 ms cheaper than 0.5.2's mask. **A change a player can see**: a far light that comes on, or comes into view, may flash once before it stays (the light test's circled light: 3 steps of about 10 levels while it settled, 0.5.2 steps up once); its row in Open now.
+- On this build: replay check, three the same, `roof-balanced` changed (the far skyline's small glows, back as before the mask; looked at, accepted); lights test PASS (glass 0, roof lamp 0, circled 3, above their floors).
+- **`proof_after_tape`** (new setting, test runs): `proof_at` counts from the moment the input tape's times count from (the game's camera first running), so two runs of one tape take their pictures at the same moment of play (`Host::InputTape::CameraMs`). With it, his `neon-move` tape, 300 frames from 9 s after the camera, no rule (`--dlss_steady_ceiling=0`, mask off) against the ceiling: the two runs show the same views (`out\proof\neon-move-t9-pair.png`), and at full size beside the green, cyan and orange neon neither leaves a block or trail of glow (`out\proof\neon-t9-crops.png`, frames 120 and 240). So at night while moving there was nothing left for the ceiling to fix there (the ghosts' hold of 08/12 does it), and the ceiling does not add any.
+- Wording (the judge): "64 and 67", "74-75" in the entries above are two counts of one run each.
+
 ## 11/12/2026: the ceiling keeps a light that comes on from its second visit
 
 - The judge on c8fe7bd: a light coming on in the lights test flashed three times, 24 frames apart, before it stayed (with two rounds needed). The rule now takes the **second largest of this round and the last three** (`steady_ceiling.h` `SecondLargest`; the shader the same): a lamp is kept from its second visit, a lamp missing one visit still keeps its mean. Its price, in the test: two embers a round apart at one pixel count as a lamp (kept, 50 frames, as without the ceiling's 53), and a lamp switched off fades 46 frames after its last visit (limit now 3 rounds). `src\tests\steady_ceiling_test.cpp`: 20 checks, 0 failures; a new one counts the flashes of a light that comes on: 1 (at most 1); an arriving lamp's glow is as without the ceiling 27 frames after its first visit (was 75).

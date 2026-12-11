@@ -252,6 +252,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.notice_at) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"proof_at") {
         return ParseU32(value, &s.proof_at) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"proof_after_tape") {
+        return ParseBool(value, &s.proof_after_tape) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"proof_frames") {
         return ParseU32(value, &s.proof_frames) && s.proof_frames <= 300 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"moment_at") {

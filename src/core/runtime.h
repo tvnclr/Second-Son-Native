@@ -53,6 +53,8 @@ struct Settings {
     u32 moment_at = 0;           // test runs, with moment_report: as if F8 were pressed at this second
     u32 proof_at = 0;            // test runs (picture proofs, the owner's rule of 11/12/2026): from the first frame
     u32 proof_frames = 0;        // shown after second proof_at, the next proof_frames frames' final pictures
+    bool proof_after_tape = false; // proof_at counts from the moment the input tape's times count from (the
+                                 // game's camera first running), so two runs of one tape take the same moment
                                  // (as the window gets them: gamma and sharpness in, the FPS counter out),
                                  // 1920x1080, are saved as local\captures\proof-<first>-<n>.png, read back
                                  // in the normal frame-ahead path, so the run keeps its pace (gpu_save does not)
@@ -328,7 +330,7 @@ struct Settings {
                                      // every page taken; slow)
     bool gpu_test_no_exec_select = false; // test only, pictures may go WRONG: no keeping of old register values for
                                      // lanes that are off (gcn_spirv SetV); the most a smarter translation gains
-    bool dlss_effect_mask = true;   // (on again since 11/12/2026 evening: dlss_steady_focus_effects reads it to take the fire's ember streaks out; about 0.36 ms in the fire with DLSS. DLSS's current models ignore the buffer itself, NVIDIA's guide 3.15) DLSS's effect mask: where particles and other blended effects drew in this frame or the last few
+    bool dlss_effect_mask = false;   // (off again since 11/12/2026 evening: dlss_steady_ceiling takes the fire's streaks out without it, 0.24 ms cheaper; DLSS's current models ignore the buffer, NVIDIA's guide 3.15) DLSS's effect mask: where particles and other blended effects drew in this frame or the last few
                                      // fainter, not gone) DLSS trusts this frame where the game's see-through draws (fire, embers, smoke)
                                      // added light before the motion pass: they draw no motion, and DLSS left
                                      // trails behind them (owner, 07/12/2026). 0: no mask, as before
@@ -352,10 +354,10 @@ struct Settings {
     bool dlss_effect_mask_copies = true; // the effect mask also follows a draw that copies into the scene another
                                      // picture of the scene's size drawn this frame (the fire's embers come in that
                                      // way); false: as before 11/12/2026
-    bool dlss_steady_focus_effects = true; // (on since 11/12/2026 evening, third rule: under the effect mask the depth of field's mean is held within this frame's darkest and brightest around the pixel; the rooftop cyan neon 0 jumps in three runs, the fire's dots gone on its recording; the two earlier rules made the neon blink, 35 and 15 jumps; needs dlss_effect_mask=1) with dlss_steady_focus and the effect mask: the depth of field's running mean
+    bool dlss_steady_focus_effects = false; // (0.5.2's rule, off with the mask since 11/12/2026 evening; was on from 11/12 midday, third rule: under the effect mask the depth of field's mean is held within this frame's darkest and brightest around the pixel; the rooftop cyan neon 0 jumps in three runs, the fire's dots gone on its recording; the two earlier rules made the neon blink, 35 and 15 jumps; needs dlss_effect_mask=1) with dlss_steady_focus and the effect mask: the depth of field's running mean
                                            // takes the frame as it is where embers and sparks passed (false: as before
                                            // 11/12/2026, when it turned them into red dots and streaks over the fire's trees)
-    u32 dlss_steady_ceiling = 0;     // test (11/12/2026): the running mean's history held under the brightest this
+    u32 dlss_steady_ceiling = 1;     // (on since 11/12/2026 evening, the judge's word on 971a4b2): the running mean's history held under the brightest this
                                      // pixel was in two rounds of the jitter, this one and the last three (steady_ceiling.h): far
                                      // lamps keep their mean, what passed does not. 1 the depth of field's chain, 2
                                      // the bloom's too; 0 off

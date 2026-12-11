@@ -40,6 +40,7 @@
 #include "host/dlss.h"
 #include "host/upscaler.h"
 #include "host/gamepad.h"
+#include "host/input_tape.h"
 #include "host/notice.h"
 #include "host/sound.h"
 #include "libs/videodec.h"
@@ -10973,7 +10974,10 @@ bool ProofPicture(State& s) {
     if (config.proof_frames == 0) {
         return false;
     }
-    if (s.proof_first == 0 && Log::Milliseconds() >= 1000ull * config.proof_at) {
+    // proof_after_tape: from the camera's first run (the tape's own clock), not the process's start.
+    const u64 base = config.proof_after_tape ? Host::InputTape::CameraMs() : 0;
+    if (s.proof_first == 0 && (!config.proof_after_tape || base != 0) &&
+        Log::Milliseconds() >= base + 1000ull * config.proof_at) {
         s.proof_first = s.frame;
         LOG_INFO(kLog, "proof: frames %llu to %llu are saved as local\\captures\\proof-%llu-<n>.png", s.frame,
                  s.frame + config.proof_frames - 1, s.frame);
