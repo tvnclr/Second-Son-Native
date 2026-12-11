@@ -135,11 +135,10 @@ Num controle de estilo Xbox o touchpad é o botão View (segure e mova o analóg
 
 ## Problemas conhecidos
 
-- De noite, as luzes (letreiros de neon, postes, os poderes de neon, cápsulas de bala) podem deixar um rastro de brilho sobre o cenário escuro enquanto a câmera se mexe. Menor desde a 0.2.1; em andamento.
+- De noite, as luzes (letreiros de neon, postes, os poderes de neon, cápsulas de bala) podiam deixar um rastro de brilho sobre o cenário escuro enquanto a câmera se mexia. Menor desde a 0.2.1; em 11/12/2026 nenhum apareceu correndo perto do neon nos testes, e os rastros vermelhos atrás das brasas do incêndio sumiram desde a 0.5.2. Se você ainda vir um, aperte F8 nesse momento.
 - Ainda não há troféus. O jogo pede e o port só responde que sim: nada aparece quando você ganha um, e nada fica guardado. Eles estão nos planos, mas no fim da lista: nenhuma outra parte do port depende deles.
 - O FSR 4 já entrou, mas não pôde ser testado: não há placa AMD no PC de desenvolvimento. Se ele der problema na sua, escolha FSR 3.1 no launcher (Ajustes → Tela e imagem → Versão do FSR) e nos avise.
 - A geração de quadros da NVIDIA só gera enquanto a janela do jogo está com o foco do teclado.
-- Depois de uma sessão longa o chão pode ficar branco em alguns lugares (ainda em investigação).
 - Acima de 60 quadros por segundo, os tecidos (jaquetas, bandeiras) podem se mexer um pouco diferente do PS4.
 
 ## Achou um problema?

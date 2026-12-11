@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the players' pages' known problems brought up to date
+
+- `README.md` and `README.pt-BR.md`, "Known problems": the night light trails now say what was found on 11/12 (none seen in the tests running past neon at night; the fire's ember streaks gone since 0.5.2) and ask for an F8 mark; "the ground can turn white after a long session" is out (the owner closed it on his page, 11/12, item 1.4).
+
 ## 11/12/2026: the fire with the camera moving (as far as the save allows); notes fixed
 
 - The judge on bbcec6d: "a moving camera in the fire" had fallen out of the rows and was never run. His fire save with the stick turning 0.8 s every 3 s from second 41, 300 pictures, no rule against the ceiling (`out\proof\fire-move-none`, `fire-move-ceil`, `fire-move-pair.png`, `fire-move-140-200.png`): the turn faces the rock wall and the fires on the ground, not the far trees where he saw the streaks; ember dots and no streak in either way. The ceiling's row keeps the far trees while moving as not covered.
