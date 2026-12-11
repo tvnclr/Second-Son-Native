@@ -328,7 +328,7 @@ struct Settings {
                                      // every page taken; slow)
     bool gpu_test_no_exec_select = false; // test only, pictures may go WRONG: no keeping of old register values for
                                      // lanes that are off (gcn_spirv SetV); the most a smarter translation gains
-    bool dlss_effect_mask = true;    // (on since 11/12/2026, with dlss_effect_mask_copies: the fire's streaks fewer and
+    bool dlss_effect_mask = false;   // (off again since 11/12/2026: DLSS's current models ignore the buffer, NVIDIA's guide 3.15, and it cost 0.36 ms in the fire; on for preset F or with dlss_steady_focus_effects)
                                      // fainter, not gone) DLSS trusts this frame where the game's see-through draws (fire, embers, smoke)
                                      // added light before the motion pass: they draw no motion, and DLSS left
                                      // trails behind them (owner, 07/12/2026). 0: no mask, as before
@@ -351,7 +351,7 @@ struct Settings {
     bool dlss_effect_mask_copies = true; // the effect mask also follows a draw that copies into the scene another
                                      // picture of the scene's size drawn this frame (the fire's embers come in that
                                      // way); false: as before 11/12/2026
-    bool dlss_steady_focus_effects = false; // (off until the far neon is steady with it: rooftop cyan edge 35 jumps, 11/12) with dlss_steady_focus and the effect mask: the depth of field's running mean
+    bool dlss_steady_focus_effects = false; // (off until the far neon is steady with it: rooftop cyan edge 35 jumps with the first rule, 15 with the rule now in the code, 11/12; needs dlss_effect_mask=1) with dlss_steady_focus and the effect mask: the depth of field's running mean
                                            // takes the frame as it is where embers and sparks passed (false: as before
                                            // 11/12/2026, when it turned them into red dots and streaks over the fire's trees)
     bool dlss_steady_ghosts = true;  // with dlss_steady_bloom: where the picture moves, the running means are held

@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: DLSS's effect mask off by default again
+
+- The judge on 2dfde0f: with the fire fix off, nothing reads the mask (DLSS's current models ignore it), and it costs about 0.36 ms in the fire. `dlss_effect_mask` is off by default again, as in 0.2.2; `--dlss_effect_mask=1` for preset F or to try `dlss_steady_focus_effects`. The comment of the fire fix now says which rule is in the code (the second, 15 jumps on the rooftop part; whether it still removes the dots on the fire's recording is not shown). The owner's two lines on his page agree now.
+
 ## 11/12/2026: the fire fix is off by default again: it made a far neon edge blink
 
 - The lights test on the rooftop (save 32) with parts placed on the neon (`out\roofneon-boxes.png` shows the first, wrong guess; the second set on the cyan roof edge, the green columns, the right building's edge and the far tower): with `dlss_steady_focus_effects` the cyan roof edge jumps 35 times in 20 s (`out\roofneonB-cyan_roof.log`), without it 0 (`roofneonB0`). The judge's finding 1 on 72c1b06 was right.
