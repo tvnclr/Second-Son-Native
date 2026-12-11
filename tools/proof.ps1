@@ -80,6 +80,8 @@ if ($n -gt 0) {
     # the video, and the frames under 0.8 or over 1.25 times the middle value of the 41 around (the
     # judge, 11/12/2026: comparing with the frames two away missed a blackout longer than four frames).
     # A place to look at, not a finding: on 11/12 such frames were a passer-by in front of the camera.
+    # A stretch longer than twenty frames becomes the middle value itself and is not flagged: "none"
+    # means no short odd stretch, not that the brightness never changed.
     Push-Location $out
     & $ffmpeg -hide_banner -loglevel error -i video.mp4 -vf "scale=320:180,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=brightness.txt" -f null - 2>$null
     Pop-Location
