@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the fire with the camera moving (as far as the save allows); notes fixed
+
+- The judge on bbcec6d: "a moving camera in the fire" had fallen out of the rows and was never run. His fire save with the stick turning 0.8 s every 3 s from second 41, 300 pictures, no rule against the ceiling (`out\proof\fire-move-none`, `fire-move-ceil`, `fire-move-pair.png`, `fire-move-140-200.png`): the turn faces the rock wall and the fires on the ground, not the far trees where he saw the streaks; ember dots and no streak in either way. The ceiling's row keeps the far trees while moving as not covered.
+- The pictures' row: Windows' allowance in that session was 6677 to 7188 MiB (1.4 GB of room at the worst); his line says "chegaram a 653 MB" (19 flat minutes do not show it stops). `local\handoff\light-trails-plan-0912.md` says it is done as far as can be shown and what waits on his eye.
+
 ## 11/12/2026: Open now brought up to date after the day's work
 
 - Closed: "Embers' trails with DLSS", "The DLSS effect mask's cost" and "What the effect mask covers" (the mask is off in `dev`; the ceiling replaces it, its own row). The D.U.P. squares and the Market wall rows say "fixed in 0.5.0" and go to the owner's eye ("se você ainda vir, me avise"); the light-trails row says the fire is fixed in 0.5.2 and the night neon showed no trail three ways, and asks him for an F8 mark if he still sees one; the barrier's cost row says what was tried. `tools\proof.ps1`'s comment says a stretch longer than twenty frames is not flagged (the judge on cfe998d); the ceiling row says what is not covered.
