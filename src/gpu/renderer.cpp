@@ -10285,6 +10285,15 @@ std::wstring BundlePath() {
         std::swprintf(name, std::size(name), L"\\translations\\prepared_%016llx.bin",
                       static_cast<unsigned long long>(TranslatorStamp()));
         const std::wstring first = CacheFolder() + name;
+        // This copy's own bundle under the second name, made while another copy held the first:
+        // it stays this copy's even when the first name has gone since (the bundles kept to two
+        // removed it; without this the next start made the 1.1 GB file again under the first name).
+        wchar_t second[96];
+        std::swprintf(second, std::size(second), L"\\translations\\prepared_%016llx-%016llx.bin",
+                      static_cast<unsigned long long>(TranslatorStamp()), static_cast<unsigned long long>(BundleMark()));
+        if (GetFileAttributesW((CacheFolder() + second).c_str()) != INVALID_FILE_ATTRIBUTES) {
+            return CacheFolder() + second;
+        }
         // The first one's header: magic, version, stamp, then the mark of its folders.
         u8 head[24] = {};
         DWORD got = 0;

@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: a copy's own bundle under the second name stays its own (a bug the bounded-bundles test found)
+
+- **The judge's point 3 of the 0.5.0 verdict**: the new removal of older bundles (a75ab18) had never run. `local\handoff\work\bundle-bound-test.ps1` (a made-up copy of the 0.5.0 zip in a temp folder, this build's `ssn.exe`, the compute records and this translator's translations linked, two planted bundles of this stamp for other folders: A under the first name, two days old; B under the second name, one day old; then two starts with the US copy).
+- **It found a bug**: the first start made its bundle under the second name (A held the first) and removed A, as meant; the second start then found no first file, took the first name as its own, read nothing and wrote the 1 GB bundle again (and removed B). **Fix** (`BundlePath`): a copy's own file under the second name (`prepared_<stamp>-<its mark>.bin`) is its bundle whatever the first name holds.
+- **After** (`out\bundle-bound\first.log`, `second.log`, build C26BE0A9...): first start: "the bundle of translations was made: 14598 entries", "an older bundle of this translator for other game folders removed: prepared_ab615a4bf00e8091.bin" (A), B kept, nothing else gone; second start: "14598 translations of the last preparation read (1019 MiB)", `disk: 0 MiB`, nothing gone or new.
+
 ## 11/12/2026: version 0.5.0 made and checked (not published yet)
 
 - **Package**: `tools\package.ps1 -Version 0.5.0 -Notes local\handoff\release-0.5.0-notes.txt` from commit a75ab18, build EECB9D978D02... (the owner's numbering, `docs\release.md`: new things raise the middle number; 0.3.0 and 0.4.0 were used on 05/12/2026).
