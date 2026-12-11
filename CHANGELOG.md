@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the judge's fixes to the feedback barrier and the per-copy bundles
+
+- The judge's report: `local\handoff\judge\2026-12-11 ad6cd4a feedback barrier and per-copy bundle.md` ("OK WITH FIXES"; he saw the squares before, none after; the three plays after are the same file byte for byte).
+- **Bundles bounded** (finding 1): when a bundle is made, this translator's bundles for other game folders are kept to one besides it; the oldest go (a moved or renamed game folder makes a new mark). **`BundlePath`** (finding 2) sends a copy to the second name only when the first file is one `LoadBundle` would read (magic, version, stamp) and of other folders; an invalid first file is this copy's to make again. **`tools\cache-retire.ps1`** (finding 3) counts `prepared_<stamp>-<mark>.bin` too.
+- **Where the barrier costs** (finding 4): the 10-second line now says how many feedback-loop waits there were. The market save (`out\fb-count-market.log`, US copy, DLSS Quality): about 196 a frame (186,200 in 950 frames). Narrowing it (only where a decal overlaps what the draws before it wrote) is a row of "Open now". The replay's 0.27 ms is the only cost measured.
+- Every test run's build is in `out\<name>.build` since f506c99 (finding 5).
+
 ## 11/12/2026: DLSS's effect mask no longer lies over the night street; the release tests of the clean-up on real copies
 
 - **The judge's finding 3 on d40acd2** (a default every DLSS player gets, little shown outside the fire): his night street (`lights-run-us-2026-12-08`) with `--dlss_effect_mask_view=1` showed the mask over most of the picture (`out\proof\maskview-night\f0000.png`): DLSS kept no history there. With the copies rule off it was the same (`maskview-night-copies-vs-not.png`), so the cause was the mask's first rule of 07/12 (blended draws before the motion pass): `--dlss_effect_mask_runs=1` alone covers the street, `=2` almost nothing (`maskview-night-runs.png`).

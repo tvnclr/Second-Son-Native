@@ -87,7 +87,7 @@ foreach ($name in $files.Keys) {
 $MB = { param($b) "{0:N1}" -f ($b / 1MB) }
 $totalBytes = ($files.Values | Measure-Object Length -Sum).Sum
 $leavingBytes = ($leaving | Measure-Object Length -Sum).Sum
-$prepared = @($files.Values | Where-Object { $_.Name -match '^prepared_([0-9a-f]{16})\.bin$' } | Sort-Object LastWriteTime)
+$prepared = @($files.Values | Where-Object { $_.Name -match '^prepared_([0-9a-f]{16})(-[0-9a-f]{16})?\.bin$' } | Sort-Object LastWriteTime)
 $report = [Collections.Generic.List[string]]::new()
 $report.Add("cache-retire: $relative, $(Get-Date -Format 'yyyy-MM-dd HH:mm'); a stamp is in use when its list or last_used mark changed in the last $days days (since $($since.ToString('yyyy-MM-dd HH:mm')))")
 $report.Add("")

@@ -776,6 +776,7 @@ struct State {
     bool recording = false; // `commands` is open
     bool in_scope = false;  // inside a rendering scope
     u64 feedback_barriers = 0; // gpu_feedback_barrier: barriers between draws that read what they draw into
+    u64 feedback_barriers_logged = 0;
     Scope scope;
     Scope pass_targets;     // of the last draw; a change starts a new pass
     u64 pass = 1;
@@ -10269,6 +10270,9 @@ void OnAllCores(size_t count, const std::function<void(size_t)>& work, const wch
     }
 }
 
+constexpr u32 kBundleMagic = 0x424E5353; // "SSNB"
+constexpr u32 kBundleVersion = 2; // 2 (09/12/2026): every entry carries a check. A version 1 file counts as absent
+
 u64 BundleMark();
 
 // The bundle of this translator for these game folders. prepared_<stamp>.bin is the one the first
@@ -10291,10 +10295,16 @@ std::wstring BundlePath() {
         }
         const bool read = ReadFile(file, head, sizeof(head), &got, nullptr) && got == sizeof(head);
         CloseHandle(file);
-        u64 mark = 0;
+        u32 magic_version[2] = {};
+        u64 stamp = 0, mark = 0;
+        std::memcpy(magic_version, head, 8);
+        std::memcpy(&stamp, head + 8, 8);
         std::memcpy(&mark, head + 16, 8);
-        if (!read || mark == BundleMark()) {
-            return first; // this copy's, or unreadable: as before
+        // Only a first file LoadBundle would read (magic, version, stamp: the judge, 11/12/2026) belongs
+        // to other folders; one that is not valid is this copy's to make again.
+        if (!read || magic_version[0] != kBundleMagic || magic_version[1] != kBundleVersion || stamp != TranslatorStamp() ||
+            mark == BundleMark()) {
+            return first;
         }
         std::swprintf(name, std::size(name), L"\\translations\\prepared_%016llx-%016llx.bin",
                       static_cast<unsigned long long>(TranslatorStamp()), static_cast<unsigned long long>(BundleMark()));
@@ -10303,8 +10313,6 @@ std::wstring BundlePath() {
     return path;
 }
 
-constexpr u32 kBundleMagic = 0x424E5353; // "SSNB"
-constexpr u32 kBundleVersion = 2; // 2 (09/12/2026): every entry carries a check. A version 1 file counts as absent
 constexpr size_t kBundleHeader = 24;
 constexpr size_t kBundleEntryHead = 20; // kind, bytes, key, check
 
@@ -10483,6 +10491,22 @@ u32 WriteBundle() {
                     if (name.rfind(L"prepared_", 0) == 0 && name.rfind(own, 0) != 0 && entry.path().native() != path) {
                         std::filesystem::remove(entry.path(), error);
                     }
+                }
+                // This translator's bundles for other game folders: at most one besides this one (a moved
+                // or renamed game folder makes a new mark; the judge, 11/12/2026): the oldest go.
+                std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> others;
+                for (const auto& entry : std::filesystem::directory_iterator(CacheFolder() + L"\\translations", error)) {
+                    const std::wstring name = entry.path().filename().native();
+                    if (name.rfind(own, 0) == 0 && name.size() > 4 && name.substr(name.size() - 4) == L".bin" &&
+                        entry.path().native() != path) {
+                        others.emplace_back(entry.last_write_time(error), entry.path());
+                    }
+                }
+                std::sort(others.begin(), others.end());
+                for (size_t i = 0; i + 1 < others.size(); ++i) {
+                    std::filesystem::remove(others[i].second, error);
+                    LOG_INFO(kLog, "start: an older bundle of this translator for other game folders removed: %ls",
+                             others[i].second.filename().c_str());
                 }
             } else {
                 DeleteFileW(partial.c_str());
@@ -19622,6 +19646,10 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                  s.frame, s.frame_draws, s.frame_clears, s.frame_dispatches, s.frame_nothing,
                  s.frame_waiting, s.frame_no_vertex, s.frame_no_pixel, s.frame_other,
                  s.frame_dispatches_left);
+        // gpu_feedback_barrier: how many waits since the last of these lines (where its cost lies).
+        LOG_INFO(kLog, "frame %llu: %llu feedback-loop waits since the last of these lines", s.frame,
+                 static_cast<unsigned long long>(s.feedback_barriers - s.feedback_barriers_logged));
+        s.feedback_barriers_logged = s.feedback_barriers;
         // What piles up over a long run: texture slots (given back when idle), pipelines, pictures.
         const Textures::Cache::Use use = s.textures.Usage();
         LOG_INFO(kLog, "frame %llu: texture slots in use %u of %u flat and %u of %u volume (%u given back so far); "
