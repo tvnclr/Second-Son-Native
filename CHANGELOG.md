@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: why half the compute pipelines failed at every start on this PC (closed)
+
+- "8313 compute pipelines made, 8889 failed" at every start here, "8047 made, 2 failed" in a player's copy. The start's line now says why the failed ones failed, and the first eight reasons are logged once (`src\gpu\renderer.cpp`, `RunPrepared`; counters and log lines only). Save 10 on this PC (`out\failwhy2.log`): **all 8889 were not translated**, none for a missing record or a driver's refusal; every reason shown is a program of the game's packs kept at the pack address `0x1000000000` (not seen running in play): an instruction of the MTBUF kind the translator does not take (`0xebee2000`, seven of eight) and a PS4 Pro program (operand 249, known since 20/11). These records come from the developer's census of the packs (`gpu_pack_programs`), not from play; a player's cache has only what his game ran. Cost here: about a second of the start's preparation. The row is closed; the refused instruction would matter only if a program with it ever runs (it would be counted as a dispatch left out).
+
 ## 11/12/2026: the turn at save 10, three seconds still after it
 
 - The judge on 79d022f: the still part after the turn was 40 frames. Again with the pictures from second 44 (the turn ends at 43.5): 300 still frames, no rule against the ceiling (`out\proof\turnstill-none`, `turnstill-ceil`), the far lamp's box near the Poem Tree sign (24x24 at 1424,344) frame by frame: 0 flashes and 0 dips of more than 3 levels in both (none 139.3-148.9, ceiling 126.0-132.9). The two means differ because the camera stops some ten pixels apart and a red traffic light is in one box (`out\proof\lamp-box-pair.png`), not by the rule.

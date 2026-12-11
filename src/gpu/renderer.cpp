@@ -906,6 +906,8 @@ struct State {
     // the start.
     std::deque<Prepared*> foresee_jobs, prepare_jobs;
     std::atomic<u32> prepared_made{0}, prepared_failed{0};
+    // Of the failed: no readable record (file, format or hash), not translated, no pipeline from the driver.
+    std::atomic<u32> prepared_no_record{0}, prepared_not_translated{0}, prepared_no_pipeline{0};
     std::atomic<u64> prepare_microseconds{0};
     u32 prepared_listed = 0; // records of earlier runs
     u32 prepared_used = 0, prepared_waited = 0, copies_used = 0, records_kept = 0;
@@ -7335,8 +7337,12 @@ void RunPrepared(State& s, Prepared& p) {
             CloseHandle(file);
         }
         Gcn::ComputeSetup setup{};
-        if (ParseRecord(record, &address, &setup) &&
-            (RecordHash(record) == p.hash || RecordHashAt(record) == p.hash)) {
+        const bool readable = ParseRecord(record, &address, &setup) &&
+                              (RecordHash(record) == p.hash || RecordHashAt(record) == p.hash);
+        if (!readable) {
+            s.prepared_no_record.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (readable) {
             const Gcn::CodeImage image{address, record.data() + kRecordHeader, record.size() - kRecordHeader};
             Gcn::SetCodeImage(&image);
             translation = Gcn::TranslateComputeProgram(address, setup);
@@ -7384,6 +7390,19 @@ void RunPrepared(State& s, Prepared& p) {
     }
     p.pipeline = pipeline;
     (pipeline != VK_NULL_HANDLE ? s.prepared_made : s.prepared_failed).fetch_add(1, std::memory_order_relaxed);
+    if (pipeline == VK_NULL_HANDLE && translation.ok) {
+        s.prepared_no_pipeline.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (!translation.ok && address != 0) { // the first few reasons, once each (the start's 8889, 11/12/2026)
+        static std::mutex lock;
+        static std::set<std::string> told;
+        std::lock_guard guard(lock);
+        if (told.size() < 8 && told.insert(translation.error).second) {
+            LOG_INFO(kLog, "compute program %#llx (record %016llx) is not translated: %s",
+                     static_cast<unsigned long long>(address), static_cast<unsigned long long>(p.hash),
+                     translation.error.c_str());
+        }
+    }
     QueryPerformanceCounter(&end);
     QueryPerformanceFrequency(&frequency);
     s.prepare_microseconds.fetch_add(static_cast<u64>((end.QuadPart - start.QuadPart) * 1000000 / frequency.QuadPart),
@@ -10946,6 +10965,16 @@ void PrepareAtStart(State& s, const std::vector<Prepared*>& compute, const std::
              s.prepared_failed.load() - compute_failed_before, counts.recipes, counts.unreadable, counts.without_code,
              counts.unbounded, counts.identities, counts.programs, counts.translated, counts.refused,
              counts.made, counts.there, counts.failed, added);
+    { // why the compute pipelines failed (11/12/2026: 8889 of 17202 at every start on the developer's PC)
+        const u32 failed = s.prepared_failed.load() - compute_failed_before;
+        const u32 no_record = s.prepared_no_record.load(), no_pipeline = s.prepared_no_pipeline.load();
+        if (failed != 0) {
+            LOG_INFO(kLog, "start: of the %u compute pipelines that failed: %u had no readable record (file, format or "
+                           "hash), %u were not translated, %u the driver did not make",
+                     failed, no_record, failed > no_record + no_pipeline ? failed - no_record - no_pipeline : 0u,
+                     no_pipeline);
+        }
+    }
 }
 
 // The translation of the pixel program the registers name, for the state they hold, with the
