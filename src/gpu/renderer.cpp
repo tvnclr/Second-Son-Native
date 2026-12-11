@@ -335,6 +335,8 @@ struct Target {
     bool retired = false;    // the guest released its backing block
     u64 written = 0;         // the draw counter when it was last drawn into
     u64 written_in_frame = 0;
+    u64 written_flushes = 0; // State::cb_flushes when a draw last wrote it (the feedback-loop count)
+    u64 written_syncs = 0;   // State::sync_packets then
     // Draws left out while their pipeline was made (NoteWaiting): the last frame in which the game
     // asked to draw into this picture, and how many of that frame's draws were left out. When the
     // game does not draw into it again in the very next frame, the picture stays without them for
@@ -776,6 +778,10 @@ struct State {
     bool recording = false; // `commands` is open
     bool in_scope = false;  // inside a rendering scope
     u64 feedback_barriers = 0; // gpu_feedback_barrier: barriers between draws that read what they draw into
+    u64 feedback_flushed = 0;  // of them, with a colour-cache flush of the game's stream since the last write
+    u64 cb_flushes = 0;        // the game's colour-cache flushes and waits seen (EVENT_WRITE, ACQUIRE_MEM)
+    u64 sync_packets = 0;      // any event, cache action or wait packet of the game's stream
+    u64 feedback_synced = 0;   // feedback-loop waits with any such packet since the picture was last written
     u64 feedback_barriers_logged = 0;
     Scope scope;
     Scope pass_targets;     // of the last draw; a change starts a new pass
@@ -14909,6 +14915,8 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
                 ImageBarrier(Direct(s), target.image, AspectOf(target), VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT,
                              VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT);
                 ++s.feedback_barriers;
+                s.feedback_flushed += s.cb_flushes != target.written_flushes ? 1 : 0;
+                s.feedback_synced += s.sync_packets != target.written_syncs ? 1 : 0;
             }
         } else if (use.while_drawn) {
             if (target.copied_in_pass != s.pass) {
@@ -14953,6 +14961,8 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
         if (scope.colours[n] != nullptr) {
             scope.colours[n]->written = s.draw_counter + 1;
             scope.colours[n]->written_in_frame = s.frame;
+            scope.colours[n]->written_flushes = s.cb_flushes;
+            scope.colours[n]->written_syncs = s.sync_packets;
             if (scope.colours[n]->address == Config::Get().gpu_show) {
                 s.shown = scope.colours[n];
             }
@@ -18916,6 +18926,20 @@ void OnPacket(u32 header, const u32* body, u32 body_words) {
     const u32 op = Pm4::PacketOp(header);
     NoteSync(s, op);
     CensusLabels(s, false, op, body, body_words);
+    // The game's own colour-cache flushes (research, 11/12/2026: on the PS4 a draw that reads what an
+    // earlier draw rendered needs one between them): EVENT_WRITE of a flush event, or ACQUIRE_MEM with
+    // CB_ACTION_ENA (bit 25 of CP_COHER_CNTL). Counted for the feedback-loop line only.
+    if (op == Pm4::kOpEventWrite && body_words >= 1) {
+        const u32 event = body[0] & 0x3F;
+        s.cb_flushes += (event == 0x14 || event == 0x16 || event == 0x2E || event == 0x31) ? 1 : 0;
+        ++s.sync_packets;
+    } else if (op == Pm4::kOpAcquireMem && body_words >= 1 && ((body[0] >> 25) & 1) != 0) {
+        ++s.cb_flushes;
+        ++s.sync_packets;
+    } else if (op == Pm4::kOpAcquireMem || op == Pm4::kOpEventWriteEop || op == Pm4::kOpEventWriteEos ||
+               op == Pm4::kOpReleaseMem || op == Pm4::kOpWaitRegMem) {
+        ++s.sync_packets;
+    }
     switch (op) {
     case Pm4::kOpSetShReg:
     case Pm4::kOpSetContextReg:
@@ -19689,8 +19713,11 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                  s.frame_waiting, s.frame_no_vertex, s.frame_no_pixel, s.frame_other,
                  s.frame_dispatches_left);
         // gpu_feedback_barrier: how many waits since the last of these lines (where its cost lies).
-        LOG_INFO(kLog, "frame %llu: %llu feedback-loop waits since the last of these lines", s.frame,
-                 static_cast<unsigned long long>(s.feedback_barriers - s.feedback_barriers_logged));
+        LOG_INFO(kLog, "frame %llu: %llu feedback-loop waits since the last of these lines (%llu in all, %llu of them "
+                       "with a colour-cache flush of the game's own since the picture was last written, %llu with any sync packet; %llu flushes seen)",
+                 s.frame, static_cast<unsigned long long>(s.feedback_barriers - s.feedback_barriers_logged),
+                 static_cast<unsigned long long>(s.feedback_barriers), static_cast<unsigned long long>(s.feedback_flushed), static_cast<unsigned long long>(s.feedback_synced),
+                 static_cast<unsigned long long>(s.cb_flushes));
         s.feedback_barriers_logged = s.feedback_barriers;
         // What piles up over a long run: texture slots (given back when idle), pipelines, pictures.
         const Textures::Cache::Use use = s.textures.Usage();

@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the feedback-loop barrier counted against the game's own flushes (no change to what is drawn)
+
+- Before narrowing `gpu_feedback_barrier` (about 0.18 ms in the market), the judge and the research were asked (`local\handoff\judge\2026-12-11 opinion feedback barrier.md`, `local\handoff\research\2026-12-11 feedback barrier.md`). The judge: "not written since the last wait" skips almost nothing (every in-place reader of the owner's frame also writes the picture); the research: other ports put no barrier between such draws at all (that is the race we had), and the cheapest legal idea is a barrier only where the game's own stream flushes the colour cache between the writer and the reader, as the PS4 itself would need.
+- Counted (the 10-second line now says it; `src\gpu\renderer.cpp`, counters only): market, save 34, 48 s (`out\fbcount2.log`): about 196 waits a frame; only 2 % of them have a colour-cache flush of the game's own since the picture was last written (9,144 of 448,056), 28 % any event, cache or wait packet. So the game does not flush between its decals: on the PS4 those reads see the picture without any ordering and the art comes out right, while on our card the same reads without a barrier showed random tiles of the wall. A barrier only at the game's flushes would bring the race back.
+- Decision: the barrier stays as it is. Ideas left in the row: read in place only the channels a decal does not write (the judge), or a copy at the pass's start for these pictures (what the PS4's stale reads look like), each with the D.U.P. and Market-wall recordings hashed against the full barrier. About 0.2 ms at stake.
+
 ## 11/12/2026: what the effect mask follows, and why the far lights are outside it
 
 - The judge on bfa81be asked why a smaller set of runs (`runs=2`) covered far lights that the default (6) does not. The mask's 10-second log line now says which picture the frame's mask follows and how many blended draws went into another scene-sized picture and were left out (`src\gpu\renderer.cpp`, `effect_other_draws`; a count, no change to what is drawn).
