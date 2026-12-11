@@ -19,6 +19,11 @@ It is the way to play without a command line.
   Finish or Skip writes `SetupDone: true`.
 - **Language** button (globe) at the bottom of the left rail, on every page: it opens Settings > Launcher,
   where the language is chosen; it changes the next time the launcher opens.
+- **Check for updates** (Settings > Launcher; only in a package that knows where the update list is,
+  `update-service.txt`): looks at the list at once and offers the newer version, even one the player
+  ignored before (the offer when the launcher opens still skips an ignored version); otherwise it says
+  "You have the newest version (x.y.z)" or that the list could not be read. Test off the air:
+  `tools\report-service\update-button-test.ps1`.
 - **Screen and picture:** the port's settings a player may want, in groups, each with a line of explanation:
   - *Display:* which monitor, the graphics card (`gpu_name`, below), full screen or a window, the window's title bar (`window_theme`: follow Windows, dark, light), brightness (`video_gamma_override`: 0.8, 0.9, 1.1 or 1.2; the game's own by default).
   - *Image quality:* the upscaler (DLSS, FSR or off: `--dlss=<mode>`, `--fsr=<mode>` or `--upscaler=off`; FSR also takes over when DLSS cannot start), its mode (Quality, Balanced, Performance, Ultra performance), its model (`dlss_preset`: automatic, K, J, M, L, E, F), steady far lights (`dlss_steady_bloom=0` when off), the game's FXAA before DLSS (`dlss_skip_fxaa=0` when on), the scene's size without DLSS (`render_scene_height`: 900, 720 or 540), the background blur as on the PS4 (`dof_ps4_step`), sharpness.

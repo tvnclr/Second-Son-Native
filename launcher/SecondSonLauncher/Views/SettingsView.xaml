@@ -497,7 +497,9 @@
                         <ComboBox ItemsSource="{Binding Languages}" SelectedValuePath="Value" SelectedValue="{Binding Language}"/>
                     </ui:SettingRow>
                     <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-                        <Button Content="{core:T En='Create desktop shortcut', Pt='Criar atalho na área de trabalho'}" Command="{Binding ShortcutCommand}"/>
+                        <Button Content="{core:T En='Create desktop shortcut', Pt='Criar atalho na área de trabalho'}" Command="{Binding ShortcutCommand}" Margin="0,0,8,0"/>
+                        <Button Content="{core:T En='Check for updates', Pt='Verificar atualizações'}" Command="{Binding CheckUpdatesCommand}"
+                                Visibility="{Binding CanCheckUpdates, Converter={StaticResource TruthyToVis}}"/>
                     </StackPanel>
                 </StackPanel>
 

@@ -108,6 +108,8 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         });
         ShortcutCommand = new RelayCommand(() =>
             StatusMessage = Lang.Pick("Shortcut created: ", "Atalho criado: ") + GameRunner.CreateDesktopShortcut());
+        CheckUpdatesCommand = new RelayCommand(() => _ = OfferUpdateAsync(asked: true),
+                                               () => !_checkingUpdates && !IsPlaying && !ShowSetup);
         OpenGameFolderCommand = new RelayCommand(() => OpenExisting(GameFolder));
         OpenPatchFolderCommand = new RelayCommand(() => OpenExisting(PatchFolder));
         CopyLogCommand = new RelayCommand(CopyLog, () => HasLastSession);
@@ -147,16 +149,42 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
 
     /// A newer version, when this copy knows where to look (Core\Updates): offered once the window
     /// is up, not during the first-start setup or a game, and not again after Ignore for that version.
-    async Task OfferUpdateAsync()
+    /// `asked` (the "Check for updates" button, the owner's order of 11/12/2026): the player asked, so
+    /// an ignored version is offered again, and the answer is said when there is nothing to offer.
+    async Task OfferUpdateAsync(bool asked = false)
     {
-        if (!Updates.Available)
+        if (!Updates.Available || _checkingUpdates)
             return;
-        var update = await Updates.CheckAsync();
+        _checkingUpdates = true;
+        CommandManager.InvalidateRequerySuggested();
+        if (asked)
+            StatusMessage = Lang.Pick("Looking for a new version...", "Procurando versão nova...");
+        UpdateInfo? update;
+        try
+        {
+            update = await Updates.CheckAsync();
+        }
+        finally
+        {
+            _checkingUpdates = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
         for (var tries = 0; tries < 50 && Application.Current?.MainWindow is not { IsLoaded: true }; tries++)
             await Task.Delay(100);
-        if (update == null || update.Version == _settings.IgnoredUpdate || ShowSetup || IsPlaying ||
+        if (asked && update == null)
+        {
+            StatusMessage = Updates.LastCheckFailed
+                ? Lang.Pick("Could not reach the update list (no connection?). Try again later.",
+                            "Não deu para ler a lista de atualizações (sem conexão?). Tente de novo mais tarde.")
+                : Lang.Pick($"You have the newest version ({Updates.CurrentVersionText}).",
+                            $"Você já tem a versão mais nova ({Updates.CurrentVersionText}).");
+            return;
+        }
+        if (update == null || (!asked && update.Version == _settings.IgnoredUpdate) || ShowSetup || IsPlaying ||
             Application.Current?.MainWindow is not { IsLoaded: true } owner)
             return;
+        if (asked)
+            StatusMessage = "";
         var window = new UpdateWindow(update) { Owner = owner };
         window.ShowDialog();
         if (window.Ignored)
@@ -1347,6 +1375,10 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
     public ICommand OpenSessionsCommand { get; }
     public ICommand OpenLastSessionCommand { get; }
     public ICommand ShortcutCommand { get; }
+    public ICommand CheckUpdatesCommand { get; }
+    /// The "Check for updates" button shows only in a copy that knows where the update list is.
+    public bool CanCheckUpdates => Updates.Available;
+    bool _checkingUpdates;
 
     // ---- what a testers' copy has and a release copy does not: F8 marks, the question after
     // playing, the report file (AppPaths.Edition)

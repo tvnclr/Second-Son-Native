@@ -69,9 +69,14 @@ public static class Updates
         !address.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
         !address.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
 
+    /// True when the last CheckAsync could not read the list (no network, a refusal, a broken list):
+    /// the "Check for updates" button says so instead of "you have the newest version".
+    public static bool LastCheckFailed { get; private set; }
+
     /// The newer version for this copy's edition, or null (none, no address, no network: silent).
     public static async Task<UpdateInfo?> CheckAsync(CancellationToken cancel = default)
     {
+        LastCheckFailed = false;
         if (!Available)
             return null;
         try
@@ -105,6 +110,7 @@ public static class Updates
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException or JsonException
                                       or KeyNotFoundException or InvalidOperationException or UnauthorizedAccessException)
         {
+            LastCheckFailed = true;
             return null;
         }
     }

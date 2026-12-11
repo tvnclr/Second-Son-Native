@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: a "Check for updates" button in the launcher
+
+- **The owner** (11/12/2026, 1.3c): "um botão \"Verificar atualizações\" no launcher, para quem ignorou e se arrependeu. Ele oferece também a versão ignorada." And 1.3b: an ignored version is still not offered again by itself.
+- **Launcher**: Settings > Launcher has **Check for updates** / **Verificar atualizações** (`Views\SettingsView.xaml`), shown only when the copy knows where the update list is (`Updates.Available`: a package with `update-service.txt`). `MainViewModel.OfferUpdateAsync(asked: true)` reads the list at once and opens the same offer window, also for the version in `IgnoredUpdate`; Ignore keeps it ignored; with nothing newer it says "Você já tem a versão mais nova (x.y.z)", and when the list cannot be read (`Updates.LastCheckFailed`, new) "Não deu para ler a lista de atualizações (sem conexão?)". Disabled while a check runs, during a game and during the first-start setup.
+- **Test** `tools\report-service\update-button-test.ps1` (new): builds the launcher as a packaged 0.2.2 copy in a folder outside the project and runs three cases with lists on disk: (1) a list naming 0.2.3 with 0.2.3 ignored: no offer at the start for 12 s, the button opens the offer naming 0.2.3, Ignore keeps 0.2.3 ignored; (2) a list naming 0.2.2: the button says "Você já tem a versão mais nova (0.2.2)." and offers nothing; (3) no list: "Não deu para ler a lista de atualizações (sem conexão?). Tente de novo mais tarde.". Result: **PASS (3 of 3)**, `out\update-button-test\test.log` (the texts are read from the window by UI Automation).
+- Not checked: the pictures of that run came out white (the launcher's window, also the released 0.2.2's, drew nothing into window captures from about 05:47 on, while the screens were likely off at night); a check against the live list over the internet. Reaches players with the next release.
+
 ## 11/12/2026: the owner's answers to his page; releasing without waiting for him; the rules of picture proofs
 
 - **The owner's order of 11/12/2026** ("PARA O MAIN — RESPOSTAS DO DONO AO PAINEL E O TRABALHO DE HOJE", kept in `local\handoff\night-2026-12-11.md`).
