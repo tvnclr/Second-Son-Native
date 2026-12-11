@@ -713,7 +713,7 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
     } else if (key == L"gpu_prepare_at_start") {
         return ParseBool(value, &s.gpu_prepare_at_start) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_feedback_barrier") {
-        return ParseBool(value, &s.gpu_feedback_barrier) ? SetResult::Ok : SetResult::BadValue;
+        return ParseU32(value, &s.gpu_feedback_barrier) && s.gpu_feedback_barrier <= 2 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_effect_mask_copies") {
         return ParseBool(value, &s.dlss_effect_mask_copies) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_steady_focus_effects") {

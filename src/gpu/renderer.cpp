@@ -14905,7 +14905,7 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
     }
     // The pictures the draw reads as textures have to be in the layout for reading; one that is
     // also drawn into is read from a copy made when the pass starts using it that way.
-    static const bool gpu_feedback_barrier = Config::Get().gpu_feedback_barrier;
+    static const u32 gpu_feedback_barrier = Config::Get().gpu_feedback_barrier;
     s.pass_reads.clear();
     for (const TextureUse& use : uses) {
         Target& target = *use.target;
@@ -14918,7 +14918,8 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
                 EndScope(s);
                 ClearFresh(Direct(s), target);
                 MoveTo(Direct(s), target, VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT);
-            } else if (gpu_feedback_barrier && target.written_in_frame == s.frame) {
+            } else if (gpu_feedback_barrier != 0 && target.written_in_frame == s.frame &&
+                       (gpu_feedback_barrier == 1 || s.cb_flushes != target.written_flushes)) {
                 // gpu_feedback_barrier: a draw before it drew into this picture: what it wrote must be
                 // there before this draw reads it. Without this, decals that read the picture they
                 // draw into raced the ones drawn just before them, and the D.U.P. stencil art showed
@@ -18877,10 +18878,20 @@ void SendPiece(State& s) {
 
 // Packets with which the game asks the GPU to finish earlier work or to make its writes seen
 // (cache flushes and partial flushes, waits for a memory word).
-void NoteSync(State& s, u32 op) {
+void NoteSync(State& s, u32 op, const u32* body, u32 body_words) {
     if (op == Pm4::kOpEventWrite || op == Pm4::kOpAcquireMem || op == Pm4::kOpWaitRegMem ||
         op == Pm4::kOpMemSemaphore) {
         s.sync_asked = true;
+        // The game's own colour-cache flushes (counted for the feedback-loop line, and for
+        // gpu_feedback_barrier=2): EVENT_WRITE of a flush event, or ACQUIRE_MEM with CB_ACTION_ENA (bit
+        // 25 of CP_COHER_CNTL). Here, so an ordinary packet pays nothing (the judge, 11/12/2026).
+        s.sync_packets += body != nullptr ? 1 : 0;
+        if (op == Pm4::kOpEventWrite && body_words >= 1) {
+            const u32 event = body[0] & 0x3F;
+            s.cb_flushes += (event == 0x14 || event == 0x16 || event == 0x2E || event == 0x31) ? 1 : 0;
+        } else if (op == Pm4::kOpAcquireMem && body_words >= 1 && ((body[0] >> 25) & 1) != 0) {
+            ++s.cb_flushes;
+        }
     }
 }
 
@@ -18946,22 +18957,8 @@ void CensusLabels(State& s, bool ring, u32 op, const u32* body, u32 body_words) 
 void OnPacket(u32 header, const u32* body, u32 body_words) {
     State& s = GetState();
     const u32 op = Pm4::PacketOp(header);
-    NoteSync(s, op);
+    NoteSync(s, op, body, body_words);
     CensusLabels(s, false, op, body, body_words);
-    // The game's own colour-cache flushes (research, 11/12/2026: on the PS4 a draw that reads what an
-    // earlier draw rendered needs one between them): EVENT_WRITE of a flush event, or ACQUIRE_MEM with
-    // CB_ACTION_ENA (bit 25 of CP_COHER_CNTL). Counted for the feedback-loop line only.
-    if (op == Pm4::kOpEventWrite && body_words >= 1) {
-        const u32 event = body[0] & 0x3F;
-        s.cb_flushes += (event == 0x14 || event == 0x16 || event == 0x2E || event == 0x31) ? 1 : 0;
-        ++s.sync_packets;
-    } else if (op == Pm4::kOpAcquireMem && body_words >= 1 && ((body[0] >> 25) & 1) != 0) {
-        ++s.cb_flushes;
-        ++s.sync_packets;
-    } else if (op == Pm4::kOpAcquireMem || op == Pm4::kOpEventWriteEop || op == Pm4::kOpEventWriteEos ||
-               op == Pm4::kOpReleaseMem || op == Pm4::kOpWaitRegMem) {
-        ++s.sync_packets;
-    }
     switch (op) {
     case Pm4::kOpSetShReg:
     case Pm4::kOpSetContextReg:
@@ -19318,7 +19315,7 @@ void Foresee(const u32* words, u32 count, bool compute, u32 queue) {
 
 void OnComputePacket(u32 queue, u32 header, const u32* body, u32 body_words) {
     State& s = GetState();
-    NoteSync(s, Pm4::PacketOp(header));
+    NoteSync(s, Pm4::PacketOp(header), nullptr, 0); // (the compute rings' syncs are not counted)
     CensusLabels(s, true, Pm4::PacketOp(header), body, body_words);
     auto& sh = s.queue_sh[queue];
     if (sh == nullptr) {
