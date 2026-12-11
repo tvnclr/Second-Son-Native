@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the ceiling's cost, and his night street with it
+
+- The fire, three rounds alternated (`speed.csv`, 13:3x): 0.5.2's defaults (mask + third rule) 13.62, 14.22, 14.23 ms (the first with 4 frames over 25 ms); the ceiling without the mask 13.88, 13.84, 13.86 ms. Without any fix the fire was 13.75-13.95 today, so the ceiling costs about nothing measurable and would give back the mask's 0.36 ms.
+- His night street (`neon-street-us-2026-12-08`, standing still, five parts, `out\streetCeil-*.log`): red neon, lamps, white sign 0 jumps, far sign 1; the far lamp 130 "jumps", but on its mean of 220 the spread is 0.84 level (0.71 without any fix, 0.92 with the mask), the median step 0.35, the 99th percentile 3.7 levels (2.2 without): a little more of the jitter's ripple on a near-white lamp, not a blink by the measure used for it on 11/12 (entry "a third rule"). Still not checked: the night places while moving, a slow drift.
+
 ## 11/12/2026: the recordings proofs lean on are kept; the lights test skips a late scene
 
 - The judge on 44fe040: the fire's recording (`moment-20261211-092429-f3422`, behind 0.5.2's proof) and the night neon mark of 08/12 07:32 (`moment-20261208-073243-f5916`, the night case of the mask survey) were only in `local\captures\replay-moments` (the eight newest are kept): copied to `local\captures\replay-kept` (1.2 and 2.0 GB, once). `tools\notes-check.ps1` (run by `build.ps1`) now prints a KEEP line for a recording the CHANGELOG names that is in replay-moments and not in replay-kept, so it does not have to be remembered (rule 8). The D.U.P. proof rests on its pictures in `out\proof\dup-squares` and on the Market wall's recording (kept).
