@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the judge's first fixes on the depth-of-field mean (validation; what is still owed)
+
+- The judge: `local\handoff\judge\2026-12-11 72c1b06 fire dof mean.md` ("OK WITH FIXES": the streaks are gone on the recording and in both live runs; no code fault).
+- **Validation** (finding 2): the fire with DLSS Quality and the mask in use, `--vk_validation=1`, build AC9346A3... of commit 15f2a7c (`out\fx-valid4.log`, `.build`): 0 messages.
+- **Owed before a 0.5.1** (in "Open now"): far neon edges under the mask watched standing still 20 s on the rooftop and his night street (finding 1); with FSR the mask is not made, so the red dots stay with FSR (finding 3: the fix is "with DLSS" until the mask is made for FSR too); small dark and white dots in some frames, a few pixels, over the blurred trees, probably an ember's core let through where the mask is (finding 4: to find on the recording). For the owner: the lines are gone; small dots remain in some frames.
+
 ## 11/12/2026: the fire's red dots came from our own depth-of-field mean (found on a recording); the effect mask was the wrong size
 
 - **The judge's opinion before moving DLSS** (`local\handoff\judge\2026-12-11 opinion dlss before bloom.md`, "do not move DLSS yet"): this morning's run with the running means off (`out\proof\fire-diag-em-nosteady`) had no streaks, with DLSS on; so the streaks are the port's own running mean, not DLSS's. Checked on a recording, not live: a new F8 recording of the fire with his settings (DLSS Quality), `local\captures\replay-moments\moment-20261211-092429-f3422`, played twice a side, each pair the same file: default, `--dlss_steady_focus=0` and `--dlss_steady_bloom=0` (`out\proof\fire-rec\three.png`): the default has big red ember dots over the trees; without the depth of field's mean, none. The depth of field's chain carries them (an ember draws no motion, so the mean keeps each place it passed).
