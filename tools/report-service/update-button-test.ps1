@@ -1,17 +1,21 @@
 ﻿# SPDX-License-Identifier: GPL-3.0-or-later
 # The launcher's "Check for updates" button (the owner's order of 11/12/2026, 1.3c), off the air:
 # builds the launcher as a packaged copy that says it is -Have, in a new test folder outside the
-# project, and runs three cases with an update list on disk (SECONDSON_UPDATE_URL):
+# project (default: a new folder in the temp folder, removed at the end; its path is in the log),
+# and runs four cases with an update list on disk (SECONDSON_UPDATE_URL):
 #   1. the list names -Newer and launcher.json has IgnoredUpdate = -Newer: no offer when the launcher
 #      opens (an ignored version is not offered again by itself), then Settings > Launcher > Check for
 #      updates opens the offer of -Newer anyway; Ignore closes it;
 #   2. the list names -Have: the button says this copy has the newest version;
-#   3. no list (a path that does not exist): the button says the list could not be read.
-# PASS only when all three do. Pictures of the launcher's windows and a log go to -Out. Windows go to
+#   3. no list (a path that does not exist): the button says the list could not be read;
+#   4. the list names -Newer and nothing is ignored: the offer comes by itself when the launcher opens.
+# PASS only when all four do. Pictures are the windows' own (PrintWindow); a white one stays white. Pictures of the launcher's windows and a log go to -Out. Windows go to
 # monitor 2; the launcher never starts the game here.
-#   .\tools\report-service\update-button-test.ps1 -Folder <a new folder outside the project>
-param([Parameter(Mandatory)][string]$Folder, [string]$Have = "0.2.2", [string]$Newer = "0.2.3",
+#   .\tools\report-service\update-button-test.ps1 [-Folder <a new folder outside the project>] [-Screen 1]
+param([string]$Folder = "", [string]$Have = "0.2.2", [string]$Newer = "0.2.3",
       [string]$Out = "out\update-button-test", [int]$Screen = 2)
+$removeFolder = $Folder -eq ""
+if ($removeFolder) { $Folder = Join-Path ([IO.Path]::GetTempPath()) ("ssn-button-test-" + [Guid]::NewGuid().ToString("N").Substring(0, 8)) }
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "..\wait.ps1")
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -47,7 +51,7 @@ $Folder = [IO.Path]::GetFullPath($Folder)
 if ($Folder.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw "-Folder must be outside the project (a copy inside it is not packaged)" }
 if (Test-Path -LiteralPath $Folder) { throw "-Folder must not exist yet: $Folder" }
 $logFile = Join-Path $Out "test.log"
-Set-Content -LiteralPath $logFile -Value "" -Encoding utf8
+Set-Content -LiteralPath $logFile -Value "test folder: $Folder" -Encoding utf8
 function Say([string]$text) { $line = "{0:HH:mm:ss} {1}" -f (Get-Date), $text; Add-Content -LiteralPath $logFile -Value $line; $line }
 function Shot([int]$processId, [string]$name) {
     Start-Sleep -Milliseconds 800
@@ -59,13 +63,9 @@ function Shot([int]$processId, [string]$name) {
         $bitmap = New-Object Drawing.Bitmap ($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top)
         $graphics = [Drawing.Graphics]::FromImage($bitmap); $dc = $graphics.GetHdc()
         [void][ButtonTestWindows]::PrintWindow($window, $dc, 2); $graphics.ReleaseHdc($dc); $graphics.Dispose()
-        # PrintWindow sometimes hands back a white WPF window: then the window's own rectangle on the
-        # screen (monitor 2, the test's window in front).
-        $middle = $bitmap.GetPixel([int]($bitmap.Width / 2), [int]($bitmap.Height / 2)); $corner = $bitmap.GetPixel(40, [int]($bitmap.Height / 2))
-        if ($middle.R -eq 255 -and $middle.G -eq 255 -and $middle.B -eq 255 -and $corner.R -eq 255 -and $corner.G -eq 255) {
-            $graphics = [Drawing.Graphics]::FromImage($bitmap)
-            $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size); $graphics.Dispose()
-        }
+        # Never a copy of the screen (AGENTS.md "Safe running"): a white picture stays white and is said.
+        $middle = $bitmap.GetPixel([int]($bitmap.Width / 2), [int]($bitmap.Height / 2))
+        if ($middle.R -eq 255 -and $middle.G -eq 255 -and $middle.B -eq 255) { Say "picture $name-${n}: the window's inside is white" | Out-Null }
         $bitmap.Save((Join-Path $Out "$name-$n.png"), [Drawing.Imaging.ImageFormat]::Png); $bitmap.Dispose(); $n++
     }
 }
@@ -167,7 +167,7 @@ $named = @(Find-Named $p.Id @("Saiu a versão $Newer", "Version $Newer is out"))
 if ($offered) { [void](Press $p.Id $offerTitles); Start-Sleep -Milliseconds 800 }
 $stillIgnored = (Get-Content -Raw $launcherJson) -match ('"IgnoredUpdate"\s*:\s*"' + [regex]::Escape($Newer) + '"')
 Stop-Copy $p
-$ok1 = -not $offeredAtStart -and $pressed -and $offered -and $stillIgnored
+$ok1 = -not $offeredAtStart -and $pressed -and $offered -and $named -and $stillIgnored
 Say ("case 1: offer at start {0}; button pressed {1}; offer after the button {2} (version named: {3}); still ignored after Ignore {4}: {5}" -f `
      $offeredAtStart, $pressed, $offered, $named, $stillIgnored, $(if ($ok1) { "OK" } else { "FAIL" }))
 $results += $ok1
@@ -197,5 +197,20 @@ $ok3 = $pressed -and $said -ne ""
 Say ("case 3: button pressed {0}; said '{1}': {2}" -f $pressed, $said, $(if ($ok3) { "OK" } else { "FAIL" }))
 $results += $ok3
 
-if (@($results | Where-Object { -not $_ }).Count -eq 0) { Say "PASS (3 of 3)"; exit 0 }
-Say ("FAIL ({0} of 3)" -f @($results | Where-Object { $_ }).Count); exit 1
+# 4. A newer version nobody ignored: the offer when the launcher opens (the path every player takes).
+Say "case 4: list $Newer, nothing ignored"
+$p = Start-Copy (Join-Path $lists "newer.json") ""
+$offered = $false
+try { Wait-For "the offer at start" { @(Find-Named $p.Id $offerTitles).Count -gt 0 } -Seconds 20 | Out-Null; $offered = $true } catch { }
+Start-Sleep -Milliseconds 500
+Shot $p.Id "4-offer-at-start"
+$named = (Text-Starting $p.Id @("Saiu a versão $Newer", "Version $Newer")) -ne "" -or @(Find-Named $p.Id @("Saiu a versão $Newer", "Version $Newer is out")).Count -gt 0
+if ($offered) { [void](Press $p.Id $offerTitles); Start-Sleep -Milliseconds 800 }
+Stop-Copy $p
+$ok4 = $offered -and $named
+Say ("case 4: offer at start {0} (version named: {1}): {2}" -f $offered, $named, $(if ($ok4) { "OK" } else { "FAIL" }))
+$results += $ok4
+
+if ($removeFolder) { Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction SilentlyContinue; Say "test folder removed" }
+if (@($results | Where-Object { -not $_ }).Count -eq 0) { Say "PASS (4 of 4)"; exit 0 }
+Say ("FAIL ({0} of 4)" -f @($results | Where-Object { $_ }).Count); exit 1

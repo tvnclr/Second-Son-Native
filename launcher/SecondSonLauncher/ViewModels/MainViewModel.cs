@@ -182,7 +182,11 @@ public sealed class MainViewModel : ObservableObject, ISaveRowHost
         }
         if (update == null || (!asked && update.Version == _settings.IgnoredUpdate) || ShowSetup || IsPlaying ||
             Application.Current?.MainWindow is not { IsLoaded: true } owner)
+        {
+            if (asked)
+                StatusMessage = ""; // a game or the setup began meanwhile: not "Looking..." for ever
             return;
+        }
         if (asked)
             StatusMessage = "";
         var window = new UpdateWindow(update) { Owner = owner };

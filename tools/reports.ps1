@@ -25,7 +25,8 @@ $headers = @{ Authorization = "Bearer $($config.admin_key)" }
 # A launcher older than 0.2.0 has no update check (the owner's order of 11/12/2026, 1.1): such a
 # report is the one sign that a friend still plays a copy only a download by hand can update.
 function Old-Copy([string]$version) {
-    if ($version -match '(\d+)\.(\d+)\.(\d+)') {
+    # 0.1.0b (the one version with a letter) has the update check: only plain numbers under 0.2.0 are old.
+    if ($version -match '(\d+)\.(\d+)\.(\d+)(?![0-9a-z])') {
         $v = [version]"$($Matches[1]).$($Matches[2]).$($Matches[3])"
         if ($v -lt [version]"0.2.0") { return "  OLD COPY: $($Matches[0]) has no update check; send the tester local\handoff\friends-message-0.1.x.md" }
     }

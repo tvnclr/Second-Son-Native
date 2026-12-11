@@ -95,17 +95,32 @@ public static class Updates
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             var latest = ParseVersion(root.GetProperty("version").GetString() ?? "");
-            if (latest == null || CurrentVersion is not { } current || latest <= current)
+            if (latest == null || CurrentVersion is not { } current)
+            {
+                LastCheckFailed = true;
                 return null;
+            }
+            if (latest <= current)
+                return null;
+            // A newer version that this copy cannot take (no entry for its edition, no address, a bad
+            // hash) is a list that could not be read, not "the newest version" (the judge, 11/12/2026).
             if (!root.TryGetProperty(AppPaths.Edition == "release" ? "release" : "testers", out var edition))
+            {
+                LastCheckFailed = true;
                 return null;
+            }
             var url = edition.GetProperty("url").GetString() ?? "";
             var sha = edition.GetProperty("sha256").GetString() ?? "";
             var size = edition.TryGetProperty("size", out var s) && s.TryGetInt64(out var n) ? n : 0;
             var notes = Lang.Pick(Get(root, "notes_en"), Get(root, "notes_pt"));
             if (notes.Length == 0)
                 notes = Get(root, "notes_en");
-            return url.Length == 0 || sha.Length != 64 ? null : new UpdateInfo(Text(latest), notes, url, sha.ToLowerInvariant(), size);
+            if (url.Length == 0 || sha.Length != 64)
+            {
+                LastCheckFailed = true;
+                return null;
+            }
+            return new UpdateInfo(Text(latest), notes, url, sha.ToLowerInvariant(), size);
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException or JsonException
                                       or KeyNotFoundException or InvalidOperationException or UnauthorizedAccessException)

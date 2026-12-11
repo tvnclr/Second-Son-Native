@@ -61,7 +61,7 @@ int main() {
                "the old marks go last");
         Expect(plan.left_alone == 2, "a player's file and a name of another form stay");
     }
-    // A folder of 0.2.0 with no list at all (lists were written later) and no bundle.
+    // A folder whose list was never written (the preload off, or a run killed first) and no bundle.
     {
         const std::vector<std::wstring> names = {L"vs_0000000000000001.bin", L"ps_0000000000000002.bin"};
         const Plan plan = Choose(names, kNew);

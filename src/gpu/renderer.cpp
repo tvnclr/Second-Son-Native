@@ -7975,7 +7975,15 @@ void RetireOldTranslations() {
         names.emplace_back(found.cFileName);
         sizes.push_back((static_cast<u64>(found.nFileSizeHigh) << 32) | found.nFileSizeLow);
     } while (FindNextFileW(find, &found));
+    const DWORD listing_ended = GetLastError();
     FindClose(find);
+    if (listing_ended != ERROR_NO_MORE_FILES) {
+        // A listing cut short could miss this version's own mark and take its files for another's
+        // (the judge, 11/12/2026): nothing is deleted then.
+        LOG_WARN(kLog, "kept translations of other versions: the folder could not be listed whole (error %lu); nothing "
+                       "removed", listing_ended);
+        return;
+    }
     const Gpu::TranslationRetire::Plan plan = Gpu::TranslationRetire::Choose(names, TranslatorStamp());
     if (plan.why == nullptr) {
         LOG_INFO(kLog, "kept translations of other versions: none (%zu files in the folder)", names.size());
@@ -7994,19 +8002,32 @@ void RetireOldTranslations() {
                  total, bytes / 1048576.0, plan.why, plan.left_alone, skipped);
         return;
     }
-    Host::ProgressWindow::Open(L"Second Son Native");
-    Host::ProgressWindow::Set(L"Removing the visual effects of an older version...", -1.0);
+    // The progress screen only when the start's preparation follows, which closes it (PrepareAtStart);
+    // without it nothing would close the screen and the game would play behind it (the judge, 11/12/2026).
+    const bool screen = PrepareOn();
+    if (screen) {
+        Host::ProgressWindow::Open(L"Second Son Native");
+        Host::ProgressWindow::Set(L"Removing the visual effects of an older version...", -1.0);
+    }
     size_t removed = 0, failed = 0, done = 0;
     u64 removed_bytes = 0;
     for (const auto* list : {&plan.first, &plan.last}) { // the loose files first, the marks last
         for (const size_t i : *list) {
-            if (DeleteFileW((folder + L"\\" + names[i]).c_str())) {
+            const std::wstring path = folder + L"\\" + names[i];
+            bool gone = DeleteFileW(path.c_str()) != 0;
+            if (!gone && GetLastError() == ERROR_ACCESS_DENIED) {
+                // A read-only file (a copy restored from somewhere): made plain, then deleted. A mark of
+                // another version left behind would make this fire at every start (the judge, 11/12/2026).
+                SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+                gone = DeleteFileW(path.c_str()) != 0;
+            }
+            if (gone) {
                 ++removed;
                 removed_bytes += sizes[i];
             } else if (GetLastError() != ERROR_FILE_NOT_FOUND) {
                 ++failed;
             }
-            if (++done % 2048 == 0) {
+            if (++done % 2048 == 0 && screen) {
                 Host::ProgressWindow::Set(L"Removing the visual effects of an older version...",
                                           static_cast<double>(done) / static_cast<double>(total));
             }

@@ -98,7 +98,7 @@ With an NVIDIA card, the launcher offers to download NVIDIA's DLSS files from NV
 
 Nothing is installed on Windows. Everything the port writes stays in the `local` folder next to `SecondSon.exe`; your copy of the game is never changed.
 
-**Updating:** from version 0.2.0 on, the launcher offers each new version by itself (and Settings > Launcher > **Check for updates** looks at once). Versions 0.1.1 and 0.1.2 have no update check: download the newest zip by hand and unzip it over the old folder. Your saves and settings (the `local` folder) stay.
+**Updating:** from version 0.2.0 on, the launcher offers each new version by itself (from the next version on, Settings > Launcher > **Check for updates** also looks at once). Versions 0.1.1 and 0.1.2 have no update check: download the newest zip by hand and unzip it over the old folder. Your saves and settings (the `local` folder) stay.
 
 ### Which download?
 

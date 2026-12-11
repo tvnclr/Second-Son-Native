@@ -98,7 +98,7 @@ Com placa NVIDIA, o launcher oferece baixar os arquivos do DLSS direto do GitHub
 
 Nada é instalado no Windows. Tudo que o port grava fica na pasta `local` ao lado do `SecondSon.exe`; a sua cópia do jogo nunca é alterada.
 
-**Para atualizar:** a partir da versão 0.2.0, o launcher oferece cada versão nova sozinho (e Configurações > Launcher > **Verificar atualizações** procura na hora). As versões 0.1.1 e 0.1.2 não procuram atualização: baixe o zip mais novo à mão e descompacte por cima da pasta antiga. Os seus saves e ajustes (a pasta `local`) ficam.
+**Para atualizar:** a partir da versão 0.2.0, o launcher oferece cada versão nova sozinho (a partir da próxima versão, Configurações > Launcher > **Verificar atualizações** também procura na hora). As versões 0.1.1 e 0.1.2 não procuram atualização: baixe o zip mais novo à mão e descompacte por cima da pasta antiga. Os seus saves e ajustes (a pasta `local`) ficam.
 
 ### Qual arquivo baixar?
 
