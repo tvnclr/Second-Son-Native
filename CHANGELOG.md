@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the turn at save 10, three seconds still after it
+
+- The judge on 79d022f: the still part after the turn was 40 frames. Again with the pictures from second 44 (the turn ends at 43.5): 300 still frames, no rule against the ceiling (`out\proof\turnstill-none`, `turnstill-ceil`), the far lamp's box near the Poem Tree sign (24x24 at 1424,344) frame by frame: 0 flashes and 0 dips of more than 3 levels in both (none 139.3-148.9, ceiling 126.0-132.9). The two means differ because the camera stops some ten pixels apart and a red traffic light is in one box (`out\proof\lamp-box-pair.png`), not by the rule.
+
 ## 11/12/2026: the dark frames were a passer-by; the proof scan looks wider; 0.5.3 waits
 
 - **Correction** of the entry "the dark frames of one ceiling run": the judge looked at frames 281-290 of `out\proof\neon-move-ceil-t9`'s video side by side: a figure in dark clothes walks across in front of the camera (283-288). No defect; its row is out of Open now (and its line for the owner's page with it). The reruns still show that `proof_after_tape` lands runs on the same moment (frame 280: 55.2, 55.3, 54.8, 54.9).
