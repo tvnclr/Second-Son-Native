@@ -14521,22 +14521,27 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
             // game draws its embers into a 480x270 picture, lays that over a copy of the scene, pass
             // 65, and copies the copy back with a mesh of tiles, blend off, pass 66; until then the
             // mask never saw the embers and DLSS drew their long streaks: the owner, 11/12/2026).
+            // A blended draw that reads such a picture is the scene's lighting (light volumes read the
+            // G-buffer), not an effect: counted, it put the mask over most of a rainy night street
+            // (11/12/2026), and DLSS kept no history there.
             static const bool copies = Config::Get().dlss_effect_mask_copies;
-            bool copied_in = false;
-            if (copies && !after_motion && ((runs & 1) != 0) && !(index_count == 3 && index_address == 0)) {
+            bool reads_scene_picture = false;
+            if (!after_motion && ((runs & 5) != 0) && !(index_count == 3 && index_address == 0)) {
                 for (const TextureUse& use : uses) {
                     if (use.target != nullptr && use.target != &to && !use.target->depth &&
                         use.target->width == to.width && use.target->height == to.height &&
                         use.target->written_in_frame == s.frame) {
-                        copied_in = true;
+                        reads_scene_picture = true;
                         break;
                     }
                 }
             }
+            const bool is_blended = ((s.ctx[0x1E0] >> 30) & 1) != 0;
+            const bool copied_in = copies && ((runs & 4) != 0) && reads_scene_picture && !is_blended;
             const bool see_through =
                 copied_in ||
                 (blended && (after_motion || (scope.depth != nullptr && ((s.ctx[0x200] >> 2) & 1) == 0 &&
-                                              !(index_count == 3 && index_address == 0))));
+                                              !(index_count == 3 && index_address == 0) && !reads_scene_picture)));
             if (see_through) {
                 EffectRunBegin(s, to);
             } else {

@@ -338,7 +338,9 @@ struct Settings {
                                      // effect was, so those places are trusted for a few frames more (0: none)
     u32 dlss_effect_mask_hold = 35;  // DLSS gets 1 where the faded mask is at least this percent, else 0 (partial
                                      // values made longer arcs than none): with fade 90 about ten frames
-    u32 dlss_effect_mask_runs = 3;   // test: which runs feed the mask (1 before the motion pass, 2 after it)
+    u32 dlss_effect_mask_runs = 6;   // which runs feed the mask: 1 blended draws before the motion pass, 2 blended draws
+                                     // after it, 4 the scene's copies (dlss_effect_mask_copies). 6 since 11/12/2026: with 1
+                                     // the mask lay over most of a rainy night street (DLSS kept no history there)
     bool dlss_effect_mask_view = false; // test: the mask drawn over DLSS's picture (red where DLSS trusts the frame)
     bool dlss_steady_sky = true;     // with dlss_steady_bloom: where the scene's depth is the sky's, the running means
                                      // take the frame as it is (false: as before 07/12/2026, when smoke and sparks seen
