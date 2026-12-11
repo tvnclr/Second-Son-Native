@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the owner's play copy gets the ceiling (his word)
+
+- The owner, after "bom dia": "coloca a versão atualizada no save da floresta pegando fogo, quero ver se mudou mesmo", then "Sim, coloca" for the cheaper fix. His saves were not touched: the fire save is already his manual slot `infamousssUser0` (byte for byte the test save `akomish-fire-us-2026-12-07`); he loads it from the game's Load menu.
+- Guard on commit 8159cef, build 291B5F78 (`local\guard\2026-12-11 16.59.txt`): PASS, frame generation untested (no `-Focus`: he was at the PC, the windows on monitor 2). `launcher\publish.ps1`: his play copy is that build (`local\play\version.txt`: commit 8159cef), with `dlss_steady_ceiling` on and the effect mask off. Not a release: players stay on 0.5.2 until the next version.
+
 ## 11/12/2026: the housekeeping report ran again (it had stopped on 10/12)
 
 - `tools\housekeeping.ps1` (report only) stopped with "Cannot convert System.Object[] to System.Int64" since eb312c7 (10/12): that commit added the `[long]$Files` parameter of `-EmptyBatch`, and PowerShell's names ignore case, so the report's own `$files` lists took the `[long]` type. The report's variables are renamed (`$found`, `$items`, `$fileCount`) and a comment at the parameter says why. Nothing moved or deleted; `-EmptyBatch` unchanged.
