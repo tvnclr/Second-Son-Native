@@ -135,7 +135,7 @@ On an Xbox-style controller the touch pad is the View button (hold it and move t
 
 ## Known problems
 
-- At night, lights (neon signs, street lamps, the neon powers, shell casings) could leave a glowing trail over dark scenery while the camera moved. Smaller since 0.2.1; on 11/12/2026 none was seen in our tests running past neon at night, and the red streaks behind the forest fire's embers are gone since 0.5.2. If you still see one, press F8 at that moment.
+- At night, lights (neon signs, street lamps, the neon powers, shell casings) can leave a glowing trail over dark scenery while the camera moves. Smaller since 0.2.1; on 11/12/2026 none was seen in our tests running past neon signs and street lamps at night (the neon powers and shell casings were not tested again), and the red streaks behind the forest fire's embers are gone since 0.5.2. If you still see one, press F8 at that moment.
 - No trophies yet. The game asks for them and the port only answers yes: nothing shows when you earn one, and nothing is kept. They are planned, but last on the list: nothing else in the port depends on them.
 - FSR 4 is in but could not be tried: there is no AMD card on the development PC. If it misbehaves on yours, choose FSR 3.1 in the launcher (Settings → Screen and picture → FSR version) and tell us.
 - NVIDIA's frame generation only generates while the game window has the keyboard focus.

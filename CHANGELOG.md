@@ -5,6 +5,7 @@ One step per entry, with the date.
 ## 11/12/2026: the players' pages' known problems brought up to date
 
 - `README.md` and `README.pt-BR.md`, "Known problems": the night light trails now say what was found on 11/12 (none seen in the tests running past neon at night; the fire's ember streaks gone since 0.5.2) and ask for an F8 mark; "the ground can turn white after a long session" is out (the owner closed it on his page, 11/12, item 1.4).
+- The judge's small point: the trails line stays in the present and names what was tested again (neon signs and street lamps) and what was not (the neon powers, shell casings).
 
 ## 11/12/2026: the fire with the camera moving (as far as the save allows); notes fixed
 
