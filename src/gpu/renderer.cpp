@@ -1223,6 +1223,7 @@ struct State {
     bool effect_run = false;
     u64 effect_frame = ~0ull, effect_sources_frame = ~0ull;
     u32 effect_runs = 0, effect_runs_after = 0; // this frame's runs; of them after the motion pass
+    u64 effect_other_draws = 0; // see-through draws into a scene picture other than the one this frame's mask follows
     // dlss_steady_bloom: the running mean of the lit scene's squares (two pictures in turns: the one
     // written last is steady_index), its root, which the game's bloom reads (the third picture), and
     // the frame they were last brought up to date.
@@ -13043,9 +13044,12 @@ bool RunUpscaler(State& s, Target& colour, u32 out_width, u32 out_height) {
         (s.effect_frame == s.frame || s.effect_frame + 1 == s.frame)) {
         EffectRunEnd(s); // (a run still open: the motion pass did not come)
         if (s.frame % 300 == 0) {
-            LOG_INFO(kLog, "frame %llu: effect mask: %u runs of see-through draws this frame, %u after the motion pass",
+            LOG_INFO(kLog, "frame %llu: effect mask: %u runs of see-through draws this frame, %u after the motion pass; "
+                           "it follows the picture at %#llx; %llu blended draws into another scene picture left out so far",
                      s.frame, s.effect_frame == s.frame ? s.effect_runs : 0u,
-                     s.effect_frame == s.frame ? s.effect_runs_after : 0u);
+                     s.effect_frame == s.frame ? s.effect_runs_after : 0u,
+                     s.effect_lit != nullptr ? static_cast<unsigned long long>(s.effect_lit->address) : 0ull,
+                     static_cast<unsigned long long>(s.effect_other_draws));
         }
         commands = Direct(s);
         if (s.effect_frame != s.frame) { // no effect this frame: last frame's places, faded
@@ -14570,6 +14574,10 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
         // the output too, and a run into one of them made the mask that size (11/12/2026).
         const bool scene_sized = s.upscaler_motion == nullptr ||
                                  (to.width == s.upscaler_motion->width && to.height == s.upscaler_motion->height);
+        if (to.format == VK_FORMAT_R16G16B16A16_SFLOAT && UpscalerScene(s, to) && scene_sized &&
+            s.effect_frame == s.frame && s.effect_lit != &to && ((s.ctx[0x1E0] >> 30) & 1) != 0) {
+            ++s.effect_other_draws; // (counted for the log line below: what the mask leaves out, 11/12/2026)
+        }
         if (to.format == VK_FORMAT_R16G16B16A16_SFLOAT && UpscalerScene(s, to) && scene_sized &&
             (s.effect_frame != s.frame || s.effect_lit == &to)) {
             static const u32 runs = Config::Get().dlss_effect_mask_runs; // test: 1 before the motion pass, 2 after
