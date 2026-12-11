@@ -12,11 +12,14 @@
 // depth of field showed streaks behind them. Only time tells the two apart: a lamp comes back to its
 // pixel in every round of the jitter, an effect that passed does not.
 //
-// The rule, per pixel (values are the mean's squares): the brightest this pixel was in the round before
-// the last (`older`), in the last whole round (`last`) and so far in this round (`now`). The mean's
-// history may not be brighter than max(this frame's brightest at the pixel and the four beside it,
-// min(last, older)): a light seen in both of the last two whole rounds is a lamp and keeps its mean;
-// one seen in one round only is something that passed, and its old places fall to what is there now.
+// The rule, per pixel (values are the mean's squares): the brightest this pixel was in each of the last
+// three whole rounds (`oldest`, `older`, `last`) and so far in this round (`now`). The mean's history
+// may not be brighter than max(this frame's brightest at the pixel and the four beside it, the middle of
+// the three rounds): a light seen in two of the last three rounds is a lamp and keeps its mean; one seen
+// in one round only is something that passed, and its old places fall to what is there now. Three
+// rounds and their middle, not two and their smaller (1ecca01): a lamp that misses one visit (rain or
+// a leaf in front of it in that frame) was cut for two rounds (the judge on 32987db; the night street's
+// far lamp dipped more than without any rule).
 
 #include <algorithm>
 #include <cmath>
@@ -26,6 +29,7 @@ namespace Gpu::SteadyCeiling {
 
 struct Pixel {
     float mean = 0.0f;  // the running mean of squares
+    float oldest = 0.0f; // the brightest square two rounds before the last
     float older = 0.0f; // the brightest square in the round before the last
     float last = 0.0f;  // in the last whole round
     float now = 0.0f;   // so far in this round
@@ -38,11 +42,12 @@ struct Pixel {
 inline float Step(Pixel& p, float value, float beside, float weight, bool round_start, bool ceiling_on = true) {
     const float squared = value * value;
     if (!p.seeded) { // a start or a cut: the rounds begin from this frame
-        p.mean = p.older = p.last = p.now = squared;
+        p.mean = p.oldest = p.older = p.last = p.now = squared;
         p.seeded = true;
         return value;
     }
     if (round_start) {
+        p.oldest = p.older;
         p.older = p.last;
         p.last = p.now;
         p.now = 0.0f;
@@ -50,7 +55,8 @@ inline float Step(Pixel& p, float value, float beside, float weight, bool round_
     p.now = std::max(p.now, squared);
     float history = p.mean;
     if (ceiling_on) {
-        const float ceiling = std::max(beside * beside, std::min(p.last, p.older));
+        const float middle = std::max(std::min(p.last, p.older), std::min(std::max(p.last, p.older), p.oldest));
+        const float ceiling = std::max(beside * beside, middle);
         history = std::min(history, ceiling);
     }
     p.mean = history + weight * (squared - history);

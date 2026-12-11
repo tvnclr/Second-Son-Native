@@ -176,6 +176,33 @@ int main() {
         std::snprintf(text, sizeof(text), "a lamp that arrives: its glow between visits as without the ceiling %d frames after its first visit (at most 80: the rest of its first round, two whole rounds, then the mean fills again)", back);
         Check(back >= 0 && back <= 80, text);
     }
+    // Real lamps are not constant (the judge on 32987db: the night street's far lamp dipped more with the
+    // ceiling): a lamp whose visit varies by a third from round to round, and a lamp hidden for ten
+    // frames (rain, a leaf, a person) and back. Their shown value may not dip below what the mean
+    // without the ceiling shows by more than a tenth.
+    struct Uneven {
+        const char* name;
+        std::function<float(int)> value;
+    };
+    const std::vector<Uneven> uneven = {
+        {"a lamp whose visit varies by a third from round to round",
+         [](int f) { return f % 24 == 7 ? kLight * (1.0f - 0.33f * static_cast<float>((f / 24 * 5) % 3) / 2.0f) : kDark; }},
+        {"a lamp hidden ten frames over one of its visits (frames 312-321) and back",
+         [](int f) { return f % 24 == 7 && (f < 312 || f > 321) ? kLight : kDark; }},
+        {"a lamp missing one visit in a round now and then (every fifth round)",
+         [](int f) { return f % 24 == 7 && (f / 24) % 5 != 3 ? kLight : kDark; }},
+    };
+    for (const Uneven& u : uneven) {
+        const Run r = Play(kFrames, u.value, u.value);
+        float worst = 0.0f;
+        for (int f = warm; f < kFrames; ++f) {
+            worst = std::max(worst, (r.shown_old[f] - r.shown[f]) / std::max(r.shown_old[f], 1.0f));
+        }
+        char text[256];
+        std::snprintf(text, sizeof(text), "%s: at most %.0f %% darker than without the ceiling (at most 10 %%)", u.name,
+                      100.0f * worst);
+        Check(worst <= 0.10f, text);
+    }
     // A row of pixels through the shader's look-up (Taps), the camera still: a lamp at pixel 10 seen
     // once a round, an ember at pixel 5 for one frame (on the side the old look-up spread to). The lamp keeps its mean; the ember leaves no
     // trail, also at the pixels between them (with four texels always read, a bright value walked one

@@ -205,12 +205,13 @@ std::vector<u32> Fragment(bool rounds) {
                            {effect_here, m.ConstF(1.0f), m.Op(spv::OpSelect, t_float, {hold_on, hold, m.ConstF(0.0f)})});
     const Id held_used = m.Ext(GLSLstd450FMix, t_vec4, {kept, held_kept, m.Op(spv::OpCompositeConstruct, t_vec4, {amount, amount, amount, amount})});
     // dlss_steady_ceiling (push 9 on, 10 the first frame of a jitter round; steady_ceiling.h has the rule
-    // as a plain function and its test): the brightest square this pixel had in the round before the
-    // last, in the last whole round and so far in this one (the fourth source, looked up where the
-    // pixel was a frame ago: the largest of the four texels around that place). The history may not be
-    // brighter than max(this frame's brightest at the pixel and the four beside it, min(last, older)): a
-    // lamp the jitter shows once a round is in both rounds and keeps its mean; an ember, a spark or a
-    // particle that passed was in one round only, and its old places fall to what is there now.
+    // as a plain function and its test): the brightest square this pixel had in each of the last three
+    // whole rounds and so far in this one (the sixth source, looked up where the pixel was a frame ago:
+    // the pixel itself at rest, its neighbours only where that place lies between texels). The history
+    // may not be brighter than max(this frame's brightest at the pixel and the four beside it, the middle
+    // of the three rounds): a lamp the jitter shows once a round is in them and keeps its mean, also when
+    // it missed one visit; an ember, a spark or a particle that passed was in one round only, and its old
+    // places fall to what is there now.
     Id used = held_used;
     if (rounds) {
     const auto largest3 = [&](Id v) {
@@ -244,20 +245,26 @@ std::vector<u32> Fragment(bool rounds) {
         }
     }
     const Id start = m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(10), m.ConstF(0.5f)});
-    const Id was_older = m.Op(spv::OpCompositeExtract, t_float, {rounds_before, 0u});
-    const Id was_last = m.Op(spv::OpCompositeExtract, t_float, {rounds_before, 1u});
-    const Id was_now = m.Op(spv::OpCompositeExtract, t_float, {rounds_before, 2u});
+    const Id was_oldest = m.Op(spv::OpCompositeExtract, t_float, {rounds_before, 0u});
+    const Id was_older = m.Op(spv::OpCompositeExtract, t_float, {rounds_before, 1u});
+    const Id was_last = m.Op(spv::OpCompositeExtract, t_float, {rounds_before, 2u});
+    const Id was_now = m.Op(spv::OpCompositeExtract, t_float, {rounds_before, 3u});
     const Id this_square = largest3(squared);
     // A start or a cut (the weight is 1, no history): the rounds begin from this frame.
     const Id seed = m.Op(spv::OpFOrdGreaterThanEqual, m.Bool(), {pushed(0), m.ConstF(1.0f)});
+    const Id oldest = m.Op(spv::OpSelect, t_float, {seed, this_square, m.Op(spv::OpSelect, t_float, {start, was_older, was_oldest})});
     const Id older = m.Op(spv::OpSelect, t_float, {seed, this_square, m.Op(spv::OpSelect, t_float, {start, was_last, was_older})});
     const Id last_round = m.Op(spv::OpSelect, t_float, {seed, this_square, m.Op(spv::OpSelect, t_float, {start, was_now, was_last})});
     const Id this_round = m.Op(spv::OpSelect, t_float,
                                {seed, this_square,
                                 m.Ext(GLSLstd450NMax, t_float,
                                       {m.Op(spv::OpSelect, t_float, {start, m.ConstF(0.0f), was_now}), this_square})});
-    m.Store(rounds_out, m.Op(spv::OpCompositeConstruct, t_vec4, {older, last_round, this_round, m.ConstF(0.0f)}));
-    const Id ceiling = m.Ext(GLSLstd450NMax, t_float, {largest3(high), m.Ext(GLSLstd450NMin, t_float, {last_round, older})});
+    m.Store(rounds_out, m.Op(spv::OpCompositeConstruct, t_vec4, {oldest, older, last_round, this_round}));
+    // The middle of the last three whole rounds (steady_ceiling.h): a lamp that missed one visit keeps it.
+    const Id middle = m.Ext(GLSLstd450NMax, t_float,
+                            {m.Ext(GLSLstd450NMin, t_float, {last_round, older}),
+                             m.Ext(GLSLstd450NMin, t_float, {m.Ext(GLSLstd450NMax, t_float, {last_round, older}), oldest})});
+    const Id ceiling = m.Ext(GLSLstd450NMax, t_float, {largest3(high), middle});
     const Id history_most = largest3(held_used);
     const Id over = m.Op(spv::OpFOrdGreaterThan, m.Bool(), {history_most, ceiling});
     const Id cut = m.Op(spv::OpSelect, t_float,
