@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the update test can prepare and list the copy (for the release test of deleting versions)
+
+- `tools\report-service\update-launcher-test.ps1 -Hook <script>`: runs the script with `-Dir <copy> -Out <Out> -Step <name>` before the update, after the first play and after the second, so the owner's rule 4.2c (a version that deletes or moves files on the player's disk is tested on a real copy, showing that only what should leave left) can plant a player's files and list the copy at each step. The hook for the old-translations clean-up: `local\handoff\work\retire-real-hook.ps1` (the developer's files of an older translator and of this one by hard link, this translator's bundle copied, the compute records linked, three look-alikes; a listing of `local\` at each step). Not run yet.
+
 ## 11/12/2026: approved proofs on the owner's page; the two old unit tests pass
 
 - **The owner's rule 3.8** ("Cada prova aprovada entra no painel, antes e depois lado a lado"): `tools\owner-page.ps1` shows a section "Provas de antes e depois" made from `local\progress\proofs\<name>\` (`before-after.png`, `caption.txt` in Portuguese, `video.mp4` when there is one), newest first; `tools\proof-keep.ps1` (new) puts an approved proof there and makes the page again. Row of `local\progress` in `docs\local-folders.md` updated.
