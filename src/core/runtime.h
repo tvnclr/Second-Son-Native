@@ -51,6 +51,11 @@ struct Settings {
     u32 notice_at = 0;           // test runs: the port's notice is shown at this second (to see where it sits)
     u32 moment_again = 0;        // test runs, with moment_at: a second mark that many seconds after the first
     u32 moment_at = 0;           // test runs, with moment_report: as if F8 were pressed at this second
+    u32 proof_at = 0;            // test runs (picture proofs, the owner's rule of 11/12/2026): from the first frame
+    u32 proof_frames = 0;        // shown after second proof_at, the next proof_frames frames' final pictures
+                                 // (as the window gets them: gamma and sharpness in, the FPS counter out),
+                                 // 1920x1080, are saved as local\captures\proof-<first>-<n>.png, read back
+                                 // in the normal frame-ahead path, so the run keeps its pace (gpu_save does not)
     u32 cloth_step_log_at = 0;   // tests: start five seconds of cloth step logging at this second
     u32 cloth_step_probe_dt_us = 0; // tests, with cloth_step_log_at: use a steady delta for the comparison
     u32 timeout_seconds = 0;     // watchdog: 0 = none
@@ -323,7 +328,8 @@ struct Settings {
                                      // every page taken; slow)
     bool gpu_test_no_exec_select = false; // test only, pictures may go WRONG: no keeping of old register values for
                                      // lanes that are off (gcn_spirv SetV); the most a smarter translation gains
-    bool dlss_effect_mask = false;   // (off until proven, 07/12/2026) DLSS trusts this frame where the game's see-through draws (fire, embers, smoke)
+    bool dlss_effect_mask = true;    // (on since 11/12/2026, with the scene's copies and the running means kept free of the
+                                     // effects: the fire's streaks about a third of before) DLSS trusts this frame where the game's see-through draws (fire, embers, smoke)
                                      // added light before the motion pass: they draw no motion, and DLSS left
                                      // trails behind them (owner, 07/12/2026). 0: no mask, as before
     u32 dlss_effect_mask_low = 4;   // percent of a pixel's brightness an effect added from which the mask starts,
@@ -337,11 +343,16 @@ struct Settings {
     bool dlss_steady_sky = true;     // with dlss_steady_bloom: where the scene's depth is the sky's, the running means
                                      // take the frame as it is (false: as before 07/12/2026, when smoke and sparks seen
                                      // against the sky left a trail of their last places)
+    bool dlss_effect_mask_copies = true; // the effect mask also follows a draw that copies into the scene another
+                                     // picture of the scene's size drawn this frame (the fire's embers come in that
+                                     // way); false: as before 11/12/2026
     bool dlss_steady_ghosts = true;  // with dlss_steady_bloom: where the picture moves, the running means are held
                                      // within this frame's darkest and brightest at the pixel and beside it, so a light
                                      // that moved on (neon, lamps, the hero's smoke) leaves no trail; standing still
                                      // nothing changes, so far lamps stay steady (owner, 08/12/2026: "ficava nas arvores")
-    u32 dlss_test_bias_mask = 128;   // DLSS's bias toward this frame's colour over the whole picture (0..255; 0 = none,
+    u32 dlss_test_bias_mask = 0;     // DLSS's bias toward this frame's colour over the whole picture (0..255; 0 = none,
+                                     // the default again since 11/12/2026, when the effect mask took over; 128 was the
+                                     // default from 07/12/2026, the stopgap;
                                      // as before 07/12/2026): the game's embers and sparks draw no motion, and with
                                      // none DLSS left long red streaks behind them (the owner, 07/12/2026). 128: no
                                      // streaks in the fire, far lights still steady (lights_test PASS); 255 left

@@ -997,6 +997,8 @@ struct State {
     u64 moment_frame = 0, moment_first = 0;
     u32 moment_marks = 0; // DebugMoment::Marks() as last seen
     bool moment_due = false; // PresentAhead: the frame before this one has a picture to keep when it has run
+    u64 proof_first = 0;     // proof_at / proof_frames: the first frame of the burst (0: not reached yet)
+    bool proof_due = false;  // PresentAhead: the frame before this one is a proof picture to keep when it has run
     struct MomentCount {
         u32 count = 0, pass = 0;
         u64 target = 0;
@@ -10864,6 +10866,29 @@ bool MomentPicture(const State& s) {
     return s.moment_first != 0 && s.frame >= s.moment_first && s.frame - s.moment_first < kMomentPictures;
 }
 
+bool MomentPictureOf(const State& s, u64 frame) {
+    return s.moment_first != 0 && frame >= s.moment_first && frame - s.moment_first < kMomentPictures;
+}
+
+// proof_at / proof_frames: whether this frame's final picture is one of the burst (the first frame
+// shown after second proof_at starts it).
+bool ProofPicture(State& s) {
+    const Config::Settings& config = Config::Get();
+    if (config.proof_frames == 0) {
+        return false;
+    }
+    if (s.proof_first == 0 && Log::Milliseconds() >= 1000ull * config.proof_at) {
+        s.proof_first = s.frame;
+        LOG_INFO(kLog, "proof: frames %llu to %llu are saved as local\\captures\\proof-%llu-<n>.png", s.frame,
+                 s.frame + config.proof_frames - 1, s.frame);
+    }
+    return s.proof_first != 0 && s.frame >= s.proof_first && s.frame - s.proof_first < config.proof_frames;
+}
+
+std::wstring ProofPictureName(const State& s, u64 frame) {
+    return std::to_wstring(s.proof_first) + L"-" + std::to_wstring(frame - s.proof_first);
+}
+
 // F8 (moment_report): something the frame being reported did not draw as the game asked. The same
 // thing in many draws is one line with a count.
 void MomentNote(State& s, const std::string& what, bool compute = false) {
@@ -14439,9 +14464,27 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
             (s.effect_frame != s.frame || s.effect_lit == &to)) {
             static const u32 runs = Config::Get().dlss_effect_mask_runs; // test: 1 before the motion pass, 2 after
             const bool blended = ((s.ctx[0x1E0] >> 30) & 1) != 0 && ((runs >> (after_motion ? 1 : 0)) & 1) != 0;
+            // dlss_effect_mask_copies: also a draw that copies into the scene another picture of the
+            // scene's size drawn in this frame, not with one full-screen triangle (the fire: the
+            // game draws its embers into a 480x270 picture, lays that over a copy of the scene, pass
+            // 65, and copies the copy back with a mesh of tiles, blend off, pass 66; until then the
+            // mask never saw the embers and DLSS drew their long streaks: the owner, 11/12/2026).
+            static const bool copies = Config::Get().dlss_effect_mask_copies;
+            bool copied_in = false;
+            if (copies && !after_motion && ((runs & 1) != 0) && !(index_count == 3 && index_address == 0)) {
+                for (const TextureUse& use : uses) {
+                    if (use.target != nullptr && use.target != &to && !use.target->depth &&
+                        use.target->width == to.width && use.target->height == to.height &&
+                        use.target->written_in_frame == s.frame) {
+                        copied_in = true;
+                        break;
+                    }
+                }
+            }
             const bool see_through =
-                blended && (after_motion || (scope.depth != nullptr && ((s.ctx[0x200] >> 2) & 1) == 0 &&
-                                             !(index_count == 3 && index_address == 0)));
+                copied_in ||
+                (blended && (after_motion || (scope.depth != nullptr && ((s.ctx[0x200] >> 2) & 1) == 0 &&
+                                              !(index_count == 3 && index_address == 0))));
             if (see_through) {
                 EffectRunBegin(s, to);
             } else {
@@ -17263,7 +17306,8 @@ void Dispatch(State& s, const u32* sh, u32 groups_x, u32 groups_y, u32 groups_z,
 // Writes what was read back as local\captures\gpu-<name>.png (`moment`: moment-<name>.png, with
 // the files of the F8 report; `data`: the pixels, when not the readback buffer's).
 // `half`: at half the width and height (each pixel the mean of four), a quarter of the file.
-void SavePicture(State& s, const std::wstring& name, bool moment = false, const u8* data = nullptr, bool half = false) {
+void SavePicture(State& s, const std::wstring& name, bool moment = false, const u8* data = nullptr, bool half = false,
+                 const wchar_t* prefix = nullptr) {
     const u32 width = half ? kWidth / 2 : kWidth, height = half ? kHeight / 2 : kHeight;
     std::vector<u32> pixels(static_cast<size_t>(width) * height);
     const bool fourth = !moment && Config::Get().gpu_save_alpha; // the fourth channel as grey, instead of the colours
@@ -17289,7 +17333,7 @@ void SavePicture(State& s, const std::wstring& name, bool moment = false, const 
     std::filesystem::create_directories(folder, ignored);
     // Encoding and writing take about 0.6 s: on a thread of their own, so that test runs that
     // save pictures (gpu_save_every) do not show it as a hitch of the game.
-    const wchar_t* kind = moment ? L"moment-" : L"gpu-";
+    const wchar_t* kind = prefix != nullptr ? prefix : moment ? L"moment-" : L"gpu-";
     try {
     std::thread([pixels = std::move(pixels), path = folder + L"\\" + kind + name + L".png", frame = s.frame, name, kind,
                  width, height] {
@@ -17799,7 +17843,8 @@ void PresentAhead(State& s, Host::Presenter::Target* deferred_window) {
                        settings.gpu_watch_x + settings.gpu_watch_w <= kWidth &&
                        settings.gpu_watch_y + settings.gpu_watch_h <= kHeight;
     const u32 slot = static_cast<u32>(s.frame & 1);
-    const bool moment = MomentPicture(s); // F8: this frame's picture is kept, read back the same way
+    const bool proof = ProofPicture(s);   // proof_frames: this frame's picture is kept whole, the same way
+    const bool moment = MomentPicture(s) || proof; // F8: this frame's picture is kept, read back the same way
     const bool ring = RingOn() && !watch && !moment; // any other frame leaves a small picture for the ring
     const VkExtent2D kept = ring ? VkExtent2D{kRingWidth, kRingHeight} : VkExtent2D{kWidth, kHeight};
     if ((watch || moment || ring) && s.watch_buffer[slot] == VK_NULL_HANDLE) {
@@ -17858,6 +17903,10 @@ void PresentAhead(State& s, Host::Presenter::Target* deferred_window) {
         }
     }
     ReleasePrevious(s);
+    if (s.proof_due && s.watch_data[slot ^ 1] != nullptr) { // the frame before this one has run: its proof picture
+        SavePicture(s, ProofPictureName(s, s.frame - 1), true, s.watch_data[slot ^ 1], false, L"proof-");
+    }
+    s.proof_due = false;
     if (s.moment_due && s.watch_data[slot ^ 1] != nullptr) { // the frame before this one has run: its picture
         SavePicture(s, MomentPictureName(s, s.frame - 1), true, s.watch_data[slot ^ 1], s.frame - 1 != s.moment_first);
     }
@@ -17874,7 +17923,10 @@ void PresentAhead(State& s, Host::Presenter::Target* deferred_window) {
         if (watch && s.watch_data[slot] != nullptr) {
             LogWatch(s.watch_data[slot], s.frame);
         }
-        if (moment && s.watch_data[slot] != nullptr) {
+        if (proof && s.watch_data[slot] != nullptr) {
+            SavePicture(s, ProofPictureName(s, s.frame), true, s.watch_data[slot], false, L"proof-");
+        }
+        if (moment && MomentPictureOf(s, s.frame) && s.watch_data[slot] != nullptr) {
             SavePicture(s, MomentPictureName(s, s.frame), true, s.watch_data[slot], s.frame != s.moment_first);
         }
         if (ring && s.watch_data[slot] != nullptr) {
@@ -17882,7 +17934,8 @@ void PresentAhead(State& s, Host::Presenter::Target* deferred_window) {
         }
         s.watch_due = false;
     } else {
-        s.moment_due = moment;
+        s.proof_due = proof;
+        s.moment_due = moment && MomentPictureOf(s, s.frame);
         s.ring_due = ring && s.watch_data[slot] != nullptr;
     }
     if (s.watch_due && s.watch_data[slot ^ 1] != nullptr) { // the frame before this one has run

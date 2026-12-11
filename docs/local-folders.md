@@ -49,6 +49,7 @@ How the report reads it: for each item, the FIRST row whose path matches (a `*` 
 | `local\captures\far-blur` | dir | SCRATCH | item | test runs (27/11) | far blur pictures |
 | `local\captures\show*` | dir | SCRATCH | item | the port (`gpu_show`) | a pass shown on screen |
 | `local\captures\gpu-*` | file | SCRATCH | item | the port (`gpu_save`, `gpu_save_motion`) | saved pictures and raw pictures of a frame |
+| `local\captures\proof-*` | file | SCRATCH | item | the port (`proof_at`, `proof_frames`) | a picture proof's frames; `tools\proof.ps1` moves them to `out\proof\<name>` when the run ends |
 | `local\captures\tex-*` | file | SCRATCH | item | the port (`gpu_dump_texture`) | raw texture dumps |
 | `local\captures\frame-*` | file | SCRATCH | item | the port (`gpu_trace`) | traces of a frame |
 | `local\captures\cpu-samples.txt` | file | SCRATCH | item | the port (`cpu_samples`) | where the processor's time went |

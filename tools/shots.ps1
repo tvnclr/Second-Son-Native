@@ -13,7 +13,11 @@
 # Uses its own user folder (local\user-test) and logs (local\logs\tests).
 param([string]$Save = "03-comeco-do-jogo", [int]$Seconds = 60, [int[]]$At = @(), [int]$From = 0, [int]$Every = 0,
       [string]$Name = "shots", [string[]]$A = @(), [string]$Exe = "build\RelWithDebInfo\ssn.exe",
-      [switch]$Shared, [int]$Burst = 0, [int]$BurstMs = 100, [int]$ControlsAt = 0, [string[]]$ControlsKeys = @())
+      [switch]$Shared, [int]$Burst = 0, [int]$BurstMs = 100, [int]$ControlsAt = 0, [string[]]$ControlsKeys = @(),
+      [switch]$Focus)
+# -Focus: the port's window is brought to the front as soon as it opens and again every 2 s while the
+# run lasts (the owner's play conditions for picture proofs, 11/12/2026: the window has the focus;
+# DLSS frame generation, for one, makes pictures only for a window with the focus).
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $open = Get-Process ssn, ssn_a, ssn_b, ssn_c, shadPS4 -ErrorAction SilentlyContinue
@@ -84,6 +88,16 @@ public static class PortWindow {
     [DllImport("user32.dll")] public static extern bool EnumWindows(EachWindow each, IntPtr data);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    // Windows lets a background program take the front only right after a key press of its own: a
+    // tap of Alt (the port eats Alt alone, window.cpp) and then the window to the front.
+    public static bool Front(IntPtr window) {
+        if (window == IntPtr.Zero) return false;
+        if (GetForegroundWindow() == window) return true;
+        keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
+        return SetForegroundWindow(window);
+    }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetClassNameW(IntPtr window, System.Text.StringBuilder name, int room);
     // The window of this kind (class) that the process opened, or zero.
@@ -132,6 +146,40 @@ $arguments = @("--window=1", "--gpu_view=1", "--timeout_seconds=$Seconds", "--us
 $game = Start-Process -FilePath $Exe -ArgumentList $arguments -PassThru -NoNewWindow `
     -RedirectStandardOutput "out\$Name.out" -RedirectStandardError "out\$Name.err"
 $started = Get-Date
+if ($Focus) {
+    # A job of its own keeps the window in front while this script waits for its picture seconds.
+    $focusJob = Start-Job -ArgumentList $game.Id, $Seconds -ScriptBlock {
+        param($id, $seconds)
+        Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class FocusKeeper {
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr w, out uint p);
+    public delegate bool Each(IntPtr w, IntPtr d);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(Each e, IntPtr d);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr w, System.Text.StringBuilder n, int r);
+    public static IntPtr Find(uint process) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((w, d) => { uint o; GetWindowThreadProcessId(w, out o); var n = new System.Text.StringBuilder(256);
+            GetClassNameW(w, n, n.Capacity); if (o == process && n.ToString() == "SecondSonNativeWindow") { found = w; return false; } return true; }, IntPtr.Zero);
+        return found;
+    }
+}
+'@
+        $end = (Get-Date).AddSeconds($seconds + 5); $fronted = 0
+        while ((Get-Date) -lt $end -and (Get-Process -Id $id -ErrorAction SilentlyContinue)) {
+            $w = [FocusKeeper]::Find([uint32]$id)
+            if ($w -ne [IntPtr]::Zero -and [FocusKeeper]::GetForegroundWindow() -ne $w) {
+                [FocusKeeper]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [FocusKeeper]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+                if ([FocusKeeper]::SetForegroundWindow($w)) { $fronted++ }
+            }
+            Start-Sleep -Milliseconds 2000
+        }
+        "focus: the window was brought to the front $fronted time(s)"
+    }
+}
 # -ControlsAt N: at second N, F1 is sent to the port's window (the controls window opens over it), then the
 # keys of -ControlsKeys one by one (LEFT, RIGHT, UP, DOWN), and its picture is kept as out\<Name>-controls.png.
 if ($ControlsAt -gt 0) {
@@ -205,6 +253,7 @@ for ($n = 1; $n -le $Burst -and -not $game.HasExited; $n++) {
     Start-Sleep -Milliseconds $BurstMs
 }
 $game.WaitForExit()
+if ($Focus) { Receive-Job $focusJob -Wait -AutoRemoveJob }
 Copy-Item local\logs\tests\ssn.log "out\$Name.log" -Force
 $gamma = (Select-String -LiteralPath "out\$Name.log" -Pattern 'VideoOut gamma applied: ([0-9]+\.[0-9]+)').Matches |
     ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique

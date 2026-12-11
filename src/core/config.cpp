@@ -250,6 +250,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.pad_spray_aim) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"notice_at") {
         return ParseU32(value, &s.notice_at) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"proof_at") {
+        return ParseU32(value, &s.proof_at) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"proof_frames") {
+        return ParseU32(value, &s.proof_frames) && s.proof_frames <= 1200 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"moment_at") {
         return ParseU32(value, &s.moment_at) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"cloth_step_log_at") {
@@ -708,6 +712,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_pack_programs) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_prepare_at_start") {
         return ParseBool(value, &s.gpu_prepare_at_start) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_effect_mask_copies") {
+        return ParseBool(value, &s.dlss_effect_mask_copies) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_cache_retire") {
         return ParseU32(value, &s.gpu_cache_retire) && s.gpu_cache_retire <= 2 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_cache_write") {
