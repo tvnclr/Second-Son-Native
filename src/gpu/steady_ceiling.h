@@ -57,4 +57,16 @@ inline float Step(Pixel& p, float value, float beside, float weight, bool round_
     return p.mean > 0.0f ? std::sqrt(p.mean) : 0.0f;
 }
 
+// The look-up of the rounds where the pixel was a frame ago, as the shader does it: `place` in texels
+// (the pixel's centre times the size, minus a half, minus the motion). Nudged by 0.01: at rest the
+// place is the pixel itself and only that texel is read; the next one only where the place lies
+// between texels. (Reading two always moved a bright value one texel a frame with the camera still:
+// the judge on 1ecca01.) Returns the first texel; `both` says whether the next is read too.
+inline int Taps(float place, bool* both) {
+    const float nudged = place + 0.01f;
+    const float first = std::floor(nudged);
+    *both = nudged - first > 0.02f;
+    return static_cast<int>(first);
+}
+
 } // namespace Gpu::SteadyCeiling

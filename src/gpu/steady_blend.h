@@ -31,7 +31,8 @@ public:
     SteadyBlend(const SteadyBlend&) = delete;
     SteadyBlend& operator=(const SteadyBlend&) = delete;
     // False when the objects could not be made (logged once).
-    bool Ready(VkDevice device);
+    // `rounds`: the pass also keeps the rounds' brightest squares (dlss_steady_ceiling on).
+    bool Ready(VkDevice device, bool rounds = false);
     // One of eight slots (four frames of two chains): the caller uses a slot again only when the
     // commands that used it have run.
     // The four pictures read: the lit scene now, the mean before, the motion values, the scene's depth
@@ -53,6 +54,7 @@ public:
 
 private:
     bool tried_ = false;
+    bool rounds_ = false;
     VkDevice device_ = VK_NULL_HANDLE;
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;

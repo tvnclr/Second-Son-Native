@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the ceiling's look-up fixed (no spread with the camera still), its pictures only when on; the lights test's fade rule narrowed
+
+- The judge on 1ecca01. **The look-up**: the rounds were read at four texels always, so with the camera still a bright value walked one texel a frame (some 70 texels to one side of a lamp or a neon tube, where a particle's old places were then not cut). Now the place a frame ago is nudged by 0.01 texel: at rest only the pixel itself is read, a neighbour only where the place lies between texels (`steady_ceiling.h` `Taps`, the shader the same). **The test** (`src\tests\steady_ceiling_test.cpp`, 16 checks, 0 failures) has a row of pixels through that look-up: a lamp at pixel 10 once a round, an ember at pixel 5 for one frame: trail 0 frames at pixels 1-9, the lamp's mean 14.3 to 28.6 (its own swing); with the old look-up (all taps) the same test fails with 49 frames of trail. A lamp that arrives: its glow between visits is as without the ceiling 75 frames after its first visit (the rest of its round, two whole rounds, the mean filling again).
+- **Pictures only when on**: with `dlss_steady_ceiling=0` the pass has two outputs as before and the rounds' pictures are not made (the pipeline is built for the setting of the run).
+- **Checked, ceiling on and mask off** (build of this commit): replay check (off) four the same; validation on the fire's recording 0 messages; the fire live, his conditions (`out\proof\fire-ceiling-2`, 15 frames of 90 in `out\proof\fire-ceiling-2-tiles.png`): no streak, no tail; lights test PASS (glass 0 after the late scene, roof lamp 0, circled 4 from 25 s and 0 from 37 s, all above their floors); rooftop cyan neon 0 jumps (mean 147.9).
+- **`tools\light_flips.py`** (the judge on 8518c49: the first rule hid real blinks, a lamp that jumps by a tenth threw away everything before it): only frames under half of the settled level count as "not up", up to the last such one within the first 60 %; over a fifth left out gives a WARNING on the line. On the logs: `lightsNB-roof_lamp` 545 and `lightsNB-circled` 102 again (nothing skipped), the late scenes still skipped with the warning. `tools\notes-check.ps1`: its comment says only whole folder names are matched.
+
 ## 11/12/2026: the ceiling's cost, and his night street with it
 
 - The fire, three rounds alternated (`speed.csv`, 13:3x): 0.5.2's defaults (mask + third rule) 13.62, 14.22, 14.23 ms (the first with 4 frames over 25 ms); the ceiling without the mask 13.88, 13.84, 13.86 ms. Without any fix the fire was 13.75-13.95 today, so the ceiling costs about nothing measurable and would give back the mask's 0.36 ms.

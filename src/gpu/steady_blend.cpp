@@ -48,7 +48,7 @@ std::vector<u32> Triangle() {
 // Where the scene's depth is the sky's (0: nothing drawn there), the weight is 1: no light of the
 // scene lies there to keep steady, and the smoke and sparks seen against the sky (which draw no
 // motion) left the trail of their last 16 places there (the owner, 07/12/2026; push member 5 = 1).
-std::vector<u32> Fragment() {
+std::vector<u32> Fragment(bool rounds) {
     using Spirv::Id;
     Spirv::Module m;
     const Id t_float = m.Float(), t_vec2 = m.Vector(t_float, 2), t_vec4 = m.Vector(t_float, 4);
@@ -66,8 +66,11 @@ std::vector<u32> Fragment() {
     m.Decorate(output, spv::DecorationLocation, {0});
     const Id root = m.Global(t_vec4, spv::StorageClassOutput);
     m.Decorate(root, spv::DecorationLocation, {1});
-    const Id rounds_out = m.Global(t_vec4, spv::StorageClassOutput);
-    m.Decorate(rounds_out, spv::DecorationLocation, {2});
+    Id rounds_out = 0;
+    if (rounds) { // dlss_steady_ceiling: a third output only when it is on (the judge, 11/12/2026)
+        rounds_out = m.Global(t_vec4, spv::StorageClassOutput);
+        m.Decorate(rounds_out, spv::DecorationLocation, {2});
+    }
     const Id t_push = m.Struct({t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float,
                                 t_float});
     m.Decorate(t_push, spv::DecorationBlock);
@@ -208,6 +211,8 @@ std::vector<u32> Fragment() {
     // brighter than max(this frame's brightest at the pixel and the four beside it, min(last, older)): a
     // lamp the jitter shows once a round is in both rounds and keeps its mean; an ember, a spark or a
     // particle that passed was in one round only, and its old places fall to what is there now.
+    Id used = held_used;
+    if (rounds) {
     const auto largest3 = [&](Id v) {
         return m.Ext(GLSLstd450NMax, t_float,
                      {m.Ext(GLSLstd450NMax, t_float, {m.Op(spv::OpCompositeExtract, t_float, {v, 0u}),
@@ -215,16 +220,25 @@ std::vector<u32> Fragment() {
                       m.Op(spv::OpCompositeExtract, t_float, {v, 2u})});
     };
     const Id rounds_image = m.Op(spv::OpImage, t_image, {m.Load(t_sampler, sources[5])});
-    const Id corner = m.Op(spv::OpConvertFToS, t_ivec2,
-                           {m.Ext(GLSLstd450Floor, t_vec2,
-                                  {m.Op(spv::OpFSub, t_vec2,
-                                        {m.Op(spv::OpFMul, t_vec2, {was_at, size}),
-                                         m.ConstComposite(t_vec2, {m.ConstF(0.5f), m.ConstF(0.5f)})})})});
+    // The place a frame ago in texels, nudged by 0.01 (steady_ceiling.h, Taps): at rest it is the pixel
+    // itself and only that texel is read; a neighbour only where the place lies between texels. Reading
+    // the four always (1ecca01) moved a bright value one texel a frame with the camera still (the judge).
+    const Id place = m.Op(spv::OpFAdd, t_vec2,
+                          {m.Op(spv::OpFSub, t_vec2, {m.Op(spv::OpFMul, t_vec2, {was_at, size}),
+                                                      m.ConstComposite(t_vec2, {m.ConstF(0.5f), m.ConstF(0.5f)})}),
+                           m.ConstComposite(t_vec2, {m.ConstF(0.01f), m.ConstF(0.01f)})});
+    const Id floored = m.Ext(GLSLstd450Floor, t_vec2, {place});
+    const Id corner = m.Op(spv::OpConvertFToS, t_ivec2, {floored});
+    const Id part = m.Op(spv::OpFSub, t_vec2, {place, floored});
+    const Id between_x = m.Op(spv::OpFOrdGreaterThan, m.Bool(), {m.Op(spv::OpCompositeExtract, t_float, {part, 0u}), m.ConstF(0.02f)});
+    const Id between_y = m.Op(spv::OpFOrdGreaterThan, m.Bool(), {m.Op(spv::OpCompositeExtract, t_float, {part, 1u}), m.ConstF(0.02f)});
     Id rounds_before = 0;
     for (s32 dy = 0; dy <= 1; ++dy) {
         for (s32 dx = 0; dx <= 1; ++dx) {
-            const Id offset = m.ConstComposite(t_ivec2, {m.ConstI(dx), m.ConstI(dy)});
-            const Id at = m.Ext(GLSLstd450SClamp, t_ivec2, {m.Op(spv::OpIAdd, t_ivec2, {corner, offset}), zero2, last});
+            const Id step = m.Op(spv::OpCompositeConstruct, t_ivec2,
+                                 {dx == 0 ? m.ConstI(0) : m.Op(spv::OpSelect, t_int, {between_x, m.ConstI(1), m.ConstI(0)}),
+                                  dy == 0 ? m.ConstI(0) : m.Op(spv::OpSelect, t_int, {between_y, m.ConstI(1), m.ConstI(0)})});
+            const Id at = m.Ext(GLSLstd450SClamp, t_ivec2, {m.Op(spv::OpIAdd, t_ivec2, {corner, step}), zero2, last});
             const Id value = m.Op(spv::OpImageFetch, t_vec4, {rounds_image, at, spv::ImageOperandsLodMask, m.ConstI(0)});
             rounds_before = rounds_before ? m.Ext(GLSLstd450NMax, t_vec4, {rounds_before, value}) : value;
         }
@@ -252,7 +266,8 @@ std::vector<u32> Fragment() {
     const Id ceiling_on = m.Op(spv::OpLogicalAnd, m.Bool(), {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(9), m.ConstF(0.5f)}),
                                                             m.Op(spv::OpLogicalNot, m.Bool(), {speed_bad})});
     const Id cut_used = m.Op(spv::OpFMul, t_vec4, {held_used, m.Op(spv::OpCompositeConstruct, t_vec4, {cut, cut, cut, cut})});
-    const Id used = m.Op(spv::OpSelect, t_vec4, {ceiling_on, cut_used, held_used});
+    used = m.Op(spv::OpSelect, t_vec4, {ceiling_on, cut_used, held_used});
+    }
     const Id weight = moving_weight;
     const Id weights = m.Op(spv::OpCompositeConstruct, t_vec4, {weight, weight, weight, weight});
     const Id mean = m.Ext(GLSLstd450FMix, t_vec4, {used, squared, weights});
@@ -302,12 +317,13 @@ SteadyBlend::~SteadyBlend() {
     Vk::vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr);
 }
 
-bool SteadyBlend::Ready(VkDevice device) {
+bool SteadyBlend::Ready(VkDevice device, bool rounds) {
     if (tried_) {
         return pipeline_ != VK_NULL_HANDLE;
     }
     tried_ = true;
     device_ = device;
+    rounds_ = rounds;
     constexpr VkDescriptorType kType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     const VkDescriptorSetLayoutBinding bindings[6] = {{0, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                                                       {1, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -346,7 +362,7 @@ bool SteadyBlend::Ready(VkDevice device) {
     }
 
     const VkShaderModule vertex = Shader(device, Triangle());
-    const VkShaderModule fragment = Shader(device, Fragment());
+    const VkShaderModule fragment = Shader(device, Fragment(rounds));
     if (vertex != VK_NULL_HANDLE && fragment != VK_NULL_HANDLE) {
         const VkPipelineShaderStageCreateInfo stages[] = {
             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main",
@@ -368,14 +384,14 @@ bool SteadyBlend::Ready(VkDevice device) {
                                         VK_COLOR_COMPONENT_A_BIT;
         attachments[1] = attachments[2] = attachments[0];
         VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        blend.attachmentCount = 3;
+        blend.attachmentCount = rounds ? 3 : 2;
         blend.pAttachments = attachments;
         const VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         const VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, nullptr, 0,
                                                         2, states};
         VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
         const VkFormat formats[3] = {kFormat, kFormat, kFormat};
-        rendering.colorAttachmentCount = 3;
+        rendering.colorAttachmentCount = rounds ? 3 : 2;
         rendering.pColorAttachmentFormats = formats;
         VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
         info.pNext = &rendering;
@@ -422,7 +438,7 @@ void SteadyBlend::Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkI
     VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
     rendering.renderArea.extent = extent;
     rendering.layerCount = 1;
-    rendering.colorAttachmentCount = 3;
+    rendering.colorAttachmentCount = rounds_ ? 3 : 2;
     rendering.pColorAttachments = attachments;
     const VkViewport viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f,
                               1.0f};

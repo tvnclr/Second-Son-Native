@@ -134,6 +134,7 @@ try {
 # (g) recordings a proof leans on (the judge, 11/12/2026: the D.U.P. mark's recording aged out of
 # local\captures\replay-moments, which keeps only the eight newest): a mark's recording the CHANGELOG
 # names that is in replay-moments but not in replay-kept gets one line, while it can still be copied.
+# Only whole folder names are matched: "the 08/12 14:15 marks" in a sentence is not seen.
 try {
     $moments = Join-Path $Root "local\captures\replay-moments"
     $kept = Join-Path $Root "local\captures\replay-kept"

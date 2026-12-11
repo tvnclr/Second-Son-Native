@@ -7,6 +7,7 @@
 #include "gpu/steady_ceiling.h"
 
 #include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 #include <vector>
@@ -158,6 +159,70 @@ int main() {
         char text[128];
         std::snprintf(text, sizeof(text), "a flickering flame: mean as without the ceiling (difference %.3f)", diff);
         Check(diff < 0.01f, text);
+    }
+    // A lamp that arrives: frames until its glow (the mean between its visits) is back as without the
+    // ceiling, within a tenth (the judge: put the number in the test). Two whole rounds at most.
+    {
+        const auto lit = [](int f) { return f >= 241 && f % 24 == 7; };
+        const Run r = Play(kFrames, [&](int f) { return lit(f) ? kLight : kDark; }, [&](int f) { return lit(f) ? kLight : kDark; });
+        int back = -1;
+        for (int f = 247; f < kFrames; ++f) {
+            if (std::fabs(r.shown[f] - r.shown_old[f]) <= 0.1f * r.shown_old[f] && f % 24 == 10) { // between visits
+                back = f - 247;
+                break;
+            }
+        }
+        char text[256];
+        std::snprintf(text, sizeof(text), "a lamp that arrives: its glow between visits as without the ceiling %d frames after its first visit (at most 80: the rest of its first round, two whole rounds, then the mean fills again)", back);
+        Check(back >= 0 && back <= 80, text);
+    }
+    // A row of pixels through the shader's look-up (Taps), the camera still: a lamp at pixel 10 seen
+    // once a round, an ember at pixel 5 for one frame (on the side the old look-up spread to). The lamp keeps its mean; the ember leaves no
+    // trail, also at the pixels between them (with four texels always read, a bright value walked one
+    // texel a frame and the lamp's rounds reached the ember's place: the judge on 1ecca01).
+    {
+        constexpr int kWidth = 32;
+        std::vector<Pixel> row(kWidth), next(kWidth);
+        const auto value = [](int x, int f) {
+            if (x == 10 && f % 24 == 7) return kLight;
+            if (x == 5 && f == 300) return kLight;
+            return kDark;
+        };
+        int trail = 0;
+        float lamp_lo = 1e9f, lamp_hi = 0.0f;
+        for (int f = 0; f < kFrames; ++f) {
+            for (int x = 0; x < kWidth; ++x) { // the rounds looked up where the pixel was (no motion)
+                bool both = false;
+                const int first = Gpu::SteadyCeiling::Taps(static_cast<float>(x), &both);
+                Pixel p = row[std::clamp(first, 0, kWidth - 1)];
+                if (both) {
+                    const Pixel& q = row[std::clamp(first + 1, 0, kWidth - 1)];
+                    p.older = std::max(p.older, q.older);
+                    p.last = std::max(p.last, q.last);
+                    p.now = std::max(p.now, q.now);
+                }
+                p.mean = row[x].mean; // the mean itself is the shader's own look-up, here the pixel's
+                p.seeded = row[x].seeded;
+                float beside = value(x, f);
+                for (int d = -1; d <= 1; d += 2) {
+                    beside = std::max(beside, value(std::clamp(x + d, 0, kWidth - 1), f));
+                }
+                const float shown = Step(p, value(x, f), beside, kWeight, f % kRound == 0, true);
+                next[x] = p;
+                if (f > 301 && x >= 1 && x <= 9) {
+                    trail += shown > kDark + 2.0f ? 1 : 0;
+                }
+                if (f >= warm && x == 10) {
+                    lamp_lo = std::min(lamp_lo, shown);
+                    lamp_hi = std::max(lamp_hi, shown);
+                }
+            }
+            row.swap(next);
+        }
+        char text[200];
+        std::snprintf(text, sizeof(text), "a row, camera still: the ember 5 pixels from a lamp leaves %d frames of trail at pixels 1-9 (0); the lamp keeps its mean (%.1f to %.1f)",
+                      trail, lamp_lo, lamp_hi);
+        Check(trail == 0 && lamp_lo > 14.0f, text); // (14.3 to 28.6 is the mean's own swing for a lamp 1 in 24)
     }
     std::printf("%d failure(s)\n", failures);
     return failures == 0 ? 0 : 1;
