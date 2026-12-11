@@ -351,6 +351,9 @@ struct Settings {
     bool dlss_effect_mask_copies = true; // the effect mask also follows a draw that copies into the scene another
                                      // picture of the scene's size drawn this frame (the fire's embers come in that
                                      // way); false: as before 11/12/2026
+    bool dlss_steady_focus_effects = true; // with dlss_steady_focus and the effect mask: the depth of field's running mean
+                                           // takes the frame as it is where embers and sparks passed (false: as before
+                                           // 11/12/2026, when it turned them into red dots and streaks over the fire's trees)
     bool dlss_steady_ghosts = true;  // with dlss_steady_bloom: where the picture moves, the running means are held
                                      // within this frame's darkest and brightest at the pixel and beside it, so a light
                                      // that moved on (neon, lamps, the hero's smoke) leaves no trail; standing still

@@ -13,7 +13,7 @@ namespace {
 constexpr VkFormat kFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 
 struct Push {
-    float weight, scale_x, scale_y, width, height, sky_fresh, ghosts;
+    float weight, scale_x, scale_y, width, height, sky_fresh, ghosts, effects, effect_level;
 };
 
 std::vector<u32> Triangle() {
@@ -54,8 +54,8 @@ std::vector<u32> Fragment() {
     const Id t_float = m.Float(), t_vec2 = m.Vector(t_float, 2), t_vec4 = m.Vector(t_float, 4);
     const Id t_image = m.Type(spv::OpTypeImage, {t_float, spv::Dim2D, 0, 0, 0, 1, spv::ImageFormatUnknown});
     const Id t_sampler = m.Type(spv::OpTypeSampledImage, {t_image});
-    Id sources[4];
-    for (u32 i = 0; i < 4; ++i) {
+    Id sources[5];
+    for (u32 i = 0; i < 5; ++i) {
         sources[i] = m.Global(t_sampler, spv::StorageClassUniformConstant);
         m.Decorate(sources[i], spv::DecorationDescriptorSet, {0});
         m.Decorate(sources[i], spv::DecorationBinding, {i});
@@ -66,9 +66,9 @@ std::vector<u32> Fragment() {
     m.Decorate(output, spv::DecorationLocation, {0});
     const Id root = m.Global(t_vec4, spv::StorageClassOutput);
     m.Decorate(root, spv::DecorationLocation, {1});
-    const Id t_push = m.Struct({t_float, t_float, t_float, t_float, t_float, t_float, t_float});
+    const Id t_push = m.Struct({t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float});
     m.Decorate(t_push, spv::DecorationBlock);
-    for (u32 i = 0; i < 7; ++i) {
+    for (u32 i = 0; i < 9; ++i) {
         m.MemberDecorate(t_push, i, spv::DecorationOffset, {4 * i});
     }
     const Id push = m.Global(t_push, spv::StorageClassPushConstant);
@@ -124,7 +124,14 @@ std::vector<u32> Fragment() {
     }
     const Id sky = m.Op(spv::OpLogicalAnd, m.Bool(), {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(5), m.ConstF(0.5f)}),
                                                       m.Op(spv::OpFOrdLessThanEqual, m.Bool(), {deepest, m.ConstF(0.0f)})});
-    const Id fresh_here = m.Op(spv::OpLogicalOr, m.Bool(), {speed_bad, sky});
+    // dlss_steady_focus_effects (push 7 on, 8 the level): where DLSS's effect mask says an ember or
+    // spark passed in this frame or the last few, the frame as it is. Those draw no motion, so the
+    // mean kept every place they passed: the depth of field's copy turned the fire's embers into red
+    // dots and streaks over the trees (the judge, 11/12/2026, on the fire's recording).
+    const Id effect = m.Op(spv::OpCompositeExtract, t_float, {sample(4, uv), 0u});
+    const Id effect_here = m.Op(spv::OpLogicalAnd, m.Bool(), {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(7), m.ConstF(0.5f)}),
+                                                              m.Op(spv::OpFOrdGreaterThanEqual, m.Bool(), {effect, pushed(8)})});
+    const Id fresh_here = m.Op(spv::OpLogicalOr, m.Bool(), {m.Op(spv::OpLogicalOr, m.Bool(), {speed_bad, sky}), effect_here});
     const Id moving_weight = m.Op(spv::OpSelect, t_float, {fresh_here, m.ConstF(1.0f), clamped});
     const Id t_bvec4 = m.Vector(m.Bool(), 4);
     const Id none = m.ConstComposite(t_vec4, {m.ConstF(0.0f), m.ConstF(0.0f), m.ConstF(0.0f), m.ConstF(0.0f)});
@@ -241,17 +248,18 @@ bool SteadyBlend::Ready(VkDevice device) {
     tried_ = true;
     device_ = device;
     constexpr VkDescriptorType kType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    const VkDescriptorSetLayoutBinding bindings[4] = {{0, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+    const VkDescriptorSetLayoutBinding bindings[5] = {{0, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                                                       {1, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                                                       {2, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-                                                      {3, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
-    const VkDescriptorSetLayoutCreateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 4,
+                                                      {3, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                                                      {4, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+    const VkDescriptorSetLayoutCreateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 5,
                                                     bindings};
     VkSamplerCreateInfo sampler_info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sampler_info.magFilter = sampler_info.minFilter = VK_FILTER_LINEAR;
     sampler_info.addressModeU = sampler_info.addressModeV = sampler_info.addressModeW =
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    const VkDescriptorPoolSize count{kType, static_cast<u32>(4 * sets_.size())};
+    const VkDescriptorPoolSize count{kType, static_cast<u32>(5 * sets_.size())};
     const VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0,
                                                 static_cast<u32>(sets_.size()), 1, &count};
     if (!Check(Vk::vkCreateDescriptorSetLayout(device, &set_info, nullptr, &set_layout_), "descriptor layout")) {
@@ -326,19 +334,21 @@ bool SteadyBlend::Ready(VkDevice device) {
     return pipeline_ != VK_NULL_HANDLE;
 }
 
-void SteadyBlend::SetSources(u32 slot, const VkImageView views[4], const VkImageLayout layouts[4]) {
-    const VkDescriptorImageInfo images[4] = {{sampler_, views[0], layouts[0]}, {sampler_, views[1], layouts[1]},
-                                             {sampler_, views[2], layouts[2]}, {sampler_, views[3], layouts[3]}};
-    VkWriteDescriptorSet writes[4];
-    for (u32 i = 0; i < 4; ++i) {
+void SteadyBlend::SetSources(u32 slot, const VkImageView views[5], const VkImageLayout layouts[5]) {
+    const VkDescriptorImageInfo images[5] = {{sampler_, views[0], layouts[0]}, {sampler_, views[1], layouts[1]},
+                                             {sampler_, views[2], layouts[2]}, {sampler_, views[3], layouts[3]},
+                                             {sampler_, views[4], layouts[4]}};
+    VkWriteDescriptorSet writes[5];
+    for (u32 i = 0; i < 5; ++i) {
         writes[i] = VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets_[slot], i, 0, 1,
                                          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &images[i]};
     }
-    Vk::vkUpdateDescriptorSets(device_, 4, writes, 0, nullptr);
+    Vk::vkUpdateDescriptorSets(device_, 5, writes, 0, nullptr);
 }
 
 void SteadyBlend::Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkExtent2D extent,
-                       float weight, float scale_x, float scale_y, bool sky_fresh, bool ghosts) const {
+                       float weight, float scale_x, float scale_y, bool sky_fresh, bool ghosts, bool effects,
+                       float effect_level) const {
     VkRenderingAttachmentInfo attachments[2]{};
     for (u32 i = 0; i < 2; ++i) {
         attachments[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
@@ -355,7 +365,7 @@ void SteadyBlend::Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkI
     const VkViewport viewport{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f,
                               1.0f};
     const Push push{weight, scale_x, scale_y, static_cast<float>(extent.width), static_cast<float>(extent.height),
-                    sky_fresh ? 1.0f : 0.0f, ghosts ? 1.0f : 0.0f};
+                    sky_fresh ? 1.0f : 0.0f, ghosts ? 1.0f : 0.0f, effects ? 1.0f : 0.0f, effect_level};
     Vk::vkCmdBeginRendering(commands, &rendering);
     Vk::vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &sets_[slot], 0, nullptr);

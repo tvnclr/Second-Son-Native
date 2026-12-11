@@ -716,6 +716,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_feedback_barrier) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_effect_mask_copies") {
         return ParseBool(value, &s.dlss_effect_mask_copies) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_steady_focus_effects") {
+        return ParseBool(value, &s.dlss_steady_focus_effects) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_cache_retire") {
         return ParseU32(value, &s.gpu_cache_retire) && s.gpu_cache_retire <= 2 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"gpu_cache_write") {

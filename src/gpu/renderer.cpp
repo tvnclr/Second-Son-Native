@@ -13353,8 +13353,22 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
     MoveTo(commands, root, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, false);
     to.fresh = root.fresh = false;
     const u32 slot = which * 4 + static_cast<u32>(s.frame & 3); // the commands of four frames ago have run
-    const VkImageView views[4] = {lit.layer_views[0], before.layer_views[0], motion.layer_views[0], s.upscaler_depth_view};
-    const VkImageLayout layouts[4] = {ReadLayout(lit), ReadLayout(before), ReadLayout(motion), ReadLayout(*s.upscaler_depth)};
+    // dlss_steady_focus_effects: the depth of field's chain takes the frame as it is where DLSS's effect
+    // mask of this frame is (steady_blend.cpp).
+    static const bool focus_effects = Config::Get().dlss_steady_focus_effects;
+    Target* effects = which == 1 && focus_effects && EffectMaskOn(s) && s.upscaler_bias != nullptr &&
+                              !s.upscaler_bias->fresh && !s.upscaler_bias->layer_views.empty() &&
+                              s.upscaler_bias->width == lit.width && s.upscaler_bias->height == lit.height &&
+                              (s.effect_frame == s.frame || s.effect_frame + 1 == s.frame)
+                          ? s.upscaler_bias.get()
+                          : nullptr;
+    if (effects != nullptr) {
+        MoveTo(commands, *effects, ReadLayout(*effects));
+    }
+    const VkImageView views[5] = {lit.layer_views[0], before.layer_views[0], motion.layer_views[0], s.upscaler_depth_view,
+                                  effects != nullptr ? effects->layer_views[0] : s.upscaler_depth_view};
+    const VkImageLayout layouts[5] = {ReadLayout(lit), ReadLayout(before), ReadLayout(motion), ReadLayout(*s.upscaler_depth),
+                                      effects != nullptr ? ReadLayout(*effects) : ReadLayout(*s.upscaler_depth)};
     s.steady.SetSources(slot, views, layouts);
     // The game's motion values are this frame's place minus the previous frame's, as a part of the
     // picture (RunUpscaler).
@@ -13365,7 +13379,8 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
     // last places there: the owner, 07/12/2026). Not for the bloom: the glow of lamps standing against
     // the sky (the rooftop's light rig) would blink again.
     s.steady.Draw(commands, slot, to.layer_views[0], root.layer_views[0], VkExtent2D{to.width, to.height}, weight,
-                  sign, sign, which == 1 && Config::Get().dlss_steady_sky, Config::Get().dlss_steady_ghosts);
+                  sign, sign, which == 1 && Config::Get().dlss_steady_sky, Config::Get().dlss_steady_ghosts,
+                  effects != nullptr, std::max(1u, Config::Get().dlss_effect_mask_hold) / 100.0f);
     MoveTo(commands, to, ReadLayout(to));
     MoveTo(commands, root, ReadLayout(root));
     // The pass bound its own pipeline and set: the draws' state is set again (as after DLSS).
@@ -14545,7 +14560,12 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
     const bool after_motion = s.upscaler_motion_frame == s.frame;
     if (pixel != nullptr && scope.colours[0] != nullptr && s.upscaler_frame != s.frame && EffectMaskOn(s)) {
         Target& to = *scope.colours[0];
-        if (to.format == VK_FORMAT_R16G16B16A16_SFLOAT && UpscalerScene(s, to) &&
+        // Only the lit scene itself: the size of the motion picture (the render size) once it is known.
+        // The game's 480x270 pictures of the embers and of the bloom are float pictures smaller than
+        // the output too, and a run into one of them made the mask that size (11/12/2026).
+        const bool scene_sized = s.upscaler_motion == nullptr ||
+                                 (to.width == s.upscaler_motion->width && to.height == s.upscaler_motion->height);
+        if (to.format == VK_FORMAT_R16G16B16A16_SFLOAT && UpscalerScene(s, to) && scene_sized &&
             (s.effect_frame != s.frame || s.effect_lit == &to)) {
             static const u32 runs = Config::Get().dlss_effect_mask_runs; // test: 1 before the motion pass, 2 after
             const bool blended = ((s.ctx[0x1E0] >> 30) & 1) != 0 && ((runs >> (after_motion ? 1 : 0)) & 1) != 0;

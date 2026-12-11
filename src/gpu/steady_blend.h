@@ -36,13 +36,15 @@ public:
     // commands that used it have run.
     // The four pictures read: the lit scene now, the mean before, the motion values, the scene's depth
     // (a depth view, reversed: the sky at 0); each with its layout.
-    void SetSources(u32 slot, const VkImageView views[4], const VkImageLayout layouts[4]);
+    // The fifth: DLSS's effect mask (one channel, the scene's size; any picture when `effects` is off).
+    void SetSources(u32 slot, const VkImageView views[5], const VkImageLayout layouts[5]);
     // Draws the mean of capped squares into `mean` and its square root into `root`. When there is
     // no history or the weight reaches 1, `root` uses the current nonnegative pixel directly.
     // `sky_fresh`: where the depth is the sky's, the weight is 1 (dlss_steady_sky).
     // `ghosts`: a light that passed once is not kept (dlss_steady_ghosts).
+    // `effects`: where the effect mask is at least `effect_level`, the weight is 1 (dlss_steady_focus_effects).
     void Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkExtent2D extent, float weight,
-              float scale_x, float scale_y, bool sky_fresh, bool ghosts) const;
+              float scale_x, float scale_y, bool sky_fresh, bool ghosts, bool effects = false, float effect_level = 1.0f) const;
 
 private:
     bool tried_ = false;

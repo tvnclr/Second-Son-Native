@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the fire's red dots came from our own depth-of-field mean (found on a recording); the effect mask was the wrong size
+
+- **The judge's opinion before moving DLSS** (`local\handoff\judge\2026-12-11 opinion dlss before bloom.md`, "do not move DLSS yet"): this morning's run with the running means off (`out\proof\fire-diag-em-nosteady`) had no streaks, with DLSS on; so the streaks are the port's own running mean, not DLSS's. Checked on a recording, not live: a new F8 recording of the fire with his settings (DLSS Quality), `local\captures\replay-moments\moment-20261211-092429-f3422`, played twice a side, each pair the same file: default, `--dlss_steady_focus=0` and `--dlss_steady_bloom=0` (`out\proof\fire-rec\three.png`): the default has big red ember dots over the trees; without the depth of field's mean, none. The depth of field's chain carries them (an ember draws no motion, so the mean keeps each place it passed).
+- **Two faults found on the way**: the effect-run rule took any float picture smaller than the output as the scene, so a run into the game's 480x270 ember picture made DLSS's mask 480x270 (the mask was the wrong size in every frame with embers; it is used only by DLSS's preset F and now by the change below). Now only a picture of the motion picture's size (the render size) is the scene.
+- **Change** (`steady_blend.cpp`, `renderer.cpp`, setting `dlss_steady_focus_effects`, on): the depth of field's running mean takes the frame as it is where the effect mask (this frame's embers and sparks, faded over about ten frames) is.
+- **After** (the same recording, `out\proof\fire-rec\three-fix2.png`: top the default before, middle after, bottom with the means off): the red dots are gone but one small one. Lights test PASS (glass 2, roof lamp 0, circled 2). Replays: three the same; `roof-balanced` changed by small glows of far lights (worst tile 1.00, 12 tiles), looked at and accepted. Not checked yet: the streaks over seconds live, the guard.
+
 ## 11/12/2026: correction: the fire's streaks did NOT get better; the release notes corrected
 
 - **What was wrong**: the research (`local\handoff\research\2026-12-11 particles after the upscaler.md`, NVIDIA's DLSS Programming Guide of 31/03/2026, section 3.15 and the change log of 310.4.0) says the bias-current-colour mask "has not been introduced for use with latest models and should not be used ... currently only Preset F supports this buffer". The owner's DLSS runs the transformer presets (the NVIDIA App's override), so the mask the port sends is very likely ignored, and so was the whole-picture bias of 07/12.
