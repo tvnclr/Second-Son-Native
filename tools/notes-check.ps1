@@ -130,4 +130,21 @@ try {
         if ($found) { "WAIT: $($script.FullName.Substring($Root.Length + 1)) can wait over 120 s (line $found) without tools\wait.ps1" }
     }
 } catch { "WARNING: the long-wait check failed: $($_.Exception.Message)" }
+
+# (g) recordings a proof leans on (the judge, 11/12/2026: the D.U.P. mark's recording aged out of
+# local\captures\replay-moments, which keeps only the eight newest): a mark's recording the CHANGELOG
+# names that is in replay-moments but not in replay-kept gets one line, while it can still be copied.
+try {
+    $moments = Join-Path $Root "local\captures\replay-moments"
+    $kept = Join-Path $Root "local\captures\replay-kept"
+    $log = Join-Path $Root "CHANGELOG.md"
+    if ((Test-Path -LiteralPath $moments) -and (Test-Path -LiteralPath $log)) {
+        $text = [IO.File]::ReadAllText($log)
+        foreach ($d in Get-ChildItem -LiteralPath $moments -Directory) {
+            if ($text.Contains($d.Name) -and -not (Test-Path -LiteralPath (Join-Path $kept $d.Name))) {
+                "KEEP: local\captures\replay-moments\$($d.Name) is named in the CHANGELOG but not in replay-kept (it ages out after the eight newest marks): copy it there"
+            }
+        }
+    }
+} catch { "WARNING: the recordings check failed: $($_.Exception.Message)" }
 exit 0

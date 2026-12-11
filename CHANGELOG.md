@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the recordings proofs lean on are kept; the lights test skips a late scene
+
+- The judge on 44fe040: the fire's recording (`moment-20261211-092429-f3422`, behind 0.5.2's proof) and the night neon mark of 08/12 07:32 (`moment-20261208-073243-f5916`, the night case of the mask survey) were only in `local\captures\replay-moments` (the eight newest are kept): copied to `local\captures\replay-kept` (1.2 and 2.0 GB, once). `tools\notes-check.ps1` (run by `build.ps1`) now prints a KEEP line for a recording the CHANGELOG names that is in replay-moments and not in replay-kept, so it does not have to be remembered (rule 8). The D.U.P. proof rests on its pictures in `out\proof\dup-squares` and on the Market wall's recording (kept).
+- `tools\light_flips.py`: frames before the part first settles (within a tenth of the second half's median; the last such frame in the first 60 %, a fade can come twice) are not counted, and the line says how many. On today's logs: the runs with a fade to black at 25-36 s now read 0 jumps (`lightsCeil-glass`, `lightsR2-glass`, `roofneonF`, `roofneonI`), the runs that blinked still do (`lightsR2-circled` 80, `roofneonB` 35), the normal runs are unchanged (`lights-glass` 0, nothing skipped).
+
 ## 11/12/2026: a ceiling from the jitter's rounds instead of the effect mask (test switch, off)
 
 - After the opinions on "the mean without a mask" (`local\handoff\research\2026-12-11 steady without mask.md`: a two-round-max ceiling; `local\handoff\judge\2026-12-11 opinion steady without mask.md`: a gate in time, the rule first as a plain function tested on made-up series). Done the research's way under the judge's conditions:

@@ -19,6 +19,15 @@ with open(path, "rb") as log:
         if m and float(m.group(1)) >= start:
             r, g, b = float(m.group(3)), float(m.group(4)), float(m.group(5))
             frames.append(0.299 * r + 0.587 * g + 0.114 * b)
+# A scene that came up late (a fade from black after the start second: five runs on 11/12/2026 had the
+# picture only from second 36): the frames before the part first reaches within a tenth of the second
+# half's median are not counted, and the line says how many were skipped.
+settle = sorted(frames[len(frames) // 2:])[len(frames[len(frames) // 2:]) // 2] if frames else 0.0
+skipped = 0
+for i in range(int(len(frames) * 0.6)):  # the last such frame in the first 60 % (a fade can come twice)
+    if abs(frames[i] - settle) > 0.1 * max(settle, 1.0):
+        skipped = i + 1
+frames = frames[skipped:]
 if len(frames) < 100:
     print(f"too few frames ({len(frames)})")
     sys.exit(2)
@@ -28,7 +37,8 @@ flips = sum(1 for i in range(1, len(frames) - 1)
 largest = max(abs(frames[i] - frames[i - 1]) for i in range(1, len(frames)))
 print(f"{len(frames)} frames, {flips} jump by more than a level and come back (at most {allowed}), "
       f"largest step {largest:.2f}, mean {sum(frames) / len(frames):.1f}" +
-      (f" (at least {least:.1f})" if least is not None else ""))
+      (f" (at least {least:.1f})" if least is not None else "") +
+      (f"; {skipped} frames before the scene came up not counted" if skipped else ""))
 dim = least is not None and sum(frames) / len(frames) < least
 if dim:
     print("the part is darker than it should be: the light may be gone")
