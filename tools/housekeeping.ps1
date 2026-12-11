@@ -48,8 +48,8 @@
 # Either way it writes its report to local\logs\housekeeping\<date_time>.txt and the date to
 # local\housekeeping-last.txt.
 param([switch]$Apply, [switch]$Quick, [string]$EmptyBatch, [long]$Files = -1)
-# (PowerShell's names ignore case: no other variable of this script may be called $files, or it takes this
-# [long] and the report stops: it did from 10/12 to 11/12/2026.)
+# (PowerShell's names ignore case: no other variable of this script outside a function may be called
+# $files, or it takes this [long] and the report stops: it did from 10/12 to 11/12/2026.)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot

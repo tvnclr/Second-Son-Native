@@ -148,4 +148,14 @@ try {
         }
     }
 } catch { "WARNING: the recordings check failed: $($_.Exception.Message)" }
+
+# (h) the housekeeping report (the judge, 11/12/2026: it stopped for a day and nothing said so):
+# local\housekeeping-last.txt is written at its end; over a day old gets one line.
+try {
+    $last = Join-Path $Root "local\housekeeping-last.txt"
+    if (Test-Path -LiteralPath $last) {
+        $age = (Get-Date) - (Get-Item -LiteralPath $last).LastWriteTime
+        if ($age.TotalHours -gt 24) { "HOUSEKEEPING: tools\housekeeping.ps1 last ran to its end $([int]$age.TotalHours) hours ago: run it (report only)" }
+    } else { "HOUSEKEEPING: local\housekeeping-last.txt not found: run tools\housekeeping.ps1 (report only)" }
+} catch { "WARNING: the housekeeping check failed: $($_.Exception.Message)" }
 exit 0
