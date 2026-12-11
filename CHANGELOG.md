@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the housekeeping report ran again (it had stopped on 10/12)
+
+- `tools\housekeeping.ps1` (report only) stopped with "Cannot convert System.Object[] to System.Int64" since eb312c7 (10/12): that commit added the `[long]$Files` parameter of `-EmptyBatch`, and PowerShell's names ignore case, so the report's own `$files` lists took the `[long]` type. The report's variables are renamed (`$found`, `$items`, `$fileCount`) and a comment at the parameter says why. Nothing moved or deleted; `-EmptyBatch` unchanged.
+- Today's report (`local\logs\housekeeping\2026-12-11_16-45-40.txt`): backup of 06:30 OK; UNREGISTERED 0; SCRATCH past 14 days 0.89 GB (`out`, 1,013 items; `local\captures\far-blur`); the quarantine batch 2026-12-10 (27.6 GB, 1 day); old translation stamps: 0 out of use. For the owner's summary (AGENTS.md "Housekeeping"); moving them is his order.
+
 ## 11/12/2026: the fire's full wait, its ceiling: about 0.2 ms; step 2 not worth it there
 
 - The judge's step between 0 and 2: `gpu_late_met_skip` (test only, pictures not to be trusted) skips that wait always. The fire, 0 against 1, three rounds (`speed.csv`): frame 13.74 / 13.73 / 13.71 against 13.50 / 13.54 / 13.55 ms; walker 9.87-9.91 against 7.17-7.27 ms, but the game's own time 3.79-3.87 against 6.24-6.38 ms, and the card 11.25-11.28 against 11.41-11.47 ms. The walker stops waiting and the game waits instead (its own wait for its compute results, the particles' read), so the most any fix of this wait can win in the fire is about 0.2 ms a frame. The judge's step 2 and the research's merge (days of memory work) are not worth that here; the row says so. Not done: the "must fail" half of the switch (a picture or `compute_check` showing the stale pieces), as nothing is built on it.

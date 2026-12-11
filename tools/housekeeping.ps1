@@ -48,6 +48,8 @@
 # Either way it writes its report to local\logs\housekeeping\<date_time>.txt and the date to
 # local\housekeeping-last.txt.
 param([switch]$Apply, [switch]$Quick, [string]$EmptyBatch, [long]$Files = -1)
+# (PowerShell's names ignore case: no other variable of this script may be called $files, or it takes this
+# [long] and the report stops: it did from 10/12 to 11/12/2026.)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -250,8 +252,8 @@ if (Test-Path -LiteralPath $workDir -PathType Container) {
     Add-Cites (Get-Files $root '*' $false) $outside
     foreach ($d in [IO.DirectoryInfo]::new($root).GetDirectories()) {
         if ($skipTop -contains $d.Name -or $d.Name -like '.git*' -or ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
-        $files = Get-Files $d.FullName | Where-Object { $_.FullName.Substring($root.Length) -notmatch '\\(\.git[^\\]*|bin|obj|node_modules)\\' }
-        Add-Cites $files $outside
+        $found = Get-Files $d.FullName | Where-Object { $_.FullName.Substring($root.Length) -notmatch '\\(\.git[^\\]*|bin|obj|node_modules)\\' }
+        Add-Cites $found $outside
     }
     # local\handoff outside work\.
     $handoff = Join-Path $root "local\handoff"
@@ -279,8 +281,8 @@ if (Test-Path -LiteralPath $workDir -PathType Container) {
     $fileCites = [Collections.Generic.List[object]]::new()
     foreach ($e in $workEntries) {
         $set = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        $files = if ($e -is [IO.DirectoryInfo]) { Get-Files $e.FullName } else { @($e) }
-        foreach ($f in $files) {
+        $items = if ($e -is [IO.DirectoryInfo]) { Get-Files $e.FullName } else { @($e) }
+        foreach ($f in $items) {
             if ($f.Extension -eq '.log') { continue }
             $one = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             Add-Cites @($f) $one $e.Name
@@ -396,12 +398,12 @@ $out.Add("== By row")
 $out.Add(("{0,-36} {1,-9} {2,6} {3,11} {4,9} {5,-10}" -f "path", "class", "items", "files", "GB", "newest"))
 foreach ($row in $rows) {
     if ($parentRows.ContainsKey($row.Path)) { $out.Add(("{0,-36} {1,-9} {2,6} {3,11} {4,9} {5,-10}" -f $row.Path, $row.Class, 1, "", "", "(its items' rows)")); continue }
-    $files = 0L; $bytes = 0L; $newest = [datetime]::MinValue
+    $fileCount = 0L; $bytes = 0L; $newest = [datetime]::MinValue
     foreach ($item in $row.Items) {
         $m = Measure-Item $item.Full
-        $files += $m.Files; $bytes += $m.Bytes; if ($m.Newest -gt $newest) { $newest = $m.Newest }
+        $fileCount += $m.Files; $bytes += $m.Bytes; if ($m.Newest -gt $newest) { $newest = $m.Newest }
     }
-    $out.Add(("{0,-36} {1,-9} {2,6:N0} {3,11:N0} {4,9} {5,-10}" -f $row.Path, $row.Class, $row.Items.Count, $files, (GB $bytes), (Day $newest)))
+    $out.Add(("{0,-36} {1,-9} {2,6:N0} {3,11:N0} {4,9} {5,-10}" -f $row.Path, $row.Class, $row.Items.Count, $fileCount, (GB $bytes), (Day $newest)))
 }
 $out.Add("")
 $out.Add("== SCRATCH: what would leave (no change in $days days)")
