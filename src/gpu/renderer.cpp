@@ -906,8 +906,9 @@ struct State {
     // the start.
     std::deque<Prepared*> foresee_jobs, prepare_jobs;
     std::atomic<u32> prepared_made{0}, prepared_failed{0};
-    // Of the failed: no readable record (file, format or hash), not translated, no pipeline from the driver.
-    std::atomic<u32> prepared_no_record{0}, prepared_not_translated{0}, prepared_no_pipeline{0};
+    // Of the failed: no readable record (file, format or hash), no pipeline from the driver (the rest were
+    // not translated; their reasons by kind in g_untranslated).
+    std::atomic<u32> prepared_no_record{0}, prepared_no_pipeline{0};
     std::atomic<u64> prepare_microseconds{0};
     u32 prepared_listed = 0; // records of earlier runs
     u32 prepared_used = 0, prepared_waited = 0, copies_used = 0, records_kept = 0;
@@ -7308,6 +7309,10 @@ bool ParseComputeRecord(const std::vector<u8>& record, u64* address, Gcn::Transl
     return true;
 }
 
+// Compute records that did not translate, by the kind of reason (RunPrepared; told at the start's end).
+std::mutex g_untranslated_lock;
+std::map<std::string, u32> g_untranslated;
+
 // Translates a record (or takes its translation from the start's bundle) and makes its pipeline,
 // on whichever thread took it (TakePrepared, a helper, or the start's preparation).
 void RunPrepared(State& s, Prepared& p) {
@@ -7393,14 +7398,15 @@ void RunPrepared(State& s, Prepared& p) {
     if (pipeline == VK_NULL_HANDLE && translation.ok) {
         s.prepared_no_pipeline.fetch_add(1, std::memory_order_relaxed);
     }
-    if (!translation.ok && address != 0) { // the first few reasons, once each (the start's 8889, 11/12/2026)
-        static std::mutex lock;
-        static std::set<std::string> told;
-        std::lock_guard guard(lock);
-        if (told.size() < 8 && told.insert(translation.error).second) {
+    if (!translation.ok && address != 0) { // why, by kind (the start's 8889 on this PC, 11/12/2026)
+        // The kind is the reason without the instruction's place; the first of each kind is logged whole.
+        const std::string& why = translation.error;
+        const size_t cut = why.find(" (instruction");
+        const std::string kind = why.substr(0, cut);
+        std::lock_guard guard(g_untranslated_lock);
+        if (++g_untranslated[kind] == 1 && g_untranslated.size() <= 16) {
             LOG_INFO(kLog, "compute program %#llx (record %016llx) is not translated: %s",
-                     static_cast<unsigned long long>(address), static_cast<unsigned long long>(p.hash),
-                     translation.error.c_str());
+                     static_cast<unsigned long long>(address), static_cast<unsigned long long>(p.hash), why.c_str());
         }
     }
     QueryPerformanceCounter(&end);
@@ -10973,6 +10979,10 @@ void PrepareAtStart(State& s, const std::vector<Prepared*>& compute, const std::
                            "hash), %u were not translated, %u the driver did not make",
                      failed, no_record, failed > no_record + no_pipeline ? failed - no_record - no_pipeline : 0u,
                      no_pipeline);
+            std::lock_guard guard(g_untranslated_lock);
+            for (const auto& [kind, count] : g_untranslated) {
+                LOG_INFO(kLog, "start: not translated, %u: %s", count, kind.c_str());
+            }
         }
     }
 }
