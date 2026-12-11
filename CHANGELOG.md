@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: approved proofs on the owner's page; the two old unit tests pass
+
+- **The owner's rule 3.8** ("Cada prova aprovada entra no painel, antes e depois lado a lado"): `tools\owner-page.ps1` shows a section "Provas de antes e depois" made from `local\progress\proofs\<name>\` (`before-after.png`, `caption.txt` in Portuguese, `video.mp4` when there is one), newest first; `tools\proof-keep.ps1` (new) puts an approved proof there and makes the page again. Row of `local\progress` in `docs\local-folders.md` updated.
+- **The two unit tests that failed on 28/11** were built and run again with this build: `memory_addrspace_test` 194 checks, 0 failed; `misc_test` 1146 checks, 0 failed (`tools\check.ps1 -Exe ...`, the commands in each file's head). Their "Open now" row closed. What changed since 28/11 was not traced.
+
 ## 11/12/2026: the judge's fixes to the fire proof; every test run names its build
 
 - The judge's report: `local\handoff\judge\2026-12-11 d40acd2 fire streaks proof.md` ("OK WITH FIXES": the streaks seen in the "before"; the "after" better, not gone; no code fault).

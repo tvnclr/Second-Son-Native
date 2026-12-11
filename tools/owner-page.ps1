@@ -5,6 +5,9 @@
 #     decide) and the others (open problems), with their "Para o dono" line;
 #   - local\progress\speed.csv (written by tools\speed.ps1): FPS per scene over time, a chart, and the
 #     change behind each jump (the row's own note, else the subject of its commit).
+#   - local\progress\proofs\<name>\ (the owner's rule 3.8 of 11/12/2026: each approved picture proof
+#     on his page, before and after side by side): before-after.png, caption.txt (pt-BR: the first line
+#     is the title, the rest a short text), and video.mp4 when there is one; newest first.
 # build.ps1 and speed.ps1 run it at their end.
 #   .\tools\owner-page.ps1            prints one line: where the page is
 param([string]$Out = "")
@@ -93,7 +96,22 @@ svg{width:100%;height:auto}.grid{stroke:#2A2E36}.goal{stroke:#E0452B;stroke-dash
 "@)
 foreach ($r in $his) { [void]$html.Append("<li>$(Esc $r.Pt)</li>") }
 if ($his.Count -eq 0) { [void]$html.Append("<li>Nada agora.</li>") }
-[void]$html.Append("</ul></div><h2>Problemas abertos (comigo)</h2><div class='card'><ul>")
+[void]$html.Append("</ul></div>")
+$proofs = Join-Path (Split-Path $Out) "proofs"
+$kept = @(Get-ChildItem -LiteralPath $proofs -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName "before-after.png") } | Sort-Object LastWriteTime -Descending)
+if ($kept.Count -gt 0) {
+    [void]$html.Append("<h2>Provas de antes e depois</h2>")
+    foreach ($p in $kept) {
+        $lines = @(Get-Content -LiteralPath (Join-Path $p.FullName "caption.txt") -Encoding utf8 -ErrorAction SilentlyContinue)
+        $title = if ($lines.Count -gt 0) { $lines[0] } else { $p.Name }
+        [void]$html.Append("<div class='card'><b>$(Esc $title)</b>")
+        foreach ($l in ($lines | Select-Object -Skip 1)) { if ($l.Trim()) { [void]$html.Append("<div class='sub'>$(Esc $l)</div>") } }
+        [void]$html.Append("<a href='proofs/$($p.Name)/before-after.png'><img src='proofs/$($p.Name)/before-after.png' style='width:100%;margin-top:8px;border-radius:6px'></a>")
+        if (Test-Path (Join-Path $p.FullName "video.mp4")) { [void]$html.Append("<div class='sub'><a style='color:#ECEDEF' href='proofs/$($p.Name)/video.mp4'>Vídeo</a></div>") }
+        [void]$html.Append("</div>")
+    }
+}
+[void]$html.Append("<h2>Problemas abertos (comigo)</h2><div class='card'><ul>")
 foreach ($r in $mine) { [void]$html.Append("<li>$(Esc $r.Pt)</li>") }
 [void]$html.Append("</ul></div><h2>Velocidade (FPS, sem limite de quadros)</h2><div class='k'>")
 foreach ($l in $latest) { [void]$html.Append("<div><span class='dot' style='background:$($colors[$l.scene])'></span>$(Esc $names[$l.scene])<div class='n'>$($l.fps) FPS</div><div class='sub'>$(Esc $l.date.Substring(0, 10))</div></div>") }
