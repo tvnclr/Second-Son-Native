@@ -9,7 +9,10 @@
 #   .\tools\lights_test.ps1                       # the three parts, one run each (about 2.5 minutes)
 #   .\tools\lights_test.ps1 -A '--dlss_steady_focus=0'   # extra settings (the proof that it fails)
 #   .\tools\lights_test.ps1 -Shared               # beside a remote-screen program (picture test, not speed)
-param([string[]]$A = @(), [string]$Exe = "build\RelWithDebInfo\ssn.exe", [int]$Allowed = 4, [switch]$Shared)
+# -Save <test save> -Watch "name=x,y,w,h;name=x,y,w,h": other places (the judge, 11/12/2026: far neon
+# edges under DLSS's effect mask, standing still). -Prefix names the runs' files.
+param([string[]]$A = @(), [string]$Exe = "build\RelWithDebInfo\ssn.exe", [int]$Allowed = 4, [switch]$Shared,
+      [string]$Save = '10-f7-2026-11-16_00h59m46s', [string]$Watch = "", [string]$Prefix = "lights")
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $parts = [ordered]@{
@@ -17,11 +20,15 @@ $parts = [ordered]@{
     roof_lamp   = @(1593, 147, 97, 93)
     circled     = @(760, 292, 20, 20)
 }
+if ($Watch) { # (not $Parts: PowerShell's names ignore case, and $parts is the table)
+    $parts = [ordered]@{}
+    foreach ($p in $Watch.Split(';')) { $n, $v = $p.Split('='); $parts[$n] = @($v.Split(',') | ForEach-Object { [int]$_ }) }
+}
 $failed = 0
 foreach ($name in $parts.Keys) {
     $x, $y, $w, $h = $parts[$name]
-    $tag = "lights-$name"
-    & (Join-Path $PSScriptRoot 'shots.ps1') -Save '10-f7-2026-11-16_00h59m46s' -Seconds 48 -At 44 -Name $tag -Exe $Exe -Shared:$Shared `
+    $tag = "$Prefix-$name"
+    & (Join-Path $PSScriptRoot 'shots.ps1') -Save $Save -Seconds 48 -At 44 -Name $tag -Exe $Exe -Shared:$Shared `
         -A (@('--display=2', '--sound=0', '--dlss=balanced', "--gpu_watch_x=$x", "--gpu_watch_y=$y", "--gpu_watch_w=$w",
               "--gpu_watch_h=$h") + $A) *> "out\$tag-run.log"
     if (-not (Test-Path "out\$tag.log")) { "${name}: NOT RUN (see out\$tag-run.log)"; exit 3 }

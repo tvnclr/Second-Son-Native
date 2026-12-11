@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the lights test can watch other places
+
+- `tools\lights_test.ps1 -Save <save> -Watch "name=x,y,w,h;..." -Prefix <tag>` (the judge's finding 1 on 72c1b06: far lights under DLSS's effect mask lose the depth of field's mean). First use, the rooftop save 32, three parts guessed from the roof-balanced difference sheet (1230,200; 1700,300; 270,200; 40x30 each): with `dlss_steady_focus_effects` on, 0, 0, 0 jumps; off, 0, 0, 0 (`out\roofneon-*.log`, `out\roofneon0-*.log`). Not shown: that those parts hold the far neon edges (their places were guessed, not checked on a picture), and his night street. Still owed before 0.5.1.
+
 ## 11/12/2026: what the DLSS effect mask costs
 
 - The judge on 2d5c284: "harmless" was not shown. `tools\speed.ps1 -Shared -Scene fire -Option dlss_effect_mask -Values 0,1 -Rounds 3` (DLSS Quality, his fire save, build of 15f2a7c): off 13.73 / 13.76 / 13.75 ms, on 14.12 / 14.11 / 14.11 ms: **+0.36 ms** every round (card +0.26, walker about +0.34), well outside the spread (0.03). In 0.5.0 that buys nothing on the transformer presets; in `dev` the depth-of-field fix of the fire's streaks needs the mask. A row in "Open now" to make it cheaper. The city with DLSS Quality (3 rounds a side): rounds 2-3 off 9.82/9.58, on 9.92/9.80 ms, about +0.15 inside the off rounds' spread (0.24); round 1 off was odd (13 frames over 25 ms) and is left out. So 0.5.0 is a little slower than 0.2.2 with DLSS: up to about half a millisecond a frame in the fire (the mask 0.36 ms, the feedback barrier about 0.2 ms), less in the city; the owner's page says it.
