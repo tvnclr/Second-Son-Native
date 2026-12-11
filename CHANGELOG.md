@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: where the fire's walker waits for the card (read, nothing changed)
+
+- From the same sampler of his fire save: the largest single cost on the walker's thread is a wait, about 2.4 ms a frame in `FinishAll` called by `SyncMemory`, after the game's compute submits (`sceGnmDingDong` → `Flush` → `SyncMemory`); the pace lines say about one full wait a frame "for a page in a buffer a batch on its way writes" and none for room to stage pages. So the game's processor wrote pages of a buffer that a compute batch still on the card also writes (and whose pieces go back to the game's memory after it): the port waits for every batch so that copy-back does not land over the game's newer bytes. Narrowing it (that batch's fence only, or ordering the copy-back) is memory work: written into the Open now row "the card waiting ... in the fire" for opinions first, not started.
+
 ## 11/12/2026: dispatches keep their lists instead of making them each time (the fire's walker about 0.35 ms faster)
 
 - Understood first: the sampler on his fire save (`--cpu_samples=3000`, `out\firesamples.log`, `local\captures\cpu-samples.txt`) put about 0.5 ms a frame in the C runtime's copy routines under `Dispatch` (the fire has about 1,400 dispatches a frame): `Gcn::ReadResources` and `WrittenRanges` filled lists made and freed at every dispatch, and the lists grew by copying.
