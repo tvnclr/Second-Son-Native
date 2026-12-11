@@ -68,6 +68,22 @@ Checked on 05/12/2026: a 21 MiB two-part file sent with curl, listed, fetched id
 
 Done on 05/12/2026 with version 0.1.0: the EU copy for 7 minutes (first start: prepared in 24 s) and the US copy with one mark and a report, both exit code 0, 0 error lines.
 
+## Releasing without waiting for the owner (11/12/2026)
+
+The owner, 11/12/2026 (`local\handoff\night-2026-12-11.md`, part 4): from now on the main session publishes a new version by itself, on GitHub and on the update list, **only when all of these pass**; if one fails, the version stays ready and unpublished, with the reason on the owner's page ("Open now"):
+
+1. The guard: `tools\guard.ps1` ends in PASS.
+2. A real copy of the previous version updates to the new one through the launcher and starts the game (`tools\report-service\update-launcher-test.ps1` against the list, then a play).
+3. When the version deletes or moves files on the player's disk: a test on a real copy showing that only what should leave left, and that the game runs afterwards.
+4. The judge's verdict OK on the whole version.
+
+**Numbering `0.A.B` (the owner, 11/12/2026):**
+1. A bug fix: B goes up by 1 (0.2.2 becomes 0.2.3).
+2. Something new, a faster game included: A goes up by 1 and B goes back to 0 (0.2.x becomes 0.3.0).
+3. A version with both follows rule 2.
+4. Several fixes ready together go out in one version, and the number goes up once.
+5. Check that the new number was never used (a tag, a release, a deleted release in this file's history: 0.3.0 was released and deleted on 05/12/2026, and a test package was built as 0.4.0 that day, so the next "something new" version is 0.5.0); if it was, take the next one.
+
 ## Version names (09/12/2026)
 
 A version is `X.Y.Z`, or `X.Y.Z` and one letter (`0.1.0b`). `tools\package.ps1` and `launcher\publish.ps1` give .NET the numbers as the launcher's version and the whole name as its informational version (the corner of the window shows that); `version.txt`, the zips and the update list carry the whole name. The launcher's update check reads the numbers only and offers only a higher one: a version that differs from the installed one only in its letter is never offered.
