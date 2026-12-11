@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the drawn pictures measured over his longest recent session
+
+- The row "pictures never freed" asked for a long session first. His session of 08/12 04:01 (53 min 45 s, US copy, DLSS Quality), the 10-second "card memory:" lines: the pictures drawn into grow in steps, 295 → 522 → 653 MiB, as play reaches new places, flat between them; the port's whole use of the card 4767 → 5257 MiB of the 7188 MiB Windows allows. Nothing to free for this card in an hour; the row says what is not measured (a smaller card, a whole playthrough).
+
 ## 11/12/2026: why half the compute pipelines failed at every start on this PC (closed)
 
 - "8313 compute pipelines made, 8889 failed" at every start here, "8047 made, 2 failed" in a player's copy. The start's line now says why the failed ones failed, and the first eight reasons are logged once (`src\gpu\renderer.cpp`, `RunPrepared`; counters and log lines only). Save 10 on this PC (`out\failwhy2.log`): **all 8889 were not translated**, none for a missing record or a driver's refusal; every reason shown is a program of the game's packs kept at the pack address `0x1000000000` (not seen running in play): an instruction of the MTBUF kind the translator does not take (`0xebee2000`, seven of eight) and a PS4 Pro program (operand 249, known since 20/11). These records come from the developer's census of the packs (`gpu_pack_programs`), not from play; a player's cache has only what his game ran. Cost here: about a second of the start's preparation. The row is closed; the refused instruction would matter only if a program with it ever runs (it would be counted as a dispatch left out).
