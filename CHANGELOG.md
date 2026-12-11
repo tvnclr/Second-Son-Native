@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: correction: the fire's streaks did NOT get better; the release notes corrected
+
+- **What was wrong**: the research (`local\handoff\research\2026-12-11 particles after the upscaler.md`, NVIDIA's DLSS Programming Guide of 31/03/2026, section 3.15 and the change log of 310.4.0) says the bias-current-colour mask "has not been introduced for use with latest models and should not be used ... currently only Preset F supports this buffer". The owner's DLSS runs the transformer presets (the NVIDIA App's override), so the mask the port sends is very likely ignored, and so was the whole-picture bias of 07/12.
+- **The check** (`out\proof\fire-ab-*`, the same frames, this build, only `--dlss_effect_mask` toggled, two runs a side): red pixels over the trees, mask off 125 and 253 a frame, mask on 156 and 376. The same settings vary from 125 to 376 between runs: the fire's embers are different at every run, so the counts of 309 (before) against 218-234 (after) of the entries above were inside that noise. **There is no measured improvement of the fire's streaks in 0.5.0.** The entries "picture proofs ... cut to about a quarter", "the judge's fixes to the fire proof" and "DLSS's effect mask no longer lies over the night street" are corrected by this one: what they say of the mask's code is true; what they say of the fire's picture is not shown.
+- **Corrected**: the 0.5.0 release notes on GitHub (`gh release edit`) and in the update list on the receiver (`tools\update-publish.ps1 -Version 0.5.0` again, same zips): "not fixed yet (a first attempt in this version made no measurable difference)"; "Open now" and the owner's page (the fire's proof now says so).
+- **Next for the fire** (the research): DLSS before the bloom and depth of field as NVIDIA's guide asks (the streaks are probably the embers' glow, which today is in DLSS's input with no motion), or the effects drawn after DLSS; and a measure that does not depend on which embers fly in a run (the same recording played several times).
+
 ## 11/12/2026: release 0.5.0 published (the first by the main session alone, under the owner's rule of 11/12/2026)
 
 - **The four conditions** (`docs\release.md`): guard PASS with nothing untested (`local\guard\2026-12-11 08.53.txt`, build C26BE0A9..., frame generation 11,730 presents with a generated one); a real 0.2.2 copy updated to the package and played (`out\update-test-050d\`); the clean-up on real copies (entries above); the judge's verdict **OK** (`local\handoff\judge\2026-12-11 release 0.5.0.md`, final verdict 09:15).
