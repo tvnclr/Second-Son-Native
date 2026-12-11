@@ -328,7 +328,7 @@ struct Settings {
                                      // every page taken; slow)
     bool gpu_test_no_exec_select = false; // test only, pictures may go WRONG: no keeping of old register values for
                                      // lanes that are off (gcn_spirv SetV); the most a smarter translation gains
-    bool dlss_effect_mask = false;   // (off again since 11/12/2026: DLSS's current models ignore the buffer, NVIDIA's guide 3.15, and it cost 0.36 ms in the fire; on for preset F or with dlss_steady_focus_effects)
+    bool dlss_effect_mask = false;   // (off again since 11/12/2026: DLSS's current models ignore the buffer, NVIDIA's guide 3.15, and it cost 0.36 ms in the fire; --dlss_effect_mask=1 to give it to preset F or to try dlss_steady_focus_effects; the launcher does not offer it)
                                      // fainter, not gone) DLSS trusts this frame where the game's see-through draws (fire, embers, smoke)
                                      // added light before the motion pass: they draw no motion, and DLSS left
                                      // trails behind them (owner, 07/12/2026). 0: no mask, as before

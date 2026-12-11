@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: checks on the code as it ships after the two defaults went off
+
+- The judge on 8da3a93. On this build (both switches off): `replay.ps1 -Name all -Check`: three the same, `roof-balanced` changed back to the picture of before 72c1b06 (12 tiles, worst 1.00, the same tiles as this morning with the sides swapped): looked at and accepted, so the reference is the picture of what ships. Lights test PASS; the rooftop's cyan neon part (`lights_test.ps1 -Save 32-... -Watch "cyan_roof=1150,250,30,24"`): 0 jumps.
+- Preset F: in 0.2.2 it got the whole-picture bias 128 (the buffer it reads); now it gets nothing unless `--dlss_effect_mask=1`, which the launcher does not offer. Never looked at in any state.
+
 ## 11/12/2026: DLSS's effect mask off by default again
 
 - The judge on 2dfde0f: with the fire fix off, nothing reads the mask (DLSS's current models ignore it), and it costs about 0.36 ms in the fire. `dlss_effect_mask` is off by default again, as in 0.2.2; `--dlss_effect_mask=1` for preset F or to try `dlss_steady_focus_effects`. The comment of the fire fix now says which rule is in the code (the second, 15 jumps on the rooftop part; whether it still removes the dots on the fire's recording is not shown). The owner's two lines on his page agree now.
