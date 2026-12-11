@@ -208,10 +208,10 @@ std::vector<u32> Fragment(bool rounds) {
     // as a plain function and its test): the brightest square this pixel had in each of the last three
     // whole rounds and so far in this one (the sixth source, looked up where the pixel was a frame ago:
     // the pixel itself at rest, its neighbours only where that place lies between texels). The history
-    // may not be brighter than max(this frame's brightest at the pixel and the four beside it, the second
-    // largest of the four rounds): a lamp the jitter shows once a round is in them and keeps its mean, also
-    // when it missed one visit; an ember, a spark or a particle that passed was in one round only, and its
-    // old places fall to what is there now.
+    // may not be brighter than max(this frame's brightest at the pixel and the four beside it, the middle
+    // of the three whole rounds, the smaller of this round and the last): a lamp the jitter shows once a
+    // round is in them and keeps its mean, also when it missed one visit; an ember, a spark or a particle
+    // that passed was in one round only, and its old places fall to what is there now.
     Id used = held_used;
     if (rounds) {
     const auto largest3 = [&](Id v) {
@@ -260,17 +260,14 @@ std::vector<u32> Fragment(bool rounds) {
                                 m.Ext(GLSLstd450NMax, t_float,
                                       {m.Op(spv::OpSelect, t_float, {start, m.ConstF(0.0f), was_now}), this_square})});
     m.Store(rounds_out, m.Op(spv::OpCompositeConstruct, t_vec4, {oldest, older, last_round, this_round}));
-    // The second largest of this round and the last three whole ones (steady_ceiling.h SecondLargest): a
-    // lamp that missed one visit keeps its mean, a light that comes on is kept from its second visit.
-    const Id four[4] = {this_round, last_round, older, oldest};
-    Id second = 0;
-    for (u32 i = 0; i < 4; ++i) {
-        for (u32 j = i + 1; j < 4; ++j) {
-            const Id pair = m.Ext(GLSLstd450NMin, t_float, {four[i], four[j]});
-            second = second ? m.Ext(GLSLstd450NMax, t_float, {second, pair}) : pair;
-        }
-    }
-    const Id ceiling = m.Ext(GLSLstd450NMax, t_float, {largest3(high), second});
+    // The middle of the last three whole rounds, or the smaller of this round and the last
+    // (steady_ceiling.h): a lamp that missed one visit keeps its mean, a light that comes on is kept from
+    // its second visit, and two embers at one pixel two or three rounds apart are not taken for a lamp.
+    const Id middle = m.Ext(GLSLstd450NMax, t_float,
+                            {m.Ext(GLSLstd450NMin, t_float, {last_round, older}),
+                             m.Ext(GLSLstd450NMin, t_float, {m.Ext(GLSLstd450NMax, t_float, {last_round, older}), oldest})});
+    const Id lately = m.Ext(GLSLstd450NMin, t_float, {this_round, last_round});
+    const Id ceiling = m.Ext(GLSLstd450NMax, t_float, {largest3(high), m.Ext(GLSLstd450NMax, t_float, {middle, lately})});
     const Id history_most = largest3(held_used);
     const Id over = m.Op(spv::OpFOrdGreaterThan, m.Bool(), {history_most, ceiling});
     const Id cut = m.Op(spv::OpSelect, t_float,

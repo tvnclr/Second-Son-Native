@@ -2,6 +2,16 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: the ceiling's price narrowed; the night run, three ways on one build; every log says its arguments
+
+- The judge on 570327e: the second largest of four kept two embers at one pixel two or three rounds apart as well. The rule is now **the larger of the middle of the three whole rounds and the smaller of this round and the last** (`steady_ceiling.h`, the shader the same; his suggestion): a light that comes on is still kept from its second visit, a lamp missing a visit keeps its mean, and only two visits exactly a round apart count as a lamp. `src\tests\steady_ceiling_test.cpp`: 22 checks, 0 failures; embers two and three rounds apart at one pixel: trail 0 frames (51 and 50 without the ceiling); a round apart: 50 (its price, as before); a light that comes on: 1 flash; arriving 27 frames; switched off 46. (The far lamp's dip counts of the entries above are one run a side and their spread between runs is at least a factor of two, the judge: not to be quoted either way.)
+- **Every run's log starts with its arguments** (`src\main.cpp`, `runtime: arguments: ...`), so a replay's log says which settings it had. The fire's recording with the defaults (ceiling on): validation 0 messages (`out\replay-moment-20261211-092429-f3422-1--20261211-143033.log`); replay check four the same.
+- **The night run, three ways on this build** (`local\handoff\work\ceiling-night-batch.ps1`; none = mask and ceiling off; mask = 0.5.2's; ceil = the default now):
+  - his `neon-move` tape by the tape's clock (`out\proof\night-*`): the same moments in all three (`out\proof\night3.png`, frames 120 and 240 at the neon): no block or trail of glow in any.
+  - the turn at save 10, the stick for 1.5 s then still (`out\proof\turn3-*`): a far window lamp near the Poem Tree sign (24x24 at 1424,344), its brightness frame by frame from the videos: flashes of more than 3 levels 21 / 18 / 18 and dips 22 / 19 / 18, all of them while the camera turns, none after it stops in any of the three (the run's last 45 frames only: a longer still part is not covered).
+  - the fire live, 30 consecutive frames (`out\proof\fire-ceil5-consec.png`): no streak and no tail.
+- A neon that goes off and on by itself: none in his saves and tapes; not built today.
+
 ## 11/12/2026: the ceiling on by default, the effect mask off (dev only, not released); a proof by the tape's clock
 
 - **Defaults** (the judge's word on 971a4b2: in `dev`, no version and no play copy until the night while moving is shown): `dlss_steady_ceiling` 1, `dlss_effect_mask` off, `dlss_steady_focus_effects` off (0.5.2's rule needs the mask). The fire's streaks go by the ceiling, about 0.24 ms cheaper than 0.5.2's mask. **A change a player can see**: a far light that comes on, or comes into view, may flash once before it stays (the light test's circled light: 3 steps of about 10 levels while it settled, 0.5.2 steps up once); its row in Open now.

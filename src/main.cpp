@@ -176,6 +176,14 @@ int wmain(int argc, wchar_t** argv) {
     }
     Log::Init(config.log_file.empty() ? nullptr : config.log_file.c_str(),
               ParseLevel(config.log_level));
+    { // the arguments of this run, so a log says which settings it had (the judge, 11/12/2026)
+        std::string line;
+        for (int i = 1; i < argc; ++i) {
+            const std::wstring arg = argv[i];
+            line += (i > 1 ? " " : "") + std::string(arg.begin(), arg.end());
+        }
+        LOG_INFO("runtime", "arguments: %s", line.c_str());
+    }
     // Windows 11 slows a process down to save power (lower processor speed, coarse timers) when its
     // window is not in front and it plays no sound. A game is not background work: opt out.
     if (config.full_speed) {

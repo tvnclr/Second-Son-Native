@@ -103,6 +103,8 @@ int main() {
         // Two visits a round apart at the same pixel are a lamp by this rule (the price of keeping a light
         // that comes on from its second visit): kept as without the ceiling, then cut.
         {"two embers a round apart at one pixel (a lamp by the rule: kept, then cut)", [](int f) { return f == 200 || f == 224; }, 225, 52},
+        {"two embers two rounds apart at one pixel", [](int f) { return f == 200 || f == 248; }, 249, 0},
+        {"two embers three rounds apart at one pixel", [](int f) { return f == 200 || f == 272; }, 273, 0},
     };
     for (const Pass& pass : passes) {
         const Run r = Play(kFrames, [&](int f) { return pass.lit(f) ? kLight : kDark; },
