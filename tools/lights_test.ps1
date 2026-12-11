@@ -21,6 +21,8 @@ $parts = [ordered]@{
     # mean with its light steady (11/12/2026: 126.8, 89.0, 146.0, the same to 0.1 in three runs) and
     # its mean with the light there in only some places of the jitter (--dlss_steady_bloom=0: 123.8,
     # 83.2, 141.6; out\lightsNB-*.log); a light wholly gone is below that.
+    # A change that moves this corner's brightness on purpose fails here: then the floors are measured
+    # again the same way (both runs), never just lowered.
     glass       = @(843, 225, 117, 100, 125)
     roof_lamp   = @(1593, 147, 97, 93, 86)
     circled     = @(760, 292, 20, 20, 143.5)
