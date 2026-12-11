@@ -2,6 +2,14 @@
 
 One step per entry, with the date.
 
+## 11/12/2026: release 0.5.0 published (the first by the main session alone, under the owner's rule of 11/12/2026)
+
+- **The four conditions** (`docs\release.md`): guard PASS with nothing untested (`local\guard\2026-12-11 08.53.txt`, build C26BE0A9..., frame generation 11,730 presents with a generated one); a real 0.2.2 copy updated to the package and played (`out\update-test-050d\`); the clean-up on real copies (entries above); the judge's verdict **OK** (`local\handoff\judge\2026-12-11 release 0.5.0.md`, final verdict 09:15).
+- **Published**: GitHub release **v0.5.0** (Latest, target e0dd6da, the two zips, the notes of `local\handoff\release-0.5.0-notes.txt` in both languages); `tools\update-publish.ps1 -Version 0.5.0`: both zips downloaded from GitHub whole with their SHA-256, then the list put on the receiver. v0.2.2 stays on GitHub (the judge: not before a live update was checked; it is not removed tonight).
+- **Live check**: the receiver's list for v=0.2.2, 0.2.1, 0.2.0, 0.1.0b and 0.5.0 names 0.5.0 with the GitHub zips; a real 0.2.2 testers copy against the live list (`out\update-test-050-live\`): the offer, Update (download from GitHub), version.txt "0.5.0 (testers), commit e0dd6da", the game played 40 s, opened again without an offer.
+- **The owner's play copy** (`launcher\publish.ps1`): the same build (it found the guard PASS for this `ssn.exe`).
+- The friends on 0.1.1/0.1.2 can now be sent `local\handoff\friends-message-0.1.x.md` (the button it names is in the release; the update by hand from a real 0.1.2 was tested).
+
 ## 11/12/2026: the judge's points before publishing 0.5.0 (night, speed, notes)
 
 - The judge's verdict on publishing: `local\handoff\judge\2026-12-11 release 0.5.0.md` ("NOT OK" until five points are shown; no fault in the code).

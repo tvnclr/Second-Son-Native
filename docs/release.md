@@ -96,6 +96,8 @@ On 10/12/2026, again at his word ("apaga o 0.1.0b e coloca esse no lugar dele"),
 
 On 10/12/2026 (evening), at his order (`local\handoff\release-0.2.2.md`), the numbering went up again: the same fix plus that day's changes (commit aca32f2) was released as **0.2.2**, on GitHub (Latest) and on the update receiver; launchers of 0.2.0, 0.2.1 and 0.1.0b offer it by themselves. After the live check (a real 0.2.1 copy updated through the receiver) the release v0.1.0b and its tag were deleted: v0.2.2 is the only release. 0.1.1 and 0.1.2 have no update check: only a download by hand reaches them.
 
+On 11/12/2026, under the owner's rule of that day ("Releasing without waiting for the owner"), the main session released **0.5.0** (commit e0dd6da) when the guard, a real 0.2.2 copy updating to it, the real-copy tests of the old-translations clean-up and the judge's OK were in; launchers of 0.2.0, 0.2.1, 0.1.0b and 0.2.2 offer it (checked against the live list: CHANGELOG 11/12). v0.2.2 stays on GitHub.
+
 ## Updates (08/12/2026)
 
 The launcher of a package offers a newer version by itself (`launcher\SecondSonLauncher\Core\Updates.cs`): Ignore, See what changed, Update. It reads an **update list** at the address in `update-service.txt` beside it:
