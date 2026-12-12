@@ -721,7 +721,7 @@ void SteadyBlend::Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkI
                     sky_fresh ? 1.0f : 0.0f, ghosts ? 1.0f : 0.0f, effects ? 1.0f : 0.0f, effect_level,
                     ceiling ? 1.0f : 0.0f, round_start ? 1.0f : 0.0f, meter && meter_ ? 1.0f : 0.0f,
                     depth_tag ? 1.0f : 0.0f, view ? 1.0f : 0.0f, counts_ ? lit_share : 0.0f, static_cast<float>(places),
-                    taps_near ? 1.0f : 0.0f, static_cast<float>(phase % 32), phases && counts_ ? 1.0f : 0.0f};
+                    taps_near ? 1.0f : 0.0f, static_cast<float>(phase), phases && counts_ ? 1.0f : 0.0f};
     Vk::vkCmdBeginRendering(commands, &rendering);
     Vk::vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &sets_[slot], 0, nullptr);

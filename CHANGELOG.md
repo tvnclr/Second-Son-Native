@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: the phases: off past 32 frames a round; their price measured on the committed code and looked for in the night city
+
+- The judge on 9653fda (OK WITH FIXES, `local\handoff\judge\2026-12-12 9653fda phases.md`): (1) the price was measured on an earlier build; (2) the base fell from about 1,400 to 1,090 and nobody looked where; (3) Ultra Performance folds 72 frames a round into 32 and measured the circle with 72.
+- (3): the phases are off where a round is longer than 32 frames (only Ultra Performance, 72); the phase pushed is the frame of the round itself, no longer folded.
+- (1) on this build: the lights test PASS, circled 3 jumps (`out\phasesC-*`), the same 3 as without; the earlier 4 was the build before the commit.
+- (2): his night street, the five parts (`neon-street-us-2026-12-08`, standing, US copy), phases on against off (`out\streetPh1-*`, `streetPh0-*`): lamps 0/0, white sign 0/2, far sign 0/1, red neon 0/0; the near-white far lamp 77 against 58 "jumps" (its ripple of a level per round, 58-130 in every run since 11/12, a near-white lamp the jitter dims by about a level). The trail picture standing on the rooftop, phases off and on (`out\proof\d1-rest-compare.png`, frame 3 of each): the pixels that left the base are the CAR WASH sign's letters (all red off, only the outline on); the sign and the BREWERY letters watched 20 s on that rooftop (`out\carwash1-*`, `carwash0-*`): 0 jumps with and without, largest step 1.24 against 1.42 levels.
+- Checked: build; the lights test above; the replay check and validation are those of 9653fda (the pass's code did not change; only the phase pushed and the switch's condition).
 ## 12/12/2026: the ceiling counts a round with another only where their brightest frames line up (the burst's copies on the far city mostly gone; D1, part)
 
 - The idea of both opinions of the morning, each on its own ("a lamp has a phase, an effect has none"). **`dlss_steady_phases`** (**on**, needs the ceiling and the lit frames): the lit frames' picture's last two channels keep, per pixel, the frame of the round where each of the last three whole rounds' and this round's brightest square fell (two to a channel; read from the first tap only, a phase is not a quantity a larger value makes safer). The ceiling's "two rounds of three" and "this round and the last" count a pair of rounds only where their phases agree within one frame round the circle. A far lamp the jitter shows comes back at the same frame every round; a burst's swirl, the neon's ribbons and sparks light a pixel at no fixed frame.
