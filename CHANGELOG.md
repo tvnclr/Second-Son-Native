@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: the picture of the Check for updates button (owed since 11/12)
+
+- The launcher's windows draw again in captures (the screens are on): the 0.5.3 package updated from 0.5.2 in the off-air test (`C:\ssn-update-test-053`), `launcher\shot.ps1 -Exe <it> -Packaged -AllPages`, Settings > Launcher in Portuguese and English: "Verificar atualizações" / "Check for updates" beside the shortcut button (`out\update-button-pt-en.png`). The button shows only in a package that knows its update list: a run with `-DevRoot` sets the launcher's root and the launcher no longer counts as a package, so it is hidden there (also in `local\play`, which is not a package). Row closed.
+
 ## 12/12/2026: the fire sharp over the dazed blur, compared with his PS4 video
 
 - His PS4 recording of the opening (23/11, the first video, 552-566 s, frames pulled with ShareX's ffmpeg at the video's own size): in the dazed walk after the crash the near fires on the road stay sharp while the trees and cars behind are blurred (`local\handoff\work\ps4-opening\v1-dazed-detail.png`); his mark of 07/12 01:46 (`moment-105879`) shows the same kind of picture (`fire-blur-port-left-ps4-right.png`, not the same moment). Read as the game's own look; the row goes to his eye. Nothing changed.
