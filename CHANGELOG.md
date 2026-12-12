@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: correction: the lit frames do not take the burst's copies off the far city
+
+- Trail pictures of the shots bench with the rule (`out\proof\d1-after-view1..3`; the third caught a burst like the one in `d1-strafe-view`): the burst's cloud and its swirling ribbons over the far city stay marked as long as without the rule (frames 30-72, `out\proof\d1-compare-strip.png`, top without, bottom with). They are lit only for a few frames at each pixel, so the rule does not see them. The frames over the base it removed on the bench (`d1h*`) are mostly near things the neon lit through the held shot (the hero's arm, a roof lamp), which the depth of field mostly leaves sharp. So the entry of 12ebe59 is right about the counts and says nothing about the video's case, but the owner's page said the burst left the far scenery sooner: corrected (`docs\DEVELOPMENT.md`). The rule stays on: it should still cut a lit thing that moved on (the neon-lit antenna's case, its counts carried along its motion), not shown; cost 0.14 ms.
+
 ## 12/12/2026: the owner's play copy gets the lit frames
 
 - Guard on commit 3c10964, build C19A9A68 (`local\guard\2026-12-12 09.15.txt`, with `-Focus`: he was asleep, the windows on monitor 2): PASS, nothing untested (frame generation made frames: 11,719 presents). The judge's OK on 12ebe59 (with the fix answered in 9cc4148: OK). `launcher\publish.ps1`: `local\play\version.txt` says commit 3c10964. Not released to players: it goes with the next version, with the ceiling.
