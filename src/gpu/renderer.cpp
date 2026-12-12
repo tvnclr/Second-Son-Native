@@ -1135,6 +1135,7 @@ struct State {
         // (all, and those sent in an earlier frame; the judge on eb7ee47: what a slow ring batch waits behind).
         u64 frame_sent = 0;
         u32 ahead = 0, ahead_older = 0;
+        u32 ahead_held = 0; // of them, still in the port's sender (not yet handed to vkQueueSubmit)
         VkQueryPool sync_pool = VK_NULL_HANDLE; // gpu_times: the card's clock in its uploads (start, after the drain, after the copy)
         bool sync_timed = false;
         std::vector<std::pair<u32, u64>> occlusion; // occlusion slots used and their query runs
@@ -5748,7 +5749,7 @@ void TakeSyncTimes(State& s, State::Batch& batch) {
 
 // gpu_times: the readings of a batch that has run, added to the frame's sums.
 void TakeTimes(State& s, VkQueryPool pool, const std::vector<State::TimeMark>& marks, s64 closed_pc, u32 ahead = 0,
-               u32 ahead_older = 0) {
+               u32 ahead_older = 0, u32 ahead_held = 0) {
     if (pool == VK_NULL_HANDLE || marks.size() < 2) {
         return;
     }
@@ -5775,6 +5776,7 @@ void TakeTimes(State& s, VkQueryPool pool, const std::vector<State::TimeMark>& m
         }
         record.ahead = ahead;
         record.ahead_older = ahead_older;
+        record.ahead_held = ahead_held;
         if (ring && CardToPc(s, ticks.front(), &record.batch_start) && CardToPc(s, ticks.back(), &record.batch_end)) {
             Gpu::NoteRingCard(record);
         }
@@ -6185,7 +6187,7 @@ void FinishAll(State& s) {
             CompleteCardTextures(s, s.batches[n], done);
             TakeSyncTimes(s, s.batches[n]);
             TakeTimes(s, s.batches[n].time_pool, s.batches[n].marks, s.batches[n].closed_pc, s.batches[n].ahead,
-                  s.batches[n].ahead_older);
+                  s.batches[n].ahead_older, s.batches[n].ahead_held);
             s.batches[n].marks.clear();
             ReadOcclusion(s, n);
             s.batch_busy[n] = false;
@@ -6231,7 +6233,7 @@ void ReleasePrevious(State& s) {
         CompleteCardTextures(s, s.batches[n], done);
         TakeSyncTimes(s, s.batches[n]);
         TakeTimes(s, s.batches[n].time_pool, s.batches[n].marks, s.batches[n].closed_pc, s.batches[n].ahead,
-                  s.batches[n].ahead_older);
+                  s.batches[n].ahead_older, s.batches[n].ahead_held);
         s.batches[n].marks.clear();
         ReadOcclusion(s, n);
         s.batch_busy[n] = false;
@@ -6438,6 +6440,11 @@ void Flush(State& s, u32 reason = 0, bool card_order = false) {
             batch.ahead_older = 0;
             for (const u32 f : s.flying) {
                 batch.ahead_older += s.batches[f].frame_sent < s.frame ? 1 : 0;
+            }
+            if (Gpu::RingTimelineOn()) {
+                Sender& d = GetSender();
+                std::lock_guard sender_guard(d.lock);
+                batch.ahead_held = static_cast<u32>(d.posted - d.sent);
             }
             batch.what.swap(s.recorded); // recorded is emptied when the next batch starts
             s.time_marks.clear();

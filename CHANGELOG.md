@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: the fire's slow ring batches: the batches ahead are already with the driver (measured, nothing changed)
+
+- The research's first measurement: the ring timeline's line now also says how many of the batches ahead were still in the port's sender (posted, not yet given to `vkQueueSubmit`) when the ring batch was sent (test only, under `particle_timeline`; the sender's lock taken for the count). The fire (`out\fire-held-1212.log`): slow waits about 210 a 10 s, 31 ahead, 18 from the frame before, **still in the sender 1** (p90 1); the quick waits the same 1. So the frame before's drawing is already with the driver when the new frame's ring work arrives: reordering inside the port's sender cannot jump it. What is left: a cap on how far ahead of the card the drawing is handed to the driver (the research's issn_pc "yield" in our units), or the ring on its own queue (the judge's shape 2, after its ceiling runs). Both are queue work: next, the ring's reads against the frame before's writers and its WAIT_REG_MEM words (the judge's measurements 1 and 2).
+- `local\captures\replay-moments\moment-20261212-073919-f2382` (named in the D1 entries) copied to `replay-kept` (notes-check's KEEP).
+
 ## 12/12/2026: the fire's ring work: the two opinions, and the bound without frame ahead (measured, nothing changed)
 
 - Opinions before queue work (rule 7b): the judge (`local\handoff\judge\2026-12-12 opinion ring queue.md`: go toward the ring on its own queue with a hand-off made of the game's own label waits; first, what the slow ring batches read from the frame before's drawing and the ring's WAIT_REG_MEM words; make `gpu_compute_queue_ceiling` run past the loading screen first; holding drawing back only as a test, deadlock risk) and the research (`local\handoff\research\2026-12-12 ring behind drawing.md`: issn_pc and axylpup submit compute ahead of graphics not yet submitted on one queue, issn_pc 29 to 39 FPS in combat; kam0n4ik a compute-only queue with byte-range conflicts; the particle arena alternates halves by frame parity, so the frame before's drawing likely does not conflict; first count how many of the batches ahead are already submitted).

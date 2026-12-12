@@ -65,6 +65,7 @@ struct RingCardBatch {
     s64 batch_start = 0, ring_start = 0, ring_end = 0, batch_end = 0;
     double ring_ms = 0;
     u32 ahead = 0, ahead_older = 0; // batches on their way ahead of it when it was sent (all; from an earlier frame)
+    u32 ahead_held = 0;             // of those, still in the port's sender then (not yet given to the driver)
 };
 void NoteRingCard(const RingCardBatch& batch);
 
