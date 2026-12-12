@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: the judge's pair for the second queue's ceiling: not readable (measured, nothing changed)
+
+- The judge on b7e9625: the 1 ms was not a pair. `local\handoff\work\cq-pair.ps1`: the fire, the same build, `--gpu_compute_queue=1`, the ceiling 0 against 1 alternated, three rounds, `gpu_times` and `particle_wait_log` in both (Parsec idle). Frames (mean of the last six pace lines) and the game's ring wait: ceiling 0: 13.98 / 21.07 / 20.92 ms, wait 2.11 / 3.22 / 3.17; ceiling 1: 16.02 / 15.95 / 16.05 ms, wait 2.47 / 2.53 / 2.36. The ceiling-1 runs are 2 ms slower than this afternoon's two (13.0) and the ceiling-0 runs jump between 14 and 21: something in the runs or on the PC changed between them (nothing else showed on the card or the processor afterwards). Not readable either way: the 1 ms is **not shown**, and stays a question for runs with the card to itself (Parsec closed, the owner's row).
+- The judge's other question, answered by the same script's last run (`out\cqpair-ceil-timeline.log`, the ceiling with `particle_timeline`): with `gpu_compute_queue` on, every ring dispatch went to the compute queue, the store-using ones too ("using the store 2,195,558, of those on the drawing queue 0").
+
 ## 12/12/2026: the second queue's ceiling in the fire now runs, and gives about 1 ms (measured, test only)
 
 - The judge's gate for shape 2: `--gpu_compute_queue=1 --gpu_compute_queue_ceiling=1` (TEST ONLY: pictures not trusted; the ring work on its own queue with no hand-off) in the fire: it ran to the end this time (on 06/12, in another scene, the game stopped at 17 s on the loading screen; not seen here, cause of that stop still not known). `out\fire-cqceil-1212.log`: the game's ring wait A 1.77-1.81 ms a frame against 2.46 without (`out\fire-ahead-1212.log`). `out\fire-cqceil2-1212.log` (with `gpu_times`): frames 12.9-13.1 ms against 13.9-14.0 without; the card's work counted on both queues 12.9-13.1 ms. Parsec idle: relative, not in `speed.csv`.
