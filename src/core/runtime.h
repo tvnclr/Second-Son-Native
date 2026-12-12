@@ -361,6 +361,15 @@ struct Settings {
                                      // pixel was in two rounds of the jitter, this one and the last three (steady_ceiling.h): far
                                      // lamps keep their mean, what passed does not. 1 the depth of field's chain, 2
                                      // the bloom's too; 0 off
+    u32 dlss_steady_depth = 0;       // (12/12/2026, being proven) the running means' alpha carries the depth of what they hold; a
+                                     // history nearer or farther than anything around the pixel now is held to this
+                                     // frame's neighbours (the owner's "carimbos": an antenna or roof edge passing in front
+                                     // of a far hillside left copies on it). 1 the depth of field's chain, 2 the bloom's too; 0 off
+    u32 dlss_trail_meter = 0;        // (12/12/2026; tests only: it cost 0.37 ms a frame on the roof-balanced replay, 5 plays a side) the running means count, each frame, the pixels whose history after every
+                                     // rule is over a tenth brighter or darker than anything around them now: 1 the log gets
+                                     // each second's most (a line a second), 2 every frame (tests); 0 off
+    bool dlss_trail_view = false;    // test: the window shows the depth of field's mean as a trail picture (a fifth of the
+                                     // frame plus eight times how far the mean is from it) instead of the game's picture
     bool dlss_steady_ghosts = true;  // with dlss_steady_bloom: where the picture moves, the running means are held
                                      // within this frame's darkest and brightest at the pixel and beside it, so a light
                                      // that moved on (neon, lamps, the hero's smoke) leaves no trail; standing still
@@ -570,6 +579,10 @@ struct Settings {
                                          // empty: the hands used last
     u32 pad_walk = 0;               // test runs: from this second on, the left stick is pushed forward
                                     // and the right one turns the camera slowly (0 = never)
+    u32 pad_strafe = 0;             // test runs: at this second the left stick is pushed fully right (or left,
+    u32 pad_strafe_ms = 2000;       // pad_strafe_left=1) for this long, once: the hero runs sideways past the
+    bool pad_strafe_left = false;   // scenery (the trails bench of 12/12/2026)
+    u32 pad_strafe_every = 0;       // test runs: the strafe of pad_strafe again every this many seconds, the other way each time
     u32 pad_turn = 0;               // test runs: at this second the right stick is pushed fully right
     u32 pad_turn_ms = 1000;         // for this long, once: the camera turns and then stays still
     u32 pad_tilt = 0;               // test runs: at this second the right stick is pushed fully down (or up,

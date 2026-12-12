@@ -1468,6 +1468,32 @@ void RendererFrame(u64 frame, size_t pipelines_pending, size_t textures_pending)
     AcquireSRWLockExclusive(&g_renderer_lock);
     g_renderer = {frame, pipelines_pending, textures_pending};
     ReleaseSRWLockExclusive(&g_renderer_lock);
+    // The hero's place and facing every 5 s, when they changed, in the words --hero_put and --hero_face
+    // take: any place of a play session can be reached again from its log (the owner, 12/12/2026).
+    static u64 last_us = 0;
+    static Point last_place{};
+    static float last_yaw = 1e9f;
+    const u64 now = Log::Microseconds();
+    if (now - last_us < 5'000'000 || !g_installed.load(std::memory_order_acquire)) {
+        return;
+    }
+    last_us = now;
+    const u64 hero = Read<u64>(kHero).value_or(0);
+    const auto place = hero != 0 ? ReadActorPosition(hero) : std::nullopt;
+    const auto facing = hero != 0 ? ReadPoint(hero + 0x160) : std::nullopt;
+    if (!place || !facing || std::hypot((*facing)[0], (*facing)[1]) <= 0.01f) {
+        return;
+    }
+    const float yaw = std::atan2((*facing)[1], (*facing)[0]) * (180.0f / 3.14159265358979323846f);
+    if (std::abs((*place)[0] - last_place[0]) + std::abs((*place)[1] - last_place[1]) +
+                std::abs((*place)[2] - last_place[2]) < 1.0f &&
+        std::abs(std::remainder(yaw - last_yaw, 360.0f)) < 2.0f) {
+        return;
+    }
+    last_place = *place;
+    last_yaw = yaw;
+    LOG_INFO("moment", "pose at frame %llu: --hero_put=%.2f,%.2f,%.2f --hero_face=%.1f", frame, (*place)[0], (*place)[1],
+             (*place)[2], yaw);
 }
 
 u64 ForegroundMenuId() {

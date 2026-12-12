@@ -14,7 +14,12 @@ constexpr VkFormat kFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 
 struct Push {
     float weight, scale_x, scale_y, width, height, sky_fresh, ghosts, effects, effect_level, ceiling, round_start;
+    float meter, depth_tag, view;
 };
+constexpr u32 kPushMembers = 14;
+// dlss_steady_depth: the reversed depth in the mean's alpha is kept times this, so that a far hillside's
+// depth (about 1e-4) is a normal half-float number and not a denormal one.
+constexpr float kDepthScale = 1024.0f;
 
 std::vector<u32> Triangle() {
     using Spirv::Id;
@@ -48,7 +53,7 @@ std::vector<u32> Triangle() {
 // Where the scene's depth is the sky's (0: nothing drawn there), the weight is 1: no light of the
 // scene lies there to keep steady, and the smoke and sparks seen against the sky (which draw no
 // motion) left the trail of their last 16 places there (the owner, 07/12/2026; push member 5 = 1).
-std::vector<u32> Fragment(bool rounds) {
+std::vector<u32> Fragment(bool rounds, bool meter) {
     using Spirv::Id;
     Spirv::Module m;
     const Id t_float = m.Float(), t_vec2 = m.Vector(t_float, 2), t_vec4 = m.Vector(t_float, 4);
@@ -71,10 +76,25 @@ std::vector<u32> Fragment(bool rounds) {
         rounds_out = m.Global(t_vec4, spv::StorageClassOutput);
         m.Decorate(rounds_out, spv::DecorationLocation, {2});
     }
+    // dlss_trail_meter: counters the pass adds to (binding 6, a storage buffer of kTrailCounters words:
+    // the first half pixels whose history is brighter than anything around them now, the second half
+    // darker; spread over many words by the pixel's place so that few pixels add to one word).
+    Id t_uint = 0, counters = 0;
+    if (meter) {
+        t_uint = m.Uint();
+        const Id t_words = m.Array(t_uint, kTrailCounters);
+        m.Decorate(t_words, spv::DecorationArrayStride, {4});
+        const Id t_block = m.Struct({t_words});
+        m.Decorate(t_block, spv::DecorationBlock);
+        m.MemberDecorate(t_block, 0, spv::DecorationOffset, {0});
+        counters = m.Global(t_block, spv::StorageClassStorageBuffer);
+        m.Decorate(counters, spv::DecorationDescriptorSet, {0});
+        m.Decorate(counters, spv::DecorationBinding, {6});
+    }
     const Id t_push = m.Struct({t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float,
-                                t_float});
+                                t_float, t_float, t_float, t_float});
     m.Decorate(t_push, spv::DecorationBlock);
-    for (u32 i = 0; i < 11; ++i) {
+    for (u32 i = 0; i < kPushMembers; ++i) {
         m.MemberDecorate(t_push, i, spv::DecorationOffset, {4 * i});
     }
     const Id push = m.Global(t_push, spv::StorageClassPushConstant);
@@ -118,7 +138,9 @@ std::vector<u32> Fragment(bool rounds) {
                          {m.Op(spv::OpISub, t_int, {m.Op(spv::OpConvertFToS, t_int, {pushed(3)}), m.ConstI(1)}),
                           m.Op(spv::OpISub, t_int, {m.Op(spv::OpConvertFToS, t_int, {pushed(4)}), m.ConstI(1)})});
     const Id zero2 = m.ConstComposite(t_ivec2, {m.ConstI(0), m.ConstI(0)});
-    Id deepest = m.ConstF(0.0f);
+    // (The reversed depth: `deepest` is the largest of the nine, the nearest; `farthest` the smallest;
+    // `depth_here` this pixel's; dlss_steady_depth below uses all three.)
+    Id deepest = m.ConstF(0.0f), farthest = 0, depth_here = 0;
     for (s32 dy = -1; dy <= 1; ++dy) {
         for (s32 dx = -1; dx <= 1; ++dx) {
             const Id offset = m.ConstComposite(t_ivec2, {m.ConstI(dx), m.ConstI(dy)});
@@ -126,6 +148,10 @@ std::vector<u32> Fragment(bool rounds) {
             const Id value = m.Op(spv::OpCompositeExtract, t_float,
                                   {m.Op(spv::OpImageFetch, t_vec4, {depth_image, at, spv::ImageOperandsLodMask, m.ConstI(0)}), 0u});
             deepest = m.Ext(GLSLstd450NMax, t_float, {deepest, value});
+            farthest = farthest ? m.Ext(GLSLstd450NMin, t_float, {farthest, value}) : value;
+            if (dx == 0 && dy == 0) {
+                depth_here = value;
+            }
         }
     }
     const Id sky = m.Op(spv::OpLogicalAnd, m.Bool(), {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(5), m.ConstF(0.5f)}),
@@ -201,8 +227,35 @@ std::vector<u32> Fragment(bool rounds) {
     const Id hold_on = m.Op(spv::OpLogicalAnd, m.Bool(),
                             {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(6), m.ConstF(0.5f)}),
                              m.Op(spv::OpLogicalNot, m.Bool(), {speed_bad})});
+    // dlss_steady_depth (push 12): the mean's alpha carries the depth of what it holds (the reversed
+    // depth times kDepthScale, mixed with the same weight as the colour). Where the history's depth is
+    // nearer than anything around the pixel now (by a quarter) or farther than everything (by a fifth),
+    // the history belongs to something that is no longer there: an antenna, a roof edge or the hero's
+    // neon that passed in front of a far hillside left copies of itself on it for some 17 frames, cut
+    // at the hillside's edge because the sky takes the frame as it is (the owner's video of 11/12/2026,
+    // "carimbos"). Such a history is held within this frame's darkest and brightest around the pixel,
+    // like the ghosts' hold. A far lamp the jitter shows now and then has the depth of what is around it
+    // and keeps its mean. Not where the nine depths are all the sky's (a lamp against the sky in a frame
+    // that missed it: the bloom's chain keeps its mean there).
+    const Id depth_on = m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(12), m.ConstF(0.5f)});
+    const Id depth_scale = m.ConstF(kDepthScale);
+    const Id depth_now = m.Op(spv::OpFMul, t_float, {depth_here, depth_scale});
+    const Id depth_was = m.Op(spv::OpCompositeExtract, t_float, {before, 3u});
+    const Id depth_was_bad = m.Op(spv::OpLogicalOr, m.Bool(), {m.Op(spv::OpIsNan, m.Bool(), {depth_was}),
+                                                              m.Op(spv::OpIsInf, m.Bool(), {depth_was})});
+    const Id too_near = m.Op(spv::OpFOrdGreaterThan, m.Bool(),
+                             {depth_was, m.Op(spv::OpFAdd, t_float, {m.Op(spv::OpFMul, t_float, {deepest, m.ConstF(1.25f * kDepthScale)}),
+                                                                     m.ConstF(1e-6f)})});
+    const Id too_far = m.Op(spv::OpFOrdLessThan, m.Bool(),
+                            {depth_was, m.Op(spv::OpFSub, t_float, {m.Op(spv::OpFMul, t_float, {farthest, m.ConstF(0.8f * kDepthScale)}),
+                                                                    m.ConstF(1e-6f)})});
+    const Id not_sky_around = m.Op(spv::OpFOrdGreaterThan, m.Bool(), {deepest, m.ConstF(0.0f)});
+    const Id other_depth = m.Op(spv::OpLogicalAnd, m.Bool(),
+                                {m.Op(spv::OpLogicalAnd, m.Bool(), {depth_on, not_sky_around}),
+                                 m.Op(spv::OpLogicalOr, m.Bool(), {m.Op(spv::OpLogicalOr, m.Bool(), {too_near, too_far}), depth_was_bad})});
     const Id amount = m.Op(spv::OpSelect, t_float,
-                           {effect_here, m.ConstF(1.0f), m.Op(spv::OpSelect, t_float, {hold_on, hold, m.ConstF(0.0f)})});
+                           {m.Op(spv::OpLogicalOr, m.Bool(), {effect_here, other_depth}), m.ConstF(1.0f),
+                            m.Op(spv::OpSelect, t_float, {hold_on, hold, m.ConstF(0.0f)})});
     const Id held_used = m.Ext(GLSLstd450FMix, t_vec4, {kept, held_kept, m.Op(spv::OpCompositeConstruct, t_vec4, {amount, amount, amount, amount})});
     // dlss_steady_ceiling (push 9 on, 10 the first frame of a jitter round; steady_ceiling.h has the rule
     // as a plain function and its test): the brightest square this pixel had in each of the last three
@@ -212,14 +265,14 @@ std::vector<u32> Fragment(bool rounds) {
     // of the three whole rounds, the smaller of this round and the last): a lamp the jitter shows once a
     // round is in them and keeps its mean, also when it missed one visit; an ember, a spark or a particle
     // that passed was in one round only, and its old places fall to what is there now.
-    Id used = held_used;
-    if (rounds) {
     const auto largest3 = [&](Id v) {
         return m.Ext(GLSLstd450NMax, t_float,
                      {m.Ext(GLSLstd450NMax, t_float, {m.Op(spv::OpCompositeExtract, t_float, {v, 0u}),
                                                       m.Op(spv::OpCompositeExtract, t_float, {v, 1u})}),
                       m.Op(spv::OpCompositeExtract, t_float, {v, 2u})});
     };
+    Id used = held_used;
+    if (rounds) {
     const Id rounds_image = m.Op(spv::OpImage, t_image, {m.Load(t_sampler, sources[5])});
     // The place a frame ago in texels, nudged by 0.01 (steady_ceiling.h, Taps): at rest it is the pixel
     // itself and only that texel is read; a neighbour only where the place lies between texels. Reading
@@ -286,11 +339,75 @@ std::vector<u32> Fragment(bool rounds) {
                                  {full_weight, full_weight, full_weight, full_weight});
     const Id use_current = m.Op(spv::OpLogicalOr, t_bvec4, {full_weights, before_bad});
     const Id rms = m.Ext(GLSLstd450Sqrt, t_vec4, {m.Ext(GLSLstd450NMax, t_vec4, {mean, none})});
-    m.Store(output, mean);
+    // dlss_steady_depth: the alpha of the mean is the depth of what it holds (a history of another
+    // depth, or none, starts again from this frame's).
+    const Id depth_kept = m.Op(spv::OpSelect, t_float,
+                               {m.Op(spv::OpLogicalOr, m.Bool(), {other_depth, depth_was_bad}), depth_now, depth_was});
+    const Id depth_mean = m.Ext(GLSLstd450FMix, t_float, {depth_kept, depth_now, weight});
+    m.Store(output, m.Op(spv::OpSelect, t_vec4,
+                         {m.Op(spv::OpCompositeConstruct, t_bvec4, {depth_on, depth_on, depth_on, depth_on}),
+                          m.Op(spv::OpCompositeInsert, t_vec4, {depth_mean, mean, 3u}), mean}));
     // The alpha is the frame's own.
     const Id shown = m.Op(spv::OpSelect, t_vec4, {use_current, current, rms});
+    // dlss_trail_view (push 13, a test): instead of the root, the frame dimmed and how far the root is from
+    // the frame made bright, both as square roots (the window shows the scene's light without the game's
+    // tone mapping, and the plain values were all but black), so that what the mean keeps of things no
+    // longer there shows bright over a dim scene.
+    const Id view_on = m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(13), m.ConstF(0.5f)});
+    const Id trail = m.Op(spv::OpFAdd, t_vec4,
+                          {m.Op(spv::OpVectorTimesScalar, t_vec4, {m.Ext(GLSLstd450Sqrt, t_vec4, {current}), m.ConstF(0.35f)}),
+                           m.Op(spv::OpVectorTimesScalar, t_vec4,
+                                {m.Ext(GLSLstd450Sqrt, t_vec4, {m.Ext(GLSLstd450FAbs, t_vec4, {m.Op(spv::OpFSub, t_vec4, {shown, current})})}),
+                                 m.ConstF(2.0f)})});
+    // dlss_trail_meter's test (below) and the trail picture's red: what the history holds after every rule is
+    // over a tenth brighter than the brightest of this frame at the pixel and the four beside it (or darker).
+    const Id history_top = largest3(used);
+    const Id over = m.Op(spv::OpFOrdGreaterThan, m.Bool(),
+                         {history_top, m.Op(spv::OpFAdd, t_float, {m.Op(spv::OpFMul, t_float, {largest3(high), m.ConstF(1.21f)}),
+                                                                   m.ConstF(1e-4f)})});
+    const Id under = m.Op(spv::OpFOrdLessThan, m.Bool(),
+                          {history_top, m.Op(spv::OpFSub, t_float, {m.Op(spv::OpFMul, t_float, {largest3(low), m.ConstF(0.81f)}),
+                                                                    m.ConstF(1e-4f)})});
+    const Id counted = m.Op(spv::OpLogicalAnd, m.Bool(),
+                            {m.Op(spv::OpLogicalAnd, m.Bool(),
+                                  {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(11), m.ConstF(0.5f)}),
+                                   m.Op(spv::OpFOrdLessThan, m.Bool(), {weight, m.ConstF(1.0f)})}),
+                             m.Op(spv::OpLogicalAnd, m.Bool(),
+                                  {m.Op(spv::OpLogicalNot, m.Bool(), {speed_bad}),
+                                   m.Op(spv::OpLogicalOr, m.Bool(), {over, under})})});
+    // In the trail picture the pixels the meter counts as brighter are red.
+    const Id counted_over = m.Op(spv::OpLogicalAnd, m.Bool(), {counted, over});
+    const Id red = m.ConstComposite(t_vec4, {m.ConstF(1.5f), m.ConstF(0.0f), m.ConstF(0.0f), m.ConstF(1.0f)});
+    const Id trail_marked = m.Op(spv::OpSelect, t_vec4,
+                                 {m.Op(spv::OpCompositeConstruct, t_bvec4, {counted_over, counted_over, counted_over, counted_over}), red, trail});
+    const Id shown_or_trail = m.Op(spv::OpSelect, t_vec4,
+                                   {m.Op(spv::OpCompositeConstruct, t_bvec4, {view_on, view_on, view_on, view_on}), trail_marked, shown});
     m.Store(root, m.Op(spv::OpCompositeInsert, t_vec4,
-                       {m.Op(spv::OpCompositeExtract, t_float, {current, 3u}), shown, 3u}));
+                       {m.Op(spv::OpCompositeExtract, t_float, {current, 3u}), shown_or_trail, 3u}));
+    // dlss_trail_meter (push 11): where the history is used (the weight under 1), one count when what the
+    // history holds after every rule above is brighter than the brightest of this frame at the pixel and
+    // the four beside it by over a tenth (a square over 1.21 times), or darker than the darkest by over a
+    // tenth. Standing still the count is the far lamps' (the base); something that passed and is kept
+    // raises it until the mean lets it go.
+    if (meter) {
+        // The word: the pixel's place spread over half the words, plus half for "darker".
+        const Id spread = m.Op(spv::OpBitcast, t_uint,
+                               {m.Op(spv::OpIAdd, t_int, {m.Op(spv::OpCompositeExtract, t_int, {texel, 0u}),
+                                                          m.Op(spv::OpIMul, t_int, {m.Op(spv::OpCompositeExtract, t_int, {texel, 1u}),
+                                                                                    m.ConstI(7)})})});
+        const Id word = m.Op(spv::OpIAdd, t_uint,
+                             {m.Op(spv::OpBitwiseAnd, t_uint, {spread, m.ConstU(kTrailCounters / 2 - 1)}),
+                              m.Op(spv::OpSelect, t_uint, {over, m.ConstU(0), m.ConstU(kTrailCounters / 2)})});
+        const Id add = m.NewId(), done = m.NewId();
+        m.Do(spv::OpSelectionMerge, {done, spv::SelectionControlMaskNone});
+        m.Do(spv::OpBranchConditional, {counted, add, done});
+        m.Label(add);
+        const Id pointer = m.Op(spv::OpAccessChain, m.Pointer(spv::StorageClassStorageBuffer, t_uint),
+                                {counters, m.ConstU(0), word});
+        m.Op(spv::OpAtomicIAdd, t_uint, {pointer, m.ConstU(spv::ScopeDevice), m.ConstU(0), m.ConstU(1)});
+        m.Do(spv::OpBranch, {done});
+        m.Label(done);
+    }
     m.Do(spv::OpReturn, {});
     m.EndFunction();
     m.EntryPoint(spv::ExecutionModelFragment, main, "main");
@@ -327,29 +444,32 @@ SteadyBlend::~SteadyBlend() {
     Vk::vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr);
 }
 
-bool SteadyBlend::Ready(VkDevice device, bool rounds) {
+bool SteadyBlend::Ready(VkDevice device, bool rounds, bool meter) {
     if (tried_) {
         return pipeline_ != VK_NULL_HANDLE;
     }
     tried_ = true;
     device_ = device;
     rounds_ = rounds;
+    meter_ = meter;
     constexpr VkDescriptorType kType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    const VkDescriptorSetLayoutBinding bindings[6] = {{0, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+    const VkDescriptorSetLayoutBinding bindings[7] = {{0, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                                                       {1, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                                                       {2, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                                                       {3, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                                                       {4, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-                                                      {5, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
-    const VkDescriptorSetLayoutCreateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 6,
+                                                      {5, kType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                                                      {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+    const VkDescriptorSetLayoutCreateInfo set_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, meter ? 7u : 6u,
                                                     bindings};
     VkSamplerCreateInfo sampler_info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sampler_info.magFilter = sampler_info.minFilter = VK_FILTER_LINEAR;
     sampler_info.addressModeU = sampler_info.addressModeV = sampler_info.addressModeW =
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    const VkDescriptorPoolSize count{kType, static_cast<u32>(6 * sets_.size())};
+    const VkDescriptorPoolSize counts[2] = {{kType, static_cast<u32>(6 * sets_.size())},
+                                            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, static_cast<u32>(sets_.size())}};
     const VkDescriptorPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0,
-                                                static_cast<u32>(sets_.size()), 1, &count};
+                                                static_cast<u32>(sets_.size()), meter ? 2u : 1u, counts};
     if (!Check(Vk::vkCreateDescriptorSetLayout(device, &set_info, nullptr, &set_layout_), "descriptor layout")) {
         return false;
     }
@@ -372,7 +492,7 @@ bool SteadyBlend::Ready(VkDevice device, bool rounds) {
     }
 
     const VkShaderModule vertex = Shader(device, Triangle());
-    const VkShaderModule fragment = Shader(device, Fragment(rounds));
+    const VkShaderModule fragment = Shader(device, Fragment(rounds, meter));
     if (vertex != VK_NULL_HANDLE && fragment != VK_NULL_HANDLE) {
         const VkPipelineShaderStageCreateInfo stages[] = {
             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main",
@@ -422,7 +542,8 @@ bool SteadyBlend::Ready(VkDevice device, bool rounds) {
     return pipeline_ != VK_NULL_HANDLE;
 }
 
-void SteadyBlend::SetSources(u32 slot, const VkImageView views[6], const VkImageLayout layouts[6]) {
+void SteadyBlend::SetSources(u32 slot, const VkImageView views[6], const VkImageLayout layouts[6], VkBuffer counters,
+                             VkDeviceSize offset) {
     const VkDescriptorImageInfo images[6] = {{sampler_, views[0], layouts[0]}, {sampler_, views[1], layouts[1]},
                                              {sampler_, views[2], layouts[2]}, {sampler_, views[3], layouts[3]},
                                              {sampler_, views[4], layouts[4]}, {sampler_, views[5], layouts[5]}};
@@ -432,11 +553,18 @@ void SteadyBlend::SetSources(u32 slot, const VkImageView views[6], const VkImage
                                          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &images[i]};
     }
     Vk::vkUpdateDescriptorSets(device_, 6, writes, 0, nullptr);
+    if (meter_ && counters != VK_NULL_HANDLE) {
+        const VkDescriptorBufferInfo buffer{counters, offset, kTrailSlotBytes};
+        const VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets_[slot], 6, 0, 1,
+                                         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &buffer};
+        Vk::vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+    }
 }
 
 void SteadyBlend::Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkImageView rounds,
                        VkExtent2D extent, float weight, float scale_x, float scale_y, bool sky_fresh, bool ghosts,
-                       bool effects, float effect_level, bool ceiling, bool round_start) const {
+                       bool effects, float effect_level, bool ceiling, bool round_start, bool meter, bool depth_tag,
+                       bool view) const {
     VkRenderingAttachmentInfo attachments[3]{};
     for (u32 i = 0; i < 3; ++i) {
         attachments[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
@@ -454,7 +582,8 @@ void SteadyBlend::Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkI
                               1.0f};
     const Push push{weight, scale_x, scale_y, static_cast<float>(extent.width), static_cast<float>(extent.height),
                     sky_fresh ? 1.0f : 0.0f, ghosts ? 1.0f : 0.0f, effects ? 1.0f : 0.0f, effect_level,
-                    ceiling ? 1.0f : 0.0f, round_start ? 1.0f : 0.0f};
+                    ceiling ? 1.0f : 0.0f, round_start ? 1.0f : 0.0f, meter && meter_ ? 1.0f : 0.0f,
+                    depth_tag ? 1.0f : 0.0f, view ? 1.0f : 0.0f};
     Vk::vkCmdBeginRendering(commands, &rendering);
     Vk::vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &sets_[slot], 0, nullptr);

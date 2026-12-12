@@ -7,6 +7,11 @@
 
 namespace Gpu {
 
+// dlss_trail_meter: the words of one slot's counters (half for pixels whose history is brighter than
+// anything around them now, half for darker), and the bytes between two slots in the buffer.
+constexpr u32 kTrailCounters = 128;
+constexpr u32 kTrailSlotBytes = 512;
+
 // With DLSS the small scene is shifted by part of a pixel every frame, so a light smaller than a
 // pixel is drawn in some frames and not in others. The game's bloom is made from one frame, and
 // the light's whole glow then went on and off (docs/dlss.md, "far lights blink"). This pass keeps a
@@ -32,14 +37,17 @@ public:
     SteadyBlend& operator=(const SteadyBlend&) = delete;
     // False when the objects could not be made (logged once).
     // `rounds`: the pass also keeps the rounds' brightest squares (dlss_steady_ceiling on).
-    bool Ready(VkDevice device, bool rounds = false);
+    // `meter`: the pass counts trails into a storage buffer (binding 6; dlss_trail_meter).
+    bool Ready(VkDevice device, bool rounds = false, bool meter = false);
     // One of eight slots (four frames of two chains): the caller uses a slot again only when the
     // commands that used it have run.
     // The four pictures read: the lit scene now, the mean before, the motion values, the scene's depth
     // (a depth view, reversed: the sky at 0); each with its layout.
     // The fifth: DLSS's effect mask (one channel, the scene's size; any picture when `effects` is off).
     // The sixth: the rounds' brightest squares of the frame before (dlss_steady_ceiling; steady_ceiling.h).
-    void SetSources(u32 slot, const VkImageView views[6], const VkImageLayout layouts[6]);
+    // `counters`: dlss_trail_meter's buffer, `offset` this slot's kTrailSlotBytes in it (with the meter on).
+    void SetSources(u32 slot, const VkImageView views[6], const VkImageLayout layouts[6], VkBuffer counters = VK_NULL_HANDLE,
+                    VkDeviceSize offset = 0);
     // Draws the mean of capped squares into `mean` and its square root into `root`. When there is
     // no history or the weight reaches 1, `root` uses the current nonnegative pixel directly.
     // `sky_fresh`: where the depth is the sky's, the weight is 1 (dlss_steady_sky).
@@ -50,11 +58,15 @@ public:
     // first frame.
     void Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkImageView rounds, VkExtent2D extent,
               float weight, float scale_x, float scale_y, bool sky_fresh, bool ghosts, bool effects, float effect_level,
-              bool ceiling, bool round_start) const;
+              bool ceiling, bool round_start, bool meter = false, bool depth_tag = false, bool view = false) const;
+    // (`meter`: count trails, dlss_trail_meter; `depth_tag`: the mean's alpha carries its depth and a history
+    // of another depth is held to this frame's neighbours, dlss_steady_depth; `view`: the root shows the
+    // trail image instead, dlss_trail_view.)
 
 private:
     bool tried_ = false;
     bool rounds_ = false;
+    bool meter_ = false;
     VkDevice device_ = VK_NULL_HANDLE;
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;

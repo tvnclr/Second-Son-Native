@@ -1575,6 +1575,16 @@ void Read(State* out) {
         out->left_y = 0x00;
         out->right_x = 0xB0;
     }
+    const u32 strafe = Config::Get().pad_strafe; // test runs: the left stick fully right (or left) for a while, once
+    if (strafe != 0) {
+        const u64 ms = Log::Milliseconds();
+        const u32 again = Config::Get().pad_strafe_every; // ... or again every this many seconds, the other way each time
+        const u64 since = ms - 1000ull * strafe;
+        const u64 time = again != 0 ? since / (1000ull * again) : 0;
+        if (ms >= 1000ull * strafe && (again != 0 ? since % (1000ull * again) : since) < Config::Get().pad_strafe_ms) {
+            out->left_x = Config::Get().pad_strafe_left != (time % 2 == 1) ? 0x00 : 0xFF;
+        }
+    }
     const u32 turn = Config::Get().pad_turn; // test runs without hands: turn the camera once
     if (turn != 0) {
         const u64 ms = Log::Milliseconds();

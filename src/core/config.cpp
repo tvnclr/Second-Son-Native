@@ -562,6 +562,12 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_late_met_skip) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_steady_ceiling") {
         return ParseU32(value, &s.dlss_steady_ceiling) && s.dlss_steady_ceiling <= 2 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_steady_depth") {
+        return ParseU32(value, &s.dlss_steady_depth) && s.dlss_steady_depth <= 2 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_trail_meter") {
+        return ParseU32(value, &s.dlss_trail_meter) && s.dlss_trail_meter <= 2 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_trail_view") {
+        return ParseBool(value, &s.dlss_trail_view) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_steady_ghosts") {
         return ParseBool(value, &s.dlss_steady_ghosts) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"upscaler_status_notice") {
@@ -848,6 +854,14 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         s.icon_family = value;
     } else if (key == L"pad_walk_until") {
         return ParseU32(value, &s.pad_walk_until) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_strafe") {
+        return ParseU32(value, &s.pad_strafe) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_strafe_ms") {
+        return ParseU32(value, &s.pad_strafe_ms) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_strafe_every") {
+        return ParseU32(value, &s.pad_strafe_every) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_strafe_left") {
+        return ParseBool(value, &s.pad_strafe_left) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_walk") {
         return ParseU32(value, &s.pad_walk) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_tilt") {
