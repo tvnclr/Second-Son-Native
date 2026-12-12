@@ -357,10 +357,10 @@ std::vector<u32> Fragment(bool rounds, bool meter, bool counts) {
                 if (dx == 0 && dy == 0) {
                     const Id z = m.Op(spv::OpCompositeExtract, t_float, {value, 2u});
                     const Id w = m.Op(spv::OpCompositeExtract, t_float, {value, 3u});
-                    const Id z_hi = m.Ext(GLSLstd450Floor, t_float, {m.Op(spv::OpFMul, t_float, {z, m.ConstF(1.0f / 64.0f)})});
-                    const Id w_hi = m.Ext(GLSLstd450Floor, t_float, {m.Op(spv::OpFMul, t_float, {w, m.ConstF(1.0f / 64.0f)})});
-                    const Id was_p_this = m.Op(spv::OpFSub, t_float, {z, m.Op(spv::OpFMul, t_float, {z_hi, m.ConstF(64.0f)})});
-                    const Id was_p_older = m.Op(spv::OpFSub, t_float, {w, m.Op(spv::OpFMul, t_float, {w_hi, m.ConstF(64.0f)})});
+                    const Id z_hi = m.Ext(GLSLstd450Floor, t_float, {m.Op(spv::OpFDiv, t_float, {m.Op(spv::OpFAdd, t_float, {z, m.ConstF(0.5f)}), pushed(15)})});
+                    const Id w_hi = m.Ext(GLSLstd450Floor, t_float, {m.Op(spv::OpFDiv, t_float, {m.Op(spv::OpFAdd, t_float, {w, m.ConstF(0.5f)}), pushed(15)})});
+                    const Id was_p_this = m.Op(spv::OpFSub, t_float, {z, m.Op(spv::OpFMul, t_float, {z_hi, pushed(15)})});
+                    const Id was_p_older = m.Op(spv::OpFSub, t_float, {w, m.Op(spv::OpFMul, t_float, {w_hi, pushed(15)})});
                     // dlss_steady_phases: the frame of the round where each round's brightest square fell.
                     const Id phase = pushed(17);
                     const Id fresh = m.Op(spv::OpLogicalOr, m.Bool(), {seed, start});
@@ -431,9 +431,11 @@ std::vector<u32> Fragment(bool rounds, bool meter, bool counts) {
                                  {m.Op(spv::OpLogicalOr, m.Bool(), {seed, start}), lit, m.Op(spv::OpFAdd, t_float, {was_this_lit, lit})});
         const Id last_lit = m.Op(spv::OpSelect, t_float,
                                  {seed, m.ConstF(0.0f), m.Op(spv::OpSelect, t_float, {start, was_this_lit, was_last_lit})});
-        // The phases, two to a channel (a half float holds whole numbers to 2048: 64 x 31 + 63 at most).
-        const Id packed_this = m.Op(spv::OpFAdd, t_float, {p_this, m.Op(spv::OpFMul, t_float, {p_last, m.ConstF(64.0f)})});
-        const Id packed_older = m.Op(spv::OpFAdd, t_float, {p_older, m.Op(spv::OpFMul, t_float, {p_oldest, m.ConstF(64.0f)})});
+        // The phases, two to a channel, with the round's own length as the base (a half float holds whole
+        // numbers to 2048: 45 x 44 + 44 at most, so rounds up to 45 frames: Quality 18, Balanced 24,
+        // Performance 33; the judge on 0.5.3).
+        const Id packed_this = m.Op(spv::OpFAdd, t_float, {p_this, m.Op(spv::OpFMul, t_float, {p_last, pushed(15)})});
+        const Id packed_older = m.Op(spv::OpFAdd, t_float, {p_older, m.Op(spv::OpFMul, t_float, {p_oldest, pushed(15)})});
         m.Store(counts_out, m.Op(spv::OpCompositeConstruct, t_vec4, {this_lit, last_lit, packed_this, packed_older}));
         const Id share = m.Op(spv::OpFMul, t_float, {pushed(14), pushed(15)});
         const Id lit_long = m.Op(spv::OpLogicalAnd, m.Bool(),
