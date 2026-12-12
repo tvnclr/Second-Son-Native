@@ -20,7 +20,7 @@
 <h3 align="center"><a href="https://github.com/tvnclr/Second-Son-Native/releases/latest">Download the latest version</a></h3>
 
 <p align="center">
-  About 110 MB · nothing to install · <strong>the game is not included: you need your own copy</strong>
+  About 125 MB · nothing to install · <strong>the game is not included: you need your own copy</strong>
 </p>
 
 <p align="center">

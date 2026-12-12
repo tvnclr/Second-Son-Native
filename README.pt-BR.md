@@ -20,7 +20,7 @@
 <h3 align="center"><a href="https://github.com/tvnclr/Second-Son-Native/releases/latest">Baixar a versão mais nova</a></h3>
 
 <p align="center">
-  Uns 110 MB · nada para instalar · <strong>o jogo não vem junto: você precisa da sua própria cópia</strong>
+  Uns 125 MB · nada para instalar · <strong>o jogo não vem junto: você precisa da sua própria cópia</strong>
 </p>
 
 <p align="center">

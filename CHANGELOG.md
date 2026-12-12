@@ -5,6 +5,7 @@ One step per entry, with the date.
 ## 12/12/2026: the player pages no longer say the cloth moves differently above 60 FPS
 
 - The owner: "Roupa da betty no readme ta errado, corrige." The known-problems list of `README.md` and `README.pt-BR.md` still said cloth may move slightly differently above 60 frames a second; it is right at any frame rate since 04/12/2026 (`cloth_fixed_step` at 30 solves a second, then `cloth_output_collision`; his words then: "perfeito porra, agora sim", Reggie's jacket "perfeitamente funcional", and on 11/12 Betty's dress with no limit "está bom"). The line is removed from both; `docs\DEVELOPMENT.md`'s settings list described only the older `cloth_time_scale` and now says what runs. The package texts never had the line.
+- The judge's look at the rest (`local\handoff\judge\2026-12-12 a01d620 cloth line.md`): the download size said about 110 MB; the 0.5.0 to 0.5.3 zips are about 126 MB (126,454,786 bytes): now about 125 MB on both pages. Left as they are on purpose: the first start "under a minute on the tested PC" (README; 24 s on a fresh package) against "a few minutes" in the package's text (other PCs are slower), and the package's "work in progress" (still a pre-release). The neon line says Quality and Balanced, true for 0.5.3; Performance joins it with the next version.
 
 ## 12/12/2026: the feedback barrier by place, and a narrower barrier (tests; nothing a player sees)
 
