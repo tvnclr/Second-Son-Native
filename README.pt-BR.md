@@ -138,7 +138,6 @@ Num controle de estilo Xbox o touchpad é o botão View (segure e mova o analóg
 - De noite, as luzes (letreiros de neon, postes, os poderes de neon, cápsulas de bala) podem deixar um rastro de brilho ou cópias paradas sobre o cenário escuro, principalmente num morro ao fundo, por cerca de um quinto de segundo. Menor desde a 0.2.1; os rastros vermelhos atrás das brasas do incêndio sumiram desde a 0.5.2; desde a 0.5.3 (com DLSS ou FSR em Qualidade ou Equilibrado) as explosões e os redemoinhos dos tiros de neon deixam bem menos cópias no cenário ao fundo, mas cópias deixadas num morro ao fundo por coisas rápidas passando (as fitas da corrida de neon) ainda podem aparecer. Desde a 0.5.3 uma luz distante que acende pode piscar uma vez antes de firmar. Se você vir um rastro, aperte F8 nesse momento.
 - Ainda não há troféus. O jogo pede e o port só responde que sim: nada aparece quando você ganha um, e nada fica guardado. Eles estão nos planos, mas no fim da lista: nenhuma outra parte do port depende deles.
 - O FSR 4 já entrou, mas não pôde ser testado: não há placa AMD no PC de desenvolvimento. Se ele der problema na sua, escolha FSR 3.1 no launcher (Ajustes → Tela e imagem → Versão do FSR) e nos avise.
-- A geração de quadros da NVIDIA só gera enquanto a janela do jogo está com o foco do teclado.
 
 ## Achou um problema?
 

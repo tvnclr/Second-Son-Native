@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: the frame-generation focus line leaves the known problems
+
+- The owner: "apaga essa linha, é simplesmente como ele funciona, não precisa achar que isso é um problema. Nvidia funciona com a janela em foco, ponto." The line "NVIDIA's frame generation only generates while the game window has the keyboard focus" is removed from the known problems of `README.md` and `README.pt-BR.md` (it is how NVIDIA's frame generation works, not a defect).
+
 ## 12/12/2026: the player pages no longer say the cloth moves differently above 60 FPS
 
 - The owner: "Roupa da betty no readme ta errado, corrige." The known-problems list of `README.md` and `README.pt-BR.md` still said cloth may move slightly differently above 60 frames a second; it is right at any frame rate since 04/12/2026 (`cloth_fixed_step` at 30 solves a second, then `cloth_output_collision`; his words then: "perfeito porra, agora sim", Reggie's jacket "perfeitamente funcional", and on 11/12 Betty's dress with no limit "está bom"). The line is removed from both; `docs\DEVELOPMENT.md`'s settings list described only the older `cloth_time_scale` and now says what runs. The package texts never had the line.
