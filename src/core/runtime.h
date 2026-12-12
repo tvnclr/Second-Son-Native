@@ -587,6 +587,9 @@ struct Settings {
                                          // empty: the hands used last
     u32 pad_walk = 0;               // test runs: from this second on, the left stick is pushed forward
                                     // and the right one turns the camera slowly (0 = never)
+    u32 pad_drift_at = 0;           // test runs: from this second on the camera pans by pad_drift thousandths of a
+    u32 pad_drift = 0;              // degree a second, through the mouse camera (a slow drift: far lamps while the
+                                    // scenery moves a few thousandths of a pixel a frame; the judge on 12ebe59)
     u32 pad_strafe = 0;             // test runs: at this second the left stick is pushed fully right (or left,
     u32 pad_strafe_ms = 2000;       // pad_strafe_left=1) for this long, once: the hero runs sideways past the
     bool pad_strafe_left = false;   // scenery (the trails bench of 12/12/2026)

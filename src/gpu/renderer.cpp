@@ -13532,6 +13532,9 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
                                       effects != nullptr ? ReadLayout(*effects) : ReadLayout(*s.upscaler_depth),
                                       rounds_before != nullptr ? ReadLayout(*rounds_before) : ReadLayout(before)};
     // dlss_trail_meter: what this slot counted four frames ago is read and the slot set to zero again.
+    // Nothing waits for that slot's batch: if the card were ever more than four frames behind, the count
+    // read would be short and the zeroing could land while the card still adds (a test tool; the judge on
+    // 4247fc5). Its 0.37 ms shows on the walker's time, not the card's (cause not measured).
     static const u32 meter = Config::Get().dlss_trail_meter;
     if (meter != 0 && s.trail_buffer == VK_NULL_HANDLE) {
         void* data = nullptr;

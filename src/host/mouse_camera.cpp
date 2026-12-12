@@ -182,6 +182,22 @@ bool Active() {
     return now - g_seen_at_ms.load(std::memory_order_relaxed) < 200; // the camera updated lately
 }
 
+void AddPan(float radians) {
+    if (g_mailbox == nullptr || radians == 0.0f || !Active()) {
+        return;
+    }
+    *reinterpret_cast<volatile u8*>(g_base + kNoFollow) = 1;
+    u64 old = g_mailbox->motion.load(std::memory_order_relaxed);
+    for (;;) {
+        const float old_pan = std::bit_cast<float>(static_cast<u32>(old));
+        const u64 packed = static_cast<u64>(std::bit_cast<u32>(std::fmax(-1.0f, std::fmin(1.0f, old_pan + radians)))) |
+                           (old & 0xFFFFFFFF00000000ull);
+        if (g_mailbox->motion.compare_exchange_weak(old, packed, std::memory_order_relaxed)) {
+            break;
+        }
+    }
+}
+
 void AddMotion(s32 dx, s32 dy) {
     if (g_mailbox == nullptr || (dx == 0 && dy == 0)) {
         return;

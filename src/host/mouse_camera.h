@@ -19,6 +19,8 @@ bool Active();
 
 // Mouse motion in pixels (counts), from the controller reads; added at the next camera update.
 void AddMotion(s32 dx, s32 dy);
+// Tests (pad_drift): turn the camera by this many radians, a part of a mouse count (a very slow pan).
+void AddPan(float radians);
 
 // - and = while playing: multiplies the speed; returns the new degrees per 100 counts.
 float ScaleSpeed(float factor);

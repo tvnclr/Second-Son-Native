@@ -1585,6 +1585,17 @@ void Read(State* out) {
             out->left_x = Config::Get().pad_strafe_left != (time % 2 == 1) ? 0x00 : 0xFF;
         }
     }
+    const u32 drift_at = Config::Get().pad_drift_at; // test runs: a very slow pan from this second on
+    if (drift_at != 0 && Config::Get().pad_drift != 0) {
+        static u64 drift_last_us = 0;
+        const u64 us = Log::Microseconds();
+        if (us >= 1'000'000ull * drift_at && drift_last_us != 0) {
+            const float degrees = static_cast<float>(Config::Get().pad_drift) / 1000.0f *
+                                  static_cast<float>(us - drift_last_us) / 1'000'000.0f;
+            MouseCamera::AddPan(degrees * 3.14159265f / 180.0f);
+        }
+        drift_last_us = us;
+    }
     const u32 turn = Config::Get().pad_turn; // test runs without hands: turn the camera once
     if (turn != 0) {
         const u64 ms = Log::Milliseconds();

@@ -858,6 +858,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         s.icon_family = value;
     } else if (key == L"pad_walk_until") {
         return ParseU32(value, &s.pad_walk_until) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_drift_at") {
+        return ParseU32(value, &s.pad_drift_at) ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"pad_drift") {
+        return ParseU32(value, &s.pad_drift) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_strafe") {
         return ParseU32(value, &s.pad_strafe) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"pad_strafe_ms") {

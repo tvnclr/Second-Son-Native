@@ -2,6 +2,13 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: the lit frames' look-up stays the larger of the taps, shown safe in a slow drift; the README waits for the version
+
+- The judge on 12ebe59 (OK WITH FIXES, `local\handoff\judge\2026-12-12 12ebe59 lit frames.md`), fix 1: the lit counts are looked up with the larger of the 2x2 texels, which could give a far lamp beside a steady background that background's count while the camera drifts a few thousandths of a pixel a frame; take the smaller, or show the slow drift safe.
+- **The smaller, tried**: the rule lost its effect on the bench (`out\d1h5-litmin-base.log`: frames over the base+300 164/162 in the held-shot stretches, as without it): on the bench the camera is never quite still (the idle hero), so the counts' place falls between texels and the smaller tap takes the dark side. Back to the larger.
+- **The slow drift shown**: a new test input `pad_drift_at=S`, `pad_drift=N` (the camera pans by N thousandths of a degree a second through the mouse camera, `MouseCamera::AddPan`). The lights test with a pan of 20 (about 0.005 px a frame, under the ghosts' hold) and 50 (about 0.012, where the hold starts): circled lamp 3 against 3 jumps (20, with against without the rule) and 1 against 2 (50); glass and roof lamp 0 in all four. All four runs report the circled part "darker" (139.9/139.8 and 135.5/135.5 against the floor 143.5) because the pan carries the lamp out of the watched box, the same with and without; the test's own floor assumes a still camera.
+- README (both): the "next version" sentence taken out (the judge: say it at release time with the version's notes).
+- Checked: build; the lights test still (PASS on this build, circled 3, `out\litmin` was the smaller tap's run).
 ## 12/12/2026: a light that was lit through a whole round and is gone leaves the depth of field's mean at once (D1, part)
 
 - The opinions asked mid-work (local\handoff\work\d1-question-effects.md): the judge (local\handoff\judge\2026-12-12 opinion d1 effects.md) and the research (local\handoff\research\2026-12-12 d1 effect stamps.md), each on its own: the bench's shots last 400 ms, about two jitter rounds, so the ceiling takes them for a lamp; "a lamp has a phase, an effect has none"; the depth tag cannot see effects (no depth, no motion). The judge: the bench measures an afterglow, not the video's row of copies; split the meter by the ceiling's term.
