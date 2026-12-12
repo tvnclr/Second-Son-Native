@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: what the fire's slow ring batches wait behind (measured, nothing changed)
+
+- The judge's next measurement on eb7ee47. With `particle_timeline` and `gpu_times`, each batch now keeps the frame it was sent in and how many batches were on their way ahead of it then (all, and those sent in an earlier frame); the ring timeline's 10-second summary adds a line "what the ring batch waited behind" for the waits where the ring batch began on the card over 2 ms after the game began to wait, and for the others (`src\gpu\renderer.cpp` `TakeTimes`, `src\libs\gnm_gpu.cpp` `RingTimelineWait`; test only, nothing changes without those switches).
+- The fire (`out\fire-ahead-1212.log`, DLSS Quality, Parsec idle: relative): about 210 of 536 matched waits in each 10 s were slow; their ring batch was sent with 31 batches on their way ahead of it (p90 32), 18 of them sent in the frame before; in the other waits 13 ahead, 0 from the frame before. So the game's ring work of a new frame waits on the one queue behind the end of the frame before's drawing, which the walker sent ahead (frame ahead). That is the tail (about 5 ms in those waits) of the game's mean 2.5 ms of waiting. Not built: the two shapes (hold the frame before's drawing back until the ring work is in, or the ring work on its own queue with a finer hand-off than task 87's) are queue work and go to the judge and the research first.
+
 ## 12/12/2026: correction: the fire's frame is a chain, not the walker's
 
 - The judge on eb7ee47 (`local\handoff\judge\2026-12-12 eb7ee47 fire idle measured.md`): the game's "own work" of 3.8 ms in the overlap line is mostly its wait for the ring results (it spins on the clock in its own code, which the overlap tool counts as own work): the particle line of the same log says wait A 2.65 ms a frame. So the 14 ms frame is about: the walker's real work 7.8, the walker waiting for the card 2.4 (the full wait of 11/12), the game's real work 1.3, the game waiting for its ring results 2.5. About 4.9 ms of the frame is the processor waiting for the card, about 2.5 ms the card waiting for the processor: the frame is the chain (the game's compute, the card, the results, the game, its drawing, the walker, the card), not the walker's and not the card's. The entry before said "the frame follows the walker": corrected here.

@@ -1662,6 +1662,7 @@ void RingTimelineWait(s64 begin, s64 end) {
     // the game began to wait (work ahead of it on the card).
     {
         std::vector<double> start_after, ring_own, after_ring, wake, ring_start_after;
+        std::vector<double> ahead_slow, ahead_quick, older_slow, older_quick;
         u32 matched = 0, unmatched = 0;
         std::lock_guard guard(t.card_lock);
         for (const auto& [w_begin, w_end] : t.wait_spans) {
@@ -1682,7 +1683,18 @@ void RingTimelineWait(s64 begin, s64 end) {
             ring_own.push_back(best->ring_ms);
             after_ring.push_back(static_cast<double>(best->batch_end - best->ring_end) / per_ms);
             wake.push_back(static_cast<double>(w_end - best->batch_end) / per_ms);
+            // What a ring batch waited behind (the judge on eb7ee47): the batches on their way ahead of it when
+            // it was sent, in the waits where it began on the card over 2 ms after the game began to wait, and
+            // in the others.
+            const bool slow = static_cast<double>(best->batch_start - w_begin) / per_ms > 2.0;
+            (slow ? ahead_slow : ahead_quick).push_back(best->ahead);
+            (slow ? older_slow : older_quick).push_back(best->ahead_older);
         }
+        LOG_INFO("gpu.ring", "ring timeline, what the ring batch waited behind: %zu slow waits (began on the card over 2 ms "
+                              "after the wait): batches ahead of it when sent median %.0f (p90 %.0f), of them sent in an earlier "
+                              "frame median %.0f (p90 %.0f); %zu other waits: ahead median %.0f, earlier frame median %.0f",
+                 ahead_slow.size(), Quantile(ahead_slow, 0.5), Quantile(ahead_slow, 0.9), Quantile(older_slow, 0.5),
+                 Quantile(older_slow, 0.9), ahead_quick.size(), Quantile(ahead_quick, 0.5), Quantile(older_quick, 0.5));
         LOG_INFO("gpu.ring",
                  "ring timeline, the card (%u waits matched, %u not): the ring batch began on the card %.3f ms "
                  "after the wait's start (median; p10 %.3f, p90 %.3f), its ring work began %.3f after; ring work "

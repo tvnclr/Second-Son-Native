@@ -64,6 +64,7 @@ void RingTimelineWait(s64 begin, s64 end);
 struct RingCardBatch {
     s64 batch_start = 0, ring_start = 0, ring_end = 0, batch_end = 0;
     double ring_ms = 0;
+    u32 ahead = 0, ahead_older = 0; // batches on their way ahead of it when it was sent (all; from an earlier frame)
 };
 void NoteRingCard(const RingCardBatch& batch);
 
