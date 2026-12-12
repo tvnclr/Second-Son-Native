@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: Open now: two rows closed, the fire's wait row brought up to date
+
+- Closed: "Old translations on friends' disks after 0.2.x" (in 0.5.0 since 11/12) and "Tests that switch the EU and US copies" (one bundle per game copy, in dev since 11/12 and in 0.5.3 now). The fire's card-wait row starts with today's reading (the walker holds the frame; the card's gaps are its lateness).
+
 ## 12/12/2026: the fire's idle card gaps measured again before building (nothing changed)
 
 - Asked first (rule 7b): the judge (`local\handoff\judge\2026-12-12 opinion fire idle.md`: measure the ring batch's path and every idle stretch; a cheap test first, `gpu_piece_draws` 512 against 128-256 live; the two ideas are one design) and the research (`local\handoff\research\2026-12-12 fire idle gaps.md`: iss_pc's upload worker, transfer-queue ring and ReBAR staging, none with a frame gain on a walker-bound game; the uploads are PCIe-bound; only gaps on the path to the compute results move the frame; fewer bytes staged is the direct lever).
