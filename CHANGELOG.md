@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: the owner's play copy gets the phases
+
+- Guard on commit c7cae28, build EBFE350F (`local\guard\2026-12-12 10.09.txt`, `-Focus`): PASS. The judge's OK on c7cae28 (and on the phases with it). `local\play\version.txt`: c7cae28. His page has the before/after of the burst (`local\progress\proofs\d1-carimbos-no-fundo`). Not released to players yet.
+
 ## 12/12/2026: the phases: off past 32 frames a round; their price measured on the committed code and looked for in the night city
 
 - The judge on 9653fda (OK WITH FIXES, `local\handoff\judge\2026-12-12 9653fda phases.md`): (1) the price was measured on an earlier build; (2) the base fell from about 1,400 to 1,090 and nobody looked where; (3) Ultra Performance folds 72 frames a round into 32 and measured the circle with 72.
