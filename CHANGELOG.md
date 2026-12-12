@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: the second queue's ceiling in the fire now runs, and gives about 1 ms (measured, test only)
+
+- The judge's gate for shape 2: `--gpu_compute_queue=1 --gpu_compute_queue_ceiling=1` (TEST ONLY: pictures not trusted; the ring work on its own queue with no hand-off) in the fire: it ran to the end this time (on 06/12, in another scene, the game stopped at 17 s on the loading screen; not seen here, cause of that stop still not known). `out\fire-cqceil-1212.log`: the game's ring wait A 1.77-1.81 ms a frame against 2.46 without (`out\fire-ahead-1212.log`). `out\fire-cqceil2-1212.log` (with `gpu_times`): frames 12.9-13.1 ms against 13.9-14.0 without; the card's work counted on both queues 12.9-13.1 ms. Parsec idle: relative, not in `speed.csv`.
+- So the ceiling gives about 1 ms in the fire, the judge's bar for building the hand-off made of the game's own label waits (with the census of 037b26f: the ring work waits only for its own frame's drawing and polls no label the drawing writes). Not built yet: queue work, with the traps the judge listed (the deliverer's completion prefix `SeqReachedUpTo`, `CompletedLateFlags`, the copy-back's flags between queues, the uploads the ring reads). Next session: the hand-off design to the judge before code.
+
 ## 12/12/2026: the fire's ring work never meets the frame before's drawing (measured, nothing changed)
 
 - The judge's measurements 1 and 2, with the census of 06/12 (`--gpu_queue_census=1 --gpu_touch_thread=0`, the fire, `out\fire-qcensus-1212.log`; the census changes the timing, not what meets what): about 10,400 ring parts beside 21,900 drawing batches each 10 s; about 3,500 would wait for drawing still on the card by 4 KiB page (5,200-5,500 by 256 KiB part); **the youngest drawing met: about 2,040 their own batch (drawing recorded before the ring's work), about 1,500 earlier this frame, 0 the frame before, 0 older**; by kind about 3,000 the ring's program writes meet drawing, 680 the ring reads what drawing programs write, 1,200 the ring's uploads meet drawing, 1,450 the ring reads pages the drawing's uploads copy; **the rings polled about 8,800 times, 0 of them a label the drawing writes**.
