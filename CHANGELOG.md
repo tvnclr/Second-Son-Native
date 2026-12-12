@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: release 0.5.3 published and checked live
+
+- After the judge's OK WITH FIXES (text only, done in bac3c87): GitHub release **v0.5.3** (Latest, target 04a4b46, the two zips, notes `out\release\notes-0.5.3-github.md`); `tools\update-publish.ps1 -Version 0.5.3`: both zips whole from GitHub and matching their SHA-256, then the list. Live: the list asked as 0.5.2, 0.5.3 and 0.2.2 names 0.5.3 with GitHub's addresses; a real 0.5.2 testers copy against the live list (`out\update-test-053-live\`) updated from GitHub to "0.5.3 (testers), commit 04a4b46", played 90 s, opened again without an offer. v0.5.2 stays on GitHub. The list's notes say the phases work at Quality and Balanced.
+
 ## 12/12/2026: 0.5.3 made and checked (not published yet)
 
 - **What** (fixes: B goes up; 0.5.3 was never used): since 0.5.2 (7c6972c) the depth of field's steady picture keeps the fire's embers out by the ceiling instead of the effect mask (11/12), lets go of what was lit through a round and is gone (lit frames) and counts rounds together only where their brightest frames line up (phases), so the neon shots' bursts and swirls leave far fewer copies on far scenery; a far light that switches on may flash once. Also the walker's dispatch lists kept (the fire's walker about 0.35 ms faster) and the D1 tools (test only). Notes: `local\handoff\release-0.5.3-notes.txt` (they say what is still seen). READMEs (both): the 0.5.3 lines.
