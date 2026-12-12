@@ -2,6 +2,11 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: 0.5.3 made and checked (not published yet)
+
+- **What** (fixes: B goes up; 0.5.3 was never used): since 0.5.2 (7c6972c) the depth of field's steady picture keeps the fire's embers out by the ceiling instead of the effect mask (11/12), lets go of what was lit through a round and is gone (lit frames) and counts rounds together only where their brightest frames line up (phases), so the neon shots' bursts and swirls leave far fewer copies on far scenery; a far light that switches on may flash once. Also the walker's dispatch lists kept (the fire's walker about 0.35 ms faster) and the D1 tools (test only). Notes: `local\handoff\release-0.5.3-notes.txt` (they say what is still seen). READMEs (both): the 0.5.3 lines.
+- Package from commit 04a4b46 (the code of c7cae28; only the READMEs after it): `tools\package.ps1 -Version 0.5.3 -Notes local\handoff\release-0.5.3-notes.txt`; `ssn.exe` in the zip is the build of this tree with the version stamped (08E6180A; the guard's EBFE350F was the same tree before the stamp).
+- **Conditions**: (1) guard PASS on c7cae28 with `-Focus`, nothing untested (`local\guard\2026-12-12 10.09.txt`). (2) A real **0.5.2** testers copy (`out\release\SecondSon-0.5.2-win64-testers.zip`) that first played 70 s with its own `ssn.exe` (hook `local\handoff\work\play-old-hook.ps1`), then updated by its launcher off the air (`node tools\report-service\update-test.mjs serve 8787`; `check 0.5.3`: 0 failures; `out\update-test-053\`): version.txt "0.5.3 (testers), commit 04a4b46"; the first start read 0.5.2's bundle (14,332 translations) and appended 2,834 (89 MiB, one write); played 90 s; a second start wrote 0.6 MiB; opened again without an offer. (3) Nothing new deletes or moves files on the player's disk. (4) The judge's verdict on the whole version: asked.
 ## 12/12/2026: the owner's play copy gets the phases
 
 - Guard on commit c7cae28, build EBFE350F (`local\guard\2026-12-12 10.09.txt`, `-Focus`): PASS. The judge's OK on c7cae28 (and on the phases with it). `local\play\version.txt`: c7cae28. His page has the before/after of the burst (`local\progress\proofs\d1-carimbos-no-fundo`). Not released to players yet.
