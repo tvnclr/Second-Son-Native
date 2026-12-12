@@ -36,13 +36,15 @@ def main():
         else:
             print("unknown argument", args[i])
             return 1
-    line_re = re.compile(r"^\[\s*([0-9.]+)\].*trail meter: frame (\d+), the (.+?) mean: (\d+) pixels brighter, (\d+) darker")
+    line_re = re.compile(r"^\[\s*([0-9.]+)\].*trail meter: frame (\d+), the (.+?) mean: (\d+) pixels brighter, (\d+) darker"
+                         r"(?:.*?the neighbours (\d+), three rounds (\d+), this round and the last (\d+))?")
     rows = []
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             m = line_re.search(line)
             if m and m.group(3) == chain:
-                rows.append((float(m.group(1)), int(m.group(2)), int(m.group(4)), int(m.group(5))))
+                split = tuple(int(m.group(k)) if m.group(k) else 0 for k in (6, 7, 8))
+                rows.append((float(m.group(1)), int(m.group(2)), int(m.group(4)), int(m.group(5))) + split)
     if not rows:
         print("no trail meter lines for the", chain, "mean")
         return 1
@@ -67,6 +69,9 @@ def main():
             back = next((r for r in after if r[2] <= near), None)
             text += f"; back near the base after {back[1] - top[1]} frames" if back else "; never back near the base"
             text += f"; frames over the base+300: {sum(1 for r in stretch if r[2] > base + 300)}"
+        if any(r[4] or r[5] or r[6] for r in stretch):
+            text += (f"; ceiling set by (sum over the stretch) neighbours {sum(r[4] for r in stretch)}, "
+                     f"three rounds {sum(r[5] for r in stretch)}, this round and the last {sum(r[6] for r in stretch)}")
         print(text)
     return 0
 

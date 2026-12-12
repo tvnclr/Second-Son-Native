@@ -38,7 +38,8 @@ public:
     // False when the objects could not be made (logged once).
     // `rounds`: the pass also keeps the rounds' brightest squares (dlss_steady_ceiling on).
     // `meter`: the pass counts trails into a storage buffer (binding 6; dlss_trail_meter).
-    bool Ready(VkDevice device, bool rounds = false, bool meter = false);
+    // `counts`: the lit frames of this round and the last (dlss_steady_lit_frames; only with `rounds`).
+    bool Ready(VkDevice device, bool rounds = false, bool meter = false, bool counts = false);
     // One of eight slots (four frames of two chains): the caller uses a slot again only when the
     // commands that used it have run.
     // The four pictures read: the lit scene now, the mean before, the motion values, the scene's depth
@@ -47,7 +48,8 @@ public:
     // The sixth: the rounds' brightest squares of the frame before (dlss_steady_ceiling; steady_ceiling.h).
     // `counters`: dlss_trail_meter's buffer, `offset` this slot's kTrailSlotBytes in it (with the meter on).
     void SetSources(u32 slot, const VkImageView views[6], const VkImageLayout layouts[6], VkBuffer counters = VK_NULL_HANDLE,
-                    VkDeviceSize offset = 0);
+                    VkDeviceSize offset = 0, VkImageView lit_frames = VK_NULL_HANDLE,
+                    VkImageLayout lit_frames_layout = VK_IMAGE_LAYOUT_UNDEFINED);
     // Draws the mean of capped squares into `mean` and its square root into `root`. When there is
     // no history or the weight reaches 1, `root` uses the current nonnegative pixel directly.
     // `sky_fresh`: where the depth is the sky's, the weight is 1 (dlss_steady_sky).
@@ -56,9 +58,11 @@ public:
     // neighbours (dlss_steady_focus_effects). `rounds` gets this frame's rounds' brightest squares;
     // `ceiling` holds the history under them (dlss_steady_ceiling), `round_start` at a jitter round's
     // first frame.
-    void Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkImageView rounds, VkExtent2D extent,
+    void Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkImageView rounds, VkImageView lit_frames,
+              VkExtent2D extent,
               float weight, float scale_x, float scale_y, bool sky_fresh, bool ghosts, bool effects, float effect_level,
-              bool ceiling, bool round_start, bool meter = false, bool depth_tag = false, bool view = false) const;
+              bool ceiling, bool round_start, bool meter = false, bool depth_tag = false, bool view = false,
+              float lit_share = 0.0f, u32 places = 0, bool taps_near = false) const;
     // (`meter`: count trails, dlss_trail_meter; `depth_tag`: the mean's alpha carries its depth and a history
     // of another depth is held to this frame's neighbours, dlss_steady_depth; `view`: the root shows the
     // trail image instead, dlss_trail_view.)
@@ -67,6 +71,7 @@ private:
     bool tried_ = false;
     bool rounds_ = false;
     bool meter_ = false;
+    bool counts_ = false;
     VkDevice device_ = VK_NULL_HANDLE;
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;

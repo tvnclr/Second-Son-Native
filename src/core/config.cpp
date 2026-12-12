@@ -562,6 +562,10 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseBool(value, &s.gpu_late_met_skip) ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_steady_ceiling") {
         return ParseU32(value, &s.dlss_steady_ceiling) && s.dlss_steady_ceiling <= 2 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_steady_lit_frames") {
+        return ParseU32(value, &s.dlss_steady_lit_frames) && s.dlss_steady_lit_frames <= 100 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_steady_taps") {
+        return ParseU32(value, &s.dlss_steady_taps) && s.dlss_steady_taps <= 1 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_steady_depth") {
         return ParseU32(value, &s.dlss_steady_depth) && s.dlss_steady_depth <= 2 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_trail_meter") {

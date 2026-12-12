@@ -1258,6 +1258,7 @@ struct State {
     struct SteadyChain {
         std::array<std::unique_ptr<Target>, 3> mean;
         std::array<std::unique_ptr<Target>, 2> rounds; // dlss_steady_ceiling: the rounds' brightest squares, by index
+        std::array<std::unique_ptr<Target>, 2> lit_frames; // dlss_steady_lit_frames: lit frames of this round and the last
         u32 index = 0;
         u64 frame = ~0ull;
         u64 source = 0; // the lit scene (its address) the mean of this frame was made from
@@ -13402,6 +13403,19 @@ bool AllocateSteadyPictures(State& s, State::SteadyChain& c, const Target& lit) 
     }
     c.mean = std::move(pending); // old images may still be in flight
     // dlss_steady_ceiling: the rounds' brightest squares, two pictures like the mean's, only when it is on.
+    if (Config::Get().dlss_steady_ceiling != 0 && Config::Get().dlss_steady_lit_frames != 0) {
+        for (auto& picture : c.lit_frames) {
+            auto made = std::make_unique<Target>();
+            made->width = lit.width;
+            made->height = lit.height;
+            made->format = VK_FORMAT_R16G16B16A16_SFLOAT;
+            if (!CreateTargetImage(s, made.get(), false)) {
+                s.steady_pictures_off = true;
+                return false;
+            }
+            picture = std::move(made);
+        }
+    }
     if (Config::Get().dlss_steady_ceiling != 0) {
         for (auto& picture : c.rounds) {
             auto made = std::make_unique<Target>();
@@ -13439,7 +13453,8 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
     if (lit.layer_views.empty() || motion.layer_views.empty() || s.upscaler_depth == nullptr ||
         s.upscaler_depth_view == VK_NULL_HANDLE || s.upscaler_depth->width != lit.width ||
         s.upscaler_depth->height != lit.height ||
-        !s.steady.Ready(s.g->device, Config::Get().dlss_steady_ceiling != 0, Config::Get().dlss_trail_meter != 0)) {
+        !s.steady.Ready(s.g->device, Config::Get().dlss_steady_ceiling != 0, Config::Get().dlss_trail_meter != 0,
+                        Config::Get().dlss_steady_lit_frames != 0)) {
         return nullptr;
     }
     const bool fresh = c.mean[0] == nullptr || c.mean[0]->width != lit.width || c.mean[0]->height != lit.height;
@@ -13492,6 +13507,14 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
     const bool ceiling = ceiling_mode != 0 && (which == 1 || ceiling_mode == 2);
     Target* rounds_before = c.rounds[c.index].get();
     Target* rounds_to = c.rounds[c.index ^ 1].get();
+    Target* lit_before = c.lit_frames[c.index].get();
+    Target* lit_to = c.lit_frames[c.index ^ 1].get();
+    if (lit_before != nullptr) {
+        ClearFresh(commands, *lit_before);
+        MoveTo(commands, *lit_before, ReadLayout(*lit_before));
+        MoveTo(commands, *lit_to, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, false);
+        lit_to->fresh = false;
+    }
     if (rounds_before != nullptr) {
         ClearFresh(commands, *rounds_before);
         MoveTo(commands, *rounds_before, ReadLayout(*rounds_before));
@@ -13519,18 +13542,25 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
     }
     if (s.trail_words != nullptr) {
         u32* words = s.trail_words + slot * (kTrailSlotBytes / 4);
-        u64 brighter = 0, darker = 0;
-        for (u32 i = 0; i < kTrailCounters / 2; ++i) {
-            brighter += words[i];
-            darker += words[kTrailCounters / 2 + i];
+        // Four quarters: brighter with the ceiling set by this frame's neighbours (or no ceiling), by the
+        // middle of the three whole rounds, by this round and the last; darker.
+        u64 by_term[3] = {}, darker = 0;
+        for (u32 i = 0; i < kTrailCounters / 4; ++i) {
+            by_term[0] += words[i];
+            by_term[1] += words[kTrailCounters / 4 + i];
+            by_term[2] += words[kTrailCounters / 2 + i];
+            darker += words[3 * kTrailCounters / 4 + i];
         }
+        const u64 brighter = by_term[0] + by_term[1] + by_term[2];
         std::memset(words, 0, kTrailSlotBytes);
         const u64 counted_frame = s.trail_slot_frame[slot];
         s.trail_slot_frame[slot] = s.frame;
         if (counted_frame != 0) {
             if (meter == 2) {
-                LOG_INFO(kLog, "trail meter: frame %llu, the %s mean: %llu pixels brighter, %llu darker than around them",
-                         counted_frame, which == 0 ? "bloom's" : "depth of field's", brighter, darker);
+                LOG_INFO(kLog, "trail meter: frame %llu, the %s mean: %llu pixels brighter, %llu darker than around them "
+                               "(brighter with the ceiling from: the neighbours %llu, three rounds %llu, this round and the last %llu)",
+                         counted_frame, which == 0 ? "bloom's" : "depth of field's", brighter, darker, by_term[0], by_term[1],
+                         by_term[2]);
             }
             auto& most = s.trail_most[which];
             if (brighter > most[0]) {
@@ -13552,7 +13582,9 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
             s.trail_second_us = now;
         }
     }
-    s.steady.SetSources(slot, views, layouts, s.trail_buffer, static_cast<VkDeviceSize>(slot) * kTrailSlotBytes);
+    s.steady.SetSources(slot, views, layouts, s.trail_buffer, static_cast<VkDeviceSize>(slot) * kTrailSlotBytes,
+                        lit_before != nullptr ? lit_before->layer_views[0] : VK_NULL_HANDLE,
+                        lit_before != nullptr ? ReadLayout(*lit_before) : VK_IMAGE_LAYOUT_UNDEFINED);
     // The game's motion values are this frame's place minus the previous frame's, as a part of the
     // picture (RunUpscaler).
     const float sign = Config::Get().dlss_motion_flip ? -1.0f : 1.0f;
@@ -13567,10 +13599,12 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
     // the sky (the rooftop's light rig) would blink again.
     s.steady.Draw(commands, slot, to.layer_views[0], root.layer_views[0],
                   rounds_to != nullptr ? rounds_to->layer_views[0] : VK_NULL_HANDLE,
+                  lit_to != nullptr ? lit_to->layer_views[0] : VK_NULL_HANDLE,
                   VkExtent2D{to.width, to.height}, weight, sign, sign, which == 1 && Config::Get().dlss_steady_sky,
                   Config::Get().dlss_steady_ghosts, effects != nullptr,
                   std::max(1u, Config::Get().dlss_effect_mask_hold) / 100.0f, ceiling, round_start, s.trail_words != nullptr,
-                  depth_tag, view);
+                  depth_tag, view, ceiling ? static_cast<float>(Config::Get().dlss_steady_lit_frames) / 100.0f : 0.0f, places,
+                  Config::Get().dlss_steady_taps != 0);
     if (view) {
         s.trail_shown = &root; // dlss_trail_view: the window shows the trail picture
         static bool said = false;
@@ -13584,6 +13618,9 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
     MoveTo(commands, root, ReadLayout(root));
     if (rounds_to != nullptr) {
         MoveTo(commands, *rounds_to, ReadLayout(*rounds_to));
+    }
+    if (lit_to != nullptr) {
+        MoveTo(commands, *lit_to, ReadLayout(*lit_to));
     }
     // The pass bound its own pipeline and set: the draws' state is set again (as after DLSS).
     const VkDescriptorSet sets[2] = {MemorySet(s), s.texture_set};
@@ -20648,6 +20685,7 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
 namespace {
 
 constexpr u32 kReplayStateVersion = 2; // 2: by_address and each picture's `written` (twelfth review, B2/R4)
+constexpr u32 kReplayLitMark = 0x5449544C; // "LTIT": dlss_steady_lit_frames' pictures follow (12/12/2026; optional)
 constexpr u32 kReplaySteadyMark = 0x59445453; // "STDY": the running means follow (12/12/2026; optional at the end)
 
 // Bytes per texel of the formats pictures are drawn in; for depth pictures the depth part (the
@@ -20983,6 +21021,18 @@ bool SaveReplayState(std::vector<u8>* out, std::string* error) {
         }
         ++means;
     }
+    // dlss_steady_lit_frames' pictures after both chains, behind a mark of their own (a recording without it,
+    // or one made before 12/12/2026 midday, starts them empty).
+    ReplayPut(out, kReplayLitMark);
+    for (State::SteadyChain& c : s.steady_chain) {
+        Target* frames = c.lit_frames[c.index].get();
+        const bool kept = frames != nullptr && !frames->fresh && c.frame != ~0ull;
+        ReplayPut(out, static_cast<u8>(kept ? 1 : 0));
+        if (kept && !keep_picture(*frames)) {
+            *error = "a running mean's lit frames could not be read back from the card";
+            return false;
+        }
+    }
     LOG_INFO(kLog, "replay: the renderer's state at frame %llu kept: %u pictures (%llu MiB), %u of them in a format "
                    "whose content is not kept; %u running means",
              s.frame, pictures, picture_bytes >> 20, unknown, means);
@@ -21176,6 +21226,20 @@ bool LoadReplayState(const u8* data, size_t size, std::string* error) {
         if (r.failed) {
             *error = "the recording's running means are cut short";
             return false;
+        }
+    }
+    if (static_cast<size_t>(r.end - r.at) >= sizeof(u32) && r.Get<u32>() == kReplayLitMark) {
+        for (State::SteadyChain& c : s.steady_chain) {
+            if (r.Get<u8>() == 0 || r.failed) {
+                continue;
+            }
+            if (c.lit_frames[c.index] == nullptr) {
+                u64 skipped = 0;
+                r.Bytes(&skipped); // dlss_steady_lit_frames is off in this run
+            } else if (!put_picture(*c.lit_frames[c.index])) {
+                *error = "a running mean's lit frames of the recording could not be put on the card";
+                return false;
+            }
         }
     }
     LOG_INFO(kLog, "replay: the renderer's state of frame %llu put back: %u pictures (%llu MiB), %u running means",

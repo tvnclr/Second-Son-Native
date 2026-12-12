@@ -361,6 +361,14 @@ struct Settings {
                                      // pixel was in two rounds of the jitter, this one and the last three (steady_ceiling.h): far
                                      // lamps keep their mean, what passed does not. 1 the depth of field's chain, 2
                                      // the bloom's too; 0 off
+    u32 dlss_steady_lit_frames = 100; // (on since 12/12/2026; needs dlss_steady_ceiling) percent of a jitter round: where a pixel was lit
+                                     // in at least that share of this round or the last and is now darker than half its
+                                     // history around it, the thing has gone and its history is held to this frame's
+                                     // neighbours (a shot's burst, a dash's ribbons, a neon-lit antenna that passed); a far
+                                     // lamp the jitter shows is lit one or two frames a round. 0 off
+    u32 dlss_steady_taps = 0;        // test (12/12/2026): 1 = the ceiling's rounds (and lit frames) are read from the one texel the
+                                     // place a frame ago falls in, never the larger of two (which spreads a bright value a
+                                     // texel a frame whenever the scenery moves at all)
     u32 dlss_steady_depth = 0;       // (12/12/2026, being proven) the running means' alpha carries the depth of what they hold; a
                                      // history nearer or farther than anything around the pixel now is held to this
                                      // frame's neighbours (the owner's "carimbos": an antenna or roof edge passing in front

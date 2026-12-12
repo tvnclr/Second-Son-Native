@@ -135,7 +135,7 @@ Num controle de estilo Xbox o touchpad é o botão View (segure e mova o analóg
 
 ## Problemas conhecidos
 
-- De noite, as luzes (letreiros de neon, postes, os poderes de neon, cápsulas de bala) podem deixar um rastro de brilho sobre o cenário escuro enquanto a câmera se mexe. Menor desde a 0.2.1; em 11/12/2026 nenhum apareceu nos testes correndo perto de letreiros de neon e postes à noite (os poderes de neon e as cápsulas não foram testados de novo), e os rastros vermelhos atrás das brasas do incêndio sumiram desde a 0.5.2. Se você ainda vir um, aperte F8 nesse momento.
+- De noite, as luzes (letreiros de neon, postes, os poderes de neon, cápsulas de bala) podem deixar um rastro de brilho ou cópias paradas sobre o cenário escuro, principalmente num morro ao fundo, por cerca de um quinto de segundo. Menor desde a 0.2.1; os rastros vermelhos atrás das brasas do incêndio sumiram desde a 0.5.2. Na próxima versão, a explosão de um tiro de neon e o que o neon do herói iluminou deixam bem menos rastro no fundo (no nosso teste, cerca de um terço dos quadros com rastro); cópias deixadas por coisas rápidas passando (as fitas e faíscas da corrida de neon) ainda podem aparecer. Se você vir uma, aperte F8 nesse momento.
 - Ainda não há troféus. O jogo pede e o port só responde que sim: nada aparece quando você ganha um, e nada fica guardado. Eles estão nos planos, mas no fim da lista: nenhuma outra parte do port depende deles.
 - O FSR 4 já entrou, mas não pôde ser testado: não há placa AMD no PC de desenvolvimento. Se ele der problema na sua, escolha FSR 3.1 no launcher (Ajustes → Tela e imagem → Versão do FSR) e nos avise.
 - A geração de quadros da NVIDIA só gera enquanto a janela do jogo está com o foco do teclado.
