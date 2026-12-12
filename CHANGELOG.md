@@ -2,6 +2,12 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: correction: the fire's frame is a chain, not the walker's
+
+- The judge on eb7ee47 (`local\handoff\judge\2026-12-12 eb7ee47 fire idle measured.md`): the game's "own work" of 3.8 ms in the overlap line is mostly its wait for the ring results (it spins on the clock in its own code, which the overlap tool counts as own work): the particle line of the same log says wait A 2.65 ms a frame. So the 14 ms frame is about: the walker's real work 7.8, the walker waiting for the card 2.4 (the full wait of 11/12), the game's real work 1.3, the game waiting for its ring results 2.5. About 4.9 ms of the frame is the processor waiting for the card, about 2.5 ms the card waiting for the processor: the frame is the chain (the game's compute, the card, the results, the game, its drawing, the walker, the card), not the walker's and not the card's. The entry before said "the frame follows the walker": corrected here.
+- Where the card holds the frame: the ring batch starts 0.4 ms after the game begins to wait in half the frames, about 5 ms after in one of ten (queued behind drawing on the one queue): that tail is most of the 2.5 ms. The upload ideas do not touch it. Next measurement, before any idea (rule 7b again): in those frames, how much drawing was queued ahead of the ring batch, and whose (this frame's or the last's).
+- The owner's row asks one plain question now.
+
 ## 12/12/2026: Open now: two rows closed, the fire's wait row brought up to date
 
 - Closed: "Old translations on friends' disks after 0.2.x" (in 0.5.0 since 11/12) and "Tests that switch the EU and US copies" (one bundle per game copy, in dev since 11/12 and in 0.5.3 now). The fire's card-wait row starts with today's reading (the walker holds the frame; the card's gaps are its lateness).
