@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: Performance, three alternated pairs with the phases on and off
+
+- The trail picture at DLSS Performance, three pairs alternated (`out\proof\d1-perfpair-7..9-p1` / `-p0`, frames 30, 42, 54, 66 from second 34; sheet `out\proof\d1-perfpair-rows.png`, rows on, off, on, off, on, off): in all three runs without the phases the shot's marks (red) stay to frame 66, with arcs and streaks by the BREWERY sign; in the three with them almost nothing is marked by frame 54. The shots differ run to run (random), so this is three like-for-like pairs of the same kind of shot, not the same frames. With this, the next version's notes may say the phases work at Performance too.
+
 ## 12/12/2026: a burst at Performance with the phases (the judge's ask before the notes say "Performance too")
 
 - Three more trail-picture runs at DLSS Performance with the phases on (`out\proof\d1-perf-ph4..6`, frames 30-66 from second 34; `out\proof\d1-perf-rows2.png`): one caught a small burst (ph4, frame 30), with a few red spots at frame 42 and almost none by 54; the other two drew a beam. One small burst, no run without the phases at the same moment: suggestive, not a before/after. The next notes may say "Performance too" only with a burst pair like Balanced's.
