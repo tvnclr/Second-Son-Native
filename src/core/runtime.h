@@ -350,7 +350,12 @@ struct Settings {
     u32 gpu_feedback_barrier = 1;     // a draw that reads, in place, a picture an earlier draw of the frame drew into
                                       // waits for that draw's writes (0: as before 11/12/2026, when the D.U.P.
                                       // stencil art's decals raced each other: random tiles of wall through the paint;
-                                      // 2, test: only when the game's stream flushed the colour cache since that write)
+                                      // 2, test: only when the game's stream flushed the colour cache since that write;
+                                      // 3, test of its cost: the scope ends and starts again there, with no wait;
+                                      // 4, test: the wait only from the drawing's writes to the fragment stage's reads)
+    bool gpu_feedback_place = false;  // test, a count only (12/12/2026): how many of those waits a rule by place would
+                                      // leave out (the reading draw's pixels, from its vertices on the interpreter, do
+                                      // not meet what was drawn into the picture since the last wait it would keep)
     bool dlss_effect_mask_copies = true; // the effect mask also follows a draw that copies into the scene another
                                      // picture of the scene's size drawn this frame (the fire's embers come in that
                                      // way); false: as before 11/12/2026

@@ -338,6 +338,12 @@ struct Target {
     u64 written_in_frame = 0;
     u64 written_flushes = 0; // State::cb_flushes when a draw last wrote it (the feedback-loop count)
     u64 written_syncs = 0;   // State::sync_packets then
+    // gpu_feedback_place (a count): the pixels drawn into it since the last wait a rule by place would keep
+    // (x0, y0, x1, y1), whether any draw's pixels could not be known, and the frame they belong to.
+    float place[4] = {};
+    bool place_any = false, place_all = false;
+    u64 place_frame = 0;
+    u64 place_written = 0; // `written` as the count last saw it (another value: a write it did not follow)
     // Draws left out while their pipeline was made (NoteWaiting): the last frame in which the game
     // asked to draw into this picture, and how many of that frame's draws were left out. When the
     // game does not draw into it again in the very next frame, the picture stays without them for
@@ -793,6 +799,12 @@ struct State {
     u64 sync_packets = 0;      // any event, cache action or wait packet of the game's stream
     u64 feedback_synced = 0;   // feedback-loop waits with any such packet since the picture was last written
     u64 feedback_barriers_logged = 0;
+    // gpu_feedback_place: of the feedback-loop waits, those a rule by place would leave out, those it would
+    // keep because the pixels meet, and those it would keep because some draw's pixels could not be known.
+    u64 place_free = 0, place_met = 0, place_unknown = 0;
+    u64 place_draws = 0, place_draws_known = 0; // in-place readers whose pixels were looked for, and found
+    u64 place_why[3] = {}; // kept as not known: a write the count did not follow, an earlier draw's pixels, this one's
+    u64 place_lost[4] = {}; // a reader's pixels not found: instances, over 600 indices, behind the eye, interpreter
     Scope scope;
     Scope pass_targets;     // of the last draw; a change starts a new pass
     u64 pass = 1;
@@ -14438,6 +14450,61 @@ void Ps4DofStep(State& s, bool pixel_validated) {
     }
 }
 
+// gpu_feedback_place (a count, nothing drawn changes): the pixels a draw can touch, from its vertices run on the
+// interpreter and the game's viewport, with a margin of two pixels for the upscaler's shift. False when that
+// cannot be known: instances, over 600 indices, a vertex behind the eye or the interpreter unable to run it.
+bool DrawPlace(State& s, u64 index_address, u32 index_count, float place[4]) {
+    const u64 vertex = (static_cast<u64>(s.sh[0x048]) << 8) | (static_cast<u64>(s.sh[0x049] & 0xFF) << 40);
+    const u32 instances = s.instances > 1 ? s.instances : 1;
+    if (vertex == 0 || index_count == 0 || index_count > 600 || static_cast<u64>(index_count) * instances > 2400) {
+        ++s.place_lost[index_count <= 600 ? 0 : 1];
+        return false;
+    }
+    const u32 index_bytes = s.index_type == 1 ? 4 : 2;
+    if (index_address != 0 && (index_address < s.memory_base ||
+                               index_address + static_cast<u64>(index_count) * index_bytes >
+                                   s.memory_base + s.memory_size)) {
+        return false;
+    }
+    float low[2] = {1.0e30f, 1.0e30f}, high[2] = {-1.0e30f, -1.0e30f};
+    for (u32 i = 0; i < index_count * instances; ++i) {
+        u32 index = i % index_count;
+        if (index_address != 0) {
+            if (index_bytes == 2) {
+                u16 value;
+                std::memcpy(&value, reinterpret_cast<const void*>(index_address + 2ull * index), 2);
+                index = value;
+            } else {
+                std::memcpy(&index, reinterpret_cast<const void*>(index_address + 4ull * index), 4);
+            }
+        }
+        float position[4];
+        float parameters[32][4];
+        u32 exported = 0;
+        const Gcn::RunReport report = Gcn::RunVertexProgram(vertex, &s.sh[0x04C], index + s.ctx[0x102],
+                                                            i / index_count, position, parameters, &exported);
+        if (report.status != Gcn::RunStatus::Ok || !(position[3] > 0.0f)) {
+            ++s.place_lost[report.status != Gcn::RunStatus::Ok ? 3 : 2];
+            return false;
+        }
+        for (u32 k = 0; k < 2; ++k) {
+            const float value = position[k] / position[3];
+            if (std::isnan(value) || std::isinf(value)) {
+                return false;
+            }
+            low[k] = std::min(low[k], value);
+            high[k] = std::max(high[k], value);
+        }
+    }
+    const float sx = F(s.ctx[0x10F]), ox = F(s.ctx[0x110]), sy = F(s.ctx[0x111]), oy = F(s.ctx[0x112]);
+    const float x0 = sx * low[0] + ox, x1 = sx * high[0] + ox, y0 = sy * low[1] + oy, y1 = sy * high[1] + oy;
+    place[0] = std::min(x0, x1) - 2.0f;
+    place[1] = std::min(y0, y1) - 2.0f;
+    place[2] = std::max(x0, x1) + 2.0f;
+    place[3] = std::max(y0, y1) + 2.0f;
+    return true;
+}
+
 void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
     if (s.broken) {
         return;
@@ -15145,6 +15212,9 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
     // The pictures the draw reads as textures have to be in the layout for reading; one that is
     // also drawn into is read from a copy made when the pass starts using it that way.
     static const u32 gpu_feedback_barrier = Config::Get().gpu_feedback_barrier;
+    static const bool place_count = Config::Get().gpu_feedback_place;
+    bool place_looked = false, place_known = false;
+    float place[4] = {};
     s.pass_reads.clear();
     for (const TextureUse& use : uses) {
         Target& target = *use.target;
@@ -15152,21 +15222,71 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
             s.pass_reads.push_back(use.target); // for gpu_probe after a draw
         }
         if (use.while_drawn && FeedbackLoop(s, target)) {
+            if (place_count && !place_looked) {
+                place_looked = true;
+                place_known = DrawPlace(s, index_address, index_count, place);
+                ++s.place_draws;
+                s.place_draws_known += place_known ? 1 : 0;
+            }
             // Read in place: the picture goes into the layout for that before the scope starts.
             if (target.layout != VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT) {
                 EndScope(s);
                 ClearFresh(Direct(s), target);
                 MoveTo(Direct(s), target, VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT);
+                target.place_any = target.place_all = false; // the move waits for everything before it
+                target.place_written = target.written;
             } else if (gpu_feedback_barrier != 0 && target.written_in_frame == s.frame &&
-                       (gpu_feedback_barrier == 1 || s.cb_flushes != target.written_flushes)) {
+                       (gpu_feedback_barrier != 2 || s.cb_flushes != target.written_flushes)) {
+                if (place_count) {
+                    // What a rule by place would do here (the wait below is taken all the same).
+                    const bool drawn = target.place_frame == s.frame && target.place_any;
+                    const bool kept_unknown = target.written != target.place_written ||
+                                              (drawn && (target.place_all || !place_known));
+                    const bool kept_met = !kept_unknown && drawn && place[0] < target.place[2] &&
+                                          target.place[0] < place[2] && place[1] < target.place[3] &&
+                                          target.place[1] < place[3];
+                    if (kept_unknown) {
+                        ++s.place_why[target.written != target.place_written ? 0 : target.place_all ? 1 : 2];
+                    }
+                    if (kept_unknown || kept_met) {
+                        ++(kept_unknown ? s.place_unknown : s.place_met);
+                        target.place_any = target.place_all = false;
+                        target.place_written = target.written;
+                        target.place_frame = s.frame;
+                    } else {
+                        ++s.place_free; // left out: what was drawn since keeps adding up
+                    }
+                }
                 // gpu_feedback_barrier: a draw before it drew into this picture: what it wrote must be
                 // there before this draw reads it. Without this, decals that read the picture they
                 // draw into raced the ones drawn just before them, and the D.U.P. stencil art showed
                 // random tiles of the wall through its paint, different at every play (the owner's
                 // mark of 08/12/2026; its recording showed other tiles at each replay).
                 EndScope(s);
-                ImageBarrier(Direct(s), target.image, AspectOf(target), VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT,
-                             VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT);
+                if (gpu_feedback_barrier == 4) { // 4: only the drawing's writes before the fragments' reads (a test)
+                    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                    barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                    barrier.oldLayout = barrier.newLayout = VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
+                    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    barrier.image = target.image;
+                    barrier.subresourceRange = VkImageSubresourceRange{AspectOf(target), 0, VK_REMAINING_MIP_LEVELS,
+                                                                       0, VK_REMAINING_ARRAY_LAYERS};
+                    constexpr VkPipelineStageFlags kDrawn = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                                            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                                            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+                    Vk::vkCmdPipelineBarrier(Direct(s), kDrawn | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                             kDrawn | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                             0, 0, nullptr, 0, nullptr, 1, &barrier);
+                } else if (gpu_feedback_barrier != 3) { // 3: the cost of the scope's end alone (a test; races again)
+                    ImageBarrier(Direct(s), target.image, AspectOf(target),
+                                 VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT,
+                                 VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT);
+                }
                 ++s.feedback_barriers;
                 s.feedback_flushed += s.cb_flushes != target.written_flushes ? 1 : 0;
                 s.feedback_synced += s.sync_packets != target.written_syncs ? 1 : 0;
@@ -15212,6 +15332,26 @@ void DrawOne(State& s, u64 index_address, u32 index_count, u32 moment_draw) {
     s.pass_depth = scope.depth;
     for (u32 n = 0; n < kMaxTargets; ++n) {
         if (scope.colours[n] != nullptr) {
+            if (place_count) { // gpu_feedback_place: what this draw adds to the pixels drawn since the last wait
+                Target& t = *scope.colours[n];
+                const bool stray = t.written != t.place_written && t.written_in_frame == s.frame;
+                if (t.place_frame != s.frame) {
+                    t.place_frame = s.frame;
+                    t.place_any = t.place_all = false;
+                }
+                t.place_written = s.draw_counter + 1;
+                if (stray || !place_known) {
+                    t.place_all = true;
+                } else if (!t.place_any) {
+                    std::memcpy(t.place, place, sizeof(place));
+                } else {
+                    t.place[0] = std::min(t.place[0], place[0]);
+                    t.place[1] = std::min(t.place[1], place[1]);
+                    t.place[2] = std::max(t.place[2], place[2]);
+                    t.place[3] = std::max(t.place[3], place[3]);
+                }
+                t.place_any = true;
+            }
             scope.colours[n]->written = s.draw_counter + 1;
             scope.colours[n]->written_in_frame = s.frame;
             scope.colours[n]->written_flushes = s.cb_flushes;
@@ -19987,6 +20127,21 @@ void OnFlip(Host::Presenter::Target* deferred_window) {
                  static_cast<unsigned long long>(s.feedback_barriers), static_cast<unsigned long long>(s.feedback_flushed), static_cast<unsigned long long>(s.feedback_synced),
                  static_cast<unsigned long long>(s.cb_flushes));
         s.feedback_barriers_logged = s.feedback_barriers;
+        if (Config::Get().gpu_feedback_place) {
+            LOG_INFO(kLog, "frame %llu: feedback-loop waits by place, in all: %llu a rule by place would leave out, %llu "
+                           "it would keep (the pixels meet), %llu it would keep (some draw's pixels not known); "
+                           "in-place readers looked at %llu, their pixels found for %llu; not known because of a "
+                           "write not followed %llu, an earlier draw %llu, the reader %llu; readers lost to "
+                           "instances %llu, many indices %llu, behind the eye %llu, the interpreter %llu",
+                     s.frame, static_cast<unsigned long long>(s.place_free),
+                     static_cast<unsigned long long>(s.place_met), static_cast<unsigned long long>(s.place_unknown),
+                     static_cast<unsigned long long>(s.place_draws),
+                     static_cast<unsigned long long>(s.place_draws_known),
+                     static_cast<unsigned long long>(s.place_why[0]), static_cast<unsigned long long>(s.place_why[1]),
+                     static_cast<unsigned long long>(s.place_why[2]), static_cast<unsigned long long>(s.place_lost[0]),
+                     static_cast<unsigned long long>(s.place_lost[1]), static_cast<unsigned long long>(s.place_lost[2]),
+                     static_cast<unsigned long long>(s.place_lost[3]));
+        }
         // What piles up over a long run: texture slots (given back when idle), pipelines, pictures.
         const Textures::Cache::Use use = s.textures.Usage();
         LOG_INFO(kLog, "frame %llu: texture slots in use %u of %u flat and %u of %u volume (%u given back so far); "
