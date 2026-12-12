@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: a burst at Performance with the phases (the judge's ask before the notes say "Performance too")
+
+- Three more trail-picture runs at DLSS Performance with the phases on (`out\proof\d1-perf-ph4..6`, frames 30-66 from second 34; `out\proof\d1-perf-rows2.png`): one caught a small burst (ph4, frame 30), with a few red spots at frame 42 and almost none by 54; the other two drew a beam. One small burst, no run without the phases at the same moment: suggestive, not a before/after. The next notes may say "Performance too" only with a burst pair like Balanced's.
+
 ## 12/12/2026: the CAR WASH letters one by one (the judge's small check on c7cae28)
 
 - Two 10x10 boxes on single letters of the animated CAR WASH sign, the rooftop near the BREWERY sign, phases on against off (`out\cwletter1-*`, `cwletter0-*`): letter 1: 0 / 0 jumps (largest step 4.31 / 3.79 levels); letter 2: 3 / 4 jumps (7.48 / 9.55), both within the test's 4 and alike with and without (the sign animates by design). No single-letter shimmer from the phases.
