@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: the owner's play copy gets the lit frames
+
+- Guard on commit 3c10964, build C19A9A68 (`local\guard\2026-12-12 09.15.txt`, with `-Focus`: he was asleep, the windows on monitor 2): PASS, nothing untested (frame generation made frames: 11,719 presents). The judge's OK on 12ebe59 (with the fix answered in 9cc4148: OK). `launcher\publish.ps1`: `local\play\version.txt` says commit 3c10964. Not released to players: it goes with the next version, with the ceiling.
+
 ## 12/12/2026: the lit frames' look-up stays the larger of the taps, shown safe in a slow drift; the README waits for the version
 
 - The judge on 12ebe59 (OK WITH FIXES, `local\handoff\judge\2026-12-12 12ebe59 lit frames.md`), fix 1: the lit counts are looked up with the larger of the 2x2 texels, which could give a far lamp beside a steady background that background's count while the camera drifts a few thousandths of a pixel a frame; take the smaller, or show the slow drift safe.
