@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: the CAR WASH letters one by one (the judge's small check on c7cae28)
+
+- Two 10x10 boxes on single letters of the animated CAR WASH sign, the rooftop near the BREWERY sign, phases on against off (`out\cwletter1-*`, `cwletter0-*`): letter 1: 0 / 0 jumps (largest step 4.31 / 3.79 levels); letter 2: 3 / 4 jumps (7.48 / 9.55), both within the test's 4 and alike with and without (the sign animates by design). No single-letter shimmer from the phases.
+
 ## 12/12/2026: the hand-off's dry run, read from the census (nothing changed)
 
 - The judge's next step (a dry run of the footprint hand-off's decision). The census of 06/12 already decides per batch: its "ring part" is a batch's whole ring work (`CensusSent`: `census_ring` gathered per batch and checked against every drawing batch still on the card and the batch's own drawing recorded before it). So `out\fire-qcensus-1212.log` is the dry run per ring batch, over all waits (not split by slow and quick): of about 10,400 ring batches a 10 s, about 3,500 meet drawing still on the card by page, the youngest met being their own batch's earlier drawing (about 2,040) or earlier this frame (about 1,500), never the frame before; about 2,140 have a side whose writes are not followed (they would fall back to today's wait). So at most about half (10,400 less 3,500 less the fallbacks not already among them: 4,800-6,900) could go free; about a third would wait for drawing of their own frame, which sits behind the frame before's tail on the drawing queue (the judge's trap): those would stay slow.
