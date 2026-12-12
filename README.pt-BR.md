@@ -139,7 +139,6 @@ Num controle de estilo Xbox o touchpad é o botão View (segure e mova o analóg
 - Ainda não há troféus. O jogo pede e o port só responde que sim: nada aparece quando você ganha um, e nada fica guardado. Eles estão nos planos, mas no fim da lista: nenhuma outra parte do port depende deles.
 - O FSR 4 já entrou, mas não pôde ser testado: não há placa AMD no PC de desenvolvimento. Se ele der problema na sua, escolha FSR 3.1 no launcher (Ajustes → Tela e imagem → Versão do FSR) e nos avise.
 - A geração de quadros da NVIDIA só gera enquanto a janela do jogo está com o foco do teclado.
-- Acima de 60 quadros por segundo, os tecidos (jaquetas, bandeiras) podem se mexer um pouco diferente do PS4.
 
 ## Achou um problema?
 

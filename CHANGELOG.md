@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: the player pages no longer say the cloth moves differently above 60 FPS
+
+- The owner: "Roupa da betty no readme ta errado, corrige." The known-problems list of `README.md` and `README.pt-BR.md` still said cloth may move slightly differently above 60 frames a second; it is right at any frame rate since 04/12/2026 (`cloth_fixed_step` at 30 solves a second, then `cloth_output_collision`; his words then: "perfeito porra, agora sim", Reggie's jacket "perfeitamente funcional", and on 10/12 Betty's dress with no limit "está bom"). The line is removed from both; `docs\DEVELOPMENT.md`'s settings list described only the older `cloth_time_scale` and now says what runs. The package texts never had the line.
+
 ## 12/12/2026: the feedback barrier by place, and a narrower barrier (tests; nothing a player sees)
 
 - After the judge's opinion (`local\handoff\judge\2026-12-12 opinion feedback barrier local read.md`: count first a rule that skips the wait where the reading draw's pixels do not meet what was drawn into the picture since its last wait; and split the cost).

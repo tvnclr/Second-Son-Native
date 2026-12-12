@@ -139,7 +139,6 @@ On an Xbox-style controller the touch pad is the View button (hold it and move t
 - No trophies yet. The game asks for them and the port only answers yes: nothing shows when you earn one, and nothing is kept. They are planned, but last on the list: nothing else in the port depends on them.
 - FSR 4 is in but could not be tried: there is no AMD card on the development PC. If it misbehaves on yours, choose FSR 3.1 in the launcher (Settings → Screen and picture → FSR version) and tell us.
 - NVIDIA's frame generation only generates while the game window has the keyboard focus.
-- Above 60 frames a second, cloth (jackets, flags) may move slightly differently from the PS4.
 
 ## Found a problem?
 
