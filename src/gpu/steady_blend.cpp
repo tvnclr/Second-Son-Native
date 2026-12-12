@@ -14,9 +14,9 @@ constexpr VkFormat kFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 
 struct Push {
     float weight, scale_x, scale_y, width, height, sky_fresh, ghosts, effects, effect_level, ceiling, round_start;
-    float meter, depth_tag, view, lit_share, places, taps_near;
+    float meter, depth_tag, view, lit_share, places, taps_near, phase, phases;
 };
-constexpr u32 kPushMembers = 17;
+constexpr u32 kPushMembers = 19;
 // dlss_steady_depth: the reversed depth in the mean's alpha is kept times this, so that a far hillside's
 // depth (about 1e-4) is a normal half-float number and not a denormal one.
 constexpr float kDepthScale = 1024.0f;
@@ -102,7 +102,7 @@ std::vector<u32> Fragment(bool rounds, bool meter, bool counts) {
         m.Decorate(counters, spv::DecorationBinding, {6});
     }
     const Id t_push = m.Struct({t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float,
-                                t_float, t_float, t_float, t_float, t_float, t_float, t_float});
+                                t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float, t_float});
     m.Decorate(t_push, spv::DecorationBlock);
     for (u32 i = 0; i < kPushMembers; ++i) {
         m.MemberDecorate(t_push, i, spv::DecorationOffset, {4 * i});
@@ -335,13 +335,67 @@ std::vector<u32> Fragment(bool rounds, bool meter, bool counts) {
                                 m.Ext(GLSLstd450NMax, t_float,
                                       {m.Op(spv::OpSelect, t_float, {start, m.ConstF(0.0f), was_now}), this_square})});
     m.Store(rounds_out, m.Op(spv::OpCompositeConstruct, t_vec4, {oldest, older, last_round, this_round}));
-    // The middle of the last three whole rounds, or the smaller of this round and the last
+    // dlss_steady_lit_frames' picture, read here (its last two channels carry the phases below).
+    Id counts_early = 0;
+    Id p_this = 0, p_last = 0, p_older = 0, p_oldest = 0;
+    const auto matched = [&](Id a, Id b) { // two phases of the round within one frame of each other, round the circle
+        const Id d = m.Ext(GLSLstd450FAbs, t_float, {m.Op(spv::OpFSub, t_float, {a, b})});
+        const Id around = m.Ext(GLSLstd450NMin, t_float, {d, m.Op(spv::OpFSub, t_float, {pushed(15), d})});
+        return m.Op(spv::OpFOrdLessThanEqual, m.Bool(), {around, m.ConstF(1.5f)});
+    };
+    if (counts) {
+        const Id counts_image = m.Op(spv::OpImage, t_image, {m.Load(t_sampler, counts_source)});
+        for (s32 dy = 0; dy <= 1; ++dy) {
+            for (s32 dx = 0; dx <= 1; ++dx) {
+                const Id step = m.Op(spv::OpCompositeConstruct, t_ivec2,
+                                     {dx == 0 ? m.ConstI(0) : m.Op(spv::OpSelect, t_int, {between_x, m.ConstI(1), m.ConstI(0)}),
+                                      dy == 0 ? m.ConstI(0) : m.Op(spv::OpSelect, t_int, {between_y, m.ConstI(1), m.ConstI(0)})});
+                const Id at = m.Ext(GLSLstd450SClamp, t_ivec2, {m.Op(spv::OpIAdd, t_ivec2, {corner, step}), zero2, last});
+                const Id value = m.Op(spv::OpImageFetch, t_vec4, {counts_image, at, spv::ImageOperandsLodMask, m.ConstI(0)});
+                // The first tap only for the phases (a phase is not a quantity that a larger value makes safer).
+                counts_early = counts_early ? m.Ext(GLSLstd450NMax, t_vec4, {counts_early, value}) : value;
+                if (dx == 0 && dy == 0) {
+                    const Id z = m.Op(spv::OpCompositeExtract, t_float, {value, 2u});
+                    const Id w = m.Op(spv::OpCompositeExtract, t_float, {value, 3u});
+                    const Id z_hi = m.Ext(GLSLstd450Floor, t_float, {m.Op(spv::OpFMul, t_float, {z, m.ConstF(1.0f / 64.0f)})});
+                    const Id w_hi = m.Ext(GLSLstd450Floor, t_float, {m.Op(spv::OpFMul, t_float, {w, m.ConstF(1.0f / 64.0f)})});
+                    const Id was_p_this = m.Op(spv::OpFSub, t_float, {z, m.Op(spv::OpFMul, t_float, {z_hi, m.ConstF(64.0f)})});
+                    const Id was_p_older = m.Op(spv::OpFSub, t_float, {w, m.Op(spv::OpFMul, t_float, {w_hi, m.ConstF(64.0f)})});
+                    // dlss_steady_phases: the frame of the round where each round's brightest square fell.
+                    const Id phase = pushed(17);
+                    const Id fresh = m.Op(spv::OpLogicalOr, m.Bool(), {seed, start});
+                    p_this = m.Op(spv::OpSelect, t_float,
+                                  {m.Op(spv::OpLogicalOr, m.Bool(), {fresh, m.Op(spv::OpFOrdGreaterThanEqual, m.Bool(), {this_square, was_now})}),
+                                   phase, was_p_this});
+                    p_last = m.Op(spv::OpSelect, t_float, {seed, phase, m.Op(spv::OpSelect, t_float, {start, was_p_this, z_hi})});
+                    p_older = m.Op(spv::OpSelect, t_float, {seed, phase, m.Op(spv::OpSelect, t_float, {start, z_hi, was_p_older})});
+                    p_oldest = m.Op(spv::OpSelect, t_float, {seed, phase, m.Op(spv::OpSelect, t_float, {start, was_p_older, w_hi})});
+                }
+            }
+        }
+    }    // The middle of the last three whole rounds, or the smaller of this round and the last
     // (steady_ceiling.h): a lamp that missed one visit keeps its mean, a light that comes on is kept from
     // its second visit, and two embers at one pixel two or three rounds apart are not taken for a lamp.
-    const Id middle = m.Ext(GLSLstd450NMax, t_float,
+    Id middle = m.Ext(GLSLstd450NMax, t_float,
                             {m.Ext(GLSLstd450NMin, t_float, {last_round, older}),
                              m.Ext(GLSLstd450NMin, t_float, {m.Ext(GLSLstd450NMax, t_float, {last_round, older}), oldest})});
-    const Id lately = m.Ext(GLSLstd450NMin, t_float, {this_round, last_round});
+    Id lately = m.Ext(GLSLstd450NMin, t_float, {this_round, last_round});
+    // dlss_steady_phases (push 18; with the lit frames): a round counts with another only where their brightest
+    // squares fell at the same frame of the round, give or take one. A far lamp the jitter shows comes back at
+    // the same frame every round; the neon's ribbons, a burst's swirl and sparks light a pixel at no fixed
+    // frame, and the "two rounds of three" let them stay for two or three rounds (the judge and the research,
+    // 12/12/2026: "a lamp has a phase, an effect has none").
+    if (counts) {
+        const Id phases_on = m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(18), m.ConstF(0.5f)});
+        const auto pair = [&](Id a, Id pa, Id b, Id pb) {
+            return m.Op(spv::OpSelect, t_float, {matched(pa, pb), m.Ext(GLSLstd450NMin, t_float, {a, b}), m.ConstF(0.0f)});
+        };
+        const Id middle_p = m.Ext(GLSLstd450NMax, t_float,
+                                  {pair(last_round, p_last, older, p_older),
+                                   m.Ext(GLSLstd450NMax, t_float, {pair(last_round, p_last, oldest, p_oldest), pair(older, p_older, oldest, p_oldest)})});
+        middle = m.Op(spv::OpSelect, t_float, {phases_on, middle_p, middle});
+        lately = m.Op(spv::OpSelect, t_float, {phases_on, pair(this_round, p_this, last_round, p_last), lately});
+    }
     const Id ceiling = m.Ext(GLSLstd450NMax, t_float, {largest3(high), m.Ext(GLSLstd450NMax, t_float, {middle, lately})});
     ceiling_term = m.Op(spv::OpSelect, t_uint_term,
                         {m.Op(spv::OpFOrdGreaterThanEqual, m.Bool(), {largest3(high), m.Ext(GLSLstd450NMax, t_float, {middle, lately})}),
@@ -366,18 +420,7 @@ std::vector<u32> Fragment(bool rounds, bool meter, bool counts) {
     // rounds, so "seen in two rounds" took it for a lamp; the judge and the research, 12/12/2026, each
     // on their own: "a lamp has a phase, an effect has none").
     if (counts) {
-        const Id counts_image = m.Op(spv::OpImage, t_image, {m.Load(t_sampler, counts_source)});
-        Id counts_before = 0;
-        for (s32 dy = 0; dy <= 1; ++dy) {
-            for (s32 dx = 0; dx <= 1; ++dx) {
-                const Id step = m.Op(spv::OpCompositeConstruct, t_ivec2,
-                                     {dx == 0 ? m.ConstI(0) : m.Op(spv::OpSelect, t_int, {between_x, m.ConstI(1), m.ConstI(0)}),
-                                      dy == 0 ? m.ConstI(0) : m.Op(spv::OpSelect, t_int, {between_y, m.ConstI(1), m.ConstI(0)})});
-                const Id at = m.Ext(GLSLstd450SClamp, t_ivec2, {m.Op(spv::OpIAdd, t_ivec2, {corner, step}), zero2, last});
-                const Id value = m.Op(spv::OpImageFetch, t_vec4, {counts_image, at, spv::ImageOperandsLodMask, m.ConstI(0)});
-                counts_before = counts_before ? m.Ext(GLSLstd450NMax, t_vec4, {counts_before, value}) : value;
-            }
-        }
+        const Id counts_before = counts_early; // looked up with the rounds, above
         const Id was_this_lit = m.Op(spv::OpCompositeExtract, t_float, {counts_before, 0u});
         const Id was_last_lit = m.Op(spv::OpCompositeExtract, t_float, {counts_before, 1u});
         const Id lit = m.Op(spv::OpSelect, t_float,
@@ -388,7 +431,10 @@ std::vector<u32> Fragment(bool rounds, bool meter, bool counts) {
                                  {m.Op(spv::OpLogicalOr, m.Bool(), {seed, start}), lit, m.Op(spv::OpFAdd, t_float, {was_this_lit, lit})});
         const Id last_lit = m.Op(spv::OpSelect, t_float,
                                  {seed, m.ConstF(0.0f), m.Op(spv::OpSelect, t_float, {start, was_this_lit, was_last_lit})});
-        m.Store(counts_out, m.Op(spv::OpCompositeConstruct, t_vec4, {this_lit, last_lit, m.ConstF(0.0f), m.ConstF(0.0f)}));
+        // The phases, two to a channel (a half float holds whole numbers to 2048: 64 x 31 + 63 at most).
+        const Id packed_this = m.Op(spv::OpFAdd, t_float, {p_this, m.Op(spv::OpFMul, t_float, {p_last, m.ConstF(64.0f)})});
+        const Id packed_older = m.Op(spv::OpFAdd, t_float, {p_older, m.Op(spv::OpFMul, t_float, {p_oldest, m.ConstF(64.0f)})});
+        m.Store(counts_out, m.Op(spv::OpCompositeConstruct, t_vec4, {this_lit, last_lit, packed_this, packed_older}));
         const Id share = m.Op(spv::OpFMul, t_float, {pushed(14), pushed(15)});
         const Id lit_long = m.Op(spv::OpLogicalAnd, m.Bool(),
                                  {m.Op(spv::OpFOrdGreaterThan, m.Bool(), {pushed(14), m.ConstF(0.0f)}),
@@ -655,7 +701,7 @@ void SteadyBlend::SetSources(u32 slot, const VkImageView views[6], const VkImage
 void SteadyBlend::Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkImageView root, VkImageView rounds, VkImageView lit_frames,
                        VkExtent2D extent, float weight, float scale_x, float scale_y, bool sky_fresh, bool ghosts,
                        bool effects, float effect_level, bool ceiling, bool round_start, bool meter, bool depth_tag,
-                       bool view, float lit_share, u32 places, bool taps_near) const {
+                       bool view, float lit_share, u32 places, bool taps_near, u32 phase, bool phases) const {
     VkRenderingAttachmentInfo attachments[4]{};
     for (u32 i = 0; i < 4; ++i) {
         attachments[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
@@ -675,7 +721,7 @@ void SteadyBlend::Draw(VkCommandBuffer commands, u32 slot, VkImageView mean, VkI
                     sky_fresh ? 1.0f : 0.0f, ghosts ? 1.0f : 0.0f, effects ? 1.0f : 0.0f, effect_level,
                     ceiling ? 1.0f : 0.0f, round_start ? 1.0f : 0.0f, meter && meter_ ? 1.0f : 0.0f,
                     depth_tag ? 1.0f : 0.0f, view ? 1.0f : 0.0f, counts_ ? lit_share : 0.0f, static_cast<float>(places),
-                    taps_near ? 1.0f : 0.0f};
+                    taps_near ? 1.0f : 0.0f, static_cast<float>(phase % 32), phases && counts_ ? 1.0f : 0.0f};
     Vk::vkCmdBeginRendering(commands, &rendering);
     Vk::vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     Vk::vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &sets_[slot], 0, nullptr);

@@ -564,6 +564,8 @@ SetResult Set(const std::wstring& key, const std::wstring& value) {
         return ParseU32(value, &s.dlss_steady_ceiling) && s.dlss_steady_ceiling <= 2 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_steady_lit_frames") {
         return ParseU32(value, &s.dlss_steady_lit_frames) && s.dlss_steady_lit_frames <= 100 ? SetResult::Ok : SetResult::BadValue;
+    } else if (key == L"dlss_steady_phases") {
+        return ParseU32(value, &s.dlss_steady_phases) && s.dlss_steady_phases <= 1 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_steady_taps") {
         return ParseU32(value, &s.dlss_steady_taps) && s.dlss_steady_taps <= 1 ? SetResult::Ok : SetResult::BadValue;
     } else if (key == L"dlss_steady_depth") {

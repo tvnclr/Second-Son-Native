@@ -62,7 +62,7 @@ public:
               VkExtent2D extent,
               float weight, float scale_x, float scale_y, bool sky_fresh, bool ghosts, bool effects, float effect_level,
               bool ceiling, bool round_start, bool meter = false, bool depth_tag = false, bool view = false,
-              float lit_share = 0.0f, u32 places = 0, bool taps_near = false) const;
+              float lit_share = 0.0f, u32 places = 0, bool taps_near = false, u32 phase = 0, bool phases = false) const;
     // (`meter`: count trails, dlss_trail_meter; `depth_tag`: the mean's alpha carries its depth and a history
     // of another depth is held to this frame's neighbours, dlss_steady_depth; `view`: the root shows the
     // trail image instead, dlss_trail_view.)

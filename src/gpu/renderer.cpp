@@ -13607,7 +13607,7 @@ Target* SteadyMean(State& s, Target& lit, u32 which = 0) {
                   Config::Get().dlss_steady_ghosts, effects != nullptr,
                   std::max(1u, Config::Get().dlss_effect_mask_hold) / 100.0f, ceiling, round_start, s.trail_words != nullptr,
                   depth_tag, view, ceiling ? static_cast<float>(Config::Get().dlss_steady_lit_frames) / 100.0f : 0.0f, places,
-                  Config::Get().dlss_steady_taps != 0);
+                  Config::Get().dlss_steady_taps != 0, static_cast<u32>(s.frame % places), ceiling && Config::Get().dlss_steady_phases != 0);
     if (view) {
         s.trail_shown = &root; // dlss_trail_view: the window shows the trail picture
         static bool said = false;

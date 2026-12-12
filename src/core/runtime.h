@@ -366,6 +366,10 @@ struct Settings {
                                      // history around it, the thing has gone and its history is held to this frame's
                                      // neighbours (a shot's burst, a dash's ribbons, a neon-lit antenna that passed); a far
                                      // lamp the jitter shows is lit one or two frames a round. 0 off
+    u32 dlss_steady_phases = 1;      // (on since 12/12/2026; with the ceiling and the lit frames) the ceiling's rounds count
+                                     // with each other only where their brightest squares fell at the same frame of the
+                                     // round, give or take one: a far lamp the jitter shows has a phase, the neon's ribbons
+                                     // and a burst's swirl do not. 0 off
     u32 dlss_steady_taps = 0;        // test (12/12/2026): 1 = the ceiling's rounds (and lit frames) are read from the one texel the
                                      // place a frame ago falls in, never the larger of two (which spreads a bright value a
                                      // texel a frame whenever the scenery moves at all)
