@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 12/12/2026: the fire sharp over the dazed blur, compared with his PS4 video
+
+- His PS4 recording of the opening (23/11, the first video, 552-566 s, frames pulled with ShareX's ffmpeg at the video's own size): in the dazed walk after the crash the near fires on the road stay sharp while the trees and cars behind are blurred (`local\handoff\work\ps4-opening\v1-dazed-detail.png`); his mark of 07/12 01:46 (`moment-105879`) shows the same kind of picture (`fire-blur-port-left-ps4-right.png`, not the same moment). Read as the game's own look; the row goes to his eye. Nothing changed.
+
 ## 12/12/2026: the phases at Performance too (dev, after 0.5.3)
 
 - The judge on 0.5.3: Performance's round is 33 frames, over the 32 the phases were packed for, so there a player had the ceiling and the lit frames but not the phases. The phases are now packed two to a channel with the round's own length as the base (45 x 44 + 44 = 2,024, whole in a half float): on for rounds up to 45 frames (Quality 18, Balanced 24, Performance 33); still off at Ultra Performance (72).
