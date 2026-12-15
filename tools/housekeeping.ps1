@@ -47,7 +47,10 @@
 #
 # Either way it writes its report to local\logs\housekeeping\<date_time>.txt and the date to
 # local\housekeeping-last.txt.
-param([switch]$Apply, [switch]$Quick, [string]$EmptyBatch, [long]$Files = -1)
+param([switch]$Apply, [switch]$Quick, [string]$EmptyBatch, [long]$Files = -1, [switch]$OwnerSaidNow)
+# -OwnerSaidNow (with -EmptyBatch): the owner said in chat to empty this batch before its 7 days (the
+# first time: 15/12/2026, "Apaga aquelas pastas da quarentena, preciso de espaço", then "Apagar agora");
+# only the age lock is skipped, every other lock stays. Never used without his word for that batch.
 # (PowerShell's names ignore case: no other variable of this script outside a function may be called
 # $files, or it takes this [long] and the report stops: it did from 10/12 to 11/12/2026.)
 
@@ -70,7 +73,7 @@ if ($PSBoundParameters.ContainsKey('EmptyBatch')) {
         if ([IO.Path]::GetDirectoryName($batch) -ne $quarantine -or $info.Name -ne $EmptyBatch) { $refuse = "the folder is not directly inside local\quarantine" }
         elseif (-not $info.Exists) { $refuse = "local\quarantine\$EmptyBatch does not exist" }
         elseif (($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ([IO.DirectoryInfo]::new($quarantine).Attributes -band [IO.FileAttributes]::ReparsePoint)) { $refuse = "the folder is a link or junction" }
-        elseif (((Get-Date).Date - $made).TotalDays -lt 7) { $refuse = "the batch is less than 7 days old" }
+        elseif (((Get-Date).Date - $made).TotalDays -lt 7 -and -not $OwnerSaidNow) { $refuse = "the batch is less than 7 days old" }
     }
     if ($refuse) { "NOT EMPTIED: $refuse; nothing was deleted"; exit 1 }
     $walkAll = [IO.EnumerationOptions]::new()

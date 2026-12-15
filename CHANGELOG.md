@@ -2,6 +2,10 @@
 
 One step per entry, with the date.
 
+## 15/12/2026: the quarantine batch of 10/12 emptied on the owner's order
+
+- The owner: "Apaga aquelas pastas da quarentena, preciso de espaço"; asked to confirm (27.6 GB, 306,277 files, deleted for good, the tool's lock allows it only from 17/12), he chose "Apagar agora". `tools\housekeeping.ps1` gets `-OwnerSaidNow` (with `-EmptyBatch`): skips only the 7-day lock, on his word for that batch; the other locks (the name a date, the folder directly in `local\quarantine`, no link, `-Files` repeating the exact count) stay. Run: `-EmptyBatch 2026-12-10 -Files 306277 -OwnerSaidNow`: emptied; record `local\quarantine\emptied-2026-12-10.txt`. Free space on C: 2.9 GB before, 34.0 GB after. The batch held translations of old translator stamps (last used 21/11) and old test output.
+
 ## 12/12/2026: the frame-generation focus line leaves the known problems
 
 - The owner: "apaga essa linha, é simplesmente como ele funciona, não precisa achar que isso é um problema. Nvidia funciona com a janela em foco, ponto." The line "NVIDIA's frame generation only generates while the game window has the keyboard focus" is removed from the known problems of `README.md` and `README.pt-BR.md` (it is how NVIDIA's frame generation works, not a defect).
